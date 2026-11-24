@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: answer_work_question
-version: "1.0.1"
+version: "1.0.2"
 owner: work-intelligence
 # Compatibility mirror of answer-work-question/SKILL.md frontmatter.
 description: "Answer bilingual questions about authorized Projects, assigned Tasks, dependencies, or acceptance criteria."
@@ -11,8 +11,7 @@ input_contract: work_management_ai.skills.answer_work_question.contracts.AnswerW
 output_contract: work_management_ai.skills.answer_work_question.contracts.AnswerWorkQuestionOutput
 evaluators: [work_grounding@1]
 triggers:
-  - "vi:công việc của tôi, task tiếp theo, chi tiết project hoặc task"
-  - "en:my tasks, next task, project or task details"
+  - "my tasks, next task, project or task details"
 required_context: [authenticated_actor, tenant_scope, context_references]
 approval: NONE
 stop_conditions: [ambiguous_resource, invisible_resource, insufficient_evidence, tool_failure]

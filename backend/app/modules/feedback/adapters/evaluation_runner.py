@@ -44,9 +44,7 @@ def hosted_policy(settings: Settings, *, budget_tokens: int | None) -> None:
     if not policy:
         raise ReportError("EVALUATION_HOSTED_DISABLED", 403)
     if (
-        settings.ai_provider != "openai"
-        or settings.openai_api_key is None
-        or not settings.openai_api_key.get_secret_value().strip()
+        settings.main_model_api_key is None
         or not settings.ai_model.strip()
         or budget_tokens is None
         or not 1 <= budget_tokens <= 1_000_000

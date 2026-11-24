@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 from langchain_core.messages import (
     AIMessage,
@@ -25,6 +25,7 @@ from work_management_ai.model_gateway.errors import (
     normalize_model_error,
 )
 from work_management_ai.model_gateway.openai import private_provider_request
+from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
     ToolItem,
@@ -217,11 +218,15 @@ class OpenAINativeToolGateway:
         *,
         model_name: str,
         api_key: SecretStr,
-        chat_model_factory: Callable[..., object] = _create_chat_model,
+        provider: Literal["openai", "openrouter"] = "openai",
+        chat_model_factory: Callable[..., object] | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
-        self._factory = chat_model_factory
+        self._provider = provider
+        self._factory = chat_model_factory or (
+            create_openrouter_chat_model if provider == "openrouter" else _create_chat_model
+        )
 
     @property
     def model_name(self) -> str:
@@ -337,12 +342,12 @@ class OpenAINativeToolGateway:
                 return ToolModelResponse[OutputT](
                     tool_call=call,
                     commentary=text or None,
-                    model_ref=f"openai:{self._model_name}",
+                    model_ref=f"{self._provider}:{self._model_name}",
                     usage=usage,
                 )
             final = request.response_schema.model_validate_json(text)
             return ToolModelResponse[OutputT](
-                final=final, model_ref=f"openai:{self._model_name}", usage=usage
+                final=final, model_ref=f"{self._provider}:{self._model_name}", usage=usage
             )
         except (TypeError, ValueError, KeyError):
             raise ModelInvalidOutputError(

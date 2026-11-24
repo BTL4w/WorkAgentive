@@ -35,7 +35,11 @@ class DisabledTitleGateway:
 
 
 def build_title_gateway(settings: Settings) -> ModelGateway:
-    if settings.ai_provider == "openai" and settings.openai_api_key is not None:
+    if (
+        settings.ai_provider in ("openai", "openrouter")
+        and settings.openai_api_key is not None
+        and settings.openai_api_key.get_secret_value().strip()
+    ):
         return OpenAIModelGateway(
             model_name=settings.ai_title_model,
             api_key=settings.openai_api_key,

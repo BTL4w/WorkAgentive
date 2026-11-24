@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: analyze_workload
-version: "1.0.1"
+version: "1.0.2"
 owner: assignment-agent
 # Compatibility mirror of analyze-workload/SKILL.md frontmatter.
 description: "Explain verified Project workload projections when asked who is overloaded or has capacity."
@@ -15,8 +15,7 @@ evaluation_cases:
   - assignment_workload_vi@1
   - assignment_workload_fallback@1
 triggers:
-  - "vi:phân tích workload, ai đang quá tải"
-  - "en:analyze workload, who is overloaded"
+  - "analyze workload, who is overloaded"
 required_context: [authenticated_actor, tenant_scope, exact_project, verified_workload]
 approval: NONE
 stop_conditions: [ambiguous_resource, verifier_failure, tool_failure]

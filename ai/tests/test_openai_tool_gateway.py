@@ -577,3 +577,69 @@ async def test_text_observation_is_not_double_json_encoded() -> None:
     await adapter.generate_step(req)
     assert stub.messages is not None
     assert stub.messages[-1].content == "Không tìm thấy dữ liệu."
+
+
+@pytest.mark.asyncio
+async def test_openrouter_uses_typed_completions_and_private_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from work_management_ai.model_gateway.contracts import ModelMessage, StructuredModelRequest
+    from work_management_ai.model_gateway.openai import OpenAIModelGateway
+
+    model = "deepseek/deepseek-v4.1-flash-1017"
+    captured: list[dict[str, object]] = []
+
+    async def send(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        assert req.url == httpx.URL("https://openrouter.ai/api/v1/chat/completions")
+        assert req.headers["Authorization"] == "Bearer router-fixture"
+        captured.append(json.loads(req.content))
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"text":"ok"}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    credential = SecretStr("router-fixture")
+    native = OpenAINativeToolGateway(model_name=model, api_key=credential, provider="openrouter")
+    structured = OpenAIModelGateway(model_name=model, api_key=credential, provider="openrouter")
+    native_result = await native.generate_step(request())
+    structured_result = await structured.generate_structured(
+        StructuredModelRequest(
+            invocation_key="specialist-fixture",
+            messages=(ModelMessage(role="user", content="Return the typed answer."),),
+            output_schema=Answer,
+            timeout_seconds=5,
+        )
+    )
+
+    assert native_result.final == structured_result.parsed == Answer(text="ok")
+    assert native_result.model_ref == structured_result.model_ref == f"openrouter:{model}"
+    assert len(captured) == 2
+    assert captured[0]["max_tokens"] == 120
+    for payload in captured:
+        assert payload["model"] == model
+        assert payload["provider"] == {
+            "require_parameters": True,
+            "data_collection": "deny",
+            "zdr": True,
+        }
+        assert payload["reasoning"] == {"enabled": False}
+        assert "max_completion_tokens" not in payload
+        assert "parallel_tool_calls" not in payload
+        assert cast(dict[str, object], payload["response_format"])["type"] == "json_schema"

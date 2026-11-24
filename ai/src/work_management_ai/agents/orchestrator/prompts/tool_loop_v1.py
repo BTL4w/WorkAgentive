@@ -5,7 +5,7 @@ from typing import Literal
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
-PROMPT_VERSION = "orchestrator-tool-loop.v2"
+PROMPT_VERSION = "orchestrator-tool-loop.v3"
 
 _WORKCREW_SYSTEM = """\
 You are a WorkCrew assistant. Respond clearly, concisely, and respectfully.

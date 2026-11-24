@@ -873,11 +873,10 @@ class _Phase2MockModelGateway:
 
 
 def build_model_gateway(settings: Settings) -> ModelGateway:
-    if settings.ai_provider == "openai" and settings.openai_api_key is not None:
-        return OpenAIModelGateway(
-            model_name=settings.ai_model,
-            api_key=settings.openai_api_key,
-        )
+    provider = settings.ai_provider
+    api_key = settings.main_model_api_key
+    if provider in ("openai", "openrouter") and api_key is not None:
+        return OpenAIModelGateway(model_name=settings.ai_model, api_key=api_key, provider=provider)
     if settings.ai_provider == "mock":
         return _Phase2MockModelGateway()
     return _DisabledModelGateway()

@@ -1,0 +1,51 @@
+"""OpenRouter Chat Completions transport for the typed model gateways."""
+
+from typing import cast, override
+
+from langchain_core.language_models import LanguageModelInput
+from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
+
+
+class _OpenRouterChatOpenAI(ChatOpenAI):
+    @override
+    def _get_request_payload(
+        self,
+        input_: LanguageModelInput,
+        *,
+        stop: list[str] | None = None,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        payload = cast(
+            dict[str, object],
+            super()._get_request_payload(input_, stop=stop, **kwargs),  # pyright: ignore[reportUnknownMemberType]
+        )
+        # OpenRouter's request filter expects max_tokens. The native gateway still
+        # validates that the model returns at most one tool call per step.
+        if "max_completion_tokens" in payload:
+            payload["max_tokens"] = payload.pop("max_completion_tokens")
+        payload.pop("parallel_tool_calls", None)
+        return payload
+
+
+def create_openrouter_chat_model(
+    *,
+    model_name: str,
+    api_key: SecretStr,
+    timeout_seconds: float,
+    use_responses_api: bool,
+    max_output_tokens: int | None = None,
+) -> _OpenRouterChatOpenAI:
+    return _OpenRouterChatOpenAI(
+        model=model_name,
+        api_key=api_key,
+        base_url="https://openrouter.ai/api/v1",
+        timeout=timeout_seconds,
+        max_retries=0,
+        max_completion_tokens=max_output_tokens,
+        use_responses_api=use_responses_api,
+        extra_body={
+            "provider": {"require_parameters": True, "data_collection": "deny", "zdr": True},
+            "reasoning": {"enabled": False},
+        },
+    )

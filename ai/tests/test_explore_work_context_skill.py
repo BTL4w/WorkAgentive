@@ -11,7 +11,7 @@ from work_management_ai.skills.explore_work_context.contracts import ExploreWork
 from work_management_ai.tools.context.contracts import ExploreProjectsInput, ReadActorInput
 
 
-def test_package_has_exact_allowlist_and_hashed_bilingual_instructions():
+def test_package_has_exact_allowlist_and_hashed_english_instructions():
     pkg = "work_management_ai.skills.explore_work_context"
     manifest = load_yaml_resource(pkg, "skill.yaml", SkillManifestV2)
     body = files(pkg).joinpath(manifest.instructions.path).read_bytes()
@@ -24,15 +24,13 @@ def test_package_has_exact_allowlist_and_hashed_bilingual_instructions():
     }
     assert manifest.runnable_by_agents == ("orchestrator",)
     text = body.decode()
+    assert text.isascii()
     for token in [
-        "vi:",
-        "en:",
         "NOT_SUPPORTED",
         "PARTIAL",
         "AMBIGUOUS",
         "source",
-        "hello",
-        "chào",
+        "greetings",
         "Specialist",
     ]:
         assert token in text
@@ -61,6 +59,6 @@ def test_read_tool_manifests_register_typed_read_only_surface():
     entry = SkillRegistry.from_resources(
         (("work_management_ai.skills.explore_work_context", "skill.yaml"),)
     ).resolve("explore_work_context@1")
-    assert entry.manifest.version == "1.0.3"
+    assert entry.manifest.version == "1.0.4"
     assert entry.bundle is not None
     assert entry.bundle.name == "explore-work-context"

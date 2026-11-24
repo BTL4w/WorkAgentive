@@ -70,7 +70,7 @@ class EvaluationPolicy:
             job,
             dataset,
             result,
-            model_ref=f"openai:{self.settings.ai_model}"
+            model_ref=f"{self.settings.ai_provider}:{self.settings.ai_model}"
             if job.provider == "hosted"
             else "mock:reporting-eval.v1",
         )

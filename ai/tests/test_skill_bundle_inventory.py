@@ -60,3 +60,6 @@ def test_packaged_instructions_do_not_repeat_frontmatter(name: str) -> None:
     assert isinstance(manifest, SkillManifestV2)
     instructions = read_skill_instructions(package, manifest)
     assert not instructions.lstrip().startswith("---\nname:")
+    # The model-facing artifact should not include locale-specific duplicates.
+    assert not any(trigger.startswith(("vi:", "en:")) for trigger in manifest.triggers)
+    assert not any(line.lstrip().startswith(("vi:", "en:")) for line in instructions.splitlines())

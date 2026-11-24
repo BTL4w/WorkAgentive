@@ -190,9 +190,11 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
 
 
 def build_native_gateway(settings: Settings) -> NativeToolGateway:
-    if settings.ai_provider == "openai" and settings.openai_api_key is not None:
+    provider = settings.ai_provider
+    api_key = settings.main_model_api_key
+    if provider in ("openai", "openrouter") and api_key is not None:
         return OpenAINativeToolGateway(
-            model_name=settings.ai_model, api_key=settings.openai_api_key
+            model_name=settings.ai_model, api_key=api_key, provider=provider
         )
     return MockModelGateway(fixtures={}, model_ref=settings.ai_model or "mock")
 
@@ -206,8 +208,8 @@ class DriverAdmission:
         provider = self._settings.ai_provider
         if provider == "disabled":
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
-        if provider == "openai" and (
-            self._settings.openai_api_key is None or not self._settings.ai_model
+        if provider in ("openai", "openrouter") and (
+            self._settings.main_model_api_key is None or not self._settings.ai_model
         ):
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
         agent = self._artifacts.agent

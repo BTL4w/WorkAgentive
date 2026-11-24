@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: web_search_and_summarize
-version: "1.0.1"
+version: "1.0.2"
 owner: knowledge-retrieval
 # Compatibility mirror of web-search-and-summarize/SKILL.md frontmatter.
 description: "Find and summarize public evidence, or return evidence only, when the user requests a public web lookup."
@@ -12,8 +12,7 @@ output_contract: work_management_ai.skills.web_search_and_summarize.contracts.We
 evaluators: [retrieve_grounding@1]
 evaluation_cases: [retrieve_web_boundaries@1]
 triggers:
-  - "vi:tìm thông tin công khai, tra cứu web, tổng hợp có dẫn nguồn"
-  - "en:search public information, research the web, summarize with citations"
+  - "search public information, research the web, summarize with citations"
 required_context: [authenticated_actor, active_web_capability, validated_public_query, remaining_budget]
 approval: NONE
 stop_conditions: [actor_revoked, inactive_capability, forbidden_egress, budget_exhausted, cancelled]

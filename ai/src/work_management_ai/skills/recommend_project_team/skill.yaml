@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: recommend_project_team
-version: "1.0.1"
+version: "1.0.2"
 owner: assignment-agent
 # Compatibility mirror of recommend-project-team/SKILL.md frontmatter.
 description: "Prepare or revise a deterministic Project Team proposal when the user requests staffing recommendations."
@@ -16,8 +16,7 @@ evaluation_cases:
   - assignment_revise_team_grounding@1
   - assignment_explanation_fallback@1
 triggers:
-  - "vi:đề xuất đội dự án, chỉnh đề xuất đội"
-  - "en:recommend a project team, revise the team proposal"
+  - "recommend a project team, revise the team proposal"
 required_context: [authenticated_actor, tenant_scope, exact_project_or_recommendation, verified_ranking]
 approval: ALWAYS
 stop_conditions: [ambiguous_resource, stale_version, verifier_failure, tool_failure]

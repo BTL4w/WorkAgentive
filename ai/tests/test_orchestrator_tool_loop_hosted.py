@@ -6,13 +6,11 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, cast
+from typing import Literal
 from uuid import uuid4
 
 import pytest
 from dotenv import dotenv_values
-from langchain_core.language_models import LanguageModelInput
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
@@ -183,23 +181,6 @@ def test_openrouter_settings_use_configured_model_and_routing_key(
     model, key = _openrouter_settings(tmp_path / ".env")
     assert model == expected
     assert key == SecretStr("fixture-openrouter-key")
-    chat = _create_openrouter_chat_model(
-        model_name=model,
-        api_key=key,
-        timeout_seconds=5,
-        max_output_tokens=500,
-        use_responses_api=False,
-    )
-    assert isinstance(chat, ChatOpenAI)
-    assert chat.openai_api_base == "https://openrouter.ai/api/v1"
-    assert chat.model_name == expected
-    assert chat.extra_body == {"provider": {"require_parameters": True}}
-    payload = chat._get_request_payload(  # pyright: ignore[reportPrivateUsage]
-        "fixture", parallel_tool_calls=False
-    )
-    assert payload["max_tokens"] == 500
-    assert "max_completion_tokens" not in payload
-    assert "parallel_tool_calls" not in payload
 
 
 def test_openrouter_settings_loads_local_alias_without_exporting_secrets(
@@ -248,45 +229,6 @@ def _openrouter_settings(env_file: Path) -> tuple[str, SecretStr]:
     return model if "/" in model else f"openai/{model}", SecretStr(credential)
 
 
-class _OpenRouterChatOpenAI(ChatOpenAI):
-    def _get_request_payload(
-        self,
-        input_: LanguageModelInput,
-        *,
-        stop: list[str] | None = None,
-        **kwargs: object,
-    ) -> dict[str, object]:
-        payload = cast(
-            dict[str, object],
-            super()._get_request_payload(input_, stop=stop, **kwargs),  # pyright: ignore[reportUnknownMemberType]
-        )
-        # OpenRouter's request filter expects max_tokens. The native gateway still
-        # validates that the model returns at most one tool call per step.
-        payload["max_tokens"] = payload.pop("max_completion_tokens")
-        payload.pop("parallel_tool_calls", None)
-        return payload
-
-
-def _create_openrouter_chat_model(
-    *,
-    model_name: str,
-    api_key: SecretStr,
-    timeout_seconds: float,
-    max_output_tokens: int,
-    use_responses_api: bool,
-) -> _OpenRouterChatOpenAI:
-    return _OpenRouterChatOpenAI(
-        model=model_name,
-        api_key=api_key,
-        base_url="https://openrouter.ai/api/v1",
-        timeout=timeout_seconds,
-        max_retries=0,
-        max_completion_tokens=max_output_tokens,
-        use_responses_api=use_responses_api,
-        extra_body={"provider": {"require_parameters": True}},
-    )
-
-
 @pytest.fixture(scope="module")
 def hosted_settings() -> tuple[str, SecretStr]:
     return _openrouter_settings(Path(__file__).resolve().parents[2] / ".env")
@@ -308,7 +250,7 @@ async def test_hosted_native_tool_loop(
         OpenAINativeToolGateway(
             model_name=model,
             api_key=credential,
-            chat_model_factory=_create_openrouter_chat_model,
+            provider="openrouter",
         )
     )
     case = _case(locale, probe)

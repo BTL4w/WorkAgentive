@@ -1,9 +1,9 @@
 schema_version: "2.0"
 name: explore_work_context
-version: "1.0.3"
+version: "1.0.4"
 owner: ai-runtime
 # Compatibility mirror of explore-work-context/SKILL.md frontmatter.
-description: "Discover permission-scoped Projects or current-actor facts when that context is needed to continue a request."
+description: "Use when a request needs a project identified or requires missing information about a project or the current user."
 runnable_by_agents: [orchestrator]
 allowed_tools: [explore_projects@1, read_project_context@1, read_actor_context@1]
 risk_level: READ_ONLY
@@ -51,14 +51,14 @@ evaluation_cases:
   - context_skill_missing_resource_en@1
   - context_skill_revoked_vi@1
   - context_skill_revoked_en@1
-triggers: ["vi:thiếu context Project hoặc current actor", "en:missing Project or current-actor context"]
+triggers: ["missing Project or current-actor context"]
 required_context: [authenticated_actor, activated_tool_catalog, current_objective, remaining_budget]
 approval: NONE
 stop_conditions: [sufficient_context, ambiguous_resource, source_unavailable, stale_context, budget_exhausted, no_progress]
 instructions:
   id: instructions
   path: explore-work-context/SKILL.md
-  sha256: 688a7c40e52c519594167b2b53951f058fb9df385537f5ee731e8cb3e5e9bba4
-  size_bytes: 2961
+  sha256: 05b13a338b905fa799596ace4252dd813082feaadd9b05fef74e4206000aa7f4
+  size_bytes: 1459
   media_type: text/markdown
 resources: []

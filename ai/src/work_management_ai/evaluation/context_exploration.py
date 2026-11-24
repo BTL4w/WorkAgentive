@@ -136,7 +136,7 @@ class CaseResult(Contract):
 class ContextExplorationEvaluationReport(Contract):
     schema_version: Literal["1.0"] = "1.0"
     evaluator: Literal["context_exploration@1"] = EVALUATOR
-    evaluator_version: Literal["1.0.0", "1.1.0"] = "1.1.0"
+    evaluator_version: Literal["1.0.0", "1.1.0", "1.2.0"] = "1.2.0"
     run_id: UUID
     started_at: AwareDatetime
     revision: str = Field(pattern=r"^(?:[a-f0-9]{40}|unknown)$")
@@ -247,16 +247,13 @@ def _check_applicability(case: Case, instructions: str) -> Assertion | None:
         return None
     # Check the authored playbook against independently labeled fixture guidance.
     # User text is deliberately not classified here.
-    normalized = "\n".join(line.strip() for line in instructions.splitlines())
-    vi, separator, en = normalized.partition("\nen:")
-    localized = vi if case.locale == "vi" else "en:" + en
+    guidance_lines = {line.strip() for line in instructions.splitlines()}
     return Assertion(
         name="playbook_applicability",
         passed=bool(
-            separator
-            and case.applicability
+            case.applicability
             and case.applicability.expected == expected
-            and case.applicability.guidance in localized.splitlines()
+            and case.applicability.guidance in guidance_lines
         ),
     )
 

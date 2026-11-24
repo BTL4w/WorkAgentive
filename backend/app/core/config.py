@@ -118,7 +118,7 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=28_800, ge=300, le=604_800)
     session_secure_cookie: bool = False
     frontend_origin: str = "http://localhost:3000"
-    ai_provider: Literal["disabled", "mock", "openai"] = "disabled"
+    ai_provider: Literal["disabled", "mock", "openai", "openrouter"] = "disabled"
     orchestrator_driver: Literal["legacy", "tool_loop"] = "legacy"
     orchestrator_tool_loop_organizations: tuple[UUID, ...] = ()
     retrieval_enabled: bool = False
@@ -132,6 +132,9 @@ class Settings(BaseSettings):
     ai_title_model: str = Field(default="gpt-4o-mini", min_length=1)
     ai_title_timeout_seconds: float = Field(default=3, gt=0, le=10)
     openai_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "OPEN_ROUTER_API")
+    )
     langsmith_tracing: bool = Field(
         default=False, validation_alias=AliasChoices("APP_LANGSMITH_TRACING", "LANGSMITH_TRACING")
     )
@@ -257,19 +260,30 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         return self
 
+    @property
+    def main_model_api_key(self) -> SecretStr | None:
+        if self.ai_provider == "openrouter":
+            key = self.openrouter_api_key
+        elif self.ai_provider == "openai":
+            key = self.openai_api_key
+        else:
+            return None
+        return key if key is not None and key.get_secret_value().strip() else None
+
     @model_validator(mode="after")
-    def require_complete_production_openai_configuration(self) -> "Settings":
+    def require_complete_hosted_model_configuration(self) -> "Settings":
         """Require hosted-model identity and credentials only when activated."""
 
-        api_key = self.openai_api_key
-        has_api_key = api_key is not None and bool(api_key.get_secret_value().strip())
+        if self.ai_provider == "openrouter" and (
+            not self.ai_model.strip() or self.main_model_api_key is None
+        ):
+            raise ValueError("OpenRouter configuration requires a model and API key")
         if (
             self.environment == "production"
             and self.ai_provider == "openai"
-            and (not self.ai_model.strip() or not has_api_key)
+            and (not self.ai_model.strip() or self.main_model_api_key is None)
         ):
-            msg = "OpenAI production configuration requires a model and API key"
-            raise ValueError(msg)
+            raise ValueError("OpenAI production configuration requires a model and API key")
         return self
 
     @model_validator(mode="after")

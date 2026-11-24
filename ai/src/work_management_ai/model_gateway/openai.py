@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Protocol, cast, override
+from typing import Literal, Protocol, cast, override
 
 from langchain_openai import ChatOpenAI
 from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableType]
@@ -22,6 +22,7 @@ from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
     normalize_model_error,
 )
+from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 
 _private_media_call: ContextVar[bool] = ContextVar("model_gateway_private_media", default=False)
 
@@ -103,11 +104,18 @@ class OpenAIModelGateway:
         *,
         model_name: str,
         api_key: SecretStr,
-        chat_model_factory: _ChatModelFactory = _create_chat_model,
+        provider: Literal["openai", "openrouter"] = "openai",
+        chat_model_factory: _ChatModelFactory | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
-        self._chat_model_factory = chat_model_factory
+        self._provider = provider
+        default_factory = (
+            cast(_ChatModelFactory, create_openrouter_chat_model)
+            if provider == "openrouter"
+            else _create_chat_model
+        )
+        self._chat_model_factory = chat_model_factory or default_factory
 
     async def generate_structured[StructuredOutputT: BaseModel](
         self,
@@ -117,18 +125,19 @@ class OpenAIModelGateway:
 
         output_cap = validate_request(request)
         has_images = any(message.images for message in request.messages)
+        private_request = has_images or self._provider == "openrouter"
         try:
             generation_options = {"max_output_tokens": output_cap} if output_cap is not None else {}
             chat_model = self._chat_model_factory(
                 model_name=self._model_name,
                 api_key=self._api_key,
                 timeout_seconds=request.timeout_seconds,
-                use_responses_api=True,
+                use_responses_api=self._provider == "openai",
                 **generation_options,
             )
             structured_model = chat_model.with_structured_output(
                 request.output_schema,
-                method="function_calling",
+                method="json_schema" if self._provider == "openrouter" else "function_calling",
                 include_raw=True,
             )
             messages: list[tuple[str, str | list[dict[str, object]]]] = []
@@ -152,16 +161,16 @@ class OpenAIModelGateway:
             # Keep structured safe traces at the Harness, never export image bytes.
             with (
                 tracing_context(enabled=False),
-                private_provider_request() if has_images else nullcontext(),
+                private_provider_request() if private_request else nullcontext(),
             ):
                 async with asyncio.timeout(request.timeout_seconds):
                     raw_output = await structured_model.ainvoke(messages)
         except ValidationError as error:
             raise ModelInvalidOutputError("model output failed schema validation") from (
-                None if has_images else error
+                None if private_request else error
             )
         except Exception as error:
-            raise normalize_model_error(error) from (None if has_images else error)
+            raise normalize_model_error(error) from (None if private_request else error)
 
         usage: ModelUsage | None = None
         try:
@@ -187,10 +196,10 @@ class OpenAIModelGateway:
         except (TypeError, ValidationError, ValueError) as error:
             raise ModelInvalidOutputError(
                 "model output failed schema validation", usage=usage
-            ) from (None if has_images else error)
+            ) from (None if private_request else error)
 
         return StructuredModelResponse(
             parsed=parsed,
-            model_ref=f"openai:{self._model_name}",
+            model_ref=f"{self._provider}:{self._model_name}",
             usage=usage,
         )

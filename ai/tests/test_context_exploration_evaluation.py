@@ -14,7 +14,7 @@ async def test_default_cases_run_bilingually_and_preserve_unmeasured_model_quali
     assert {case.execution_mode for case in report.cases} == {"STATIC", "DETERMINISTIC"}
     assert all(case.status == "PASS" and case.assertions for case in report.cases)
     assert report.model_selection == report.hosted_quality == "NOT_RUN"
-    assert report.corpus_sha256 and report.skill_pin.version == "1.0.3"
+    assert report.corpus_sha256 and report.skill_pin.version == "1.0.4"
     assert report.counts == {"PASS": 40, "FAIL": 0, "NOT_RUN": 0}
     assert {pin.reference for pin in report.tool_pins} == {
         "explore_projects@1",
@@ -93,7 +93,7 @@ async def test_required_case_without_runner_is_not_run(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_applicability_detects_missing_localized_playbook_guidance(
+async def test_applicability_detects_missing_shared_playbook_guidance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = evaluation.read_skill_instructions
@@ -108,10 +108,11 @@ async def test_applicability_detects_missing_localized_playbook_guidance(
     monkeypatch.setattr(evaluation, "read_skill_instructions", without_skip_rule)
     report = await evaluation.evaluate_context_exploration()
     assert not report.passed
-    english = next(case for case in report.cases if case.case_id == "context_hello_en@1")
-    assert english.execution_mode == "STATIC"
-    assert english.status == "FAIL"
-    assert any(a.name == "playbook_applicability" and not a.passed for a in english.assertions)
+    for locale in ("vi", "en"):
+        case = next(case for case in report.cases if case.case_id == f"context_hello_{locale}@1")
+        assert case.execution_mode == "STATIC"
+        assert case.status == "FAIL"
+        assert any(a.name == "playbook_applicability" and not a.passed for a in case.assertions)
 
 
 def test_cli_returns_nonzero_when_report_cannot_be_written(tmp_path: Path) -> None:

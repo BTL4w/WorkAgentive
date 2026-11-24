@@ -20,7 +20,7 @@ class PinnedDriver(BaseModel):
     prompt_version: str = Field(min_length=1, max_length=64)
     workflow_id: str = Field(min_length=1, max_length=100)
     contract_version: Literal["2.0"] = "2.0"
-    model_provider: Literal["mock", "openai"]
+    model_provider: Literal["mock", "openai", "openrouter"]
     model_ref: str = Field(min_length=1, max_length=200)
     tool_versions: tuple[VersionPin, ...]
     specialist_versions: tuple[VersionPin, ...]

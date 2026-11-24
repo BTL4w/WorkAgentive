@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: create_project_plan
-version: "1.1.1"
+version: "1.1.2"
 owner: planning-agent
 # Compatibility mirror of create-project-plan/SKILL.md frontmatter.
 description: "Create an operational draft or prepare a Manager-reviewed proposal when asked for a new Project plan."
@@ -10,7 +10,7 @@ risk_level: PROPOSAL_ONLY
 input_contract: work_management_ai.skills.create_project_plan.contracts.CreateProjectPlanInput
 output_contract: work_management_ai.skills.create_project_plan.contracts.CreateProjectPlanOutput
 evaluators: [planning_schema@1, planning_invariants@1, planning_grounding@1]
-triggers: ["vi:lập kế hoạch project", "en:create a project plan"]
+triggers: ["create a project plan"]
 required_context: [authenticated_actor, tenant_scope, context_references]
 approval: ALWAYS
 stop_conditions: [manager_input_required, manager_decision_required, verifier_failure, tool_failure]

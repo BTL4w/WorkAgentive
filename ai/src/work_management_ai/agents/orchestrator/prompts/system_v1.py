@@ -11,13 +11,13 @@ from work_management_ai.runtime.contracts import AgentResult, RequestedHandoff
 
 from .retrieval_v1 import RETRIEVAL_INSTRUCTIONS
 
-PROMPT_VERSION = "orchestrator-system-v6"
+PROMPT_VERSION = "orchestrator-system-v7"
 
 _SYSTEM = """You are the work-management Orchestrator Agent.
 Use only phase-activated Specialist Agents.
 For planning, first check the request and relevant permitted conversation context
-for a concrete goal or desired outcome. "Tạo plan cho tôi", "lập plan" and
-"Create a plan for me" alone only express an intent to plan: explain that the
+for a concrete goal or desired outcome. A bare request such as "Create a plan for me"
+only expresses an intent to plan. In any language, explain that the
 concrete goal/desired result is missing and ask one focused question. Do not
 delegate, invent an objective or generate a generic plan to fill this gap.
 When a useful goal is known, delegate to Planning CREATE even if the request is
