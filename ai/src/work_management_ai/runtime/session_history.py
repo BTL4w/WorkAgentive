@@ -74,7 +74,6 @@ class HistoryPayloadPort(Protocol):
 
 
 class HistoryLimits(_Contract):
-    max_input_bytes: int = Field(default=24000, ge=128, le=48000, strict=True)
     max_items: int = Field(default=48, ge=1, le=64, strict=True)
     max_records: int = Field(default=256, ge=1, le=512, strict=True)
     max_references: int = Field(default=64, ge=1, le=128, strict=True)
@@ -492,15 +491,8 @@ class SessionHistory:
                 raise _Stop("HISTORY_LIMIT")
             await self._access(scope, (*refs, *evidence), access)
             items = tuple(item for _, group in sorted(units, key=lambda u: u[0]) for item in group)
-            if (
-                len(items) > limits.max_items
-                or len(
-                    json.dumps(
-                        [i.model_dump(mode="json") for i in items], ensure_ascii=True
-                    ).encode()
-                )
-                > limits.max_input_bytes
-            ):
+            # The model gateway reserves the input budget for the full request.
+            if len(items) > limits.max_items:
                 raise _Stop("HISTORY_LIMIT")
             # Prior turns are optional, application-selected completed snapshots.
             # Keep whole user/final pairs, newest first for admission, oldest
@@ -545,12 +537,6 @@ class SessionHistory:
                 candidate_evidence = (*evidence, *user.references, *final.references)
                 if (
                     len(candidate) > limits.max_items
-                    or len(
-                        json.dumps(
-                            [i.model_dump(mode="json") for i in candidate], ensure_ascii=True
-                        ).encode()
-                    )
-                    > limits.max_input_bytes
                     or len(candidate_refs) + len(candidate_evidence) > limits.max_references
                 ):
                     gaps.append(HistoryGap(reason="HISTORY_LIMIT"))

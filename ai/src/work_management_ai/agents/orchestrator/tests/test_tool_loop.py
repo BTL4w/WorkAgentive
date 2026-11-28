@@ -1255,7 +1255,7 @@ async def test_recovery_replays_overflow_reads_and_blocks_forged_report_head() -
     await store.checkpoint(scope, ckpt, lease=lease)
 
     # Run segment from checkpoint -> must replay all 17 reads and mark report PARTIAL/truncated!
-    orch.history_limits = HistoryLimits(max_input_bytes=48000, max_items=64)
+    orch.history_limits = HistoryLimits(max_items=64)
     result = await orch.run_segment(value, scope=scope, checkpoint=ckpt, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED, result.output.stop_reason

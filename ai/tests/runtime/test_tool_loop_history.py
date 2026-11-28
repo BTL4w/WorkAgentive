@@ -194,7 +194,7 @@ async def test_history_budget_preserves_active_wait_and_refs() -> None:
         settlement=SettledInvocation(status="DEFERRED", wait_ref=wait),
     )
     f.checkpoint = f.checkpoint.model_copy(update={"pending_wait": wait})
-    history = await f.project(limits=HistoryLimits(max_input_bytes=256))
+    history = await f.project()
     assert history.status == "WAITING"
     assert history.pending_wait == wait
     assert history.pending_call == desc
@@ -203,12 +203,14 @@ async def test_history_budget_preserves_active_wait_and_refs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_required_pair_too_large_stops_without_splitting() -> None:
+async def test_history_keeps_complete_tool_pair_above_old_byte_limit() -> None:
     f = Fixture()
-    f.pair("x" * 2000)
-    history = await f.project(limits=HistoryLimits(max_input_bytes=256))
-    assert history.status == "HISTORY_LIMIT"
-    assert history.items == ()
+    output = "kết quả " * 1500
+    f.pair(output)
+    history = await f.project()
+    assert history.status == "READY"
+    assert tuple(item.kind for item in history.items) == ("tool_call", "tool_result")
+    assert history.items[-1].content == {"summary": output}
 
 
 @pytest.mark.asyncio
