@@ -86,8 +86,8 @@
     "day7": "Chủ Nhật"
   },
   "metadata": {
-    "title": "WorkCrew",
-    "description": "Nền tảng quản lý công việc AI-native với đội ngũ agent phối hợp"
+    "title": "WorkAgentive",
+    "description": "Nền tảng quản lý công việc AI-native với hệ điều phối đa tác nhân"
   },
   "common": {
     "error": {
@@ -99,15 +99,21 @@
     "sessionUnavailableTitle": "Chưa thể kiểm tra phiên đăng nhập",
     "sessionUnavailableDescription": "Backend có thể chưa sẵn sàng. Hãy kiểm tra server và thử lại.",
     "retry": "Thử lại",
-    "languageLabel": "Ngôn ngữ"
+    "languageLabel": "Ngôn ngữ",
+    "theme": {
+      "switchToLight": "Chuyển sang giao diện sáng",
+      "switchToDark": "Chuyển sang giao diện tối",
+      "light": "Sáng",
+      "dark": "Tối"
+    }
   },
   "auth": {
     "login": {
-      "product": "WorkCrew",
+      "product": "WorkAgentive",
       "heroTitle": "Một phiên đăng nhập rõ ràng trước mọi hành động nghiệp vụ.",
       "heroDescription": "Danh tính, organization và role luôn được backend xác minh từ session. Giao diện không lưu token và không tự quyết định quyền.",
       "localOnly": "Local authentication chỉ phục vụ học tập và portfolio demo trong Phase 1.",
-      "eyebrow": "Phase 1 · Local authentication",
+      "eyebrow": "WorkAgentive · Xác thực phiên",
       "title": "Đăng nhập",
       "description": "Dùng một trong ba tài khoản demo đã được seed vào PostgreSQL.",
       "email": "Email",
@@ -127,7 +133,7 @@
     }
   },
   "home": {
-    "product": "WorkCrew",
+    "product": "WorkAgentive",
     "navigationLabel": "Điều hướng chính",
     "projectsComingSoon": "Projects · bước kế tiếp",
     "myTasksComingSoon": "My Tasks · chưa triển khai",
@@ -140,7 +146,14 @@
     "logoutError": "Không thể đăng xuất. Vui lòng thử lại."
   },
   "work": {
-    "product": "WorkCrew",
+    "product": "WorkAgentive",
+    "summary": {
+      "totalProjects": "Dự án",
+      "totalTasks": "Tổng công việc",
+      "toDo": "Cần làm",
+      "inProgress": "Đang thực hiện",
+      "done": "Hoàn thành"
+    },
     "navigationLabel": "Điều hướng công việc",
     "nav": { "chat": "Trợ lý AI", "projects": "Projects", "myTasks": "Task của tôi", "evaluations": "Đánh giá AI", "peopleCapacity": "Con người & kỹ năng", "assignTask": "Giao task" },
     "sidebar": {
@@ -396,14 +409,54 @@
       "NOT_APPLICABLE": "Không áp dụng"
     }
   },
-    "brand": "WorkCrew",
+    "brand": "WorkAgentive",
     "eyebrow": "Không gian hội thoại",
     "title": "Trợ lý AI",
+    "orchestratorBadge": "Multi-Agent Orchestrator",
+    "governanceBadge": "Kiểm soát quyền · Duyệt trước khi ghi",
     "loading": "Đang tải cuộc trò chuyện…",
     "navigation": { "label": "Điều hướng chính", "projects": "Projects", "myTasks": "Task của tôi", "evaluations": "Đánh giá AI", "peopleCapacity": "Con người & kỹ năng", "assignTask": "Giao task" },
-    "conversations": {"close": "Đóng danh sách cuộc trò chuyện", "label": "Danh sách cuộc trò chuyện", "new": "Cuộc trò chuyện mới", "recent": "Gần đây", "toggle": "Ẩn hoặc hiện danh sách cuộc trò chuyện", "empty": "Chưa có cuộc trò chuyện.", "untitled": "Cuộc trò chuyện mới", "pinned": "Đã ghim", "pin": "Ghim chat", "unpin": "Bỏ ghim chat", "options": "Tùy chọn chat", "rename": "Đổi tên", "delete": "Xóa chat", "titleLabel": "Tên cuộc trò chuyện", "cancel": "Hủy", "save": "Lưu", "saving": "Đang lưu…", "confirmDelete": "Xác nhận xóa", "deleteConfirm": "Xóa khỏi danh sách chat? Dữ liệu nghiệp vụ đã xác nhận vẫn được giữ lại.", "mutationError": "Không thể cập nhật chat. Chat có thể đang xử lý hoặc đã thay đổi. Hãy thử lại."},
-    "composer": { "label": "Nhắn cho Trợ lý AI", "placeholder": "Hỏi về công việc hoặc yêu cầu lập kế hoạch…", "mode": "Planning", "send": "Gửi" },
+    "conversations": {"close": "Đóng danh sách cuộc trò chuyện", "label": "Danh sách cuộc trò chuyện", "new": "Cuộc trò chuyện mới", "recent": "Gần đây", "toggle": "Ẩn hoặc hiện danh sách cuộc trò chuyện", "empty": "Chưa có cuộc trò chuyện.", "untitled": "Cuộc trò chuyện mới", "pinned": "Đã ghim", "pin": "Ghim chat", "unpin": "Bỏ ghim chat", "options": "Tùy chọn chat", "rename": "Đổi tên", "delete": "Xóa chat", "titleLabel": "Tên cuộc trò chuyện", "cancel": "Hủy", "save": "Lưu", "saving": "Đang lưu…", "confirmDelete": "Xác nhận xóa", "deleteConfirm": "Xóa khỏi danh sách chat? Dữ liệu nghiệp vụ đã xác nhận vẫn được giữ lại.", "mutationError": "Không thể cập nhật chat. Chat có thể đang xử lý hoặc đã thay đổi. Hãy thử lại.", "searchPlaceholder": "Lọc cuộc trò chuyện…", "noMatches": "Không có cuộc trò chuyện phù hợp."},
+    "composer": { "label": "Nhắn cho Trợ lý AI", "placeholder": "Hỏi về công việc hoặc yêu cầu lập kế hoạch…", "mode": "Tự động điều phối · Multi-agent", "shortcut": "Enter gửi · Shift+Enter xuống dòng", "send": "Gửi" },
     "empty": { "title": "Tôi có thể giúp gì cho bạn?", "description": "Hỏi về công việc hiện tại hoặc mô tả project bạn muốn lập kế hoạch." },
+    "starter": {
+      "manager": {
+        "planTag": "Lập kế hoạch",
+        "planTitle": "Tạo kế hoạch dự án mới",
+        "planDesc": "Tự chia tuần, milestone, dependency và kiểm chứng trước khi duyệt.",
+        "planPrompt": "Lập kế hoạch 4 tuần cho dự án ra mắt sản phẩm gồm mục tiêu, milestone, các tuần dự án và tiêu chí chấp nhận.",
+        "teamTag": "Đội ngũ & Capacity",
+        "teamTitle": "Đề xuất nhân sự phù hợp",
+        "teamDesc": "Xếp hạng ứng viên theo bằng chứng kỹ năng và giờ còn trống thực tế.",
+        "teamPrompt": "Hãy kiểm tra kỹ năng và workload hiện tại để đề xuất đội ngũ phù hợp cho dự án.",
+        "riskTag": "Rủi ro & Blocker",
+        "riskTitle": "Rà soát task có nguy cơ trễ hạn",
+        "riskDesc": "Phát hiện điểm nghẽn sớm từ cập nhật hằng ngày và đề xuất điều chỉnh.",
+        "riskPrompt": "Kiểm tra các task đang có rủi ro trễ hạn hoặc blocker đang mở trong các dự án hiện tại.",
+        "reportTag": "Báo cáo quản trị",
+        "reportTitle": "Tổng hợp tiến độ & báo cáo",
+        "reportDesc": "Tóm tắt số liệu đã chốt kèm nguồn trích dẫn minh bạch để xem xét.",
+        "reportPrompt": "Tổng hợp tình trạng tiến độ hiện tại của các dự án cùng các chỉ số chính cần chú ý."
+      },
+      "employee": {
+        "tasksTag": "Công việc",
+        "tasksTitle": "Xem task ưu tiên tiếp theo",
+        "tasksDesc": "Tổng hợp trạng thái, hạn chót, dependency và tiêu chí chấp nhận của bạn.",
+        "tasksPrompt": "Công việc hiện tại và task tiếp theo tôi cần làm là gì?",
+        "updateTag": "Cập nhật ngày",
+        "updateTitle": "Chuẩn bị báo cáo hằng ngày",
+        "updateDesc": "Soạn nhanh bản nháp tiến độ và số giờ còn lại trước khi xác nhận.",
+        "updatePrompt": "Giúp tôi chuẩn bị báo cáo tiến độ hôm nay cho task tôi đang thực hiện.",
+        "blockerTag": "Vướng mắc",
+        "blockerTitle": "Kiểm tra task bị chặn",
+        "blockerDesc": "Xem các phụ thuộc đang chặn công việc được giao cho bạn.",
+        "blockerPrompt": "Hiện có task nào của tôi đang bị chặn hoặc sắp đến hạn chót không?",
+        "researchTag": "Tra cứu",
+        "researchTitle": "Hỏi đáp thông tin dự án",
+        "researchDesc": "Tra cứu mục tiêu, milestone và tiêu chí nghiệm thu của dự án.",
+        "researchPrompt": "Tóm tắt mục tiêu và các mốc milestone quan trọng của dự án tôi đang tham gia."
+      }
+    },
     "role": { "you": "Bạn", "assistant": "Trợ lý AI" },
     "status": { "PENDING": "Đang chờ", "RUNNING": "Đang thực hiện", "COMPLETED": "Hoàn tất", "FAILED": "Không thành công" },
     "activity": { "default": "Trợ lý đang xử lý một bước an toàn", "details": "Xem chi tiết hoạt động", "agent": "Agent", "step": "Bước", "safeStep": "Xử lý dữ liệu công việc đã được kiểm soát", "safeSteps": "{count, plural, one {# bước xử lý dữ liệu công việc đã được kiểm soát} other {# bước xử lý dữ liệu công việc đã được kiểm soát}}", "status": "Trạng thái" },

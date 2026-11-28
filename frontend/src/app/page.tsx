@@ -32,10 +32,10 @@ export default function HomePage() {
 
   if (bootstrapError) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-xl items-center px-6 py-16">
-        <section className="w-full rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-8 shadow-sm">
+      <main className="mx-auto flex min-h-screen max-w-xl items-center bg-[var(--background)] px-6 py-16 text-[var(--foreground)]">
+        <section className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8">
           <h1 className="text-2xl font-semibold">{common("sessionUnavailableTitle")}</h1>
-          <p className="mt-3 text-slate-600">{common("sessionUnavailableDescription")}</p>
+          <p className="mt-3 text-[var(--chat-muted)]">{common("sessionUnavailableDescription")}</p>
           <button className="primary-button mt-6" type="button" onClick={() => retrySession()}>
             {common("retry")}
           </button>
@@ -75,8 +75,11 @@ export default function HomePage() {
 
 function CenteredStatus({ message }: { message: string }) {
   return (
-    <main className="flex min-h-screen items-center justify-center px-6">
-      <p className="rounded-full bg-blue-50 px-4 py-2 text-sm font-medium text-blue-800" role="status">
+    <main className="flex min-h-screen items-center justify-center bg-[var(--background)] px-6">
+      <p
+        className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-sm font-medium text-[var(--accent)]"
+        role="status"
+      >
         {message}
       </p>
     </main>

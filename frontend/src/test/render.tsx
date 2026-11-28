@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { AuthProvider } from "@/features/auth/auth-provider";
 import type { AppLocale } from "@/shared/i18n/config";
 import { AppLocaleProvider } from "@/shared/i18n/locale-provider";
+import { ThemeProvider } from "@/shared/theme/theme-provider";
 
 export function renderWithAppProviders(ui: ReactElement, locale: AppLocale = "vi") {
   const queryClient = new QueryClient({
@@ -15,11 +16,13 @@ export function renderWithAppProviders(ui: ReactElement, locale: AppLocale = "vi
   });
 
   return render(
-    <AppLocaleProvider initialLocale={locale}>
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>{ui}</AuthProvider>
-      </QueryClientProvider>
-    </AppLocaleProvider>,
+    <ThemeProvider initialTheme="dark">
+      <AppLocaleProvider initialLocale={locale}>
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>{ui}</AuthProvider>
+        </QueryClientProvider>
+      </AppLocaleProvider>
+    </ThemeProvider>,
   );
 }
 

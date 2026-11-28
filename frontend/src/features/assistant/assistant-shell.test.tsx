@@ -285,13 +285,19 @@ describe("AssistantShell", () => {
 
     renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={noEvents} />);
 
-    expect(screen.getByText("WorkCrew")).toBeVisible();
+    expect(screen.getByText("WorkAgentive")).toBeVisible();
     expect(screen.getByRole("navigation", { name: "Điều hướng chính" })).toBeVisible();
     expect(screen.getByText(managerActor.user.display_name)).toBeVisible();
     const composer = await screen.findByRole("textbox", { name: "Nhắn cho Trợ lý AI" });
     expect(composer).toHaveFocus();
     expect(composer.closest("form")).toHaveClass("assistant-composer");
     expect(screen.queryByText("Hiểu mục tiêu")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Tạo kế hoạch dự án mới/ }));
+    expect(composer).toHaveValue(
+      "Lập kế hoạch 4 tuần cho dự án ra mắt sản phẩm gồm mục tiêu, milestone, các tuần dự án và tiêu chí chấp nhận.",
+    );
+    expect(composer).toHaveFocus();
   });
 
   it("renders the canonical REST transcript chronologically", async () => {

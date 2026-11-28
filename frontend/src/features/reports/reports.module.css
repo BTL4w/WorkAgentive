@@ -1,42 +1,242 @@
-.panel { display: grid; gap: 1.5rem; margin-top: 1.5rem; min-width: 0; }
-.header { display: flex; gap: 1rem; align-items: flex-start; justify-content: space-between; }
-.eyebrow { color: #64748b; font-size: .75rem; font-weight: 550; letter-spacing: .02em; text-transform: none; }
-.title { color: #0f172a; font-size: 1.4rem; font-weight: 500; margin-top: .3rem; }
-.description { color: #64748b; font-size: .9rem; line-height: 1.6; margin-top: .4rem; }
-.form, .detail { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 1.25rem; min-width: 0; }
-.formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-.field { color: #334155; display: grid; font-size: .85rem; gap: .5rem; }
-.actions { display: flex; gap: .75rem; margin-top: 1rem; flex-wrap: wrap; }
-.metrics { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin: 1.25rem 0; }
-.metric { background: #f8fafc; border: 1px solid #edf2f7; border-radius: .75rem; padding: 1rem; }
-.metricLabel { color: #64748b; font-size: .78rem; line-height: 1.5; }
-.metricValue { color: #0f172a; font-size: 1.5rem; font-weight: 500; margin-top: .4rem; }
-.metricUnknown { color: #64748b; font-size: .95rem; font-weight: 500; margin-top: .65rem; }
-.meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: #64748b; font-size: .8rem; line-height: 1.6; }
-.badge { background: #ecfdf5; border-radius: 999px; color: #047857; padding: .25rem .6rem; font-size: .75rem; }
-.notice { background: #f1f5f9; border-radius: .75rem; color: #475569; font-size: .85rem; line-height: 1.65; padding: .85rem 1rem; }
-.history { display: grid; gap: .5rem; }
-.historyItem { border: 1px solid #e2e8f0; border-radius: .75rem; background: #fff; padding: .9rem 1rem; text-align: left; color: #334155; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
-.historyItem:hover, .historyItem[aria-pressed="true"] { background: #f8fafc; border-color: #94a3b8; }
-.empty { border: 1px dashed #cbd5e1; border-radius: 12px; padding: 2rem; text-align: center; color: #64748b; }
-@media (max-width: 560px) { .header { flex-direction: column; } .formGrid { grid-template-columns: 1fr; } .form, .detail { padding: 1rem; } .metrics { grid-template-columns: 1fr 1fr; } }
-
-.sources { border-top: 1px solid #e2e8f0; padding-top: 1rem; margin: 1rem 0; }
-.sourceRows { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .5rem; }
-.sourceRow { border: 1px solid #e2e8f0; border-radius: .75rem; padding: .8rem; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; font-size: .85rem; }
-.sourceId { font-size: .7rem; color: #64748b; overflow-wrap: anywhere; margin-top: .3rem; }
-
-.catalog { display: grid; gap: 1.2rem; margin: 1.5rem 0; }
-.groupTitle { color: #334155; font-size: 1rem; font-weight: 500; }
-.metric { min-width: 0; overflow-wrap: anywhere; }
-.description { overflow-wrap: anywhere; }
-.sourceRow > div { min-width: 0; overflow-wrap: anywhere; }
-
-.sourceFacts { width: 100%; color: #475569; font-size: .8rem; }
-.sourceFacts summary { cursor: pointer; padding-top: .3rem; }
-.sourceFacts dl { display: grid; gap: .5rem; margin: .7rem 0 .1rem; }
-.sourceFacts dl > div { display: flex; justify-content: space-between; gap: 1rem; }
-.sourceFacts dd { overflow-wrap: anywhere; text-align: right; min-width: 0; }
-
-.publications { border-top: 1px solid #e2e8f0; padding-top: 1rem; margin: 1rem 0; display: grid; gap: .75rem; }
-.publicationViewer { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: .75rem; padding: 1rem; min-width: 0; }
+.panel {
+  display: grid;
+  gap: 1.5rem;
+  margin-top: 1.5rem;
+  min-width: 0;
+}
+.header {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.eyebrow {
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.title {
+  color: var(--foreground);
+  font-size: 1.35rem;
+  font-weight: 600;
+  margin-top: 0.3rem;
+}
+.description {
+  color: var(--chat-muted);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  margin-top: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.form,
+.detail {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.25rem;
+  min-width: 0;
+  box-shadow: var(--shadow-sm);
+}
+.formGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.field {
+  color: var(--fg-secondary);
+  display: grid;
+  font-size: 0.85rem;
+  gap: 0.5rem;
+}
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+}
+.metrics {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  margin: 1.25rem 0;
+}
+.metric {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.metricLabel {
+  color: var(--chat-muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.metricValue {
+  color: var(--foreground);
+  font-size: 1.5rem;
+  font-weight: 600;
+  margin-top: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+.metricUnknown {
+  color: var(--chat-muted);
+  font-size: 0.95rem;
+  font-weight: 500;
+  margin-top: 0.65rem;
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  color: var(--chat-muted);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+.badge {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  border-radius: 999px;
+  color: var(--success-fg);
+  padding: 0.25rem 0.65rem;
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+.notice {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  color: var(--fg-secondary);
+  font-size: 0.85rem;
+  line-height: 1.65;
+  padding: 0.85rem 1rem;
+}
+.history {
+  display: grid;
+  gap: 0.5rem;
+}
+.historyItem {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  padding: 0.9rem 1rem;
+  text-align: left;
+  color: var(--fg-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.historyItem:hover,
+.historyItem[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--foreground);
+}
+.empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  padding: 2rem;
+  text-align: center;
+  color: var(--chat-muted);
+}
+.sources {
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+  margin: 1rem 0;
+}
+.sourceRows {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.sourceRow {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 0.75rem;
+  padding: 0.8rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.sourceRow > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sourceId {
+  font-size: 0.72rem;
+  color: var(--chat-muted);
+  overflow-wrap: anywhere;
+  margin-top: 0.3rem;
+}
+.catalog {
+  display: grid;
+  gap: 1.2rem;
+  margin: 1.5rem 0;
+}
+.groupTitle {
+  color: var(--foreground);
+  font-size: 1rem;
+  font-weight: 600;
+}
+.sourceFacts {
+  width: 100%;
+  color: var(--fg-secondary);
+  font-size: 0.8rem;
+}
+.sourceFacts summary {
+  cursor: pointer;
+  padding-top: 0.3rem;
+}
+.sourceFacts dl {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.7rem 0 0.1rem;
+}
+.sourceFacts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.sourceFacts dd {
+  overflow-wrap: anywhere;
+  text-align: right;
+  min-width: 0;
+}
+.publications {
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+  margin: 1rem 0;
+  display: grid;
+  gap: 0.75rem;
+}
+.publicationViewer {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  padding: 1rem;
+  min-width: 0;
+}
+@media (max-width: 560px) {
+  .header {
+    flex-direction: column;
+  }
+  .formGrid {
+    grid-template-columns: 1fr;
+  }
+  .form,
+  .detail {
+    padding: 1rem;
+  }
+  .metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+}

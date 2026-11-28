@@ -1,7 +1,8 @@
 import { useTranslations } from "next-intl";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { MeResponse } from "@/shared/api/contracts";
+import { WorkAgentiveMark, WorkAgentiveWordmark } from "@/shared/brand/workagentive-logo";
 import { LocaleSwitcher } from "@/shared/i18n/locale-switcher";
 
 import { ConversationRow, type ManageConversation } from "./conversation-row";
@@ -55,7 +56,12 @@ export function ConversationList({
   const home = useTranslations("home");
   const sidebarRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
-  const ordered = conversations.toSorted((left, right) => Number(Boolean(right.is_pinned)) - Number(Boolean(left.is_pinned)));
+  const [searchQuery, setSearchQuery] = useState("");
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filtered = normalizedQuery
+    ? conversations.filter((item) => (item.title ?? t("conversations.untitled")).toLowerCase().includes(normalizedQuery))
+    : conversations;
+  const ordered = filtered.toSorted((left, right) => Number(Boolean(right.is_pinned)) - Number(Boolean(left.is_pinned)));
   const hasPinned = ordered.some((item) => item.is_pinned);
   const hasRecent = ordered.some((item) => !item.is_pinned);
   function dismiss() {
@@ -107,8 +113,10 @@ export function ConversationList({
     }
   }}>
     <div className="assistant-sidebar-brand">
-      <span className="assistant-brand-icon" aria-hidden="true">w</span>
-      {!collapsed ? <span className="assistant-brand-name">{t("brand")}</span> : null}
+      <span className="assistant-brand-icon" aria-hidden="true">
+        <WorkAgentiveMark size={20} />
+      </span>
+      {!collapsed ? <WorkAgentiveWordmark brand={t("brand")} /> : null}
       <button ref={toggleRef} className="assistant-sidebar-toggle" aria-expanded={!collapsed} aria-label={t("conversations.toggle")} type="button" onClick={onToggle}>
         <SidebarIcon name={collapsed ? "expand" : "collapse"} />
       </button>
@@ -124,6 +132,16 @@ export function ConversationList({
     </nav>
 
     {!collapsed ? <section className="assistant-history" aria-labelledby={hasPinned ? "assistant-pinned-title" : "assistant-history-title"}>
+      {conversations.length > 3 ? <div className="assistant-history-search">
+        <SidebarIcon name="search" />
+        <input
+          type="search"
+          aria-label={t("conversations.searchPlaceholder")}
+          placeholder={t("conversations.searchPlaceholder")}
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
+      </div> : null}
       <div className="assistant-conversation-items">
         {ordered.flatMap((conversation, index) => [
           ...(index === 0 || Boolean(ordered[index - 1].is_pinned) !== Boolean(conversation.is_pinned) ? [
@@ -139,29 +157,31 @@ export function ConversationList({
             } : undefined} />,
         ])}
         {!hasRecent ? <h2 key="recent-heading" id="assistant-history-title" className="assistant-history-heading">{t("conversations.recent")}</h2> : null}
-        {conversations.length === 0 ? <p>{t("conversations.empty")}</p> : null}
+        {conversations.length === 0 ? <p>{t("conversations.empty")}</p> : ordered.length === 0 ? <p>{t("conversations.noMatches")}</p> : null}
       </div>
     </section> : null}
 
     <div className="assistant-sidebar-account">
-      <div className="assistant-account-identity">
-        <span className="assistant-account-avatar" aria-hidden="true">{initials(actor.user.display_name)}</span>
-        {!collapsed ? <div className="assistant-account-copy"><p>{actor.user.display_name}</p><span>{actor.user.email}</span></div> : null}
-      </div>
-      {!collapsed ? <>
-        <p className="assistant-account-context">{work(`role.${actor.membership.role}`)} · {actor.membership.organization_name}</p>
-        <div className="assistant-account-actions">
-          <LocaleSwitcher />
-          {onLogout ? <button
-            aria-label={isLoggingOut ? home("loggingOut") : home("logout")}
-            className="assistant-account-logout"
-            disabled={isLoggingOut}
-            type="button"
-            onClick={() => void onLogout()}
-          ><SidebarIcon name="logout" /><span>{isLoggingOut ? home("loggingOut") : home("logout")}</span></button> : null}
+      <div className="assistant-account-card">
+        <div className="assistant-account-identity">
+          <span className="assistant-account-avatar" aria-hidden="true">{initials(actor.user.display_name)}</span>
+          {!collapsed ? <div className="assistant-account-copy"><p>{actor.user.display_name}</p><span>{actor.user.email}</span></div> : null}
         </div>
-        {logoutError ? <p className="assistant-account-error" role="alert">{home("logoutError")}</p> : null}
-      </> : null}
+        {!collapsed ? <>
+          <p className="assistant-account-context">{work(`role.${actor.membership.role}`)} · {actor.membership.organization_name}</p>
+          <div className="assistant-account-actions">
+            <LocaleSwitcher />
+            {onLogout ? <button
+              aria-label={isLoggingOut ? home("loggingOut") : home("logout")}
+              className="assistant-account-logout"
+              disabled={isLoggingOut}
+              type="button"
+              onClick={() => void onLogout()}
+            ><SidebarIcon name="logout" /><span>{isLoggingOut ? home("loggingOut") : home("logout")}</span></button> : null}
+          </div>
+          {logoutError ? <p className="assistant-account-error" role="alert">{home("logoutError")}</p> : null}
+        </> : null}
+      </div>
     </div>
   </aside>{!collapsed ? <button className="assistant-sidebar-backdrop" type="button" aria-label={t("conversations.close")} onClick={dismiss} /> : null}</>;
 }

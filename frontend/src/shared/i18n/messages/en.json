@@ -86,8 +86,8 @@
     "day7": "Sunday"
   },
   "metadata": {
-    "title": "WorkCrew",
-    "description": "AI-native work management with a coordinated crew of agents"
+    "title": "WorkAgentive",
+    "description": "AI-native work management powered by multi-agent orchestration"
   },
   "common": {
     "error": {
@@ -99,15 +99,21 @@
     "sessionUnavailableTitle": "We could not check your session",
     "sessionUnavailableDescription": "The backend may not be ready. Check the server and try again.",
     "retry": "Try again",
-    "languageLabel": "Language"
+    "languageLabel": "Language",
+    "theme": {
+      "switchToLight": "Switch to light theme",
+      "switchToDark": "Switch to dark theme",
+      "light": "Light",
+      "dark": "Dark"
+    }
   },
   "auth": {
     "login": {
-      "product": "WorkCrew",
+      "product": "WorkAgentive",
       "heroTitle": "A clear sign-in boundary before every business action.",
       "heroDescription": "Identity, organization, and role are always verified by the backend session. The UI never stores tokens or decides permissions.",
       "localOnly": "Local authentication is for learning and the Phase 1 portfolio demo only.",
-      "eyebrow": "Phase 1 · Local authentication",
+      "eyebrow": "WorkAgentive · Session authentication",
       "title": "Sign in",
       "description": "Use one of the three demo accounts seeded in PostgreSQL.",
       "email": "Email",
@@ -127,7 +133,7 @@
     }
   },
   "home": {
-    "product": "WorkCrew",
+    "product": "WorkAgentive",
     "navigationLabel": "Primary navigation",
     "projectsComingSoon": "Projects · next step",
     "myTasksComingSoon": "My Tasks · not implemented",
@@ -140,7 +146,14 @@
     "logoutError": "We could not sign you out. Please try again."
   },
   "work": {
-    "product": "WorkCrew",
+    "product": "WorkAgentive",
+    "summary": {
+      "totalProjects": "Projects",
+      "totalTasks": "Total tasks",
+      "toDo": "To do",
+      "inProgress": "In progress",
+      "done": "Done"
+    },
     "navigationLabel": "Work navigation",
     "nav": { "chat": "AI Assistant", "projects": "Projects", "myTasks": "My Tasks", "evaluations": "AI evaluation", "peopleCapacity": "People & skills", "assignTask": "Assign task" },
     "sidebar": {
@@ -396,14 +409,54 @@
       "NOT_APPLICABLE": "Not applicable"
     }
   },
-    "brand": "WorkCrew",
+    "brand": "WorkAgentive",
     "eyebrow": "Conversation workspace",
     "title": "AI Assistant",
+    "orchestratorBadge": "Multi-Agent Orchestrator",
+    "governanceBadge": "Scoped permissions · Approval-gated writes",
     "loading": "Loading conversation…",
     "navigation": { "label": "Primary navigation", "projects": "Projects", "myTasks": "My Tasks", "evaluations": "AI evaluation", "peopleCapacity": "People & skills", "assignTask": "Assign task" },
-    "conversations": {"close": "Close conversation list", "label": "Conversation list", "new": "New conversation", "recent": "Recent", "toggle": "Show or hide conversation list", "empty": "No conversations yet.", "untitled": "New conversation", "pinned": "Pinned", "pin": "Pin chat", "unpin": "Unpin chat", "options": "Chat options", "rename": "Rename", "delete": "Delete chat", "titleLabel": "Conversation title", "cancel": "Cancel", "save": "Save", "saving": "Saving…", "confirmDelete": "Confirm delete", "deleteConfirm": "Remove this chat? Confirmed business records will be retained.", "mutationError": "Could not update chat. It may be processing or changed. Please try again."},
-    "composer": { "label": "Message the AI Assistant", "placeholder": "Ask about work or request a project plan…", "mode": "Planning", "send": "Send" },
+    "conversations": {"close": "Close conversation list", "label": "Conversation list", "new": "New conversation", "recent": "Recent", "toggle": "Show or hide conversation list", "empty": "No conversations yet.", "untitled": "New conversation", "pinned": "Pinned", "pin": "Pin chat", "unpin": "Unpin chat", "options": "Chat options", "rename": "Rename", "delete": "Delete chat", "titleLabel": "Conversation title", "cancel": "Cancel", "save": "Save", "saving": "Saving…", "confirmDelete": "Confirm delete", "deleteConfirm": "Remove this chat? Confirmed business records will be retained.", "mutationError": "Could not update chat. It may be processing or changed. Please try again.", "searchPlaceholder": "Filter conversations…", "noMatches": "No matching conversations."},
+    "composer": { "label": "Message the AI Assistant", "placeholder": "Ask about work or request a project plan…", "mode": "Auto-routed · Multi-agent", "shortcut": "Enter to send · Shift+Enter for new line", "send": "Send" },
     "empty": { "title": "How can I help?", "description": "Ask about current work or describe a project you want to plan." },
+    "starter": {
+      "manager": {
+        "planTag": "Planning",
+        "planTitle": "Draft a structured project plan",
+        "planDesc": "Generate weekly phases, milestones, dependencies, and deterministic validation.",
+        "planPrompt": "Create a 4-week project plan for a product launch with goals, milestones, weekly tasks, and acceptance criteria.",
+        "teamTag": "Team & Capacity",
+        "teamTitle": "Recommend a project team",
+        "teamDesc": "Rank eligible candidates by verified skill evidence and remaining weekly capacity.",
+        "teamPrompt": "Check verified skills and current weekly capacity to recommend the best team for our project.",
+        "riskTag": "Risk & Blockers",
+        "riskTitle": "Scan at-risk tasks and blockers",
+        "riskDesc": "Surface schedule risks early from daily updates and review mitigation options.",
+        "riskPrompt": "Review tasks with elevated delivery risk or open blockers across active projects.",
+        "reportTag": "Executive Report",
+        "reportTitle": "Summarize project progress",
+        "reportDesc": "Compile committed metrics and transparent source citations for Manager review.",
+        "reportPrompt": "Summarize current project progress, key metrics, and items needing Manager attention."
+      },
+      "employee": {
+        "tasksTag": "My Work",
+        "tasksTitle": "Check priority tasks",
+        "tasksDesc": "Review your assigned tasks, deadlines, dependencies, and acceptance criteria.",
+        "tasksPrompt": "What are my current tasks and what should I work on next?",
+        "updateTag": "Daily Update",
+        "updateTitle": "Prepare today's daily update",
+        "updateDesc": "Draft your reported progress and remaining effort before confirming.",
+        "updatePrompt": "Help me draft today's daily update for my active task.",
+        "blockerTag": "Blockers",
+        "blockerTitle": "Check blocked or due work",
+        "blockerDesc": "Identify dependencies blocking your tasks or upcoming due dates.",
+        "blockerPrompt": "Are any of my assigned tasks currently blocked or approaching their due date?",
+        "researchTag": "Project Context",
+        "researchTitle": "Ask about project goals",
+        "researchDesc": "Inspect project goals, milestones, and acceptance criteria in your scope.",
+        "researchPrompt": "Summarize the goals and upcoming milestones for the projects I am part of."
+      }
+    },
     "role": { "you": "You", "assistant": "AI Assistant" },
     "status": { "PENDING": "Pending", "RUNNING": "Running", "COMPLETED": "Completed", "FAILED": "Failed" },
     "activity": { "default": "The Assistant is performing a safe step", "details": "View activity details", "agent": "Agent", "step": "Step", "safeStep": "Processing authorized work data", "safeSteps": "{count, plural, one {# authorized work-data processing step} other {# authorized work-data processing steps}}", "status": "Status" },

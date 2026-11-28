@@ -1,10 +1,66 @@
-.card { border:1px solid var(--border,#e2e4e0);border-radius:12px;padding:24px;background:var(--surface,#fff);max-width:720px; }
-.card h3 {font-size:1.25rem;margin:6px 0 12px;}
-.eyebrow {font-size:.75rem;text-transform:uppercase;letter-spacing:.09em;color:var(--chat-muted,#69717d);}
-.muted {font-size:.8rem;color:#65736d;overflow-wrap:anywhere;}
-.metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:16px;margin:20px 0;}
-.metrics dt {font-size:.85rem;color:#65736d;}
-.metrics dd {font-size:1.5rem;margin:4px 0;}
-.notice {padding:12px;border-radius:8px;background:#f7f8fa;font-size:.85rem;}
-.card details {margin:16px 0;}
-.card code {font-size:.75rem;overflow-wrap:anywhere;}
+.card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px;
+  background: var(--surface);
+  color: var(--foreground);
+  max-width: 760px;
+  box-shadow: var(--shadow-sm);
+}
+.card h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 6px 0 12px;
+  color: var(--foreground);
+}
+.eyebrow {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+.muted {
+  font-size: 0.8rem;
+  color: var(--chat-muted);
+  overflow-wrap: anywhere;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.metrics > div {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 12px;
+}
+.metrics dt {
+  font-size: 0.78rem;
+  color: var(--chat-muted);
+}
+.metrics dd {
+  font-size: 1.4rem;
+  font-weight: 600;
+  margin: 4px 0 0;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.notice {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--fg-secondary);
+  font-size: 0.85rem;
+}
+.card details {
+  margin: 16px 0;
+}
+.card code {
+  font-size: 0.75rem;
+  color: var(--chat-muted);
+  overflow-wrap: anywhere;
+}

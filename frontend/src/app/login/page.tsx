@@ -8,16 +8,25 @@ import { loginInputSchema } from "@/features/auth/api";
 import { useAuth } from "@/features/auth/auth-provider";
 import { ApiError } from "@/shared/api/client";
 import { admissionRetryDetailsSchema } from "@/shared/api/contracts";
+import { WorkAgentiveMark, WorkAgentiveWordmark } from "@/shared/brand/workagentive-logo";
 import { LocaleSwitcher } from "@/shared/i18n/locale-switcher";
+import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
 type FieldErrors = {
   email?: string;
   password?: string;
 };
 
+const demoAccounts = [
+  { email: "admin@example.test", role: "ADMIN" },
+  { email: "manager@example.test", role: "MANAGER" },
+  { email: "employee@example.test", role: "EMPLOYEE" },
+] as const;
+
 export default function LoginPage() {
   const t = useTranslations("auth.login");
   const common = useTranslations("common");
+  const assistant = useTranslations("assistant");
   const router = useRouter();
   const {
     actor,
@@ -59,8 +68,8 @@ export default function LoginPage() {
       router.replace("/");
     } catch (error) {
       if (error instanceof ApiError && error.code === "LOGIN_RATE_LIMITED" && error.status === 429) {
-        const parsed = admissionRetryDetailsSchema.safeParse(error.details);
-        setFormError(t("rateLimited", { seconds: parsed.success ? parsed.data.retry_after_seconds : 60 }));
+        const parsedDetails = admissionRetryDetailsSchema.safeParse(error.details);
+        setFormError(t("rateLimited", { seconds: parsedDetails.success ? parsedDetails.data.retry_after_seconds : 60 }));
         return;
       }
       if (error instanceof ApiError && error.code === "INVALID_CREDENTIALS") {
@@ -73,42 +82,79 @@ export default function LoginPage() {
 
   if (isBootstrapping) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-6">
-        <p role="status">{common("loadingSession")}</p>
+      <main className="flex min-h-screen items-center justify-center bg-[var(--background)] px-6 text-[var(--foreground)]">
+        <p className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-sm font-medium text-[var(--accent)]" role="status">
+          {common("loadingSession")}
+        </p>
       </main>
     );
   }
 
   return (
-    <main className="grid min-h-screen bg-[var(--surface)] lg:grid-cols-[1.05fr_0.95fr]">
-      <div className="absolute top-5 right-5 z-10"><LocaleSwitcher /></div>
-      <section className="hidden bg-slate-950 p-12 text-white lg:flex lg:flex-col lg:justify-between">
+    <main className="login-shell">
+      <div className="login-toolbar">
+        <ThemeToggle />
+        <LocaleSwitcher />
+      </div>
+
+      <section className="login-hero">
         <div>
-          <p className="text-sm font-semibold tracking-[0.22em] text-blue-300 uppercase">
-            {t("product")}
+          <div className="login-hero-brand">
+            <span className="login-hero-mark" aria-hidden="true">
+              <WorkAgentiveMark size={24} />
+            </span>
+            <WorkAgentiveWordmark brand={t("product")} className="login-hero-wordmark" />
+          </div>
+          <h1 className="hero-title mt-10 max-w-xl text-4xl leading-tight font-semibold tracking-tight text-[#f4f4f6]">
+            {t("heroTitle")}
+          </h1>
+          <p className="mt-5 max-w-lg text-base leading-7 text-[#9a9dac]">
+            {t("heroDescription")}
           </p>
-          <h1 className="hero-title mt-8 max-w-xl text-5xl leading-tight font-semibold">{t("heroTitle")}</h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-slate-300">{t("heroDescription")}</p>
+
+          <div className="login-pillars">
+            <div className="login-pillar">
+              <span className="login-pillar-dot" aria-hidden="true" />
+              <span>{assistant("orchestratorBadge")}</span>
+            </div>
+            <div className="login-pillar">
+              <span className="login-pillar-dot" aria-hidden="true" />
+              <span>{assistant("governanceBadge")}</span>
+            </div>
+          </div>
         </div>
-        <p className="max-w-md text-sm leading-6 text-slate-400">{t("localOnly")}</p>
+        <p className="max-w-md text-xs leading-6 text-[#737685]">{t("localOnly")}</p>
       </section>
 
       <section className="flex items-center justify-center px-6 py-12 sm:px-12">
         <div className="w-full max-w-md">
-          <p className="text-sm font-semibold tracking-wide text-[var(--accent)] uppercase">
-            {t("eyebrow")}
-          </p>
-          <h2 className="section-title mt-3 text-3xl font-semibold">{t("title")}</h2>
-          <p className="mt-3 leading-7 text-slate-600">{t("description")}</p>
+          <div className="mb-6 flex items-center gap-2.5 lg:hidden">
+            <span className="assistant-brand-icon" aria-hidden="true">
+              <WorkAgentiveMark size={20} />
+            </span>
+            <WorkAgentiveWordmark brand={t("product")} className="text-base tracking-tight" />
+          </div>
+
+          <p className="eyebrow">{t("eyebrow")}</p>
+          <h2 className="section-title mt-2 text-3xl font-semibold tracking-tight text-[var(--foreground)]">
+            {t("title")}
+          </h2>
+          <p className="mt-2.5 text-sm leading-6 text-[var(--chat-muted)]">{t("description")}</p>
 
           {reason === "SESSION_EXPIRED" ? (
-            <p className="mt-6 rounded-xl bg-amber-50 p-4 text-sm text-amber-900" role="alert">
+            <p
+              className="mt-6 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-bg)] p-4 text-sm text-[var(--warn-fg)]"
+              role="alert"
+            >
               {t("sessionExpired")}
             </p>
           ) : null}
 
           {bootstrapError ? (
-            <div className="mt-6 rounded-xl bg-red-50 p-4 text-sm text-red-900" role="alert">
+            <div
+              className="mt-6 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] p-4 text-sm text-[var(--danger-fg)]"
+              role="alert"
+            >
               <p>{common("sessionUnavailableDescription")}</p>
               <button className="mt-2 font-semibold underline" type="button" onClick={() => retrySession()}>
                 {common("retry")}
@@ -116,9 +162,9 @@ export default function LoginPage() {
             </div>
           ) : null}
 
-          <form className="mt-8 space-y-5" noValidate onSubmit={handleSubmit}>
+          <form className="mt-7 space-y-5" noValidate onSubmit={handleSubmit}>
             <div>
-              <label className="text-sm font-medium" htmlFor="email">
+              <label className="text-sm font-medium text-[var(--fg-secondary)]" htmlFor="email">
                 {t("email")}
               </label>
               <input
@@ -133,14 +179,14 @@ export default function LoginPage() {
                 onChange={(event) => setEmail(event.target.value)}
               />
               {fieldErrors.email ? (
-                <p className="mt-2 text-sm text-red-700" id="email-error">
+                <p className="mt-2 text-sm text-[var(--danger-fg)]" id="email-error">
                   {fieldErrors.email}
                 </p>
               ) : null}
             </div>
 
             <div>
-              <label className="text-sm font-medium" htmlFor="password">
+              <label className="text-sm font-medium text-[var(--fg-secondary)]" htmlFor="password">
                 {t("password")}
               </label>
               <input
@@ -155,14 +201,17 @@ export default function LoginPage() {
                 onChange={(event) => setPassword(event.target.value)}
               />
               {fieldErrors.password ? (
-                <p className="mt-2 text-sm text-red-700" id="password-error">
+                <p className="mt-2 text-sm text-[var(--danger-fg)]" id="password-error">
                   {fieldErrors.password}
                 </p>
               ) : null}
             </div>
 
             {formError ? (
-              <p className="rounded-xl bg-red-50 p-4 text-sm text-red-800" role="alert">
+              <p
+                className="rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] p-4 text-sm text-[var(--danger-fg)]"
+                role="alert"
+              >
                 {formError}
               </p>
             ) : null}
@@ -172,12 +221,24 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-8 rounded-2xl border border-[var(--border)] bg-slate-50 p-5">
-            <p className="text-sm font-semibold">{t("demoTitle")}</p>
-            <p className="mt-2 text-sm leading-6 text-slate-600">{t("demoDescription")}</p>
-            <p className="mt-3 font-mono text-sm text-slate-700">admin@example.test</p>
-            <p className="font-mono text-sm text-slate-700">manager@example.test</p>
-            <p className="font-mono text-sm text-slate-700">employee@example.test</p>
+          <div className="login-demo-box">
+            <p className="text-sm font-semibold text-[var(--foreground)]">{t("demoTitle")}</p>
+            <p className="mt-1.5 text-xs leading-5 text-[var(--chat-muted)]">{t("demoDescription")}</p>
+            <div className="login-demo-accounts">
+              {demoAccounts.map((account) => (
+                <button
+                  key={account.email}
+                  type="button"
+                  className="login-demo-account"
+                  onClick={() => setEmail(account.email)}
+                >
+                  <span>{account.email}</span>
+                  <span className="text-[10px] font-sans font-semibold tracking-wider text-[var(--accent)]">
+                    {account.role}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </section>

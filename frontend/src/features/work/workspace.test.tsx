@@ -155,7 +155,7 @@ describe("WorkWorkspace", () => {
     const { container } = renderWithAppProviders(<WorkWorkspace actor={managerActor} />);
 
     expect(await screen.findByText("Kế hoạch ra mắt")).toBeVisible();
-    expect(screen.getByText("WorkCrew")).toBeVisible();
+    expect(screen.getByText("WorkAgentive")).toBeVisible();
     expect(container.querySelectorAll("aside")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Task của tôi" }));

@@ -11,6 +11,7 @@ import type { CandidateOverrideInput, RecommendationVersion } from "@/features/p
 import type { MeResponse } from "@/shared/api/contracts";
 import { admissionErrorMessage, ApiError, isDefinitiveMutationRejection } from "@/shared/api/client";
 import { navigateWorkspace } from "@/shared/navigation/workspace-location";
+import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
 import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { Composer } from "./composer";
@@ -94,6 +95,7 @@ export function AssistantShell({
   const [collapsed, setCollapsed] = useState(false);
   const toggleSidebar = useCallback(() => setCollapsed((value) => !value), []);
   const [message, setMessage] = useState("");
+  const [focusSignal, setFocusSignal] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [teamRevisionTarget, setTeamRevisionTarget] = useState<TeamRecommendationBlock | null>(null);
@@ -335,10 +337,22 @@ export function AssistantShell({
       onLogout={onLogout}
     />
     {assistantActive ? <div className="assistant-main-pane">
-        <header className="assistant-header"><div><p>{t("eyebrow")}</p><h1 id="assistant-title">{t("title")}</h1></div></header>
+        <header className="assistant-header">
+          <div className="assistant-header-left">
+            <div><p>{t("eyebrow")}</p><h1 id="assistant-title">{t("title")}</h1></div>
+            <span className="assistant-header-badge">{t("orchestratorBadge")}</span>
+          </div>
+          <div className="assistant-header-right">
+            <span className="assistant-governance-pill">
+              <span className="assistant-governance-dot" aria-hidden="true" />
+              {t("governanceBadge")}
+            </span>
+            <ThemeToggle />
+          </div>
+        </header>
         {visibleError ? <div className="assistant-safe-notice" role="alert"><p>{admissionErrorMessage(visibleError, admissionText) ?? t("error.safe")}</p>{visibleError instanceof ApiError && visibleError.requestId ? <p>{t("error.reference", { requestId: visibleError.requestId })}</p> : null}</div> : null}
         {teamFeedbackWarning ? <div className="assistant-safe-notice" role="status"><p>{t("teamRecommendation.feedbackWarning")}</p></div> : null}
-        {snapshot.isPending && activeConversationId ? <p role="status">{t("loading")}</p> : <Transcript
+        {snapshot.isPending && activeConversationId ? <p className="px-6 py-4 text-sm text-[var(--chat-muted)]" role="status">{t("loading")}</p> : <Transcript
           messages={snapshot.data?.messages ?? []}
           canManage={canManage}
           onPrepareDraft={prepareDraft}
@@ -350,13 +364,18 @@ export function AssistantShell({
           onTeamManualRevise={reviseTeam}
           onTeamDecide={decideTeam}
           onContinueManually={onContinueManually}
+          onSelectPrompt={(prompt) => { setMessage(prompt); setFocusSignal((n) => n + 1); }}
         />}
         {teamRevisionTarget ? <div className="assistant-revision-context" role="status"><span>{t("teamRecommendation.revisionContext", { version: teamRevisionTarget.recommendation_version })}</span><button type="button" onClick={() => setTeamRevisionTarget(null)}>{t("teamRecommendation.cancelRevision")}</button></div> : null}
-        <Composer value={message} disabled={submitting} autoFocus={!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0} onChange={setMessage} onSubmit={submitComposer} />
+        <Composer value={message} disabled={submitting} autoFocus={!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0} focusSignal={focusSignal} onChange={setMessage} onSubmit={submitComposer} />
       </div> : <div className="assistant-workspace-pane">
         <header className="assistant-workspace-header">
-          <p>{actor.membership.organization_name}</p>
-          <div id="workspace-title">{workspaceTitle}</div>
+          <div className="assistant-workspace-breadcrumb">
+            <p>{actor.membership.organization_name}</p>
+            <span className="assistant-workspace-sep" aria-hidden="true">/</span>
+            <div id="workspace-title">{workspaceTitle}</div>
+          </div>
+          <ThemeToggle />
         </header>
         <main className="assistant-workspace-content">{workspaceContent}</main>
       </div>}

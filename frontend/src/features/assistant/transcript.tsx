@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl";
 
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
 import type { CandidateOverrideInput, RecommendationVersion } from "@/features/project-team/contracts";
+import { WorkAgentiveMark } from "@/shared/brand/workagentive-logo";
 
 import type { AssistantMessage, AssistantBlock } from "./contracts";
 import { ActivityBlock } from "./blocks/activity-block";
@@ -26,7 +27,7 @@ type TranscriptEntry =
   | { kind: "message"; message: AssistantMessage }
   | { kind: "activity_group"; id: string; blocks: ActivityBlockData[] };
 
-export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onPrepareDraft }: {
+export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onPrepareDraft, onSelectPrompt }: {
   messages: AssistantMessage[];
   canManage: boolean;
   onEdit: (block: ProposalBlock, content: ProposalContent) => Promise<boolean>;
@@ -38,6 +39,7 @@ export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, o
   onTeamDecide?: (recommendation: RecommendationVersion, action: "approve" | "reject", reason: string | null) => Promise<RecommendationVersion | null>;
   onContinueManually?: () => void;
   onPrepareDraft?: (block:Extract<AssistantBlock,{kind:"planning_draft"}>,anchorDate:string)=>void;
+  onSelectPrompt?: (prompt: string) => void;
 }) {
   const t = useTranslations("assistant");
   const ordered = messages.toSorted((left, right) => left.sequence - right.sequence);
@@ -46,8 +48,44 @@ export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, o
   const visibleMessages = collapseProposalBlocks(deduped);
   const entries = groupConsecutiveActivities(visibleMessages);
   const latestTeamVersions = latestRecommendationVersions(visibleMessages);
+  const starterCards = canManage
+    ? [
+      { key: "plan", tone: "info", tag: t("starter.manager.planTag"), title: t("starter.manager.planTitle"), desc: t("starter.manager.planDesc"), prompt: t("starter.manager.planPrompt") },
+      { key: "team", tone: "success", tag: t("starter.manager.teamTag"), title: t("starter.manager.teamTitle"), desc: t("starter.manager.teamDesc"), prompt: t("starter.manager.teamPrompt") },
+      { key: "risk", tone: "warn", tag: t("starter.manager.riskTag"), title: t("starter.manager.riskTitle"), desc: t("starter.manager.riskDesc"), prompt: t("starter.manager.riskPrompt") },
+      { key: "report", tone: "neutral", tag: t("starter.manager.reportTag"), title: t("starter.manager.reportTitle"), desc: t("starter.manager.reportDesc"), prompt: t("starter.manager.reportPrompt") },
+    ]
+    : [
+      { key: "tasks", tone: "info", tag: t("starter.employee.tasksTag"), title: t("starter.employee.tasksTitle"), desc: t("starter.employee.tasksDesc"), prompt: t("starter.employee.tasksPrompt") },
+      { key: "update", tone: "success", tag: t("starter.employee.updateTag"), title: t("starter.employee.updateTitle"), desc: t("starter.employee.updateDesc"), prompt: t("starter.employee.updatePrompt") },
+      { key: "blocker", tone: "warn", tag: t("starter.employee.blockerTag"), title: t("starter.employee.blockerTitle"), desc: t("starter.employee.blockerDesc"), prompt: t("starter.employee.blockerPrompt") },
+      { key: "research", tone: "neutral", tag: t("starter.employee.researchTag"), title: t("starter.employee.researchTitle"), desc: t("starter.employee.researchDesc"), prompt: t("starter.employee.researchPrompt") },
+    ];
   return <div className="assistant-transcript" aria-live="polite">
-    {visibleMessages.length === 0 ? <div className="assistant-empty"><h2>{t("empty.title")}</h2><p>{t("empty.description")}</p></div> : null}
+    {visibleMessages.length === 0 ? <div className="assistant-empty">
+      <div className="assistant-empty-mark" aria-hidden="true">
+        <WorkAgentiveMark size={28} />
+      </div>
+      <h2>{t("empty.title")}</h2>
+      <p>{t("empty.description")}</p>
+      {onSelectPrompt ? <div className="assistant-starter-grid">
+        {starterCards.map((card) => (
+          <button
+            key={card.key}
+            type="button"
+            className="assistant-starter-card"
+            onClick={() => onSelectPrompt(card.prompt)}
+          >
+            <span className="assistant-starter-top">
+              <span className={`assistant-starter-tag tone-${card.tone}`}>{card.tag}</span>
+              <span className="assistant-starter-arrow" aria-hidden="true">→</span>
+            </span>
+            <strong>{card.title}</strong>
+            <span className="assistant-starter-desc">{card.desc}</span>
+          </button>
+        ))}
+      </div> : null}
+    </div> : null}
     {entries.map((entry) => entry.kind === "activity_group" ? <article className="assistant-message role-assistant" data-side="left" key={entry.id}>
       <p className="assistant-message-role">{t("role.assistant")}</p>
       <div className="assistant-message-content">

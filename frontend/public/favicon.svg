@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <title>WorkAgentive</title>
+  <rect width="64" height="64" rx="15" fill="#111216"/>
+  <g transform="translate(4 5.5) scale(0.875)">
+    <polygon points="6.2,18 14.6,18 17.19,25.2 8.79,25.2" fill="#F4F4F6" fill-opacity="0.38"/>
+    <polygon points="10.09,28.8 18.49,28.8 21.08,36.0 12.68,36.0" fill="#F4F4F6" fill-opacity="0.68"/>
+    <path d="M 13.98 39.6 H 20.42 L 28.4 20 H 36.8 L 43.54 36.56 L 39.8 48 L 32.6 30.31 L 25.4 48 H 17.0 Z" fill="#F4F4F6"/>
+    <polygon points="39.8,48 48.2,48 60.0,12 51.6,12" fill="#7A86F5"/>
+  </g>
+</svg>
