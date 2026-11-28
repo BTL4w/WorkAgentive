@@ -148,6 +148,31 @@ async def test_pairs_not_split_or_duplicated() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_history_hides_runtime_versions_but_keeps_resource_revisions() -> None:
+    f = Fixture()
+    _, ref = f.pair()
+    f.payloads.values[ref.payload_id] = {
+        "kind": "TOOL_RESULT",
+        "output": {
+            "tool_reference": "assignment.analyze_workload@1",
+            "tool_version": "1.0.0",
+            "schema_version": "1.0",
+            "summary": "Project V2 uses python@3 in its name",
+            "evidence": {"version": 7},
+        },
+    }
+
+    history = await f.project()
+
+    assert history.status == "READY"
+    assert history.items[-1].content == {
+        "tool_reference": "assignment.analyze_workload",
+        "summary": "Project V2 uses python@3 in its name",
+        "evidence": {"version": 7},
+    }
+
+
+@pytest.mark.asyncio
 async def test_revoked_result_never_reaches_model() -> None:
     f = Fixture()
     f.pair("secret team allocation")

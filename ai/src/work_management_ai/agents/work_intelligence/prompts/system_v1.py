@@ -34,7 +34,7 @@ def build_step_plan_messages(
     payload = {
         "question": value.model_dump(mode="json"),
         "available_skills": [
-            {"reference": reference, "description": description}
+            {"reference": reference.partition("@")[0], "description": description}
             for reference, description in skill_catalog
         ],
         "context_references": [item.model_dump(mode="json") for item in context_references],

@@ -14,6 +14,7 @@ from work_management_ai.agents.orchestrator.contracts import (
     ActiveTeamContext,
     ExactAssignmentContext,
     ExecutionPlan,
+    ExecutionPlanDraft,
     OrchestratorInput,
     OrchestratorStatus,
 )
@@ -24,6 +25,7 @@ from work_management_ai.agents.orchestrator.evaluators.plan import (
 )
 from work_management_ai.agents.orchestrator.harness import OrchestratorHarness
 from work_management_ai.agents.orchestrator.prompts import build_plan_messages
+from work_management_ai.agents.orchestrator.workflows.graph import OrchestratorState
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.agent_registry import AgentRegistry
 from work_management_ai.runtime.contracts import (
@@ -370,18 +372,53 @@ def test_plan_prompt_exposes_only_registry_backed_specialist_capabilities(
     assert payload["specialist_catalog"] == [
         {
             "agent_id": "planning",
-            "agent_version": "1.0.0",
             "capabilities": ["planning.create"],
             "risk_ceiling": "PROPOSAL_ONLY",
         },
         {
             "agent_id": "work_intelligence",
-            "agent_version": "1.0.0",
             "capabilities": ["work.read_project"],
             "risk_ceiling": "READ_ONLY",
         },
     ]
+    assert "agent IDs and capability strings" in messages[0].content
     assert "project_plan_proposal" not in messages[1].content
+
+
+@pytest.mark.asyncio
+async def test_model_plan_uses_agent_ids_and_runtime_binds_versions(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    schema = json.dumps(ExecutionPlanDraft.model_json_schema())
+    assert "schema_version" not in schema and "target_agent_version" not in schema
+    actor = _resolved_actor(role="EMPLOYEE")
+    fixture = _fixture("orchestrator_vi.json")
+    draft = ExecutionPlanDraft.model_validate(fixture["plan"]).model_dump(mode="json")
+    harness = _harness(
+        actor=actor,
+        registry=_registry(tmp_path, monkeypatch),
+        runner=RecordingSpecialistRunner(),
+        fixtures={"orchestrator.vi.plan": draft},
+    )
+    state = cast(
+        OrchestratorState,
+        {
+            "value": _input(actor, locale="vi", message=str(fixture["message"])),
+            "current_actor": actor,
+            "original_plan": None,
+            "pending_requested_handoff": None,
+            "repair_attempts": 0,
+            "prior_plan": None,
+            "model_refs": (),
+        },
+    )
+
+    result = await harness.plan_objective(state)
+
+    plan = result["plan"]
+    assert isinstance(plan, ExecutionPlan)
+    assert plan.steps[0].target_agent_id == AgentId.WORK_INTELLIGENCE
+    assert plan.steps[0].target_agent_version == "1.0.0"
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,7 @@ class AnswerWorkQuestionSkillLoader:
         return ((_REFERENCE, self._skill.bundle.description),)
 
     def load(self, reference: str) -> tuple[SkillManifestV2, str]:
-        if reference != _REFERENCE:
+        if reference not in (_REFERENCE, _REFERENCE.partition("@")[0]):
             raise ValueError("SKILL_NOT_ALLOWED")
         manifest = self._skill.manifest
         if not isinstance(manifest, SkillManifestV2):

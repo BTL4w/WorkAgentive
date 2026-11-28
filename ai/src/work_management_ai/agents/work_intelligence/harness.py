@@ -171,13 +171,20 @@ class WorkIntelligenceHarness:
     ) -> None:
         if self._actor_resolver is None:
             raise ValueError("WORK_ACTOR_CONTEXT_UNAVAILABLE")
+        skill_references = tuple(
+            reference
+            for reference in self._goal_manifest.allowed_skills
+            if reference.partition("@")[0] == plan.skill_reference
+        )
+        if len(skill_references) != 1:
+            raise ValueError("WORK_SKILL_NOT_ALLOWED")
         actor = await self._actor_resolver.resolve(handoff.actor)
         PolicyGuard().authorize_goal_action(
             current_actor=actor,
             handoff=handoff,
             manifest=self._goal_manifest,
             resolved_action=self._goal_action(plan),
-            requested_skill_ids=(plan.skill_reference,),
+            requested_skill_ids=skill_references,
             requested_tool_ids=(tool_reference,),
             action_risk=RiskLevel.READ_ONLY,
         )

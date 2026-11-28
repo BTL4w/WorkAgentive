@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from work_management_ai.runtime.contracts import JsonValue, RequestedHandoff
 
@@ -70,10 +70,17 @@ class WorkIntelligenceOutput(_StrictFrozenModel):
 
 class WorkStepPlan(_StrictFrozenModel):
     question_kind: WorkQuestionKind
-    skill_reference: Literal["answer_work_question@1"]
+    skill_reference: Literal["answer_work_question"]
     tool_id: Literal["work.read_my_tasks", "work.read_resource", "risk.read"] | None
     tool_input: dict[str, JsonValue]
     requested_handoff: RequestedHandoff | None
+
+    @field_validator("skill_reference", mode="before")
+    @classmethod
+    def accept_recorded_skill_reference(cls, value: object) -> object:
+        if value == "answer_work_question@1":
+            return "answer_work_question"
+        return value
 
     @model_validator(mode="after")
     def require_tool_or_handoff(self) -> "WorkStepPlan":

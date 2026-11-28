@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from work_management_ai.agents.retrieve.contracts import SourceBinding
 from work_management_ai.agents.risk.contracts import RiskReplanRequest
@@ -98,10 +98,17 @@ class PlanningAgentOutput(_StrictFrozenModel):
 
 
 class PlanningStepPlan(_StrictFrozenModel):
-    skill_reference: Literal["create_project_plan@1", "revise_project_plan@1"]
+    skill_reference: Literal["create_project_plan", "revise_project_plan"]
     tool_id: Literal["planning.manage_run"] | None
     tool_input: dict[str, JsonValue]
     requested_handoff: RequestedHandoff | None
+
+    @field_validator("skill_reference", mode="before")
+    @classmethod
+    def accept_recorded_skill_reference(cls, value: object) -> object:
+        if isinstance(value, str) and value in ("create_project_plan@1", "revise_project_plan@1"):
+            return value.partition("@")[0]
+        return value
 
     @model_validator(mode="after")
     def require_tool_or_handoff(self) -> "PlanningStepPlan":

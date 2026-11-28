@@ -19,10 +19,10 @@ def build_step_plan_messages(
 ) -> tuple[ModelMessage, ...]:
     payload = {
         "planning_input": value.model_dump(mode="json", exclude_none=True, exclude_defaults=True),
-        "selected_skill": selected_skill,
+        "selected_skill": selected_skill.partition("@")[0],
         "selected_skill_instructions": skill_instructions,
         "skill_catalog": [
-            {"reference": reference, "description": description}
+            {"reference": reference.partition("@")[0], "description": description}
             for reference, description in skill_catalog
         ],
         "context_references": [item.model_dump(mode="json") for item in context_references],

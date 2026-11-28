@@ -666,6 +666,16 @@ class _GraphHandlers:
                         "fallback_stop_reason": exc.code,
                         "route": "fallback",
                     }
+            if schema.wire_name == "load_skill":
+                schema = schema.model_copy(
+                    update={
+                        "description": (
+                            "Load the instructions for a skill using its exact identifier from the "
+                            "available skills list. Load the instructions before using a companion "
+                            "ID from the result to read its file. Use context tools for facts."
+                        )
+                    }
+                )
             schemas.append(schema)
         self._run.step_tools = tuple(schemas)
 

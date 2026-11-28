@@ -2,7 +2,7 @@
 
 from datetime import date
 from enum import StrEnum
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -88,15 +88,28 @@ class StepMode(StrEnum):
     EXPLICIT_WRITE = "EXPLICIT_WRITE"
 
 
-class ExecutionStep(_StrictFrozenModel):
+class _ExecutionStepFields(_StrictFrozenModel):
     step_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
     target_agent_id: AgentId
-    target_agent_version: str = Field(min_length=1, max_length=64)
     capability: str = Field(min_length=1, max_length=100)
     objective: str = Field(min_length=1, max_length=4_000)
     typed_input: dict[str, JsonValue]
     depends_on: tuple[str, ...] = Field(default=(), max_length=8)
     mode: StepMode
+
+
+class ExecutionStepDraft(_ExecutionStepFields):
+    @model_validator(mode="before")
+    @classmethod
+    def accept_recorded_model_output(cls, value: object) -> object:
+        if isinstance(value, dict):
+            data = cast(dict[object, object], value)
+            return {key: item for key, item in data.items() if key != "target_agent_version"}
+        return value
+
+
+class ExecutionStep(_ExecutionStepFields):
+    target_agent_version: str = Field(min_length=1, max_length=64)
 
 
 class PlanningIntent(StrEnum):
@@ -110,18 +123,17 @@ class OrchestratorGoalQuestion(_StrictFrozenModel):
     question: str = Field(min_length=1, max_length=4000)
 
 
-class ExecutionPlan(_StrictFrozenModel):
-    schema_version: Literal["1.0"] = "1.0"
+class _ExecutionPlanFields[StepT: _ExecutionStepFields](_StrictFrozenModel):
     goal_question: OrchestratorGoalQuestion | None = None
     planning_intent: PlanningIntent | None = None
     schedule_intent: ScheduleIntent | None = None
     objectives: tuple[str, ...] = Field(min_length=1, max_length=8)
-    steps: tuple[ExecutionStep, ...] = Field(default=(), max_length=8)
+    steps: tuple[StepT, ...] = Field(default=(), max_length=8)
     unavailable_capabilities: tuple[str, ...] = Field(default=(), max_length=8)
     response_language: Literal["vi", "en"]
 
     @model_validator(mode="after")
-    def require_an_executable_or_unavailable_outcome(self) -> "ExecutionPlan":
+    def require_an_executable_or_unavailable_outcome(self) -> Self:
         if self.goal_question is not None:
             if self.steps or self.unavailable_capabilities or self.schedule_intent is not None:
                 raise ValueError("goal question cannot execute or delegate")
@@ -131,6 +143,24 @@ class ExecutionPlan(_StrictFrozenModel):
         if not self.steps and not self.unavailable_capabilities and self.schedule_intent is None:
             raise ValueError("execution plan must contain a step or unavailable capability")
         return self
+
+
+class ExecutionPlanDraft(_ExecutionPlanFields[ExecutionStepDraft]):
+    """A model can propose an agent ID. The runtime binds the registered implementation."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_recorded_model_output(cls, value: object) -> object:
+        if isinstance(value, ExecutionPlan):
+            value = value.model_dump(mode="json")
+        if isinstance(value, dict):
+            data = cast(dict[object, object], value)
+            return {key: item for key, item in data.items() if key != "schema_version"}
+        return value
+
+
+class ExecutionPlan(_ExecutionPlanFields[ExecutionStep]):
+    schema_version: Literal["1.0"] = "1.0"
 
 
 class ConversationExcerpt(_StrictFrozenModel):

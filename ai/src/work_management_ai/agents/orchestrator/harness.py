@@ -8,6 +8,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from work_management_ai.agents.orchestrator.contracts import (
     ActorContextResolverPort,
     ExecutionPlan,
+    ExecutionPlanDraft,
     ExecutionStep,
     OrchestratorInput,
     OrchestratorOutput,
@@ -358,6 +359,19 @@ class OrchestratorHarness:
             mode = "repair"
         else:
             mode = "plan"
+        catalog = self._registry.planning_catalog(
+            active_phase=_ACTIVE_PHASE,
+            activation=self._activation,
+            role=(state["current_actor"].role if state["current_actor"] else "EMPLOYEE"),
+        )
+        versions: dict[str, set[str]] = {}
+        for specialist in catalog:
+            versions.setdefault(str(specialist["agent_id"]), set()).add(
+                str(specialist["agent_version"])
+            )
+        available = {
+            agent_id: next(iter(pins)) for agent_id, pins in versions.items() if len(pins) == 1
+        }
         request = StructuredModelRequest(
             invocation_key=f"orchestrator.{state['value'].locale}.{mode}",
             messages=build_plan_messages(
@@ -365,26 +379,36 @@ class OrchestratorHarness:
                 mode=mode,
                 requested_handoff=requested,
                 prior_plan=state["prior_plan"],
-                specialist_catalog=self._registry.planning_catalog(
-                    active_phase=_ACTIVE_PHASE,
-                    activation=self._activation,
-                    role=(state["current_actor"].role if state["current_actor"] else "EMPLOYEE"),
+                specialist_catalog=tuple(
+                    specialist for specialist in catalog if str(specialist["agent_id"]) in available
                 ),
             ),
-            output_schema=ExecutionPlan,
+            output_schema=ExecutionPlanDraft,
             timeout_seconds=60,
         )
         try:
             response = await self._model_gateway.generate_structured(request)
-        except ModelGatewayError:
+            plan = ExecutionPlan.model_validate(
+                {
+                    **response.parsed.model_dump(exclude={"steps"}),
+                    "steps": tuple(
+                        {
+                            **step.model_dump(),
+                            "target_agent_version": available[step.target_agent_id],
+                        }
+                        for step in response.parsed.steps
+                    ),
+                }
+            )
+        except (ModelGatewayError, KeyError, ValueError):
             return {"plan": None, "stop_reason": "MODEL_PLAN_INVALID"}
         updates: dict[str, object] = {
-            "plan": response.parsed,
+            "plan": plan,
             "model_refs": (*state["model_refs"], response.model_ref),
             "stop_reason": "RUNNING",
         }
         if state["original_plan"] is None:
-            updates["original_plan"] = response.parsed
+            updates["original_plan"] = plan
         return updates
 
     def _trusted_action_plan(self, state: OrchestratorState) -> ExecutionPlan | None:

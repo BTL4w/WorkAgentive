@@ -281,15 +281,18 @@ def test_catalog_unavailable_resource_fails_preparation_not_empty_catalog(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("length", [12, 16384])
+@pytest.mark.parametrize(
+    ("length", "selector"), [(12, "fixture_context@1"), (16384, "fixture_context")]
+)
 async def test_actual_loader_uses_pipeline_and_records_history_pin(
-    tmp_path: Path, monkeypatch: MonkeyPatch, length: int
+    tmp_path: Path, monkeypatch: MonkeyPatch, length: int, selector: str
 ):
     from datetime import UTC, datetime, timedelta
     from uuid import UUID, uuid4
 
     from pydantic import BaseModel
 
+    from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import build_tool_loop_prompt
     from work_management_ai.model_gateway.tool_contracts import ToolCall
     from work_management_ai.runtime.contracts import ContextReference
     from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
@@ -311,6 +314,11 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
     from .test_tool_pipeline import Log
 
     f = SkillFixture(tmp_path, monkeypatch, body=b"a" * length)
+    prompt = build_tool_loop_prompt(locale="en", skills=f.loader.catalog(f.scope))
+    assert "`fixture_context`" in str(prompt.content)
+    assert "fixture_context@1" not in str(prompt.content)
+    selector_schema = LoadSkillInput.model_json_schema()["properties"]["skill_ref"]
+    assert "@" not in str(selector_schema)
     log = Log()
 
     class Policy:
@@ -356,7 +364,7 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
     call = ToolCall(
         call_id="load-1",
         name="load_skill",
-        arguments={"skill_ref": "fixture_context@1", "resource_id": None},
+        arguments={"skill_ref": selector, "resource_id": None},
     )
     with candidate_budget(
         CandidateBudget(scope=f.scope, lease=lease, store=budget, interval_id=uuid4())
@@ -391,6 +399,13 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
     )
     assert history.status == "READY" and len(history.loaded_skills) == 1
     assert history.loaded_skills[0].reference == "fixture_context@1"
+    assert history.items[0].call is not None
+    assert history.items[0].call.arguments["skill_ref"] == "fixture_context"
+    output = history.items[1].content
+    assert isinstance(output, dict)
+    assert output["reference"] == "fixture_context"
+    assert output["content"] == "a" * length
+    assert {"version", "pin", "manifest_fingerprint", "body_sha256"}.isdisjoint(output)
     original_access = f.access.value
     original_revalidate = f.loader.revalidate_skills
 

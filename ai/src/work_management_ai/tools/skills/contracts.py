@@ -1,5 +1,6 @@
 """Selectors carry identity only; skill text cannot grant execution permission."""
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -13,13 +14,11 @@ class _Contract(BaseModel):
 
 class LoadSkillInput(_Contract):
     skill_ref: str = Field(
-        pattern=r"^[a-z][a-z0-9_.-]*@[1-9][0-9]*$",
         max_length=100,
-        description=(
-            "Copy the exact name@major from the catalog's reference field, including underscores "
-            "and version."
-        ),
+        json_schema_extra={"pattern": r"^[a-z][a-z0-9_.-]*$"},
+        description="Copy the exact skill identifier from the available skills list.",
     )
+
     resource_id: str | None = Field(
         default=None,
         pattern=r"^[a-z][a-z0-9_-]{0,63}$",
@@ -28,6 +27,14 @@ class LoadSkillInput(_Contract):
             "Skill's resource list."
         ),
     )
+
+    @field_validator("skill_ref")
+    @classmethod
+    def valid_selector(cls, value: str) -> str:
+        # Replayed invocations may carry the exact registered reference.
+        if not re.fullmatch(r"[a-z][a-z0-9_.-]*(?:@[1-9][0-9]*)?", value):
+            raise ValueError("SKILL_REFERENCE_INVALID")
+        return value
 
 
 class SkillResourceInfo(_Contract):

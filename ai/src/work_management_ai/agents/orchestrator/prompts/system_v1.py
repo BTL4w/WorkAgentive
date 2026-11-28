@@ -1,13 +1,15 @@
 """Version 1 prompts for bounded objective planning and safe synthesis."""
 
 import json
+from typing import cast
 
 from work_management_ai.agents.orchestrator.contracts import (
     ExecutionPlan,
     OrchestratorInput,
 )
 from work_management_ai.model_gateway.contracts import ModelMessage
-from work_management_ai.runtime.contracts import AgentResult, RequestedHandoff
+from work_management_ai.model_gateway.model_context import without_runtime_versions
+from work_management_ai.runtime.contracts import AgentResult, JsonValue, RequestedHandoff
 
 from .retrieval_v1 import RETRIEVAL_INSTRUCTIONS
 
@@ -32,7 +34,7 @@ PREPARE_ACTION requires a user anchor date through trusted card context; otherwi
 Drafts require no business approval; actual actions retain policy gates.
 Never select a tenant, role, permission, approval state, Skill or Tool authority.
 Never target the Orchestrator as a Specialist and never invent a future Agent.
-Use only exact agent IDs, versions and capability strings from specialist_catalog.
+Use only exact agent IDs and capability strings from specialist_catalog.
 Represent unavailable capabilities explicitly. Do not output hidden reasoning.
 Read-only steps may be independent; proposal steps must be ordered and human-gated downstream.
 Route Project-only requests only to Planning. Route Assignment only for an explicit team,
@@ -80,11 +82,18 @@ def build_plan_messages(
             requested_handoff.model_dump(mode="json") if requested_handoff is not None else None
         ),
         "prior_plan": prior_plan.model_dump(mode="json") if prior_plan is not None else None,
-        "specialist_catalog": specialist_catalog,
+        "specialist_catalog": list(specialist_catalog),
     }
     return (
         ModelMessage(role="system", content=_SYSTEM + RETRIEVAL_INSTRUCTIONS),
-        ModelMessage(role="user", content=json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+        ModelMessage(
+            role="user",
+            content=json.dumps(
+                without_runtime_versions(cast(JsonValue, payload)),
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        ),
     )
 
 
@@ -113,5 +122,12 @@ def build_synthesis_messages(
                 "only by the deterministic AWAITING_INPUT route."
             ),
         ),
-        ModelMessage(role="user", content=json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+        ModelMessage(
+            role="user",
+            content=json.dumps(
+                without_runtime_versions(cast(JsonValue, payload)),
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        ),
     )

@@ -19,6 +19,7 @@ from typing import Any, Final, Self, cast
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from work_management_ai.model_gateway.model_context import model_skill_instructions
 from work_management_ai.runtime.manifests import (
     SKILL_RESOURCE_MAX_BYTES,
     SkillManifestV2,
@@ -327,7 +328,7 @@ def read_skill_bundle(
 
 
 def read_skill_instructions(package: str, manifest: SkillManifestV2) -> str:
-    """Read an approved instructions body without loading companion resources."""
+    """Read verified instructions using the tool names presented to the model."""
 
     instructions = _revalidate(manifest.instructions)
     bundle = _check_layout(instructions, ())
@@ -337,7 +338,7 @@ def read_skill_instructions(package: str, manifest: SkillManifestV2) -> str:
         raise SkillBundleError("SKILL_BUNDLE_IDENTITY_MISMATCH")
     if frontmatter.description != manifest.description:
         raise SkillBundleError("SKILL_BUNDLE_DESCRIPTION_MISMATCH")
-    return body
+    return model_skill_instructions(body, manifest.allowed_tools)
 
 
 def load_packaged_skill_manifest(package: str, resource: str = "skill.yaml") -> SkillManifestV2:

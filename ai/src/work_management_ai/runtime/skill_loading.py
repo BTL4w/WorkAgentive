@@ -129,6 +129,15 @@ class SkillLoader:
 
     def _skill(self, scope: RunScope, reference: str) -> tuple[RegisteredSkill, SkillManifestV2]:
         facts = self.tools.context(scope)
+        if "@" not in reference:
+            matches = tuple(
+                pin.reference
+                for pin in self.tools.agent.skill_pins
+                if pin.reference.partition("@")[0] == reference
+            )
+            if len(matches) != 1:
+                raise SkillLoadingError("SKILL_NOT_AVAILABLE", stop_segment=True)
+            (reference,) = matches
         if (
             reference not in self.tools.agent.manifest.allowed_skills
             or reference not in facts.allowed_skills
@@ -187,7 +196,7 @@ class SkillLoader:
         )
         if (
             resource is None
-            or output.reference != value.skill_ref
+            or output.reference != entry.reference
             or output.resource_id != value.resource_id
             or output.version != manifest.version
             or output.manifest_fingerprint != entry.fingerprint
@@ -288,7 +297,7 @@ class SkillLoader:
                     )
                     if resource is None:
                         raise SkillLoadingError("SKILL_RESOURCE_NOT_DECLARED")
-                    if self._loaded.get(scope, {}).get(value.skill_ref) != pin:
+                    if self._loaded.get(scope, {}).get(entry.reference) != pin:
                         raise SkillLoadingError("SKILL_INSTRUCTIONS_NOT_LOADED")
                 else:
                     resource = manifest.instructions

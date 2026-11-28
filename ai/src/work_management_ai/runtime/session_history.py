@@ -13,6 +13,10 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from work_management_ai.model_gateway.model_context import (
+    model_skill_instructions,
+    without_runtime_versions,
+)
 from work_management_ai.model_gateway.tool_contracts import ToolCall, ToolItem, validate_history
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 from work_management_ai.runtime.session_log import InvocationDescriptor, SessionRecord
@@ -23,6 +27,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     VersionPin,
     WaitReference,
 )
+from work_management_ai.tools.skills.contracts import LoadedSkill
 
 
 class _Contract(BaseModel):
@@ -164,6 +169,26 @@ def _visible_value(value: JsonValue) -> None:
     elif isinstance(value, list):
         for item in value:
             _visible_value(item)
+
+
+def _skill_observation(output: LoadedSkill) -> dict[str, JsonValue]:
+    return {
+        "reference": output.reference.partition("@")[0],
+        "content": model_skill_instructions(output.content, output.effective_tools)
+        if output.resource_id is None
+        else output.content,
+        "resource_id": output.resource_id,
+        "media_type": output.media_type,
+        "resources": [
+            {
+                "id": resource.id,
+                "media_type": resource.media_type,
+                "size_bytes": resource.size_bytes,
+            }
+            for resource in output.resources
+        ],
+        "effective_tools": [tool.partition("@")[0] for tool in output.effective_tools],
+    }
 
 
 class SessionHistory:
@@ -452,13 +477,22 @@ class SessionHistory:
                     )
                     refs.append(settlement.payload_ref)
                     evidence.extend(result.references)
-                    output = result.output
+                    output = (
+                        _skill_observation(LoadedSkill.model_validate(result.output))
+                        if desc.tool_reference == "load_skill@1"
+                        else without_runtime_versions(result.output)
+                    )
                     if result.loaded_skill is not None:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")
                         skills.append(result.loaded_skill)
                 else:
                     output = {"status": settlement.status, "safe_code": settlement.safe_code}
+                arguments = args.arguments
+                if desc.tool_reference == "load_skill@1":
+                    selector = arguments.get("skill_ref")
+                    if isinstance(selector, str):
+                        arguments = {**arguments, "skill_ref": selector.partition("@")[0]}
                 units.append(
                     (
                         requested.sequence,
@@ -468,7 +502,7 @@ class SessionHistory:
                                 call=ToolCall(
                                     call_id=desc.call_id,
                                     name=desc.tool_reference.rsplit("@", 1)[0].replace(".", "__"),
-                                    arguments=args.arguments,
+                                    arguments=arguments,
                                 ),
                             ),
                             ToolItem(kind="tool_result", call_id=desc.call_id, content=output),

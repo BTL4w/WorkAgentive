@@ -188,7 +188,7 @@ async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_pat
     messages = cast(list[dict[str, str]], wire_request["messages"])
     assert [message["role"] for message in messages] == ["system", "user"]
     assert messages[1]["content"] == "Xin chào"
-    assert messages[0]["content"].count("(`explore_work_context@1`)") == 1
+    assert messages[0]["content"].count("`explore_work_context`") == 1
     assert "include_overview_if_unique" in messages[0]["content"]
     skill_catalog = messages[0]["content"].split("## Available skills", maxsplit=1)[1]
     assert len([line for line in skill_catalog.splitlines() if line.startswith("- ")]) == 1
@@ -275,8 +275,8 @@ async def test_greeting_zero_tools_with_real_descriptions_and_skill_metadata(
     assert "include_overview_if_unique" in cast(
         dict[str, object], by_wire["explore_projects"].parameters["properties"]
     )
-    assert "explore-work-context" in system
-    assert "explore_work_context@1" in system
+    assert "`explore_work_context`" in system
+    assert "explore_work_context@1" not in system
     assert "UNTRUSTED_SOURCE_CONTENT" not in system
 
 
@@ -431,7 +431,7 @@ async def test_selected_skill_load_puts_body_into_history_only_on_demand() -> No
             "tool_call": {
                 "call_id": "call-skill-1",
                 "name": "load_skill",
-                "arguments": {"skill_ref": "explore_work_context@1", "resource_id": None},
+                "arguments": {"skill_ref": "explore_work_context", "resource_id": None},
             },
         },
         _answer_fixture(

@@ -369,9 +369,9 @@ class PlanningAgentHarness:
         if value.progressive or value.operation is PlanningOperation.REVISE:
             return {
                 "plan": PlanningStepPlan(
-                    skill_reference="revise_project_plan@1"
+                    skill_reference="revise_project_plan"
                     if selected == "revise_project_plan@1"
-                    else "create_project_plan@1",
+                    else "create_project_plan",
                     tool_id="planning.manage_run",
                     tool_input={},
                     requested_handoff=None,
@@ -404,7 +404,7 @@ class PlanningAgentHarness:
         plan = response.parsed
         if plan.requested_handoff is not None:
             route = "requested_handoff"
-        elif plan.skill_reference != selected:
+        elif plan.skill_reference != selected.partition("@")[0]:
             return self._failure("PLANNING_SKILL_MISMATCH")
         else:
             route = "execute"
