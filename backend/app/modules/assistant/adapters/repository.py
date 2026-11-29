@@ -23,6 +23,8 @@ from app.modules.assistant.adapters.database_models import (
     OrchestrationRunModel,
     ToolInvocationModel,
 )
+from app.modules.assistant.adapters.session_models import OrchestrationRuntimeStateModel
+from app.modules.assistant.application.answer_preview import AnswerPreviewFrame
 from app.modules.assistant.application.driver_admission import ContinuationAdmission
 from app.modules.assistant.application.ports import (
     AssistantConversationMutationResult,
@@ -1007,6 +1009,54 @@ class PostgreSQLAssistantRepository:
             .one_or_none()
         )
         return (orchestration_domain(pair[0]), _turn(pair[1])) if pair is not None else None
+
+    async def admits_answer_preview(
+        self, *, actor: AuthenticatedActor, frame: AnswerPreviewFrame
+    ) -> bool:
+        if (
+            frame.organization_id != actor.organization_id
+            or frame.membership_id != actor.membership_id
+        ):
+            return False
+        conversation, job, runtime = (
+            AssistantConversationModel,
+            AssistantJobModel,
+            OrchestrationRuntimeStateModel,
+        )
+        query = (
+            select(job.id)
+            .join(
+                conversation,
+                (job.organization_id == conversation.organization_id)
+                & (job.conversation_id == conversation.id),
+            )
+            .join(
+                runtime,
+                (job.organization_id == runtime.organization_id)
+                & (job.orchestration_run_id == runtime.orchestration_run_id),
+            )
+            .where(
+                job.id == frame.job_id,
+                job.organization_id == frame.organization_id,
+                job.conversation_id == frame.conversation_id,
+                job.turn_id == frame.turn_id,
+                job.orchestration_run_id == frame.orchestration_run_id,
+                job.requester_membership_id == actor.membership_id,
+                job.job_type == "assistant.turn.execute",
+                job.status == AssistantJobStatus.RUNNING.value,
+                job.attempt_count == frame.job_attempt,
+                job.lease_until > func.clock_timestamp(),
+                runtime.lease_job_id == job.id,
+                runtime.lease_job_attempt == job.attempt_count,
+                runtime.lease_owner == job.locked_by,
+                runtime.lease_until > func.clock_timestamp(),
+                runtime.fence == frame.fence,
+                conversation.owner_membership_id == actor.membership_id,
+                conversation.status == ConversationStatus.ACTIVE.value,
+                active_actor_scope(actor),
+            )
+        )
+        return await self._session.scalar(query) is not None
 
     async def get_conversation_snapshot(
         self, *, actor: AuthenticatedActor, conversation_id: UUID

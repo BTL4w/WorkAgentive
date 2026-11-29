@@ -10,12 +10,18 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
 from anyio import CancelScope
 
+from app.modules.assistant.application.answer_preview import (
+    AnswerPreviewPort,
+    AnswerPreviewScope,
+)
 from app.modules.assistant.application.service import ResourceNotFoundError
 from app.modules.assistant.domain.models import AssistantEvent, ConversationStatus
 from app.modules.identity.application.ports import CurrentActorReadPort
@@ -78,12 +84,14 @@ class AssistantEventService:
         block_projector: Any = None,
         wakeup: WakeupPort | None = None,
         actors: CurrentActorReadPort | None = None,
+        preview: AnswerPreviewPort | None = None,
     ) -> None:
         self.block_projector = block_projector
         self._transactions = transaction_factory
         self._heartbeat_seconds = heartbeat_seconds
         self._wakeup = wakeup
         self._actors = actors
+        self._preview = preview
 
     async def _current_actor(self, actor: AuthenticatedActor) -> AuthenticatedActor | None:
         if self._actors is None:
@@ -160,7 +168,7 @@ class AssistantEventService:
         )
         return [_frame(e) for e in events]
 
-    async def stream(
+    async def _stream_durable(
         self,
         *,
         actor: AuthenticatedActor,
@@ -192,3 +200,74 @@ class AssistantEventService:
                     yield ": heartbeat\n\n"
                     heartbeat_at = clock() + self._heartbeat_seconds
                 await subscription.wait(timeout_seconds=min(15, max(0, heartbeat_at - clock())))
+
+    async def _stream_preview(
+        self, port: AnswerPreviewPort, actor: AuthenticatedActor, scope: AnswerPreviewScope
+    ) -> AsyncGenerator[str]:
+        forwarded: UUID | None = None
+        async with port.subscribe(scope) as frames:
+            async for frame in frames:
+                if frame.scope != scope or frame.expires_at <= datetime.now(UTC):
+                    continue
+                current = await self._current_actor(actor)
+                if current is None:
+                    return
+                allowed = False
+                with CancelScope(shield=True):
+                    async with self._transactions(current) as transaction:
+                        allowed = await transaction.repository.admits_answer_preview(
+                            actor=current, frame=frame
+                        )
+                        await transaction.commit()
+                if not allowed and forwarded != frame.attempt_id:
+                    continue
+                forwarded = frame.attempt_id if allowed and frame.kind == "append" else None
+                # Deliberately omit the id field. An empty id would reset the durable cursor.
+                payload = frame.public_json(abort=not allowed)
+                yield f"event: assistant.turn.delta.v1\ndata: {payload}\n\n"
+
+    async def stream(
+        self, *, actor: AuthenticatedActor, conversation_id: UUID, after_sequence: int
+    ) -> AsyncGenerator[str]:
+        async with aclosing(
+            self._stream_durable(
+                actor=actor, conversation_id=conversation_id, after_sequence=after_sequence
+            )
+        ) as durable:
+            if self._preview is None:
+                async for frame in durable:
+                    yield frame
+                return
+
+            try:
+                await self.authorize(actor=actor, conversation_id=conversation_id)
+            except ResourceNotFoundError:
+                return
+            scope = AnswerPreviewScope(actor.organization_id, actor.membership_id, conversation_id)
+            async with aclosing(self._stream_preview(self._preview, actor, scope)) as preview:
+                sources = (durable, preview)
+                pending = {source: asyncio.create_task(anext(source)) for source in sources}
+                try:
+                    while pending:
+                        await asyncio.wait(pending.values(), return_when=asyncio.FIRST_COMPLETED)
+                        for source in sources:
+                            task = pending.get(source)
+                            if task is None or not task.done():
+                                continue
+                            del pending[source]
+                            try:
+                                frame = task.result()
+                            except StopAsyncIteration:
+                                if source is durable:
+                                    return
+                            except Exception:
+                                if source is durable:
+                                    raise
+                            else:
+                                yield frame
+                                pending[source] = asyncio.create_task(anext(source))
+                finally:
+                    for task in pending.values():
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending.values(), return_exceptions=True)

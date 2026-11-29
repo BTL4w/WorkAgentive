@@ -418,3 +418,217 @@ async def run_candidate_turn(
             assert "driver_pin" not in legacy_turn.run.execution_plan
     finally:
         await engine.dispose()
+
+
+@pytest.mark.skipif(os.getenv("RUN_REDIS_INTEGRATION") != "1", reason="requires owned Redis")
+@pytest.mark.parametrize("scenario", ["verified", "rejected", "disabled"])
+async def test_native_preview_streams_before_the_verified_worker_commit(
+    scenario: str, record_property: Callable[[str, object], None]
+) -> None:
+    import asyncio
+    from collections.abc import AsyncIterator
+    from contextlib import aclosing
+    from time import monotonic
+
+    from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+    from pydantic import SecretStr
+
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+    )
+    from app.modules.assistant.application.answer_preview import AnswerPreviewScope
+    from app.modules.assistant.application.event_service import AssistantEventService
+    from app.modules.optimization.adapters.redis_runtime import create_redis_runtime
+    from tests.test_assistant_answer_preview_integration import read_sse_event
+    from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
+
+    enabled, reject = scenario != "disabled", scenario == "rejected"
+    organization_id, membership_id = uuid4(), uuid4()
+    settings = Settings(
+        environment="test",
+        ai_provider="mock",
+        ai_model="native-preview-test",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(organization_id,),
+        assistant_answer_preview_enabled=enabled,
+        redis_wakeup_enabled=True,
+        redis_url=SecretStr(os.environ["REDIS_TEST_URL"]),
+        redis_namespace="worker-" + uuid4().hex[:20],
+    )
+    engine = create_database_engine(settings)
+    redis = create_redis_runtime(settings)
+    release = asyncio.Event()
+    prefix = '{"outcome":"ANSWER","summary":"Reply","blocks":[{"kind":"text","text":"Draft prefix'
+    artifact = "APPLIED" if reject else "NONE"
+    suffix = f' completed"}}],"artifact_state":"{artifact}","stop_reason":"DONE"}}'
+
+    class Provider:
+        attempts = 0
+
+        def bind(self, **_: object) -> "Provider":
+            return self
+
+        def bind_tools(self, *_: object, **_kwargs: object) -> "Provider":
+            assert not enabled
+            return self
+
+        async def ainvoke(self, _: list[BaseMessage]) -> AIMessage:
+            self.attempts += 1
+            return AIMessage(content=prefix + suffix)
+
+        async def astream(self, _: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
+            assert enabled
+            self.attempts += 1
+            yield AIMessageChunk(content=prefix)
+            await release.wait()
+            yield AIMessageChunk(
+                content=suffix,
+                response_metadata={"finish_reason": "stop"},
+                usage_metadata={"input_tokens": 12, "output_tokens": 7, "total_tokens": 19},
+            )
+
+    provider = Provider()
+
+    def factory(**_: object) -> Provider:
+        return provider
+
+    try:
+        async with engine.begin() as connection:
+            await seed_members(connection, ((organization_id, membership_id),))
+            user_id = await connection.scalar(
+                text("SELECT user_id FROM memberships WHERE id=:id"), {"id": membership_id}
+            )
+        assert isinstance(user_id, UUID)
+        actor = AuthenticatedActor(
+            user_id=user_id,
+            email="assistant@example.test",
+            display_name="Assistant",
+            organization_id=organization_id,
+            membership_id=membership_id,
+            organization_name="Preview test",
+            role=MembershipRole.MANAGER,
+        )
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLAssistantTransactionFactory(sessions, wakeup=redis.wakeup)
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        artifacts = build_candidate_artifacts()
+        admission = DriverAdmission(settings, artifacts)
+        service = AssistantService(
+            transaction_factory=transactions,
+            planning_snapshot=PlanningSnapshot(),
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=admission,
+        )
+        created = await service.create_conversation(
+            actor=actor, locale="en", title="Preview", request_id="create", idempotency_key="create"
+        )
+        conversation_id = created.conversation.id
+        submitted_at = monotonic()
+        draft_elapsed: float | None = None
+        submitted = await service.post_message(
+            actor=actor,
+            conversation_id=conversation_id,
+            message="Hello",
+            locale="en",
+            card_action=None,
+            if_match_version=None,
+            request_id="submit",
+            idempotency_key="submit",
+        )
+        preview = redis.answer_preview
+        assert (preview is not None) == enabled
+        executor = ToolLoopTurnExecutor(
+            sessions=sessions,
+            transactions=transactions,
+            actors=actors,
+            admission=admission,
+            artifacts=artifacts,
+            gateway=OpenAINativeToolGateway(
+                model_name=settings.ai_model,
+                api_key=SecretStr("offline"),
+                chat_model_factory=factory,
+            ),
+            answer_preview=redis.answer_preview,
+        )
+        worker = AssistantJobService(
+            transaction_factory=transactions,
+            handler=AssistantExecutionService(actor_resolver=actors, runtime=executor).execute,
+            organization_scopes={organization_id},
+        )
+        events = AssistantEventService(
+            transaction_factory=transactions,
+            actors=actors,
+            wakeup=redis.wakeup,
+            preview=redis.answer_preview,
+            heartbeat_seconds=0.1,
+        )
+        async with (
+            aclosing(
+                events.stream(
+                    actor=actor,
+                    conversation_id=conversation_id,
+                    after_sequence=submitted.event.sequence,
+                )
+            ) as stream,
+            asyncio.TaskGroup() as tasks,
+        ):
+            assert (await anext(stream)).startswith(": heartbeat")
+            if preview is not None:
+                assert redis.client is not None
+                channel = preview.channel(
+                    AnswerPreviewScope(organization_id, membership_id, conversation_id)
+                )
+                async with asyncio.timeout(3):
+                    while True:
+                        counters = await redis.client.pubsub_numsub(channel)  # pyright: ignore[reportUnknownMemberType]
+                        if counters and counters[0][1]:
+                            break
+                        await asyncio.sleep(0.01)
+            processed = tasks.create_task(
+                worker.run_once(worker_id="native-preview-test", organization_id=organization_id)
+            )
+            try:
+                if enabled:
+                    draft = await read_sse_event(stream, "assistant.turn.delta.v1")
+                    draft_elapsed = monotonic() - submitted_at
+                    assert "Draft prefix" in draft and not draft.startswith("id:")
+                    snapshot = await service.get_conversation(
+                        actor=actor, conversation_id=conversation_id
+                    )
+                    assert "Draft prefix" not in str(snapshot.messages)
+                    assert all(
+                        event.event_type != "assistant.turn.delta.v1" for event in snapshot.events
+                    )
+                    assert not processed.done()
+            finally:
+                release.set()
+            if reject:
+                aborted = await read_sse_event(stream, "assistant.turn.delta.v1")
+                while '"kind":"abort"' not in aborted:
+                    aborted = await read_sse_event(stream, "assistant.turn.delta.v1")
+            assert await processed
+            canonical = await service.get_conversation(actor=actor, conversation_id=conversation_id)
+            canonical_elapsed = monotonic() - submitted_at
+            response_events = sum(
+                event.event_type == "assistant.turn.response.v1" for event in canonical.events
+            )
+            assert response_events == 1
+            record_property("durable_response_events", response_events)
+            record_property("canonical_ms", round(canonical_elapsed * 1000))
+            if draft_elapsed is not None:
+                assert draft_elapsed < canonical_elapsed
+                record_property("draft_ms", round(draft_elapsed * 1000))
+            blocks = canonical.messages[-1].content_blocks
+            if reject:
+                assert blocks[0]["kind"] == "safe_error"
+                assert "Draft prefix" not in str(canonical.messages)
+                assert provider.attempts == 2
+            else:
+                assert blocks == ({"kind": "text", "text": "Draft prefix completed"},)
+                assert provider.attempts == 1
+    finally:
+        await redis.aclose()
+        await engine.dispose()

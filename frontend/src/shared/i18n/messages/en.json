@@ -317,6 +317,7 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "markdown": { "copyCode": "Copy code", "copied": "Copied", "responseReady": "Assistant reply ready", "jumpToLatest": "Jump to latest message", "verifyingDraft": "Draft · Verifying" },
     "retrieval": {
       "title": "Web research",
       "citation": "Source {number}: {title}",
@@ -458,6 +459,7 @@
       }
     },
     "role": { "you": "You", "assistant": "AI Assistant" },
+    "timing": { "workedFor": "Worked for {duration}", "workingFor": "Working for {duration}" },
     "status": { "PENDING": "Pending", "RUNNING": "Running", "COMPLETED": "Completed", "FAILED": "Failed" },
     "activity": { "default": "The Assistant is performing a safe step", "details": "View activity details", "agent": "Agent", "step": "Step", "safeStep": "Processing authorized work data", "safeSteps": "{count, plural, one {# authorized work-data processing step} other {# authorized work-data processing steps}}", "status": "Status" },
     "evidence": { "title": "Work evidence" },

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
 
 import type { AssistantMessage } from "./contracts";
+import { formatWorkedDuration } from "./message-timing";
 import { Transcript } from "./transcript";
 
 const callbacks = {
@@ -236,6 +237,46 @@ describe("Transcript", () => {
     expect(screen.getByText("Đã giao Task · v5")).toBeVisible();
     expect(screen.getByText("Khối lượng vượt capacity đã biết")).toBeVisible();
   });
+
+  it("displays user sent time and Worked for duration + timestamp on assistant responses", () => {
+    const userMessage: AssistantMessage = {
+      id: "50000000-0000-4000-8000-000000000001",
+      sequence: 1,
+      role: "USER",
+      content_blocks: [{ kind: "text", text: "Kiểm tra tiến độ" }],
+      created_at: "2026-08-18T10:00:00Z",
+    };
+    const assistantMessage: AssistantMessage = {
+      id: "50000000-0000-4000-8000-000000000002",
+      sequence: 2,
+      role: "ASSISTANT",
+      content_blocks: [{ kind: "text", text: "Đã kiểm tra xong." }],
+      created_at: "2026-08-18T10:01:12Z",
+    };
+
+    renderWithAppProviders(<Transcript messages={[userMessage, assistantMessage]} canManage {...callbacks} />);
+
+    const userArticle = screen.getByText("Kiểm tra tiến độ").closest("article")!;
+    const userTime = userArticle.querySelector("time");
+    expect(userTime).not.toBeNull();
+    expect(userTime).toHaveAttribute("datetime", "2026-08-18T10:00:00Z");
+    expect(userArticle.textContent).not.toContain("Worked for");
+
+    const assistantArticle = screen.getByText("Đã kiểm tra xong.").closest("article")!;
+    const assistantTime = assistantArticle.querySelector("time");
+    expect(assistantTime).not.toBeNull();
+    expect(assistantTime).toHaveAttribute("datetime", "2026-08-18T10:01:12Z");
+    expect(assistantArticle.textContent).toContain("Worked for 1m 12.00s");
+    expect(assistantArticle.querySelector(".assistant-meta-sep")?.textContent).toBe("-");
+  });
+
+  it("formats sub-second, second, minute, and hour work durations with 2 decimals", () => {
+    expect(formatWorkedDuration(450)).toBe("0.45s");
+    expect(formatWorkedDuration(4234)).toBe("4.23s");
+    expect(formatWorkedDuration(60_000)).toBe("1m 0.00s");
+    expect(formatWorkedDuration(72_350)).toBe("1m 12.35s");
+    expect(formatWorkedDuration(3_900_000)).toBe("1h 5m 0.00s");
+  });
 });
 
 it("renders verified retrieval sources in the shared transcript", async () => {
@@ -247,4 +288,53 @@ it("renders verified retrieval sources in the shared transcript", async () => {
   }]} canManage={false} {...callbacks}/>);
   expect(screen.getByRole("region", {name:"Nghiên cứu web"})).toBeVisible();
   expect(screen.getByRole("link", {name:"Nguồn 1: Public planning guide"})).toHaveAttribute("href","https://example.org/guide");
+});
+
+it("renders Markdown in assistant prose and preserves literal user text", () => {
+  const messages: AssistantMessage[] = [
+    {
+      ...activityMessage(1, "ai.activity.workflow_generating"),
+      role: "USER",
+      content_blocks: [{ kind: "text", text: "# Tiêu đề\n**chữ**" }],
+    },
+    {
+      ...activityMessage(2, "ai.activity.workflow_generating"),
+      content_blocks: [
+        { kind: "text", text: "# Phản hồi" },
+        { kind: "question", question: "- Câu hỏi", response_context: {} },
+        { kind: "work_evidence", summary: "**Bằng chứng đã đọc**", evidence: [{
+          evidence_id: "e1",
+          resource_type: "task",
+          resource_id: "10000000-0000-4000-8000-000000000001",
+        }] },
+      ],
+    },
+  ];
+  const { container } = renderWithAppProviders(<Transcript messages={messages} canManage {...callbacks} />);
+  expect(container.querySelector(".role-user .assistant-message-content p")?.textContent).toBe("# Tiêu đề\n**chữ**");
+  expect(screen.getByRole("heading", { name: "Phản hồi" })).toBeVisible();
+  expect(screen.getByText("Câu hỏi").closest("li")).toBeVisible();
+  expect(container.querySelector(".assistant-evidence strong")).toHaveTextContent("Bằng chứng đã đọc");
+  expect(screen.getByText("10000000-0000-4000-8000-000000000001")).toBeVisible();
+});
+
+it("renders received answer blocks immediately without a typing timer", () => {
+  const requestFrame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", requestFrame);
+  const message: AssistantMessage = {
+    id: "11111111-1111-4111-8111-111111111111", sequence: 1, role: "ASSISTANT",
+    content_blocks: [
+      { kind: "text", text: "Alpha ".repeat(20) },
+      { kind: "text", text: "Beta ".repeat(20) },
+      { kind: "text", text: "Gamma ".repeat(20) },
+    ],
+    created_at: "2026-11-29T14:00:00Z",
+  };
+  const view = renderWithAppProviders(<Transcript messages={[message]}
+    canManage={false} {...callbacks} />);
+  const content = view.container.querySelector(".assistant-message-content")!;
+  expect(content).toHaveTextContent("Alpha");
+  expect(content).toHaveTextContent("Beta");
+  expect(content).toHaveTextContent("Gamma");
+  expect(requestFrame).not.toHaveBeenCalled();
 });

@@ -16,7 +16,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     EVALUATOR_ID,
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
-from work_management_ai.agents.orchestrator.tool_loop import ToolLoopOrchestrator
+from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -412,7 +412,7 @@ def make_harness(
         (AgentId.PLANNING, "Prepares and revises plans for review."),
     ),
 ) -> tuple[
-    ToolLoopOrchestrator,
+    OrchestratorRunner,
     OrchestratorInput,
     RunScope,
     RunLease,
@@ -588,7 +588,7 @@ def make_harness(
         tool_sequence_fixtures={seq_key: responses},
     )
 
-    orchestrator = ToolLoopOrchestrator(
+    orchestrator = OrchestratorRunner(
         gateway=gateway,
         catalog=catalog,
         pipeline=pipeline,

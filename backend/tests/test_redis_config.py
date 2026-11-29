@@ -89,3 +89,23 @@ def test_enabled_retrieval_admission_requires_runtime_injection() -> None:
             tools=cast(Any, None),
             transactions=cast(Any, None),
         )
+
+
+@pytest.mark.asyncio
+async def test_answer_preview_is_opt_in_and_requires_a_redis_url() -> None:
+    from app.modules.optimization.adapters.redis_runtime import create_redis_runtime
+
+    assert create_redis_runtime(Settings()).answer_preview is None
+    with pytest.raises(ValidationError, match="REDIS_URL_REQUIRED"):
+        Settings(assistant_answer_preview_enabled=True)
+
+    runtime = create_redis_runtime(
+        Settings(
+            assistant_answer_preview_enabled=True, redis_url=SecretStr("redis://localhost:1/0")
+        )
+    )
+    try:
+        assert runtime.answer_preview is not None
+        assert runtime.wakeup is None
+    finally:
+        await runtime.aclose()

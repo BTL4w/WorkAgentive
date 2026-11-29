@@ -3,7 +3,7 @@
 import json
 import logging
 import traceback
-from typing import cast
+from typing import Literal, cast
 
 import httpx
 import pytest
@@ -643,3 +643,120 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert "max_completion_tokens" not in payload
         assert "parallel_tool_calls" not in payload
         assert cast(dict[str, object], payload["response_format"])["type"] == "json_schema"
+
+
+class Preview:
+    def __init__(self) -> None:
+        self.parts: list[tuple[int, str]] = []
+        self.aborted = False
+
+    async def append(self, block_index: int, text: str) -> None:
+        self.parts.append((block_index, text))
+
+    async def flush(self) -> None:
+        pass
+
+    async def abort(self) -> None:
+        self.aborted = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "openrouter"])
+async def test_only_native_final_text_streams_before_schema_validation(
+    provider: Literal["openai", "openrouter"],
+) -> None:
+    from collections.abc import AsyncIterator
+
+    from langchain_core.messages import AIMessageChunk
+
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.model_gateway.answer_preview import answer_preview_scope
+
+    preview = Preview()
+
+    class StreamingChat(StubChat):
+        def bind(self, **kwargs: object) -> "StreamingChat":
+            assert kwargs["stream_usage"] is True
+            return self
+
+        async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
+            yield AIMessageChunk(content='{"outcome":"ANSWER","summary":"Private summary",')
+            assert preview.parts == []
+            yield AIMessageChunk(content='"blocks":[{"kind":"text","text":"Xin')
+            assert preview.parts == [(0, "Xin")]
+            yield AIMessageChunk(content=r"\n\uD83D")
+            assert "".join(text for _, text in preview.parts) == "Xin\n"
+            yield AIMessageChunk(
+                content=r'\uDE00"}],"artifact_state":"NONE","stop_reason":"DONE"}',
+                response_metadata={"finish_reason": "stop"},
+                usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+            )
+            # Providers can repeat finish reason and usage in a trailing metadata chunk.
+            yield AIMessageChunk(
+                content="",
+                response_metadata={"finish_reason": "stop"},
+                usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+            )
+
+    stub = StreamingChat(AssertionError("eligible request should use astream"))
+
+    def factory(**_: object) -> StreamingChat:
+        return stub
+
+    adapter = OpenAINativeToolGateway(
+        model_name="configured-model",
+        api_key=SecretStr("fake-key"),
+        provider=provider,
+        chat_model_factory=factory,
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="turn-1.step-2",
+        items=request().items,
+        tools=(),
+        response_schema=ModelFinalResponse,
+    )
+    with answer_preview_scope(preview, ModelFinalResponse):
+        result = await adapter.generate_step(req)
+    assert not preview.aborted
+    assert "".join(text for _, text in preview.parts) == "Xin\n😀"
+    assert result.final and result.final.blocks[0].text == "Xin\n😀"
+    assert result.usage == ModelUsage(20, 5)
+    assert stub.calls == 0
+
+    guarded = Preview()
+    stub.outcome = AIMessage(content=result.final.model_dump_json())
+    with answer_preview_scope(guarded, ModelFinalResponse):
+        await adapter.generate_step(req.model_copy(update={"tools": request().tools}))
+    assert not guarded.parts
+    assert stub.calls == 1
+
+
+def test_preview_extractor_ignores_other_blocks_and_rejects_ambiguous_prefixes() -> None:
+    from work_management_ai.model_gateway.answer_preview import AnswerTextExtractor
+
+    extractor = AnswerTextExtractor()
+    assert extractor.feed('{"outcome":"NEEDS_INPUT","blocks":[{"kind":"question","text":"Why') == ()
+    extractor = AnswerTextExtractor()
+    assert (
+        extractor.feed(
+            '{"outcome":"ANSWER","summary":"hidden","blocks":[{"kind":"work_evidence","text":"summary"},'
+        )
+        == ()
+    )
+    assert extractor.feed('{"kind":"text","text":"Actual') == ((1, "Actual"),)
+
+    with pytest.raises(ValueError):
+        AnswerTextExtractor().feed('{"blocks":[{"kind":"text","text":"Result')
+    with pytest.raises(ValueError):
+        AnswerTextExtractor().feed('{"outcome":"ANSWER","blocks":[{"text":"out of order')
+    with pytest.raises(ValueError):
+        AnswerTextExtractor().feed('{"outcome":"ANSWER","outcome":"ANSWER","blocks":[]}')
+
+    with pytest.raises(ValueError):
+        AnswerTextExtractor().feed(
+            '{"outcome":"NEEDS_INPUT","outcome":"ANSWER","blocks":[{"kind":"text","text":"No'
+        )
+    extractor = AnswerTextExtractor()
+    assert extractor.feed('{"outcome":"ANSWER","blocks":[{"kind":"work_evidence",') == ()
+    with pytest.raises(ValueError):
+        extractor.feed(r'"k\u0069nd":"text","text":"Unverified evidence')

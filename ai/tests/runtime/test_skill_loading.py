@@ -292,7 +292,9 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
 
     from pydantic import BaseModel
 
-    from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import build_tool_loop_prompt
+    from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+        build_conversation_prompt,
+    )
     from work_management_ai.model_gateway.tool_contracts import ToolCall
     from work_management_ai.runtime.contracts import ContextReference
     from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
@@ -314,7 +316,7 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
     from .test_tool_pipeline import Log
 
     f = SkillFixture(tmp_path, monkeypatch, body=b"a" * length)
-    prompt = build_tool_loop_prompt(locale="en", skills=f.loader.catalog(f.scope))
+    prompt = build_conversation_prompt(locale="en", skills=f.loader.catalog(f.scope))
     assert "`fixture_context`" in str(prompt.content)
     assert "fixture_context@1" not in str(prompt.content)
     selector_schema = LoadSkillInput.model_json_schema()["properties"]["skill_ref"]

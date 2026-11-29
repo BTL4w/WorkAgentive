@@ -40,15 +40,22 @@ and return one coherent response. Coordinate work through the tools available fo
   Report a change as applied only when the runtime confirms it.
 
 ## Output
+Write user-facing text and question blocks as readable Markdown. Use short paragraphs
+separated by blank lines. Put every numbered or bulleted list item on its own line.
+Use bold for short item labels where helpful. Never pack several list items into one
+paragraph. Inside JSON strings, encode line breaks as \\n escapes so decoded text
+contains actual newlines.
+
 Reassess after each result. Return one permitted tool call if it can make meaningful progress.
 Otherwise, use the supplied response schema to ask one focused question if essential information
 is still missing, answer the request, or explain the remaining limitation."""
 
 
-def build_tool_loop_prompt(
+def build_conversation_prompt(
     *,
     locale: Literal["vi", "en"],
     skills: tuple[SkillMetadata, ...],
+    tools_available: bool = True,
     repair_hint: str | None = None,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
@@ -58,6 +65,15 @@ def build_tool_loop_prompt(
         else "Respond in English unless the user requests Vietnamese."
     )
     system = f"{_WORKCREW_SYSTEM}\n\n{language}\n\n# Orchestrator\n\n{_ORCHESTRATOR_DEVELOPER}"
+    if not tools_available:
+        system += (
+            "\n\nNo tools are available for this step. Describe only what you can do now. "
+            "For a greeting or a question you can answer directly, use outcome ANSWER, "
+            "a text block with the answer, and artifact_state NONE for ordinary conversation. "
+            "For text and question blocks, set capability and message_key to null and citations "
+            "to an empty array. Use NEEDS_INPUT with a question block only if essential "
+            "information is missing. An optional follow-up question can be part of a text block."
+        )
     if skills:
         entries: list[str] = []
         for skill in skills:

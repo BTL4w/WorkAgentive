@@ -1080,7 +1080,20 @@
         ],
         "properties": {
           "conversation": "ref:ConversationResponse",
-          "messages": "array:ref:MessageResponse"
+          "messages": "array:ref:MessageResponse",
+          "response_refs": "array:ref:AssistantResponseRef|null"
+        }
+      },
+      "AssistantResponseRef": {
+        "required": [
+          "turn_id",
+          "orchestration_run_id",
+          "message_id"
+        ],
+        "properties": {
+          "turn_id": "string:uuid",
+          "orchestration_run_id": "string:uuid",
+          "message_id": "string:uuid"
         }
       },
       "ReportResponseBlock": {

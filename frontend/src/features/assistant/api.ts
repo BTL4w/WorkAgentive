@@ -43,8 +43,11 @@ export function listConversations(): Promise<AssistantConversation[]> {
     .then((result) => result.items);
 }
 
-export function getConversation(conversationId: string): Promise<ApiResult<ConversationSnapshot>> {
-  return requestJsonWithMetadata(`/api/v1/ai/conversations/${conversationId}`, {
+export function getConversation(
+  conversationId: string, includeResponseRefs = false,
+): Promise<ApiResult<ConversationSnapshot>> {
+  const query = includeResponseRefs ? "?include_response_refs=true" : "";
+  return requestJsonWithMetadata(`/api/v1/ai/conversations/${conversationId}${query}`, {
     schema: conversationSnapshotSchema,
   });
 }

@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 
@@ -146,7 +146,7 @@ describe("AssistantShell", () => {
     const current = () => ({ ...conversation, title, updated_at: updatedAt,
       last_message_sequence: accepted ? 1 : 0 });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations" && init?.method === "POST") {
         created = true;
         return response(current(), 201);
@@ -180,7 +180,7 @@ describe("AssistantShell", () => {
 
   it("stores the selected conversation in the URL for refresh reconstruction", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) {
         return response({ conversation, messages: [] });
@@ -228,7 +228,7 @@ describe("AssistantShell", () => {
   it("reconstructs the selected transcript after one transient snapshot failure", async () => {
     let snapshotAttempts = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) {
         snapshotAttempts += 1;
@@ -258,7 +258,7 @@ describe("AssistantShell", () => {
       return { close() {} };
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) {
         const current = snapshotSequence;
@@ -340,7 +340,7 @@ describe("AssistantShell", () => {
     const keys: string[] = [];
     let created = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations" && init?.method === "POST") {
         created = true;
         return response({ ...conversation, last_message_sequence: 0 }, 201);
@@ -376,7 +376,7 @@ describe("AssistantShell", () => {
   ] as const)("%s admission %s retains text and the exact retry key", async (locale, status, code, text) => {
     const keys: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (!init?.method) return response({ conversation, messages: [] });
       keys.push(new Headers(init.headers).get("Idempotency-Key") ?? "");
@@ -455,7 +455,7 @@ describe("AssistantShell", () => {
 
   it("posts Ask AI revision with the projected exact proposal version", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) return response(proposalSnapshot());
       if (path === `/api/v1/proposals/${proposalId}/versions/2`) return response(proposalVersion());
@@ -511,7 +511,7 @@ describe("AssistantShell", () => {
       created_at: "2026-08-13T10:01:00Z",
     }] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) return response(teamSnapshot);
       if (path === `/api/v1/recommendations/${recommendationId}/versions/1`) return response(recommendation);
@@ -551,7 +551,7 @@ describe("AssistantShell", () => {
       content_blocks: [{ kind: "team_recommendation", project_id: proposalId, recommendation_id: recommendationId, recommendation_version: 1, status: "PROPOSED", explanation_status: "AVAILABLE" }],
     }] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) return response(teamSnapshot);
       if (path === `/api/v1/recommendations/${recommendationId}/versions/1`) return response(recommendation);
@@ -577,7 +577,7 @@ describe("AssistantShell", () => {
   it("edits the proposal inline, expands weeks on demand, and keeps exact-version mutations", async () => {
     const invalidateQueries = vi.spyOn(QueryClient.prototype, "invalidateQueries");
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
+      const path = String(input).split("?")[0];
       if (path === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (path === `/api/v1/ai/conversations/${conversationId}`) return response(proposalSnapshot());
       if (path === `/api/v1/proposals/${proposalId}/versions/2`) return response(proposalVersion());
@@ -658,4 +658,115 @@ it("reuses the original chat mutation identity after a committed response is los
   expect(requests[1].get("Idempotency-Key")).toBe(requests[0].get("Idempotency-Key"));
   expect(requests[1].get("If-Match")).toBe('"1"');
   vi.unstubAllGlobals();
+});
+
+it("replaces a preview with a corrected canonical message without a duplicate", async () => {
+  const runId = "88888888-8888-4888-8888-888888888888";
+  const attemptId = "99999999-9999-4999-8999-999999999999";
+  const history = { conversation: { ...conversation, last_message_sequence: 0 }, messages: [] };
+  const committed = { ...history, conversation, messages: [{
+    id: messageId,
+    role: "ASSISTANT",
+    sequence: 2,
+    content_blocks: [{ kind: "text", text: "**Kết quả đã xác minh**" }],
+    created_at: conversation.updated_at,
+  }], response_refs: [{ turn_id: workflowRunId, orchestration_run_id: runId, message_id: messageId }] };
+  let data: typeof history | typeof committed = history;
+  let activeOptions: Parameters<typeof import("./event-source").connectAssistantEvents>[0];
+  let frame: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; return 1; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const fetch = vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/api/v1/ai/conversations" ? response({ items: [conversation] }) : response(data));
+  vi.stubGlobal("fetch", fetch);
+  const view = renderWithAppProviders(<AssistantShell
+    actor={managerActor}
+    conversationId={conversationId}
+    connectEvents={(options) => { activeOptions = options; return noEvents(); }}
+  />);
+  try {
+    await screen.findByText("Tôi có thể giúp gì cho bạn?");
+    const requests = fetch.mock.calls.length;
+    const delta = {
+      conversation_id: conversationId,
+      turn_id: workflowRunId,
+      orchestration_run_id: runId,
+      attempt_id: attemptId,
+      offset: 0,
+      kind: "append" as const,
+      block_index: 0,
+      text: "Văn bản tạm",
+    };
+    act(() => {
+      activeOptions.onPreview?.(delta);
+      frame?.(16);
+    });
+    const draftArticle = screen.getByText("Văn bản tạm").closest("article");
+    expect(draftArticle).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(requests);
+
+    data = committed;
+    act(() => activeOptions.onPoll?.());
+    const reply = await screen.findByText("Kết quả đã xác minh");
+    expect(reply.closest("article")).toBe(draftArticle);
+    expect(screen.getByText("Trợ lý đã trả lời")).toBeInTheDocument();
+    expect(screen.getAllByText("Kết quả đã xác minh")).toHaveLength(1);
+    expect(screen.queryByText("Văn bản tạm")).toBeNull();
+    act(() => {
+      activeOptions.onPreview?.({ ...delta, offset: 1, text: "Đến muộn" });
+      frame?.(32);
+    });
+    expect(screen.queryByText("Đến muộn")).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses the first refreshed snapshot as history after reopening the same conversation", async () => {
+  const first = { id: messageId, sequence: 1, role: "ASSISTANT",
+    content_blocks: [{ kind: "text", text: "Đã đọc" }], created_at: conversation.updated_at };
+  const unseen = { ...first, id: proposalId, sequence: 2, content_blocks: [{ kind: "text", text: "Tin khi đang ở trang khác" }] };
+  const current = { ...first, id: approvalId, sequence: 3, content_blocks: [{ kind: "text", text: "Tin mới trong Assistant" }] };
+  let messages = [first];
+  let onPoll: (() => void) | undefined;
+  const schedule = vi.fn(() => 1);
+  vi.stubGlobal("requestAnimationFrame", schedule);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/api/v1/ai/conversations" ? response({ items: [conversation] })
+      : response({ conversation: { ...conversation, last_message_sequence: messages.length }, messages })));
+
+  const connect = (options: Parameters<typeof import("./event-source").connectAssistantEvents>[0]) => {
+    onPoll = options.onPoll;
+    return noEvents();
+  };
+  function App() {
+    const [activeSection, setSection] = useState<"assistant" | "projects">("assistant");
+    return <>
+      <button onClick={() => setSection((value) => value === "assistant" ? "projects" : "assistant")}>Switch pane</button>
+      <AssistantShell actor={managerActor} conversationId={conversationId} activeSection={activeSection} connectEvents={connect} />
+    </>;
+  }
+  const view = renderWithAppProviders(<App />);
+  try {
+    expect(await screen.findByText("Đã đọc")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Switch pane" }));
+    messages = [first, unseen];
+    fireEvent.click(screen.getByRole("button", { name: "Switch pane" }));
+    expect(await screen.findByText("Tin khi đang ở trang khác")).toBeVisible();
+    expect(schedule).not.toHaveBeenCalled();
+
+    messages = [first, unseen, current];
+    act(() => onPoll?.());
+    expect(await screen.findByText("Tin mới trong Assistant")).toBeVisible();
+
+    schedule.mockClear();
+    act(() => onPoll?.());
+    await waitFor(() => expect(screen.getByText("Tin mới trong Assistant")).toBeVisible());
+    expect(schedule).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
 });

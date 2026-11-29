@@ -388,6 +388,11 @@ Required APIs:
 - Approve, edit, reject, stale proposal and idempotent replay tests.
 - Bilingual golden cases and prompt-injection cases.
 
+The [agent behavior evaluation guide](docs/evaluation/agent-behavior-evaluation.md)
+records reference scenarios for the Orchestrator native tool-loop refactor and
+future Retrieve evaluations within I3 scope. The scenarios cover handoff quality,
+tool and source selection, decisions after observations, and stopping behavior.
+
 #### Definition of Done
 
 - Every authenticated role can open the same full-page Assistant, create or
@@ -1064,6 +1069,28 @@ excerpts with explicit limitations when synthesis is unavailable.
   automatic page storage, live origin fetching, Exa Answer/Agent/Deep Search,
   model changes, business mutations and automatic provider fallback.
 
+### MCP Connector Candidates
+
+These candidates are recorded for future evaluation. Any integration requires
+explicit scope authorization and the applicable activation gates. The I3 web
+slice uses the existing Exa HTTP adapter.
+
+| MCP server | Candidate tools | Agent fit and scope |
+| --- | --- | --- |
+| [Exa MCP](https://exa.ai/docs/reference/exa-mcp) | `web_search_exa` for public sources. | Retrieve. Compare against the I3 Exa Auto Search and cache-only Contents adapter before considering a transport change. |
+| [Gmail MCP](https://developers.google.com/workspace/gmail/api/reference/mcp) | `search_threads`, `get_thread` for the connected user's mailbox. | Retrieve returns source excerpts to the Orchestrator, such as an email confirming a deadline. Gmail is the proposed first external read connector. Its personal-account pilot favors the Gmail API, and Google lists Gmail MCP as Developer Preview. |
+| [Google Drive MCP](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server) | `search_files`, `read_file_content` for permitted documents. | Retrieve calls the tools. Planning or Reporting can use the returned evidence for requirements or policies. Google lists Drive MCP as Developer Preview. |
+| [Google Calendar MCP](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) | Free/busy lookup for explicit assignment review. | Assignment consumes availability through the I1 application service. Any event creation uses the approved application-service path. |
+| [Slack MCP](https://docs.slack.dev/ai/slack-mcp-server/) | Message search and thread reads for project context and decisions. | Retrieve. A later candidate beyond the proposed Gmail, Drive and Teams sequence. |
+
+The [external retrieval design](docs/superpowers/specs/2026-10-18-external-retrieval-and-personal-gmail-design.md)
+records the proposed web search, document RAG and external connector sequence.
+If an MCP adapter is authorized, map reviewed operations from allowlisted
+servers to typed application-owned contracts. WorkCrew checks agent tool
+allowlists, actor and tenant scope, and provider permissions at execution.
+The Orchestrator uses typed handoffs for retrieval, and external writes follow
+the existing human approval and audit rules.
+
 ## 5. Post-MVP Deployment Track
 
 This track may begin after the Core MVP Exit Gate. It does not wait for I1 or I2.
@@ -1352,6 +1379,12 @@ Task Execution Agent never expands its own scope or approves its own output.
   agents, peer-to-peer delegation and autonomous scope expansion.
 
 ## 7. Global Definition of Done
+
+The [agentic evaluation guide](docs/evaluation/agentic-evaluation-guide.md)
+describes how to design capability and regression suites, run isolated trials,
+verify final state, and compare end-to-end task success on held-out cases.
+Use trace metrics to diagnose failures and assess authorization, tenant
+isolation and approval as independent deterministic gates.
 
 Every phase or track item is complete only when all applicable conditions pass:
 

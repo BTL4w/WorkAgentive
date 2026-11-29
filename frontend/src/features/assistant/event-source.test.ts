@@ -15,8 +15,8 @@ class FakeEventSource {
     listeners.push(listener as (event: MessageEvent) => void);
     this.listeners.set(type, listeners);
   }
-  emit(type: string, sequence: number) {
-    const event = { lastEventId: String(sequence), data: "{}" } as MessageEvent;
+  emit(type: string, sequence: number, data = "{}") {
+    const event = { lastEventId: String(sequence), data } as MessageEvent;
     for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
   close() { this.closed = true; }
@@ -100,4 +100,38 @@ describe("Assistant EventSource", () => {
 
     expect(onPoll).toHaveBeenCalledTimes(3);
   });
+});
+
+it("keeps id-less draft frames out of the durable sequence and polling paths", () => {
+  const onSequence = vi.fn();
+  const onPreview = vi.fn();
+  const onPoll = vi.fn();
+  const conversationId = "11111111-1111-4111-8111-111111111111";
+  const connection = connectAssistantEvents({
+    conversationId,
+    initialSequence: 3,
+    eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    onSequence,
+    onPreview,
+    onPoll,
+  });
+  const source = FakeEventSource.instances.at(-1)!;
+  const payload = {
+    conversation_id: conversationId,
+    turn_id: "22222222-2222-4222-8222-222222222222",
+    orchestration_run_id: "33333333-3333-4333-8333-333333333333",
+    attempt_id: "44444444-4444-4444-8444-444444444444",
+    offset: 0,
+    kind: "append",
+    block_index: 0,
+    text: "Draft",
+  };
+  source.emit("assistant.turn.delta.v1", 3, JSON.stringify(payload));
+  source.emit("assistant.turn.delta.v1", 3, JSON.stringify({ ...payload, text: "😀".repeat(1025) }));
+  source.emit("assistant.turn.response.v1", 4);
+
+  expect(onPreview.mock.calls).toEqual([[payload]]);
+  expect(onSequence.mock.calls).toEqual([[4]]);
+  expect(onPoll).not.toHaveBeenCalled();
+  connection.close();
 });

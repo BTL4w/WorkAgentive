@@ -27,14 +27,8 @@ runtime:
   checkpoint: durable
   model_policy: native_tool_calling
 
-allowed_skills: [explore_work_context@1]
-allowed_tools:
-  - load_skill@1
-  - delegate_agent@2
-  - explore_projects@1
-  - read_project_context@1
-  - read_actor_context@1
-  - automation.preview@1
+allowed_skills: []
+allowed_tools: []
 
 approval:
   produced_writes: NEVER

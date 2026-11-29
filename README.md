@@ -1,0 +1,495 @@
+# WorkCrew
+
+AI-native work management with a coordinated crew of agents.
+
+A domain-neutral enterprise work-management platform with a conversation-first
+Assistant and usable Manager/Employee screens. PostgreSQL stores business facts;
+a bounded Orchestrator delegates to Specialist Agents through typed handoffs.
+AI prepares drafts and proposals, while application authorization and human gates
+control business writes.
+
+## Product name and GitHub repository
+
+The product is **WorkCrew**. The UI uses this name in both Vietnamese and English;
+the API documentation is titled **WorkCrew API**. The intended GitHub repository
+name is `workcrew`.
+
+To rename the existing repository on GitHub:
+
+1. Open <https://github.com/BTL4w/ai-native-work-management/settings>.
+2. In **General → Repository name**, enter `workcrew` and click **Rename**.
+3. After the GitHub rename succeeds, update this checkout's SSH remote:
+
+```bash
+cd /home/btl4w/code/ai-native-work-management
+git remote set-url origin git@github.com:BTL4w/workcrew.git
+git remote -v
+```
+
+The local checkout directory can retain its current name. Python package/import
+names, database/session identifiers and Compose project/volume names remain
+unchanged to preserve the existing development environment and data.
+
+These instructions do not rename the remote repository or commit/push local
+changes automatically. See [GitHub's repository rename documentation](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository).
+
+## Current implementation
+
+Status as of **2026-10-06**, after Phase 5 Task 9 (`6487ca1`):
+
+| Area | Available capabilities |
+| --- | --- |
+| Manual work management | Session login, organization roles, tenant-scoped Projects/Tasks, assignment, status transitions and My Tasks. |
+| Planning and Assistant | Vietnamese/English conversation UI, structured planning proposals, goals, milestones, weekly plans, dependencies, acceptance criteria and exact-version approval. |
+| People and assignment | Skills, capacity, leave, Project Team, deterministic candidate ranking and explicit assignment. |
+| Progress and risk | Owner-confirmed Daily Updates, original evidence, evidence-support assessments, blockers, stored AI risk assessments and replan proposals. |
+| Reports and feedback | Daily/weekly immutable metric snapshots, verified AI narratives, edit/reject/publish, publication history and feedback tied to exact versions. |
+| Chat and automation | Report/status cards; daily-summary schedules with optional Manager-review narrative drafts from the exact committed summary. |
+
+Phase 5 **Tasks 1–9 are implemented and pushed**. Phase 5 and the Core MVP Exit
+Gate remain open. The next task is **Task 10**.
+
+| Remaining Phase 5 task | Deliverable |
+| --- | --- |
+| 10 — Actual outcomes and review rates | Verified business outcomes linked to feedback; ACCEPT/EDIT/REJECT rates using distinct terminal generations. |
+| 11 — Evaluation dataset curation | Permission-safe, deduplicated, reviewed and immutable versioned datasets with separate GOLDEN/HELD_OUT splits. |
+| 12 — Bilingual measured evaluation | Reporting golden cases and measured safety/correctness gates integrated into `make eval`. |
+| 13 — Admin evaluation runs | Tenant-scoped evaluation API/jobs and minimal Admin status UI. |
+| 14 — AI payload retention | Inventory and purge of raw context/redacted traces, expired-checkpoint guards and preserved business history. |
+| 15 — Core MVP closure | Vietnamese/English end-to-end flows, provider-disabled fallback and Definition of Done evidence. |
+
+The current `make eval` runs Phase 2–4 suites. Reporting evaluation datasets,
+Admin evaluation runs and the complete retention purge are remaining work;
+configured retention limits alone do not mean the purge pipeline is implemented.
+Calendar, Qdrant, GraphRAG, Kubernetes/Jenkins/GKE, model training and self-hosted
+inference belong to later activated tracks.
+
+## Repository structure
+
+```text
+frontend/          Next.js, React, TypeScript and bilingual product UI
+backend/app/       FastAPI, domain/application services and database adapters
+backend/alembic/   PostgreSQL migrations, tenant constraints and RLS
+backend/tests/     Unit, API, database and integration tests
+ai/                Model Gateway, Agent Runtime, agents, skills and evaluators
+frontend/e2e/      Playwright browser flows
+compose.yaml       Local PostgreSQL, API, frontend and worker containers
+PLAN.md            Phase order, scope, activation gates and Definition of Done
+```
+
+The backend is a modular monolith with one worker importing the same backend/AI
+packages. The AI package is a code boundary within that runtime. Current agents
+include Orchestrator, Work Intelligence, Planning, Assignment, Daily Update,
+Risk and Reporting. Agent manifests, budgets, tool allowlists, verification and
+current tenant/role checks constrain their execution.
+
+## Project documentation
+
+- [Execution rules](AGENTS.md)
+- [Implementation sequence and exit gates](PLAN.md)
+- [Product intent and long-term architecture](AI_Native_Work_Management_System_Description.md)
+
+`PLAN.md`, the system description and planning/runbook artifacts under `docs/`
+are currently local documents excluded from Git and may not be present in a
+fresh clone. The links above refer to the canonical working checkout. In the canonical working checkout, Phase 5 details are
+in `docs/superpowers/plans/2026-10-04-phase-5-management-report-feedback-evaluation.md`
+and `docs/runbooks/phase5-reports.md`.
+
+## Accepted local environment
+
+Run Codex and all repository commands inside Ubuntu WSL2 from the Linux-native
+checkout:
+
+```bash
+cd ~/code/ai-native-work-management
+```
+
+Windows PowerShell is reserved for host-level backup or WSL management. Keeping
+the repository on the WSL filesystem avoids the `/mnt/c` filesystem overhead for
+Git, uv, pnpm, Next.js and test tooling.
+
+Prerequisites in Ubuntu are GNU Make, Linux `uv`, Node.js 24 managed by `nvm`,
+Python 3.13 (managed by uv), Corepack from that Node installation, and Docker
+Desktop with WSL integration enabled for the Ubuntu distro. The verified Node runtime is `v24.18.1`.
+
+In a fresh Ubuntu shell, activate the Linux Node runtime and Corepack before
+running repository commands:
+
+```bash
+source ~/.nvm/nvm.sh
+nvm install 24
+nvm alias default 24
+nvm use 24
+corepack enable
+command -v node
+command -v corepack
+node --version
+node -p process.platform
+```
+
+The two executable paths must resolve to the active `nvm` Node 24 installation,
+and `process.platform` must report `linux`.
+
+Do not copy or reuse `backend/.venv`, `ai/.venv` or `frontend/node_modules` from
+a Windows checkout. Recreate these directories inside Ubuntu from the committed
+lockfiles.
+
+The stable repository commands are:
+
+```bash
+make dev
+make bootstrap
+make lint
+make typecheck
+make ai-typecheck
+make test
+make ai-test
+make migration-check
+make eval
+```
+
+## One-command local development
+
+From the repository root, create local configuration files if they do not
+already exist, then prepare the database:
+
+```bash
+test -f .env || cp .env.example .env
+test -f backend/.env || cp backend/.env.example backend/.env
+make bootstrap
+```
+
+`make bootstrap` installs locked backend/frontend dependencies, starts PostgreSQL,
+applies migrations and idempotently seeds demo accounts. The seed output includes
+`organization=<uuid>`. For the local mock-AI demo, set these values in
+`backend/.env`, replacing the organization placeholder with that real UUID:
+
+```dotenv
+APP_AI_PROVIDER=mock
+APP_REPORTING_TIMEZONE=Asia/Ho_Chi_Minh
+APP_WORKER_ORGANIZATION_IDS='["<organization-uuid-from-seed>"]'
+```
+
+Then start development:
+
+```bash
+make dev
+```
+
+`make` is an alias through the default `dev` target. It prepares the environment
+and runs FastAPI, Next.js and the worker in parallel. An empty worker organization
+list leaves the worker idle; queued AI jobs and summary deliveries need a
+configured tenant scope. Host API/worker processes read `backend/.env`; root
+`.env` configures Compose. Use the same provider and reporting timezone for API
+and worker. Stop the foreground dev servers with `Ctrl+C`; stop PostgreSQL with:
+
+```bash
+make down
+```
+
+Demo accounts all use the local-only password `WorkDemo123!`:
+
+| Persona | Email |
+| --- | --- |
+| Admin | `admin@example.test` |
+| Manager | `manager@example.test` |
+| Employee | `employee@example.test` |
+
+## AI providers and manual fallback
+
+| Provider | Purpose |
+| --- | --- |
+| `disabled` | Default configuration; exercise manual flows and explicit AI-unavailable behavior. |
+| `mock` | Deterministic local demos and automated tests, with no provider credentials. |
+| `openai` | Hosted calls through the Model Gateway; requires `APP_AI_MODEL` and `APP_OPENAI_API_KEY` in the ignored environment configuration. |
+
+Manual Project/Task, assignment, Daily Update and metrics-only report flows remain
+available with AI disabled. The worker is still needed for background in-app
+summary delivery. Mock results verify workflow behavior; they do not measure
+hosted-model quality.
+
+## Local authentication API
+
+After `make` has started the application, log in and store the HttpOnly session
+cookie in a temporary cookie jar:
+
+```bash
+curl -i -c /tmp/work-management.cookies \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"manager@example.test","password":"WorkDemo123!"}' \
+  http://localhost:8000/api/v1/auth/login
+```
+
+Resolve the current authenticated actor, then revoke the session:
+
+```bash
+curl -b /tmp/work-management.cookies http://localhost:8000/api/v1/me
+curl -i -X POST -b /tmp/work-management.cookies \
+  http://localhost:8000/api/v1/auth/logout
+```
+
+The cookie contains an opaque random credential and an organization locator.
+PostgreSQL stores only the token's SHA-256 hash. The organization value is not
+trusted as authorization: the token must resolve to an active membership inside
+the same RLS tenant context.
+
+The browser-facing login page is `http://localhost:3000/login`. Browser API calls
+use the same-origin `/api/v1` path, which Next.js proxies to FastAPI. Configure a
+different backend origin with `API_ORIGIN` when necessary.
+
+## Project API
+
+With a Manager or Admin session in the cookie jar, create and inspect a Project:
+
+```bash
+curl -i -b /tmp/work-management.cookies \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: project-create-demo-001' \
+  -d '{"name":"Customer onboarding","description":"Standardize onboarding"}' \
+  http://localhost:8000/api/v1/projects
+
+curl -b /tmp/work-management.cookies \
+  http://localhost:8000/api/v1/projects
+```
+
+`POST /api/v1/projects` and `PATCH /api/v1/projects/{project_id}` require an
+`Idempotency-Key` of 16–128 characters. Updates also require the current version
+as `If-Match: "<version>"`; Project responses expose the matching `ETag`.
+Manager/Admin can read all Projects in their tenant. Employees see only Projects
+that contain a Task assigned to them.
+
+## Task and member APIs
+
+Manager/Admin can list assignable members, create an assigned Task and manage it
+through the fixed Phase 1 workflow:
+
+```bash
+curl -b /tmp/work-management.cookies http://localhost:8000/api/v1/members
+
+curl -i -b /tmp/work-management.cookies \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: task-create-demo-001' \
+  -d '{"project_id":"<project-uuid>","title":"Collect documents","assignee_membership_id":"<membership-uuid>","due_date":"2026-10-15"}' \
+  http://localhost:8000/api/v1/tasks
+```
+
+Task updates and status transitions require `If-Match` plus an idempotency key.
+Employees use `/api/v1/my-tasks`, see only their assigned Tasks, and may perform
+only the documented `TO_DO ↔ IN_PROGRESS ↔ DONE` edges on those Tasks.
+
+## Local PostgreSQL
+
+Prerequisite: Docker Desktop with WSL integration enabled for this distro.
+
+Start only PostgreSQL and wait for its health check:
+
+```bash
+make db-up
+docker compose ps postgres
+```
+
+Verify the database and Alembic connection:
+
+```bash
+docker compose exec -T postgres \
+  psql -U work_management -d work_management -c "select current_database(), current_user;"
+
+cd backend
+uv run alembic upgrade head
+uv run alembic current --check-heads
+RUN_POSTGRES_INTEGRATION=1 uv run pytest -m integration
+```
+
+Stop the container without deleting local database data:
+
+```bash
+docker compose down
+```
+
+The default credentials are local demonstration values only. Override them in
+the ignored root `.env` file when needed, and update `APP_DATABASE_URL` in
+`backend/.env` to match when running API/worker processes on the host. Do not use
+`docker compose down -v` unless deleting the local database volume is intentional.
+
+## Frontend development
+
+Prerequisites:
+
+- Node.js 24 LTS
+- Corepack
+
+Run the frontend:
+
+```bash
+cd frontend
+corepack pnpm@10 install --frozen-lockfile
+corepack pnpm@10 dev
+```
+
+Development uses Next.js with Webpack because Turbopack's first route compilation
+can exceed the memory available to this WSL setup. On `/mnt/c`, the first compile
+can still take tens of seconds due to Windows/WSL filesystem I/O; later requests
+are cached. Keeping the repository on the WSL Linux filesystem gives a faster dev
+loop.
+
+Frontend quality checks:
+
+```bash
+cd frontend
+corepack pnpm@10 lint
+corepack pnpm@10 typecheck
+corepack pnpm@10 test
+corepack pnpm@10 build
+```
+
+Root commands include `make lint`, `make typecheck`, `make test` and
+`make migration-check`.
+
+For the browser acceptance test, install Playwright Chromium and its Ubuntu
+runtime dependencies once:
+
+```bash
+cd frontend
+corepack pnpm@10 exec playwright install chromium
+sudo corepack pnpm@10 exec playwright install-deps chromium
+```
+
+Then run the production-build E2E flow from the repository root with mock AI and
+the reporting timezone expected by the fixtures:
+
+```bash
+APP_AI_PROVIDER=mock APP_REPORTING_TIMEZONE=Asia/Ho_Chi_Minh make test-e2e
+```
+
+The command recreates a dedicated `work_management_e2e` database, then uses
+isolated ports `3100` and `8100` plus `.next-e2e`. It neither mutates the normal
+local database nor stops/reuses a development server on ports `3000`/`8000`.
+
+## Backend development
+
+The backend owns authentication, authorization, business invariants, transaction
+boundaries, tenant-scoped APIs, audit/outbox records, reporting and feedback.
+SQLAlchemy/Alembic manage PostgreSQL persistence and RLS. The latest implemented
+migration is `0037` (optional summary narrative and report provenance).
+
+Prerequisite: install [uv](https://docs.astral.sh/uv/).
+
+Run the backend:
+
+```bash
+cd backend
+make up
+```
+
+Database commands from `backend/`:
+
+```bash
+make migrate
+make seed
+make migration-check
+```
+
+FastAPI runs at `http://localhost:8000`; its development API documentation is at
+`http://localhost:8000/docs`.
+
+Backend quality checks:
+
+```bash
+cd backend
+make lint
+make format-check
+make typecheck
+make test
+make test-integration
+uv run alembic heads
+```
+
+## Reports and daily-summary narrative
+
+Managers/Admins can open a Project → Reports/Báo cáo to generate a daily or weekly
+report. Deterministic metrics persist immediately in an immutable snapshot;
+optional AI generation runs asynchronously through the Orchestrator and Reporting
+Agent. The UI exposes queued/running/review/unavailable states. Edit, reject or
+review and publish the exact narrative version. Metrics-only publication remains
+available independently of AI generation.
+
+Assistant requests can prepare a report or return verified read-only Project
+status. Cards expose captured metrics, sources and limitations, with links to the
+full report. Ambiguous Project references require clarification.
+
+In Project → Daily summaries/Tổng hợp hằng ngày, configure timezone, weekdays,
+cutoff and recipients. Enable **Create an AI narrative draft/Tạo bản nháp diễn giải
+AI**, preview and confirm. The default mode is `NONE`; omission preserves the
+current mode. Changes apply to the next window and do not backfill old windows.
+
+The primary digest is delivered once per window, including when AI fails. Its
+optional `DAILY_SUMMARY` report uses that exact committed snapshot, with a
+separate review/publication link for authorized Managers. `included_*` metrics
+are partial subtotals of included digest items, not full Project totals. Create a
+fresh ordinary report for full-scope metrics. Employees receive only `OWN_WORK`
+summary projections, without the Project report link or raw narrative.
+
+## Local containers
+
+The existing Compose stack can run the API, frontend and worker alongside
+PostgreSQL:
+
+```bash
+make containers-build
+make containers-config-check
+make containers-up
+```
+
+For this mode, set `APP_AI_PROVIDER`, `APP_REPORTING_TIMEZONE` and
+`APP_WORKER_ORGANIZATION_IDS` in the root `.env`. `make containers-up` applies
+migrations and seeds the demo through the API startup command. Obtain the tenant
+UUID from its seed log and configure the worker scope; recreate the services
+with `make containers-up` after changing configuration. Evidence originals use
+the private `evidence_data` volume shared by API and worker.
+
+Stop the containers while retaining volumes:
+
+```bash
+make containers-down
+```
+
+Host development and the container stack use the same default ports. Run one
+mode at a time. Local Compose is a development environment, separate from the
+Post-MVP deployment track.
+
+## Verification
+
+Run the repository checks from the root:
+
+```bash
+make lint
+make -C backend format-check
+make -C ai format-check
+make typecheck
+make ai-typecheck
+make test
+make ai-test
+make migration-check
+make eval
+```
+
+`make migration-check` applies migrations, checks the Alembic head/schema drift
+and runs the PostgreSQL integration suite. `make test` runs backend/default and
+frontend tests; `make ai-test` also proves the AI package in its isolated locked
+environment.
+
+For focused reporting browser checks, prepare the disposable database and build:
+
+```bash
+make e2e-db-reset
+API_ORIGIN=http://127.0.0.1:8100 NEXT_DIST_DIR=.next-e2e corepack pnpm@10 --dir frontend build:e2e
+APP_AI_PROVIDER=mock APP_REPORTING_TIMEZONE=Asia/Ho_Chi_Minh corepack pnpm@10 --dir frontend test:e2e e2e/report-schedule-flow.spec.ts --workers=1
+APP_AI_PROVIDER=disabled APP_REPORTING_TIMEZONE=Asia/Ho_Chi_Minh corepack pnpm@10 --dir frontend test:e2e e2e/report-schedule-flow.spec.ts --workers=1
+```
+
+Task 9 verification recorded on 2026-10-06: 1,030 backend/default tests, 333
+PostgreSQL integration tests, 256 frontend tests and 350 isolated AI tests passed.
+Lint, formatting, type checks, migration head `0037` and schema-drift checks
+passed. Scheduled-report browser flows passed in Vietnamese and English with
+both mock and disabled providers. These are Task 9 results; full Core MVP closure,
+Phase 5 evaluation gates and hosted-provider quality remain pending.

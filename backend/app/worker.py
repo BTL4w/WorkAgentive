@@ -761,6 +761,7 @@ async def _run_worker_with_tracing(
         reference_check=verify_candidate_ref,
         active_context_seed=candidate_context,
         block_projector=retrieval_projector,
+        answer_preview=redis_runtime.answer_preview,
     )
     assistant_execution_service = AssistantExecutionService(
         actor_resolver=actor_resolver,

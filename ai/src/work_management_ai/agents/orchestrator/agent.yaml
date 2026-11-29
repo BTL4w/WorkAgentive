@@ -34,7 +34,7 @@ runtime:
   model_policy: structured_reasoning
 
 allowed_skills: []
-allowed_tools: [automation.preview@1]
+allowed_tools: []
 
 approval:
   produced_writes: NEVER

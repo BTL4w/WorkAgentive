@@ -1,34 +1,55 @@
-import { RetrievalAnswerBlock } from "./blocks/retrieval-answer-block";
-import { PlanningDraftBlock } from "./blocks/planning-draft-block";
-import { ReportBlock } from "./blocks/report-block";
-import { DailySummaryBlock } from "./blocks/daily-summary-block";
-import { RiskBlock } from "./blocks/risk-block";
-import { DailyUpdateBlock } from "./blocks/daily-update-block";
-import { useTranslations } from "next-intl";
+import { useEffect, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
 
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
 import type { CandidateOverrideInput, RecommendationVersion } from "@/features/project-team/contracts";
 import { WorkAgentiveMark } from "@/shared/brand/workagentive-logo";
 
-import type { AssistantMessage, AssistantBlock } from "./contracts";
 import { ActivityBlock } from "./blocks/activity-block";
 import { AssignmentResultBlock } from "./blocks/assignment-result-block";
+import { DailySummaryBlock } from "./blocks/daily-summary-block";
+import { DailyUpdateBlock } from "./blocks/daily-update-block";
 import { PlanningBlock } from "./blocks/planning-block";
+import { PlanningDraftBlock } from "./blocks/planning-draft-block";
+import { ReportBlock } from "./blocks/report-block";
+import { RetrievalAnswerBlock } from "./blocks/retrieval-answer-block";
+import { RiskBlock } from "./blocks/risk-block";
 import { SafeErrorBlock } from "./blocks/safe-error-block";
 import { TeamDecisionBlock } from "./blocks/team-decision-block";
 import { TeamRecommendationBlock } from "./blocks/team-recommendation-block";
 import { UnavailableBlock } from "./blocks/unavailable-block";
 import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
+import { MarkdownContent } from "./markdown-content";
+import { MessageContent } from "./message-content";
+import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
+import { useStickyTranscriptScroll } from "./use-sticky-transcript-scroll";
+import type { AssistantBlock, AssistantMessage } from "./contracts";
+import {
+  computeDurationMs,
+  formatFullTimestamp,
+  formatMessageClock,
+  formatWorkedDuration,
+  parseTimestampMs,
+} from "./message-timing";
 
 type ProposalBlock = Extract<AssistantBlock, { kind: "proposal" }>;
 type ActivityBlockData = Extract<AssistantBlock, { kind: "activity" }>;
 type TeamRecommendationBlockData = Extract<AssistantBlock, { kind: "team_recommendation" }>;
 type TranscriptEntry =
   | { kind: "message"; message: AssistantMessage }
-  | { kind: "activity_group"; id: string; blocks: ActivityBlockData[] };
+  | {
+    kind: "activity_group";
+    id: string;
+    blocks: ActivityBlockData[];
+    startedAt: string;
+    endedAt: string;
+  };
 
-export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onPrepareDraft, onSelectPrompt }: {
+export function Transcript({ messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onPrepareDraft, onSelectPrompt }: {
   messages: AssistantMessage[];
+  latestCanonicalMessageId?: string;
+  draft?: AnswerPreviewDraft | null;
+  responseKeys?: ReadonlyMap<string, string>;
   canManage: boolean;
   onEdit: (block: ProposalBlock, content: ProposalContent) => Promise<boolean>;
   onRevise: (block: ProposalBlock, instruction: string) => void;
@@ -42,11 +63,13 @@ export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, o
   onSelectPrompt?: (prompt: string) => void;
 }) {
   const t = useTranslations("assistant");
+  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll();
   const ordered = messages.toSorted((left, right) => left.sequence - right.sequence);
   const seenDrafts=new Set<string>();
   const deduped=ordered.map(message=>({...message,content_blocks:message.content_blocks.filter(block=>{if(block.kind!=="planning_draft")return true;const key=`${block.draft_id}:${block.draft_version}`;if(seenDrafts.has(key))return false;seenDrafts.add(key);return true;})})).filter(message=>message.content_blocks.length);
   const visibleMessages = collapseProposalBlocks(deduped);
   const entries = groupConsecutiveActivities(visibleMessages);
+  const turnStarts = resolveTurnStartTimes(entries);
   const latestTeamVersions = latestRecommendationVersions(visibleMessages);
   const starterCards = canManage
     ? [
@@ -61,8 +84,13 @@ export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, o
       { key: "blocker", tone: "warn", tag: t("starter.employee.blockerTag"), title: t("starter.employee.blockerTitle"), desc: t("starter.employee.blockerDesc"), prompt: t("starter.employee.blockerPrompt") },
       { key: "research", tone: "neutral", tag: t("starter.employee.researchTag"), title: t("starter.employee.researchTitle"), desc: t("starter.employee.researchDesc"), prompt: t("starter.employee.researchPrompt") },
     ];
-  return <div className="assistant-transcript" aria-live="polite">
-    {visibleMessages.length === 0 ? <div className="assistant-empty">
+  return <div className="assistant-transcript-region">
+    <div className="assistant-transcript" ref={viewportRef}>
+    <div className="assistant-transcript-content" ref={contentRef}>
+    <div className="sr-only" role="status">
+      {latestCanonicalMessageId ? <span key={latestCanonicalMessageId}>{t("markdown.responseReady")}</span> : null}
+    </div>
+    {visibleMessages.length === 0 && !draft ? <div className="assistant-empty">
       <div className="assistant-empty-mark" aria-hidden="true">
         <WorkAgentiveMark size={28} />
       </div>
@@ -86,30 +114,170 @@ export function Transcript({ messages, canManage, onEdit, onRevise, onApprove, o
         ))}
       </div> : null}
     </div> : null}
-    {entries.map((entry) => entry.kind === "activity_group" ? <article className="assistant-message role-assistant" data-side="left" key={entry.id}>
-      <p className="assistant-message-role">{t("role.assistant")}</p>
-      <div className="assistant-message-content">
-        <ActivityBlock block={entry.blocks[0]} groupedBlocks={entry.blocks} />
-      </div>
-    </article> : <article className={`assistant-message role-${entry.message.role.toLowerCase()}`} data-side={entry.message.role === "USER" ? "right" : "left"} key={entry.message.id}>
-      <p className="assistant-message-role">{entry.message.role === "USER" ? t("role.you") : t("role.assistant")}</p>
-      <div className="assistant-message-content">{entry.message.content_blocks.map((block, index) => <BlockView
-        key={`${entry.message.id}-${index}`}
-        block={block}
-        canManage={canManage}
-        onEdit={onEdit}
-        onRevise={onRevise}
-        onApprove={onApprove}
-        onReject={onReject}
-        onTeamRevise={onTeamRevise}
-        onTeamManualRevise={onTeamManualRevise}
-        onTeamDecide={onTeamDecide}
-        latestTeamVersions={latestTeamVersions}
-        onContinueManually={onContinueManually}
-        onPrepareDraft={onPrepareDraft}
-      />)}</div>
-    </article>)}
+    {[...entries.map((entry, index) => {
+      if (entry.kind === "activity_group") {
+        const isActive = isActivityRunning(entry.blocks);
+        const hasLaterResponseInTurn = hasFollowingResponseInTurn(entries, index);
+        const turnStartIso = turnStarts[index] ?? entry.startedAt;
+        const durationMs = !isActive && !hasLaterResponseInTurn
+          ? computeDurationMs(turnStartIso, entry.endedAt)
+          : null;
+        return <article className="assistant-message role-assistant" data-side="left" key={entry.id}>
+          <MessageHeader
+            role="ASSISTANT"
+            roleLabel={t("role.assistant")}
+            timestampIso={entry.endedAt}
+            turnStartIso={turnStartIso}
+            durationMs={durationMs}
+            live={isActive && !hasLaterResponseInTurn}
+          />
+          <div className="assistant-message-content">
+            <ActivityBlock block={entry.blocks[0]} groupedBlocks={entry.blocks} />
+          </div>
+        </article>;
+      }
+      const isUser = entry.message.role === "USER";
+      const turnStartIso = turnStarts[index];
+      const durationMs = isUser ? null : computeDurationMs(turnStartIso, entry.message.created_at);
+      return <article className={`assistant-message role-${entry.message.role.toLowerCase()}`} data-side={isUser ? "right" : "left"} key={responseKeys?.get(entry.message.id) ?? entry.message.id}>
+        <MessageHeader
+          role={entry.message.role}
+          roleLabel={isUser ? t("role.you") : t("role.assistant")}
+          timestampIso={entry.message.created_at}
+          turnStartIso={turnStartIso}
+          durationMs={durationMs}
+          live={false}
+        />
+        <div className="assistant-message-content">
+          <MessageContent
+            blocks={entry.message.content_blocks.map((block, index) => ({ index, block }))}
+            markdown={entry.message.role === "ASSISTANT"}
+            renderBlock={(block, blockIndex) => <BlockView
+              key={`${entry.message.id}-${blockIndex}`}
+              block={block}
+              role={entry.message.role}
+              canManage={canManage}
+              onEdit={onEdit}
+              onRevise={onRevise}
+              onApprove={onApprove}
+              onReject={onReject}
+              onTeamRevise={onTeamRevise}
+              onTeamManualRevise={onTeamManualRevise}
+              onTeamDecide={onTeamDecide}
+              latestTeamVersions={latestTeamVersions}
+              onContinueManually={onContinueManually}
+              onPrepareDraft={onPrepareDraft}
+            />}
+          />
+        </div>
+      </article>;
+    }),
+    draft ? (
+      <article className="assistant-message role-assistant" data-side="left" key={answerPreviewKey(draft)}>
+        <header className="assistant-message-header">
+          <p className="assistant-message-role">{t("role.assistant")}</p>
+          <span className="assistant-message-meta" role="status">{t("markdown.verifyingDraft")}</span>
+        </header>
+        <div className="assistant-message-content">
+          <MessageContent
+            blocks={draft.blocks.map(({ index, text }) => ({ index, block: { kind: "text", text } }))}
+            preview
+          />
+        </div>
+      </article>
+    ) : null]}
+    </div>
+    </div>
+    {showJump ? <button type="button" className="assistant-jump-to-bottom" aria-label={t("markdown.jumpToLatest")} onClick={jumpToBottom}>↓</button> : null}
   </div>;
+}
+
+function MessageHeader({
+  role,
+  roleLabel,
+  timestampIso,
+  turnStartIso,
+  durationMs,
+  live,
+}: {
+  role: AssistantMessage["role"];
+  roleLabel: string;
+  timestampIso: string;
+  turnStartIso: string | null;
+  durationMs: number | null;
+  live: boolean;
+}) {
+  const t = useTranslations("assistant.timing");
+  const locale = useLocale();
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
+  const clock = formatMessageClock(timestampIso, locale);
+  const fullTimestamp = formatFullTimestamp(timestampIso, locale) ?? undefined;
+  const isUser = role === "USER";
+
+  const liveStartMs = live ? parseTimestampMs(turnStartIso ?? timestampIso) : null;
+  const liveElapsedMs = liveStartMs !== null ? Math.max(0, nowMs - liveStartMs) : null;
+  const workedText = !isUser
+    ? live && liveElapsedMs !== null
+      ? t("workingFor", { duration: formatWorkedDuration(liveElapsedMs) })
+      : durationMs !== null
+        ? t("workedFor", { duration: formatWorkedDuration(durationMs) })
+        : null
+    : null;
+
+  return (
+    <div className="assistant-message-header">
+      <p className="assistant-message-role">{roleLabel}</p>
+      {workedText || clock ? (
+        <span className={`assistant-message-meta ${live ? "is-live" : ""}`}>
+          {workedText ? <span className="assistant-worked-duration">{workedText}</span> : null}
+          {workedText && clock ? (
+            <span className="assistant-meta-sep" aria-hidden="true">-</span>
+          ) : null}
+          {clock ? (
+            <time className="assistant-message-time" dateTime={timestampIso} title={fullTimestamp}>
+              {clock}
+            </time>
+          ) : null}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function resolveTurnStartTimes(entries: TranscriptEntry[]): Array<string | null> {
+  let activeTurnStart: string | null = null;
+  return entries.map((entry) => {
+    if (entry.kind === "message" && entry.message.role === "USER") {
+      activeTurnStart = entry.message.created_at;
+      return entry.message.created_at;
+    }
+    if (entry.kind === "activity_group") {
+      if (activeTurnStart === null) activeTurnStart = entry.startedAt;
+      return activeTurnStart;
+    }
+    return activeTurnStart;
+  });
+}
+
+function isActivityRunning(blocks: ActivityBlockData[]): boolean {
+  if (blocks.some((block) => block.status === "FAILED")) return false;
+  return blocks.some((block) => block.status === "RUNNING" || block.status === "PENDING");
+}
+
+function hasFollowingResponseInTurn(entries: TranscriptEntry[], index: number): boolean {
+  for (let nextIndex = index + 1; nextIndex < entries.length; nextIndex += 1) {
+    const candidate = entries[nextIndex];
+    if (candidate.kind === "message" && candidate.message.role === "USER") return false;
+    if (candidate.kind === "message" && candidate.message.role !== "USER") return true;
+  }
+  return false;
 }
 
 function latestRecommendationVersions(messages: AssistantMessage[]) {
@@ -176,12 +344,14 @@ function groupConsecutiveActivities(messages: AssistantMessage[]): TranscriptEnt
     const workflowGroup = workflowRunId ? workflowGroups.get(workflowRunId) : undefined;
     if (workflowGroup) {
       workflowGroup.blocks.push(...blocks);
+      workflowGroup.endedAt = message.created_at;
       continue;
     }
 
     const previous = entries.at(-1);
     if (!workflowRunId && previous?.kind === "activity_group") {
       previous.blocks.push(...blocks);
+      previous.endedAt = message.created_at;
       continue;
     }
 
@@ -189,6 +359,8 @@ function groupConsecutiveActivities(messages: AssistantMessage[]): TranscriptEnt
       kind: "activity_group",
       id: message.id,
       blocks: [...blocks],
+      startedAt: message.created_at,
+      endedAt: message.created_at,
     };
     entries.push(group);
     if (workflowRunId) workflowGroups.set(workflowRunId, group);
@@ -211,8 +383,9 @@ function sharedWorkflowRunId(blocks: ActivityBlockData[]): string | null {
     : null;
 }
 
-function BlockView({ block, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onPrepareDraft }: {
+function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onPrepareDraft }: {
   block: AssistantBlock;
+  role: AssistantMessage["role"];
   canManage: boolean;
   onEdit: (block: ProposalBlock, content: ProposalContent) => Promise<boolean>;
   onRevise: (block: ProposalBlock, instruction: string) => void;
@@ -230,11 +403,11 @@ function BlockView({ block, canManage, onEdit, onRevise, onApprove, onReject, on
     case "report":
     case "project_status": return <ReportBlock block={block} canManage={canManage}/>;
     case "daily_summary": return canManage ? <DailySummaryBlock block={block}/> : null;
-    case "text": return <p>{block.text}</p>;
+    case "text": return role === "ASSISTANT" ? <MarkdownContent text={block.text} /> : <p>{block.text}</p>;
     case "activity": return <ActivityBlock block={block} />;
     case "retrieval_answer": return <RetrievalAnswerBlock block={block}/>;
-    case "work_evidence": return <WorkEvidenceBlock block={block} />;
-    case "question": return <p>{block.question}</p>;
+    case "work_evidence": return <WorkEvidenceBlock block={block} markdown={role === "ASSISTANT"} />;
+    case "question": return role === "ASSISTANT" ? <MarkdownContent text={block.question} /> : <p>{block.question}</p>;
     case "capability_unavailable": return <UnavailableBlock block={block} />;
     case "planning_draft": return <PlanningDraftBlock block={block} canManage={canManage} onPrepare={onPrepareDraft}/>;
     case "planning_run": return <section className="assistant-block assistant-activity"><p>{t("planning.status", { status: block.status })}</p></section>;

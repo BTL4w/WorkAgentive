@@ -35,6 +35,7 @@ WORKDIR /workspace/frontend
 
 COPY --from=builder --chown=node:node /workspace/frontend/.next/standalone ./
 COPY --from=builder --chown=node:node /workspace/frontend/.next/static ./.next/static
+COPY --from=builder --chown=node:node /workspace/frontend/public ./public
 
 USER node
 

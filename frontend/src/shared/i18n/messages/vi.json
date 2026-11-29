@@ -317,6 +317,7 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "markdown": { "copyCode": "Sao chép mã", "copied": "Đã sao chép", "responseReady": "Trợ lý đã trả lời", "jumpToLatest": "Về cuối cuộc trò chuyện", "verifyingDraft": "Bản nháp · Đang xác minh" },
     "retrieval": {
       "title": "Nghiên cứu web",
       "citation": "Nguồn {number}: {title}",
@@ -458,6 +459,7 @@
       }
     },
     "role": { "you": "Bạn", "assistant": "Trợ lý AI" },
+    "timing": { "workedFor": "Worked for {duration}", "workingFor": "Working for {duration}" },
     "status": { "PENDING": "Đang chờ", "RUNNING": "Đang thực hiện", "COMPLETED": "Hoàn tất", "FAILED": "Không thành công" },
     "activity": { "default": "Trợ lý đang xử lý một bước an toàn", "details": "Xem chi tiết hoạt động", "agent": "Agent", "step": "Bước", "safeStep": "Xử lý dữ liệu công việc đã được kiểm soát", "safeSteps": "{count, plural, one {# bước xử lý dữ liệu công việc đã được kiểm soát} other {# bước xử lý dữ liệu công việc đã được kiểm soát}}", "status": "Trạng thái" },
     "evidence": { "title": "Bằng chứng công việc" },

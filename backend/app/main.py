@@ -333,6 +333,7 @@ def create_app(
             resolved_assistant_event_service = AssistantEventService(
                 transaction_factory=assistant_transaction_factory,
                 wakeup=redis_runtime.wakeup,
+                preview=redis_runtime.answer_preview,
                 actors=CurrentActorService(
                     SqlAlchemyAuthTransactionFactory(create_session_factory(database_engine))
                 ),

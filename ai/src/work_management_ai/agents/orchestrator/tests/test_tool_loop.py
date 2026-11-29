@@ -1,4 +1,4 @@
-"""Task 10: ToolLoopOrchestrator model loop, strict final schema, verification and Explore runs."""
+"""Task 10: OrchestratorRunner model loop, strict final schema, verification and Explore runs."""
 
 import json
 from datetime import timedelta
@@ -21,9 +21,9 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
     evaluate_orchestrator_tool_loop,
 )
-from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import (
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     PROMPT_VERSION,
-    build_tool_loop_prompt,
+    build_conversation_prompt,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     PublishedResponse,
@@ -42,6 +42,7 @@ from work_management_ai.evaluation.tool_loop_harness import (
 from work_management_ai.evaluation.tool_loop_harness import (
     FixtureToolBackend as _SimpleToolBackend,
 )
+from work_management_ai.evaluation.tool_loop_harness import StaticAccessPort
 from work_management_ai.evaluation.tool_loop_harness import (
     answer_fixture as _answer_fixture,
 )
@@ -232,6 +233,23 @@ async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_pat
 
 
 # --- 2) Greeting-only: zero tool calls, zero skill body reads, real descriptors in request ---
+
+
+@pytest.mark.asyncio
+async def test_no_tools_request_guides_plain_text_response() -> None:
+    answer = _answer_fixture("Xin chào!")
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        responses=(answer,),
+        message="xin chào bạn bạn có thể làm gì?",
+    )
+    orch.catalog.access = StaticAccessPort(scope, frozenset(), frozenset())
+    await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    request = gateway.step_requests[0]
+    assert request.tools == ()
+    prompt = str(request.items[0].content)
+    assert "No tools are available for this step" in prompt
+    assert "capability and message_key to null" in prompt
 
 
 @pytest.mark.asyncio
@@ -599,6 +617,24 @@ async def test_no_progress_stops_after_two_identical_reads_without_new_info() ->
 
 
 @pytest.mark.asyncio
+async def test_repair_explains_outcome_for_answer_with_optional_followup() -> None:
+    answer = _answer_fixture("Tôi có thể trò chuyện và giải thích thông tin bạn cung cấp.")
+    invalid = _answer_fixture("Tôi có thể giúp bạn. Bạn muốn bắt đầu từ đâu?")
+    cast(dict[str, object], invalid["final"])["outcome"] = "NEEDS_INPUT"
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        responses=(invalid, answer),
+        message="xin chào bạn bạn có thể làm gì?",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    repair_prompt = str(gateway.step_requests[1].items[0].content)
+    assert "Use ANSWER with a text block if you can answer now" in repair_prompt
+    assert "NEEDS_INPUT requires a question block" in repair_prompt
+
+
+@pytest.mark.asyncio
 async def test_verifier_rejects_fabricated_citation_and_false_applied_claim() -> None:
     forged_id = uuid4()
     responses = (
@@ -895,7 +931,7 @@ def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert PROMPT_VERSION == "orchestrator-tool-loop.v3"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
-    system = build_tool_loop_prompt(locale="en", skills=())
+    system = build_conversation_prompt(locale="en", skills=())
     assert system.role == "system"
     content = str(system.content)
     assert content.startswith("You are a WorkCrew assistant.")
@@ -1781,3 +1817,44 @@ async def test_registered_evaluator_checks_candidate_tool_contracts() -> None:
     assert report["flat_scoped_handoff"] is True
     assert report["unique_project_overview"] is True
     assert report["hosted_quality"] == "NOT_RUN"
+
+
+@pytest.mark.asyncio
+async def test_verifier_aborts_rejected_preview_before_repair() -> None:
+    from work_management_ai.model_gateway.answer_preview import current_answer_preview
+
+    transitions: list[str] = []
+
+    class Sink:
+        async def append(self, block_index: int, text: str) -> None:
+            transitions.append(text)
+
+        async def flush(self) -> None:
+            transitions.append("flush")
+
+        async def abort(self) -> None:
+            transitions.append("abort")
+
+    responses = (
+        _answer_fixture("Unverified", artifact_state="APPLIED"),
+        _answer_fixture("Verified"),
+    )
+    runner, value, scope, lease, gateway, _, _, _ = _make_harness(responses=responses)
+
+    class StreamingGateway:
+        async def generate_step[OutputT: BaseModel](
+            self, request: ToolModelRequest[OutputT]
+        ) -> ToolModelResponse[OutputT]:
+            preview = current_answer_preview(request.response_schema)
+            assert preview is not None
+            result = await gateway.generate_step(request)
+            await preview.append(0, "Unverified" if not transitions else "Verified")
+            return result
+
+    runner.gateway = StreamingGateway()
+    runner.preview_factory = Sink
+    result = await runner.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert transitions == ["Unverified", "flush", "abort", "Verified", "flush"]
+    assert [block.model_dump().get("text") for block in result.output.blocks] == ["Verified"]

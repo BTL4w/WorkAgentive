@@ -34,6 +34,7 @@ from app.modules.assistant.api.dependencies import (
     AssistantServiceDependency,
 )
 from app.modules.assistant.api.schemas import (
+    AssistantResponseRef,
     AssistantTurnAcceptedResponse,
     ConversationListResponse,
     ConversationResponse,
@@ -206,15 +207,44 @@ async def get_conversation(
     actor: ActorDependency,
     service: AssistantServiceDependency,
     response: Response,
+    include_response_refs: bool = False,
 ) -> ConversationSnapshotResponse:
     try:
         snapshot = await service.get_conversation(actor=actor, conversation_id=conversation_id)
     except AssistantServiceError as error:
         _raise_assistant_error(error)
     response.headers["ETag"] = f'"{snapshot.conversation.version}"'
+    messages = [MessageResponse.from_domain(message) for message in snapshot.messages]
+    refs: list[AssistantResponseRef] | None = None
+    if include_response_refs:
+        responses = {
+            str(message.id): message.id
+            for message in messages
+            if message.role == "ASSISTANT"
+            and any(block.kind != "activity" for block in message.content_blocks)
+        }
+        refs = []
+        for event in snapshot.events:
+            if (
+                event.event_type != "assistant.turn.response.v1"
+                or not event.turn_id
+                or not event.orchestration_run_id
+            ):
+                continue
+            message_id = event.public_payload.get("message_id")
+            canonical_id = responses.pop(message_id, None) if isinstance(message_id, str) else None
+            if canonical_id is not None:
+                refs.append(
+                    AssistantResponseRef(
+                        turn_id=event.turn_id,
+                        orchestration_run_id=event.orchestration_run_id,
+                        message_id=canonical_id,
+                    )
+                )
     return ConversationSnapshotResponse(
         conversation=ConversationResponse.from_domain(snapshot.conversation),
-        messages=[MessageResponse.from_domain(m) for m in snapshot.messages],
+        messages=messages,
+        response_refs=refs,
     )
 
 
@@ -316,7 +346,7 @@ async def stream_conversation_events(
             after_sequence=after_sequence,
         ),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache, no-store, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

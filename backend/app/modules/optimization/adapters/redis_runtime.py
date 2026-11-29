@@ -8,6 +8,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
 from app.core.config import Settings
+from app.modules.assistant.adapters.redis_answer_preview import RedisAnswerPreview
 from app.modules.optimization.adapters.redis_cache import DisabledReadCache, RedisReadCache
 from app.modules.optimization.adapters.redis_lease import RedisCacheLeases
 from app.modules.optimization.adapters.redis_limiter import RedisRateLimiter
@@ -25,8 +26,11 @@ class RedisRuntime:
     leases: CacheLeasePort | None = None
     limiter: RateLimitPort | None = None
     wakeup: RedisWakeup | None = None
+    answer_preview: RedisAnswerPreview | None = None
 
     async def aclose(self) -> None:
+        if self.answer_preview is not None:
+            await self.answer_preview.aclose()
         if self.wakeup is not None:
             await self.wakeup.aclose()
         if self.client is not None:
@@ -42,6 +46,7 @@ def create_redis_runtime(settings: Settings) -> RedisRuntime:
             or settings.retrieval_admission_enabled
             or settings.login_throttle_enabled
             or settings.redis_wakeup_enabled
+            or settings.assistant_answer_preview_enabled
         )
         or settings.redis_url is None
     ):
@@ -62,9 +67,9 @@ def create_redis_runtime(settings: Settings) -> RedisRuntime:
         protocol=2,
     )
     cache = RedisReadCache(client, namespace)
-    wakeup = None
-    if settings.redis_wakeup_enabled:
-        subscriber = Redis(
+
+    def subscriber() -> Redis:
+        return Redis(
             host=url.hostname or "localhost",
             port=url.port or 6379,
             db=0,
@@ -78,7 +83,13 @@ def create_redis_runtime(settings: Settings) -> RedisRuntime:
             retry=Retry(NoBackoff(), 0),
             protocol=2,
         )
-        wakeup = RedisWakeup(client, subscriber, namespace)
+
+    wakeup = RedisWakeup(client, subscriber(), namespace) if settings.redis_wakeup_enabled else None
+    preview = (
+        RedisAnswerPreview(client, subscriber(), namespace)
+        if settings.assistant_answer_preview_enabled
+        else None
+    )
     return RedisRuntime(
         client,
         namespace,
@@ -88,4 +99,5 @@ def create_redis_runtime(settings: Settings) -> RedisRuntime:
         else None,
         RedisRateLimiter(client, namespace),
         wakeup,
+        preview,
     )

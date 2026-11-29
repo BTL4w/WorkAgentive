@@ -14,7 +14,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, SecretStr
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
-from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import PROMPT_VERSION
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMPT_VERSION
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
 from work_management_ai.evaluation.orchestrator_tool_loop import (
     REQUIRED_CASES,

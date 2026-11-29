@@ -246,3 +246,139 @@ async def test_authorize_is_non_disclosing_for_other_owner_or_tenant() -> None:
     foreign_actor = _actor()
     with pytest.raises(ResourceNotFoundError):
         await service.authorize(actor=foreign_actor, conversation_id=conversation.id)
+
+
+@pytest.mark.asyncio
+async def test_delta_does_not_advance_durable_cursor() -> None:
+    from collections.abc import AsyncGenerator, AsyncIterator
+    from contextlib import aclosing, asynccontextmanager
+    from datetime import timedelta
+
+    from app.modules.assistant.application.answer_preview import (
+        AnswerPreviewFrame,
+        AnswerPreviewScope,
+    )
+
+    actor, conversation, events = _fixture()
+    scope = AnswerPreviewScope(actor.organization_id, actor.membership_id, conversation.id)
+    frame = AnswerPreviewFrame(
+        organization_id=scope.organization_id,
+        membership_id=scope.membership_id,
+        conversation_id=scope.conversation_id,
+        turn_id=uuid4(),
+        orchestration_run_id=uuid4(),
+        job_id=uuid4(),
+        job_attempt=1,
+        fence=1,
+        attempt_id=uuid4(),
+        offset=0,
+        expires_at=datetime.now(UTC) + timedelta(seconds=45),
+        kind="append",
+        block_index=0,
+        text="ephemeral",
+    )
+
+    class PreviewRepository(EventRepository):
+        allowed = True
+
+        async def admits_answer_preview(
+            self, *, actor: AuthenticatedActor, frame: AnswerPreviewFrame
+        ) -> bool:
+            return self.allowed
+
+    queue: asyncio.Queue[AnswerPreviewFrame] = asyncio.Queue()
+
+    class Previews:
+        async def publish(self, frame: AnswerPreviewFrame) -> bool:
+            queue.put_nowait(frame)
+            return True
+
+        @asynccontextmanager
+        async def subscribe(
+            self, scope: AnswerPreviewScope
+        ) -> AsyncGenerator[AsyncIterator[AnswerPreviewFrame]]:
+            async def frames() -> AsyncIterator[AnswerPreviewFrame]:
+                while True:
+                    yield await queue.get()
+
+            yield frames()
+
+    repository = PreviewRepository(conversation=conversation, events=events)
+    previews = Previews()
+    service = AssistantEventService(
+        transaction_factory=EventTransactionFactory(repository),
+        preview=previews,
+        heartbeat_seconds=60,
+    )
+    async with aclosing(
+        service.stream(actor=actor, conversation_id=conversation.id, after_sequence=2)
+    ) as stream:
+        assert (await anext(stream)).startswith("id: 3\n")
+        await previews.publish(frame)
+        draft = await asyncio.wait_for(anext(stream), timeout=1)
+        assert draft.startswith("event: assistant.turn.delta.v1\n")
+        assert "ephemeral" in draft
+        assert all(not line.startswith("id:") for line in draft.splitlines())
+        assert "job_id" not in draft
+        assert (
+            await service.replay(actor=actor, conversation_id=conversation.id, after_sequence=3)
+        ) == []
+
+        repository.allowed = False
+        await previews.publish(frame.model_copy(update={"offset": 1, "text": "stale draft"}))
+        abort = await asyncio.wait_for(anext(stream), timeout=1)
+        assert '"kind":"abort"' in abort and "stale draft" not in abort
+
+
+@pytest.mark.asyncio
+async def test_preview_lifetime_starts_at_the_first_fragment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+
+    from app.modules.assistant.application import answer_preview
+    from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope
+
+    start = datetime.now(UTC)
+
+    class Clock(datetime):
+        current = start
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls.current
+
+    class Port:
+        frames: list[answer_preview.AnswerPreviewFrame]
+
+        def __init__(self) -> None:
+            self.frames = []
+
+        async def publish(self, frame: answer_preview.AnswerPreviewFrame) -> bool:
+            self.frames.append(frame)
+            return True
+
+        def subscribe(self, scope: answer_preview.AnswerPreviewScope) -> Any:
+            raise AssertionError("the publisher does not subscribe")
+
+    monkeypatch.setattr(answer_preview, "datetime", Clock)
+    lease = RunLease(
+        scope=RunScope(
+            organization_id=uuid4(),
+            membership_id=uuid4(),
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            orchestration_run_id=uuid4(),
+        ),
+        lease_id=uuid4(),
+        job_id=uuid4(),
+        worker_id="preview-test",
+        fencing_token=1,
+        expires_at=start + timedelta(minutes=5),
+        job_attempt=1,
+    )
+    port = Port()
+    sink = answer_preview.BufferedAnswerPreview(port, lease)
+    Clock.current += timedelta(seconds=30)
+    await sink.append(0, "First")
+    assert port.frames[0].expires_at == start + timedelta(seconds=90)

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../node_modules/streamdown/dist/*.js";
 
 @font-face {
   font-family: "Inter";
@@ -49,6 +50,16 @@
 }
 
 @theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-sidebar: var(--bg-sidebar);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
   --font-sans: "Inter", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-serif: "Instrument Serif", Georgia, serif;
 }
@@ -56,6 +67,12 @@
 /* Precision Zinc x Violet — Dark (default) */
 :root,
 html[data-theme="dark"] {
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--chat-muted);
+  --primary: var(--accent-solid);
+  --primary-foreground: var(--accent-fg);
   --background: #0b0c0f;
   --bg-sidebar: #111216;
   --surface: #16171c;
@@ -95,6 +112,12 @@ html[data-theme="dark"] {
 
 /* Precision Zinc x Violet — Light */
 html[data-theme="light"] {
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--chat-muted);
+  --primary: var(--accent-solid);
+  --primary-foreground: var(--accent-fg);
   --background: #ffffff;
   --bg-sidebar: #f7f7f9;
   --surface: #ffffff;
@@ -1010,11 +1033,40 @@ summary:focus-visible {
 }
 
 /* Transcript & Empty Starter Hub */
+.assistant-transcript-region {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.assistant-transcript-content {
+  min-block-size: 100%;
+  min-inline-size: 0;
+}
+.assistant-jump-to-bottom {
+  position: absolute;
+  inset-block-end: 0.75rem;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+.assistant-jump-to-bottom:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .assistant-transcript {
   min-height: 0;
   overflow-y: auto;
   padding: 28px clamp(20px, 5vw, 72px) 24px;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
@@ -1144,6 +1196,15 @@ summary:focus-visible {
 .assistant-message.role-user {
   justify-items: end;
 }
+.assistant-message-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.assistant-message.role-user .assistant-message-header {
+  justify-content: flex-end;
+}
 .assistant-message-role {
   display: inline-flex;
   align-items: center;
@@ -1151,7 +1212,7 @@ summary:focus-visible {
   margin: 0;
   color: var(--chat-muted);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
 }
 .assistant-message.role-assistant .assistant-message-role::before {
   content: "";
@@ -1159,6 +1220,27 @@ summary:focus-visible {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
+}
+.assistant-message-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--chat-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-message-meta.is-live .assistant-worked-duration {
+  color: var(--accent);
+}
+.assistant-worked-duration {
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+.assistant-meta-sep {
+  opacity: 0.65;
+}
+.assistant-message-time {
+  color: var(--chat-muted);
 }
 .assistant-message-content {
   display: grid;
@@ -1173,6 +1255,7 @@ summary:focus-visible {
   margin: 0;
 }
 .assistant-message.role-user .assistant-message-content {
+  white-space: pre-wrap;
   width: auto;
   max-width: 78%;
   border: 1px solid var(--border);
@@ -2930,3 +3013,46 @@ summary:focus-visible {
     animation: none;
   }
 }
+
+.assistant-markdown {
+  min-width: 0;
+  max-width: 100%;
+}
+.assistant-markdown [data-streamdown="table-wrapper"],
+.assistant-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.assistant-markdown table {
+  font-variant-numeric: tabular-nums;
+}
+.assistant-markdown :is(th, td) {
+  min-inline-size: 4.5rem;
+  max-inline-size: 26rem;
+}
+.assistant-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.assistant-markdown {
+  font-family: "Inter", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.8;
+  letter-spacing: -0.01em;
+}
+.assistant-markdown p {
+  white-space: pre-line;
+}
+.assistant-markdown strong {
+  font-weight: 600;
+}
+.assistant-markdown :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.assistant-markdown h1 { font-size: 1.5em; }
+.assistant-markdown h2 { font-size: 1.25em; }
+.assistant-markdown h3 { font-size: 1.125em; }

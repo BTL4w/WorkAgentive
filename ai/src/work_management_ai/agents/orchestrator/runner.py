@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID, uuid4, uuid5
@@ -15,9 +16,9 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     FinalVerificationError,
     verify_final_candidate,
 )
-from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import (
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     PROMPT_VERSION,
-    build_tool_loop_prompt,
+    build_conversation_prompt,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     ModelFinalResponse,
@@ -30,6 +31,10 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
+)
+from work_management_ai.model_gateway.answer_preview import (
+    AnswerPreviewSink,
+    answer_preview_scope,
 )
 from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
@@ -197,6 +202,12 @@ class _SegmentRun:
     last_invocation_id: UUID | None = None
     recovery_error: str | None = None
     resume_wait: WaitReference | None = None
+    preview: AnswerPreviewSink | None = None
+
+    async def abort_preview(self) -> None:
+        preview, self.preview = self.preview, None
+        if preview is not None:
+            await preview.abort()
 
     def close_admitted(self) -> None:
         if self.admitted is not None:
@@ -305,7 +316,7 @@ def _wait_result(
     )
 
 
-class ToolLoopOrchestrator:
+class OrchestratorRunner:
     """Observation-driven native tool loop bound by registry, pipeline, history and budget."""
 
     def __init__(
@@ -327,6 +338,7 @@ class ToolLoopOrchestrator:
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
+        preview_factory: Callable[[], AnswerPreviewSink] | None = None,
     ) -> None:
         self.gateway = gateway
         self.catalog = catalog
@@ -344,6 +356,7 @@ class ToolLoopOrchestrator:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
+        self.preview_factory = preview_factory
         self.limits: ToolLoopLimits = catalog.agent.manifest.runtime.limits
 
     async def run_segment(
@@ -437,6 +450,7 @@ class ToolLoopOrchestrator:
                     )
                 finally:
                     run.close_admitted()
+                    await run.abort_preview()
         finally:
             await self.budget.settle(scope, interval_receipt, None)
 
@@ -621,7 +635,7 @@ class ToolLoopOrchestrator:
 
 
 class _GraphHandlers:
-    def __init__(self, orchestrator: ToolLoopOrchestrator, run: _SegmentRun) -> None:
+    def __init__(self, orchestrator: OrchestratorRunner, run: _SegmentRun) -> None:
         self._orch = orchestrator
         self._run = run
 
@@ -796,9 +810,10 @@ class _GraphHandlers:
         self._run.resume_wait = None
         self._run.history_evidence = projected.evidence
         self._run.step_items = (
-            build_tool_loop_prompt(
+            build_conversation_prompt(
                 locale=self._run.value.locale,
                 skills=skill_catalog,
+                tools_available=bool(schemas),
                 repair_hint=state["repair_hint"],
             ),
             *projected.items,
@@ -841,9 +856,14 @@ class _GraphHandlers:
                     "fallback_stop_reason": "BUDGET_EXHAUSTED",
                     "route": "fallback",
                 }
+        if self._orch.preview_factory is not None:
+            self._run.preview = self._orch.preview_factory()
+        preview = self._run.preview
         try:
-            response = await self._orch.gateway.generate_step(req)
+            with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
+                response = await self._orch.gateway.generate_step(req)
         except ModelInvalidOutputError:
+            await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, None)
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
@@ -863,6 +883,7 @@ class _GraphHandlers:
                 "route": "fallback",
             }
         except (ModelTimeoutError, ModelUnavailableError):
+            await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, None)
             if state["transient_retries"] < self._orch.limits.retry_per_invocation:
@@ -878,6 +899,7 @@ class _GraphHandlers:
                 "route": "fallback",
             }
         except BudgetError:
+            await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, None)
             return {
@@ -894,6 +916,7 @@ class _GraphHandlers:
 
         # Commentary alongside a tool call is never final output.
         if response.tool_call is not None:
+            await self._run.abort_preview()
             return {
                 "step": step,
                 "repair_attempts": 0,
@@ -903,6 +926,8 @@ class _GraphHandlers:
                 "route": "execute_tool",
             }
         assert response.final is not None
+        if preview is not None:
+            await preview.flush()
         return {
             "step": step,
             "transient_retries": 0,
@@ -1102,14 +1127,22 @@ class _GraphHandlers:
                 source_invocation_id=self._run.last_invocation_id,
             )
         except FinalVerificationError as exc:
+            await self._run.abort_preview()
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
+                repair_hint = (
+                    "Use ANSWER with a text block if you can answer now, even if you "
+                    "include an optional follow-up question. Use NEEDS_INPUT only when "
+                    "essential information is missing. NEEDS_INPUT requires a question block."
+                    if exc.code == "NEEDS_INPUT_REQUIRES_QUESTION_BLOCK"
+                    else (
+                        "Cite only observed evidence and match artifact_state "
+                        "to verified tool outcomes."
+                    )
+                )
                 return {
                     "repair_attempts": state["repair_attempts"] + 1,
                     "candidate_final": None,
-                    "repair_hint": (
-                        f"Final output rejected ({exc.code}). Cite only observed evidence "
-                        "and match artifact_state to verified tool outcomes."
-                    ),
+                    "repair_hint": f"Final output rejected ({exc.code}). {repair_hint}",
                     "route": "prepare",
                 }
             return {
@@ -1154,6 +1187,7 @@ class _GraphHandlers:
         )
         self._run.checkpoint = updated
         await self._orch.store.checkpoint(self._run.scope, updated, lease=self._run.lease)
+        self._run.preview = None
         return {"result": published, "route": "done"}
 
     async def fallback(self, state: ToolLoopGraphState) -> dict[str, object]:

@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { decideApproval, editProposal } from "@/features/ai-proposals/api";
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
@@ -16,9 +16,10 @@ import { ThemeToggle } from "@/shared/theme/theme-toggle";
 import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { Composer } from "./composer";
 import { ConversationList, type AssistantNavigationSection } from "./conversation-list";
-import type { AssistantBlock, AssistantConversation, PostMessageInput } from "./contracts";
+import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PostMessageInput } from "./contracts";
 import { connectAssistantEvents } from "./event-source";
 import { Transcript } from "./transcript";
+import { answerPreviewKey, useAnswerPreview, type AnswerPreviewDraft } from "./use-answer-preview";
 
 type ProposalBlock = Extract<AssistantBlock, { kind: "proposal" }>;
 type TeamRecommendationBlock = Extract<AssistantBlock, { kind: "team_recommendation" }>;
@@ -120,11 +121,17 @@ export function AssistantShell({
   });
   const activeConversationId = conversationId !== undefined ? conversationId
     : newConversation ? null : selectedId ?? conversations.data?.[0]?.id ?? null;
+  const conversationScope = JSON.stringify([organizationId, membershipId, activeConversationId]);
+  const { draft, ingest: ingestPreview, clear: clearPreview } = useAnswerPreview(
+    conversationScope, assistantActive ? activeConversationId : null,
+  );
   const snapshotKey = activeConversationId ? assistantKeys.conversation(organizationId, membershipId, activeConversationId) : null;
   const snapshot = useQuery({
     queryKey: snapshotKey ?? [...assistantKeys.scope(organizationId, membershipId), "new"],
-    queryFn: () => getConversation(activeConversationId as string).then((result) => result.data),
+    queryFn: () => getConversation(activeConversationId as string, true).then((result) => result.data),
     enabled: assistantActive && activeConversationId !== null,
+    staleTime: 0,
+    refetchOnMount: "always",
     retry: retryTransientQuery,
     retryDelay: 100,
   });
@@ -147,11 +154,13 @@ export function AssistantShell({
     const connection = connectEvents({
       conversationId: activeConversationId,
       initialSequence: projectedSequenceRef.current,
+      onPreview: ingestPreview,
+      onStatus: (status) => { if (status === "reconnecting") clearPreview(); },
       onSequence: () => void queryClient.invalidateQueries({ queryKey: assistantKeys.conversation(organizationId, membershipId, activeConversationId) }),
       onPoll: () => void queryClient.invalidateQueries({ queryKey: assistantKeys.conversation(organizationId, membershipId, activeConversationId) }),
     });
     return () => connection.close();
-  }, [activeConversationId, assistantActive, connectEvents, membershipId, organizationId, queryClient]);
+  }, [activeConversationId, assistantActive, clearPreview, connectEvents, ingestPreview, membershipId, organizationId, queryClient]);
 
   const orderedMessages = snapshot.data?.messages.toSorted((left, right) => right.sequence - left.sequence) ?? [];
   const latestUserSequence = orderedMessages.find((item) => item.role === "USER")?.sequence ?? 0;
@@ -352,8 +361,12 @@ export function AssistantShell({
         </header>
         {visibleError ? <div className="assistant-safe-notice" role="alert"><p>{admissionErrorMessage(visibleError, admissionText) ?? t("error.safe")}</p>{visibleError instanceof ApiError && visibleError.requestId ? <p>{t("error.reference", { requestId: visibleError.requestId })}</p> : null}</div> : null}
         {teamFeedbackWarning ? <div className="assistant-safe-notice" role="status"><p>{t("teamRecommendation.feedbackWarning")}</p></div> : null}
-        {snapshot.isPending && activeConversationId ? <p className="px-6 py-4 text-sm text-[var(--chat-muted)]" role="status">{t("loading")}</p> : <Transcript
-          messages={snapshot.data?.messages ?? []}
+        {snapshot.isPending && activeConversationId ? <p className="px-6 py-4 text-sm text-[var(--chat-muted)]" role="status">{t("loading")}</p> : <ConversationTranscript
+          key={conversationScope}
+          snapshot={snapshot.data}
+          draft={draft}
+          clearPreview={clearPreview}
+          fresh={snapshot.isSuccess && snapshot.isFetchedAfterMount && snapshot.fetchStatus === "idle"}
           canManage={canManage}
           onPrepareDraft={prepareDraft}
           onEdit={saveEdit}
@@ -380,4 +393,49 @@ export function AssistantShell({
         <main className="assistant-workspace-content">{workspaceContent}</main>
       </div>}
   </section>;
+}
+
+function ConversationTranscript({
+  snapshot,
+  fresh,
+  draft,
+  clearPreview,
+  ...props
+}: Omit<ComponentProps<typeof Transcript>, "messages" | "latestCanonicalMessageId" | "draft" | "responseKeys"> & {
+  snapshot?: ConversationSnapshot;
+  fresh: boolean;
+  draft: AnswerPreviewDraft | null;
+  clearPreview: (attemptId: string) => void;
+}) {
+  const [historyThrough, setHistoryThrough] = useState<number | null>(null);
+  if (historyThrough === null && fresh && snapshot) {
+    setHistoryThrough(snapshot.conversation.last_message_sequence);
+  }
+
+  const [responseKeys, setResponseKeys] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const draftKey = draft ? answerPreviewKey(draft) : null;
+  const resolved = draftKey === null ? undefined : snapshot?.response_refs?.find(
+    (ref) => answerPreviewKey(ref) === draftKey,
+  );
+  const resolvedAttempt = resolved ? draft?.attempt_id : undefined;
+  if (resolved && draftKey && !responseKeys.has(resolved.message_id)) {
+    setResponseKeys(new Map(responseKeys).set(resolved.message_id, draftKey));
+  }
+  useEffect(() => {
+    if (resolvedAttempt) clearPreview(resolvedAttempt);
+  }, [clearPreview, resolvedAttempt]);
+
+  const messages = snapshot?.messages ?? [];
+  const latestCanonicalMessageId = messages.findLast((message) =>
+    message.role === "ASSISTANT"
+    && (responseKeys.has(message.id) || (historyThrough !== null && message.sequence > historyThrough))
+    && message.content_blocks.some((block) => block.kind !== "activity"),
+  )?.id;
+  return <Transcript
+    {...props}
+    messages={messages}
+    latestCanonicalMessageId={latestCanonicalMessageId}
+    responseKeys={responseKeys}
+    draft={resolved ? null : draft}
+  />;
 }

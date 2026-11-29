@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 from secrets import token_bytes
 from typing import Literal, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -31,6 +32,10 @@ from app.modules.assistant.adapters.tool_loop_recorder import (
     session_scope,
 )
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
+from app.modules.assistant.application.answer_preview import (
+    AnswerPreviewPort,
+    BufferedAnswerPreview,
+)
 from app.modules.assistant.application.context_service import ContextReadService
 from app.modules.assistant.application.driver_admission import PinnedDriver
 from app.modules.assistant.application.execution_service import AssistantExecutionPort
@@ -52,14 +57,15 @@ from work_management_ai.agents.orchestrator.contracts import (
 from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
-from work_management_ai.agents.orchestrator.prompts.tool_loop_v1 import PROMPT_VERSION
-from work_management_ai.agents.orchestrator.tool_loop import ToolLoopOrchestrator
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMPT_VERSION
+from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     OrchestratorOutputV2,
     PublishedResponse,
 )
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
+from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
 from work_management_ai.model_gateway.tool_contracts import (
@@ -330,6 +336,7 @@ class ToolLoopTurnExecutor:
         | None = None,
         block_projector: ResponseBlockProjector | None = None,
         active_context_seed: ActiveContextSeed | None = None,
+        answer_preview: AnswerPreviewPort | None = None,
     ) -> None:
         self._sessions, self._transactions, self._actors = sessions, transactions, actors
         self._admission, self._artifacts, self._gateway = admission, artifacts, gateway
@@ -342,6 +349,7 @@ class ToolLoopTurnExecutor:
         self._lease_seconds = lease_seconds
         self._reference_check, self._block_projector = reference_check, block_projector
         self._active_context_seed = active_context_seed
+        self._answer_preview = answer_preview
         self._contexts = ContextReadService(
             actors=actors,
             projects=ProjectService(SqlAlchemyProjectTransactionFactory(sessions)),
@@ -512,7 +520,12 @@ class ToolLoopTurnExecutor:
                     specialized.observe(imported_refs)
         if wake is not None and wake.wait.reference.scope != scope:
             await self._import_wake(scope, log, lease, wake)
-        orchestrator = ToolLoopOrchestrator(
+        preview_port = self._answer_preview if job.job_type == "assistant.turn.execute" else None
+        preview_factory: Callable[[], AnswerPreviewSink] | None = None
+        if preview_port is not None:
+            preview_factory = partial(BufferedAnswerPreview, preview_port, lease)
+
+        orchestrator = OrchestratorRunner(
             gateway=BudgetedToolLoopGateway(
                 MockModelGateway(fixtures={}),
                 native=_AuthorizedGateway(self._gateway, access, scope),
@@ -535,6 +548,7 @@ class ToolLoopTurnExecutor:
             driver_version=pin.driver_version,
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
+            preview_factory=preview_factory,
         )
         recovered = (
             await self._recover_publication(scope, log, lease, checkpoint, access)

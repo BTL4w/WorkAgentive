@@ -343,9 +343,18 @@ class TurnResponse(BaseModel):
     created_at: str
 
 
+class AssistantResponseRef(BaseModel):
+    turn_id: UUID
+    orchestration_run_id: UUID
+    message_id: UUID
+
+
 class ConversationSnapshotResponse(BaseModel):
     conversation: ConversationResponse
     messages: list[MessageResponse]
+    response_refs: list[AssistantResponseRef] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AssistantTurnAcceptedResponse(BaseModel):

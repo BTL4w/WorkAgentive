@@ -2,12 +2,14 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import aclosing
 from copy import deepcopy
 from typing import Literal, Protocol, cast
 
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     BaseMessage,
     ChatMessage,
     HumanMessage,
@@ -17,6 +19,11 @@ from langchain_core.messages import (
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from work_management_ai.model_gateway.answer_preview import (
+    AnswerPreviewSink,
+    AnswerTextExtractor,
+    current_answer_preview,
+)
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
     ModelInvalidInputError,
@@ -36,9 +43,12 @@ from work_management_ai.model_gateway.tool_contracts import (
 
 class _Runnable(Protocol):
     async def ainvoke(self, messages: list[BaseMessage]) -> object: ...
+    def astream(self, messages: list[BaseMessage]) -> AsyncGenerator[BaseMessage]: ...
 
 
 class _ChatModel(Protocol):
+    def bind(self, *, response_format: dict[str, object], stream_usage: bool) -> _Runnable: ...
+
     def bind_tools(
         self,
         tools: list[dict[str, object]],
@@ -212,6 +222,55 @@ def _visible_text(raw: AIMessage) -> str:
     return "\n".join(text)
 
 
+async def _stream_final(
+    runnable: _Runnable, messages: list[BaseMessage], preview: AnswerPreviewSink
+) -> AIMessageChunk:
+    combined: AIMessageChunk | None = None
+    usage = None
+    finish_reason: object = None
+    extractor: AnswerTextExtractor | None = AnswerTextExtractor()
+    async with aclosing(runnable.astream(messages)) as stream:
+        async for chunk in stream:
+            if not isinstance(chunk, AIMessageChunk):
+                raise ValidationError.from_exception_data("invalid native stream", [])
+            usage = chunk.usage_metadata or usage
+            reason: object = chunk.response_metadata.get("finish_reason")
+            if reason is not None:
+                finish_reason = reason if finish_reason in (None, reason) else "conflicting_finish"
+            combined = chunk if combined is None else combined + chunk
+            if extractor is None:
+                continue
+            if (
+                chunk.tool_call_chunks
+                or chunk.invalid_tool_calls
+                or chunk.additional_kwargs.get("refusal")
+                or finish_reason not in (None, "stop")
+                or not isinstance(chunk.content, str)
+            ):
+                await preview.abort()
+                extractor = None
+                continue
+            if not chunk.content:
+                continue
+            try:
+                parts = extractor.feed(chunk.content)
+            except (ValueError, RecursionError):
+                await preview.abort()
+                extractor = None
+            else:
+                for index, text in parts:
+                    await preview.append(index, text)
+    if combined is None:
+        raise ValidationError.from_exception_data("empty native stream", [])
+    # Trailing chunks can repeat both the finish reason and the aggregate usage.
+    return combined.model_copy(
+        update={
+            "usage_metadata": usage,
+            "response_metadata": {**combined.response_metadata, "finish_reason": finish_reason},
+        }
+    )
+
+
 class OpenAINativeToolGateway:
     def __init__(
         self,
@@ -274,21 +333,29 @@ class OpenAINativeToolGateway:
                         use_responses_api=False,
                     ),
                 )
-                runnable = chat.bind_tools(
-                    declarations,
-                    strict=True,
-                    parallel_tool_calls=False,
-                    response_format={
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "orchestrator_final",
-                            "strict": True,
-                            "schema": final_schema,
-                        },
+                response_format: dict[str, object] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "orchestrator_final",
+                        "strict": True,
+                        "schema": final_schema,
                     },
+                }
+                preview = (
+                    current_answer_preview(request.response_schema) if not declarations else None
                 )
                 async with asyncio.timeout(request.timeout_seconds):
-                    raw = await runnable.ainvoke(messages)
+                    if preview is not None:
+                        runnable = chat.bind(response_format=response_format, stream_usage=True)
+                        raw = await _stream_final(runnable, messages, preview)
+                    else:
+                        runnable = chat.bind_tools(
+                            declarations,
+                            strict=True,
+                            parallel_tool_calls=False,
+                            response_format=response_format,
+                        )
+                        raw = await runnable.ainvoke(messages)
         except ValidationError:
             raise ModelInvalidOutputError("model output failed schema validation") from None
         except Exception as error:

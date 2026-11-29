@@ -214,9 +214,36 @@ export const assistantMessageSchema = strict({
   created_at: z.iso.datetime(),
 });
 export const conversationListSchema = strict({ items: z.array(conversationSchema) });
+const assistantResponseRefSchema = strict({
+  turn_id: uuid,
+  orchestration_run_id: uuid,
+  message_id: uuid,
+});
+
+const previewEnvelope = {
+  conversation_id: uuid,
+  turn_id: uuid,
+  orchestration_run_id: uuid,
+  attempt_id: uuid,
+  offset: z.number().int().min(0).max(8_000),
+};
+const previewEncoder = new TextEncoder();
+export const assistantAnswerPreviewEventSchema = z.discriminatedUnion("kind", [
+  strict({
+    ...previewEnvelope,
+    kind: z.literal("append"),
+    block_index: z.number().int().min(0).max(7),
+    text: z.string().min(1).max(4096).refine((text) => previewEncoder.encode(text).length <= 4096),
+  }),
+  strict({ ...previewEnvelope, kind: z.literal("abort") }),
+]);
+export type AssistantAnswerPreviewEvent = z.infer<typeof assistantAnswerPreviewEventSchema>;
+export type AssistantResponseRef = z.infer<typeof assistantResponseRefSchema>;
+
 export const conversationSnapshotSchema = strict({
   conversation: conversationSchema,
   messages: z.array(assistantMessageSchema),
+  response_refs: z.array(assistantResponseRefSchema).optional(),
 });
 export const assistantTurnAcceptedSchema = strict({
   conversation_id: uuid,

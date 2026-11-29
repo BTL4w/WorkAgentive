@@ -441,3 +441,65 @@ def test_openapi_exposes_exact_paths_headers_and_discriminated_blocks() -> None:
         "items"
     ]
     assert blocks["discriminator"]["propertyName"] == "kind"
+
+
+@pytest.mark.asyncio
+async def test_response_refs_are_opt_in_and_omit_activity_messages() -> None:
+    actor = _actor()
+    turn_id, run_id = uuid4(), uuid4()
+
+    class Responses(StubAssistantService):
+        async def get_conversation(self, **_: Any) -> AssistantConversationSnapshot:
+            messages = tuple(
+                AssistantMessage(
+                    id=uuid4(),
+                    organization_id=actor.organization_id,
+                    conversation_id=self.conversation.id,
+                    sequence=sequence,
+                    role=MessageRole.ASSISTANT,
+                    content_blocks=(block,),
+                    turn_id=turn_id,
+                )
+                for sequence, block in enumerate(
+                    (
+                        {
+                            "kind": "activity",
+                            "label_key": "ai.activity.working",
+                            "status": "RUNNING",
+                        },
+                        {"kind": "safe_error", "code": "SAFE", "message_key": "ai.safe"},
+                    ),
+                    start=1,
+                )
+            )
+            events = tuple(
+                AssistantEvent(
+                    id=uuid4(),
+                    organization_id=actor.organization_id,
+                    conversation_id=self.conversation.id,
+                    sequence=message.sequence,
+                    event_type="assistant.turn.response.v1",
+                    public_payload={"message_id": str(message.id)},
+                    turn_id=turn_id,
+                    orchestration_run_id=run_id,
+                    occurred_at=datetime.now(UTC),
+                )
+                for message in messages
+            )
+            return AssistantConversationSnapshot(self.conversation, messages, (), (), events)
+
+    service = Responses(actor)
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(actor, service)), base_url="http://testserver"
+    ) as client:
+        path = f"/api/v1/ai/conversations/{service.conversation.id}"
+        old = (await client.get(path)).json()
+        new = (await client.get(path, params={"include_response_refs": True})).json()
+    assert "response_refs" not in old
+    assert new["response_refs"] == [
+        {
+            "turn_id": str(turn_id),
+            "orchestration_run_id": str(run_id),
+            "message_id": new["messages"][1]["id"],
+        }
+    ]

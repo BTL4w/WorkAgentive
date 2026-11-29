@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
+from app.modules.assistant.application.answer_preview import AnswerPreviewFrame
 from app.modules.assistant.application.driver_admission import ContinuationAdmission
 from app.modules.assistant.domain.models import (
     AgentCheckpoint,
@@ -141,6 +142,10 @@ class AssistantRepository(Protocol):
     async def get_job_run_and_turn(
         self, *, actor: AuthenticatedActor, job: AssistantJob
     ) -> tuple[OrchestrationRun, AssistantTurn] | None: ...
+
+    async def admits_answer_preview(
+        self, *, actor: AuthenticatedActor, frame: AnswerPreviewFrame
+    ) -> bool: ...
 
     async def get_conversation_snapshot(
         self, *, actor: AuthenticatedActor, conversation_id: UUID
