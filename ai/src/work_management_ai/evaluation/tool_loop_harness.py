@@ -1,7 +1,7 @@
 """In-memory fixtures for exercising the real tool loop without a provider or database."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
@@ -58,7 +58,7 @@ from work_management_ai.runtime.skill_loading import (
     SkillLoader,
     SkillLoaderBackend,
 )
-from work_management_ai.runtime.skill_registry import SkillRegistry
+from work_management_ai.runtime.skill_registry import SkillRegistry, SkillRegistryError
 from work_management_ai.runtime.tool_catalog import CatalogAccess, ToolCatalog
 from work_management_ai.runtime.tool_loop_contracts import (
     AdmittedTool,
@@ -340,7 +340,7 @@ class AllowContextAccess:
 
 
 class CountingApprovedResources(ApprovedPackageResources):
-    def __init__(self, packages: dict[str, str]) -> None:
+    def __init__(self, packages: Mapping[str, str]) -> None:
         super().__init__(packages)
         self.bodies_read = 0
 
@@ -410,6 +410,8 @@ def make_harness(
     message: str = "Xin chào!",
     policy: AllowAllPolicy | None = None,
     use_packaged_manifest: bool = False,
+    candidate_skill_packages: Mapping[str, str] | None = None,
+    scope: RunScope | None = None,
     model_ref: str = "mock:orchestrator-v2",
     specialists: tuple[tuple[AgentId, str], ...] = (
         (AgentId.WORK_INTELLIGENCE, "Answers questions from verified work records."),
@@ -426,14 +428,15 @@ def make_harness(
     CountingApprovedResources,
     ExplorationProjector,
 ]:
-    org_id, member_id, conv_id, turn_id, run_id = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
-    scope = RunScope(
-        organization_id=org_id,
-        membership_id=member_id,
-        conversation_id=conv_id,
-        turn_id=turn_id,
-        orchestration_run_id=run_id,
-    )
+    """Build an isolated run. An explicit skill map uses packaged v2 as the baseline."""
+    if scope is None:
+        scope = RunScope(
+            organization_id=uuid4(),
+            membership_id=uuid4(),
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            orchestration_run_id=uuid4(),
+        )
     lease = RunLease(
         scope=scope,
         lease_id=uuid4(),
@@ -443,18 +446,29 @@ def make_harness(
         expires_at=FIXTURE_TIME + timedelta(seconds=120),
     )
     value = OrchestratorInput(
-        orchestration_run_id=run_id,
-        conversation_id=conv_id,
-        turn_id=turn_id,
+        orchestration_run_id=scope.orchestration_run_id,
+        conversation_id=scope.conversation_id,
+        turn_id=scope.turn_id,
         message=message,
         locale=locale,
-        actor=ActorReference(organization_id=org_id, membership_id=member_id),
+        actor=ActorReference(
+            organization_id=scope.organization_id, membership_id=scope.membership_id
+        ),
         active_context=ActiveConversationContext(recent_messages=()),
     )
 
-    skills = SkillRegistry.from_resources(
-        (("work_management_ai.skills.explore_work_context", "skill.yaml"),)
+    packages = (
+        {"explore_work_context@1": "work_management_ai.skills.explore_work_context"}
+        if candidate_skill_packages is None
+        else dict(candidate_skill_packages)
     )
+    packaged = use_packaged_manifest or candidate_skill_packages is not None
+    skills = SkillRegistry.from_resources((package, "skill.yaml") for package in packages.values())
+    if candidate_skill_packages is not None:
+        for reference, package in packages.items():
+            bundle = skills.resolve(reference).bundle
+            if bundle is None or bundle.package != package:
+                raise SkillRegistryError("SKILL_PACKAGE_REF_MISMATCH")
     tools = ToolRegistry.from_resources(
         (
             CAPABILITIES_TOOL_RESOURCE,
@@ -477,62 +491,75 @@ def make_harness(
         evaluator_bindings={
             **(
                 CONTEXT_EXPLORATION_EVALUATORS
-                if use_packaged_manifest
+                if packaged
                 else {"context_exploration@1": _noop_eval}
             ),
             **ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
         },
     )
-    manifest = ToolLoopAgentManifest.model_validate(
-        {
-            "schema_version": "3.0",
-            "agent": {
-                "id": "orchestrator",
-                "name": "Orchestrator Tool Loop",
-                "version": "2.0.0",
-                "owner": "ai-runtime",
-                "activation_phase": 2,
-            },
-            "capabilities": [
-                "orchestration.plan",
-                "orchestration.delegate",
-                "orchestration.synthesize",
-                "orchestration.explore",
-            ],
-            "contracts": {
-                "input": "work_management_ai.agents.orchestrator.contracts.OrchestratorInput",
-                "output": (
-                    "work_management_ai.agents.orchestrator.tool_loop_contracts.OrchestratorOutputV2"
-                ),
-                "handoff": "work_management_ai.runtime.contracts.AgentHandoff",
-            },
-            "permissions": {
-                "roles": ["ADMIN", "MANAGER", "EMPLOYEE"],
-                "tenant_scope": "actor_membership",
-                "risk_ceiling": "PROPOSAL_ONLY",
-            },
-            "runtime": {
-                "workflow": WORKFLOW_ID,
-                "checkpoint": "durable",
-                "model_policy": "primary_orchestrator",
-                "limits": (limits or ToolLoopLimits()).model_dump(),
-            },
-            "allowed_skills": ["explore_work_context@1"],
-            "allowed_tools": [
-                "load_skill@1",
-                "explore_projects@1",
-                "read_project_context@1",
-                "read_actor_context@1",
-                "delegate_agent@2",
-            ],
-            "approval": {"produced_writes": "NEVER", "can_self_approve": False},
-            "fallback": {"strategy": "SAFE_MANUAL_FALLBACK"},
-            "evaluators": [EVALUATOR_ID],
-        }
-    )
-    if use_packaged_manifest:
+    if packaged:
         manifest = load_yaml_resource(
             "work_management_ai.agents.orchestrator", "agent.v2.yaml", ToolLoopAgentManifest
+        )
+        if candidate_skill_packages is not None:
+            configuration = manifest.model_dump()
+            configuration["allowed_skills"] = tuple(packages)
+            business_tools = tuple(
+                tool for tool in manifest.allowed_tools if tool != "load_skill@1"
+            )
+            configuration["allowed_tools"] = (
+                (*business_tools, "load_skill@1") if packages else business_tools
+            )
+            if limits is not None:
+                configuration["runtime"]["limits"] = limits.model_dump()
+            manifest = ToolLoopAgentManifest.model_validate(configuration)
+    else:
+        manifest = ToolLoopAgentManifest.model_validate(
+            {
+                "schema_version": "3.0",
+                "agent": {
+                    "id": "orchestrator",
+                    "name": "Orchestrator Tool Loop",
+                    "version": "2.0.0",
+                    "owner": "ai-runtime",
+                    "activation_phase": 2,
+                },
+                "capabilities": [
+                    "orchestration.plan",
+                    "orchestration.delegate",
+                    "orchestration.synthesize",
+                    "orchestration.explore",
+                ],
+                "contracts": {
+                    "input": "work_management_ai.agents.orchestrator.contracts.OrchestratorInput",
+                    "output": (
+                        "work_management_ai.agents.orchestrator.tool_loop_contracts.OrchestratorOutputV2"
+                    ),
+                    "handoff": "work_management_ai.runtime.contracts.AgentHandoff",
+                },
+                "permissions": {
+                    "roles": ["ADMIN", "MANAGER", "EMPLOYEE"],
+                    "tenant_scope": "actor_membership",
+                    "risk_ceiling": "PROPOSAL_ONLY",
+                },
+                "runtime": {
+                    "workflow": WORKFLOW_ID,
+                    "checkpoint": "durable",
+                    "model_policy": "primary_orchestrator",
+                    "limits": (limits or ToolLoopLimits()).model_dump(),
+                },
+                "allowed_skills": ["explore_work_context@1"],
+                "allowed_tools": [
+                    "load_skill@1",
+                    "explore_projects@1",
+                    "read_project_context@1",
+                    "read_actor_context@1",
+                    "delegate_agent@2",
+                ],
+                "approval": {"produced_writes": "NEVER", "can_self_approve": False},
+                "fallback": {"strategy": "SAFE_MANUAL_FALLBACK"},
+                "evaluators": [EVALUATOR_ID],
+            }
         )
     registered_agent = agents.register_tool_loop(manifest)
     allowed_tools = frozenset(manifest.allowed_tools)
@@ -543,15 +570,15 @@ def make_harness(
         access=StaticAccessPort(scope, allowed_tools, allowed_skills),
         readiness=ReadyPort(),
     )
-    resources = CountingApprovedResources(
-        {"explore_work_context@1": "work_management_ai.skills.explore_work_context"}
-    )
-    skill_loader = SkillLoader(
-        skills=skills,
-        resources=resources,
-        catalog=catalog,
-        model_ref=model_ref,
-    )
+    resources = CountingApprovedResources(packages)
+    skill_loader = None
+    if candidate_skill_packages is None or packages:
+        skill_loader = SkillLoader(
+            skills=skills,
+            resources=resources,
+            catalog=catalog,
+            model_ref=model_ref,
+        )
     store = InMemorySessionLog()
     history = SessionHistory(store, now=lambda: FIXTURE_TIME)
     budget = InMemoryBudget(limits=limits)
@@ -560,9 +587,10 @@ def make_harness(
         return specialists if request == scope else ()
 
     all_backends: dict[str, Any] = {
-        "load_skill@1": SkillLoaderBackend(skill_loader),
         CAPABILITIES_TOOL: AgentCapabilitiesBackend(select_specialists),
     }
+    if skill_loader is not None:
+        all_backends["load_skill@1"] = SkillLoaderBackend(skill_loader)
     if backends:
         all_backends.update(backends)
 
@@ -583,7 +611,7 @@ def make_harness(
 
     projector = ExplorationProjector(
         scope=scope,
-        objective_ref=turn_id,
+        objective_ref=scope.turn_id,
         sources=_ObsSource(),
         tool_pins=tuple(
             VersionPin(reference=p.reference, version=p.version, fingerprint=p.fingerprint)
@@ -593,7 +621,7 @@ def make_harness(
     )
 
     # Wire sequence fixtures using stable step keys
-    seq_key = f"orchestrator.tool_loop:{run_id}"
+    seq_key = f"orchestrator.tool_loop:{scope.orchestration_run_id}"
     gateway = MockModelGateway(
         fixtures={},
         model_ref=model_ref,
