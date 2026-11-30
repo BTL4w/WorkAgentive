@@ -74,6 +74,7 @@ class MockModelGateway:
                 items=request.items,
                 tools=request.tools,
                 response_schema=request.response_schema,
+                text_to_final=request.text_to_final,
                 timeout_seconds=request.timeout_seconds,
                 max_output_tokens=request.max_output_tokens,
             ).model_copy(deep=True)
@@ -93,8 +94,11 @@ class MockModelGateway:
             if not isinstance(fixture, dict):
                 raise ValueError("native fixture must be a response object")
             payload = dict(cast(dict[str, object], fixture))
-            if payload.get("final") is not None:
-                payload["final"] = request.response_schema.model_validate(payload["final"])
+            final = payload.get("final")
+            if isinstance(final, str) and request.text_to_final is not None:
+                payload["final"] = request.text_to_final(final)
+            elif final is not None:
+                payload["final"] = request.response_schema.model_validate(final)
             response = ToolModelResponse[OutputT].model_validate(
                 {
                     **payload,

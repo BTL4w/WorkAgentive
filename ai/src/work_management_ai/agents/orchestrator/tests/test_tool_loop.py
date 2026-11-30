@@ -3,7 +3,6 @@
 import json
 from datetime import timedelta
 from importlib.resources import files
-from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -64,6 +63,7 @@ from work_management_ai.runtime.contracts import (
     ContextReference,
     InteractionOutcome,
     JsonValue,
+    TextResponseBlock,
 )
 from work_management_ai.runtime.delegation import VerifiedDelegationReferences
 from work_management_ai.runtime.manifests import (
@@ -111,29 +111,11 @@ from work_management_ai.tools.delegation.contracts import (
     DelegateAgentOutputV2,
 )
 
-# --- 1) Task 2 compatibility gate: ModelFinalResponse compiles through real OpenAI SDK ---
-
 
 @pytest.mark.asyncio
-async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_path: Path) -> None:
+async def test_candidate_accepts_markdown_without_sending_a_final_schema() -> None:
     captured: list[dict[str, object]] = []
-    final_json = json.dumps(
-        {
-            "outcome": "ANSWER",
-            "summary": "Xin chào! Tôi có thể giúp gì cho bạn hôm nay?",
-            "blocks": [
-                {
-                    "kind": "text",
-                    "text": "Xin chào! Tôi có thể giúp gì cho bạn hôm nay?",
-                    "capability": None,
-                    "message_key": None,
-                    "citations": [],
-                }
-            ],
-            "artifact_state": "NONE",
-            "stop_reason": "GREETING_ANSWERED",
-        }
-    )
+    markdown = "**Xin chào!**\n\nTôi có thể giúp gì cho bạn hôm nay?"
 
     def respond(req: httpx.Request) -> httpx.Response:
         captured.append(json.loads(req.content))
@@ -148,7 +130,7 @@ async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_pat
                     {
                         "index": 0,
                         "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": final_json},
+                        "message": {"role": "assistant", "content": markdown},
                     }
                 ],
                 "usage": {"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32},
@@ -190,6 +172,8 @@ async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_pat
 
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED
+    assert isinstance(result.output.blocks[0], TextResponseBlock)
+    assert result.output.blocks[0].text == markdown
     assert len(captured) == 1
     wire_request = captured[0]
     messages = cast(list[dict[str, str]], wire_request["messages"])
@@ -228,14 +212,7 @@ async def test_candidate_request_passes_openai_sdk_strict_schema_offline(tmp_pat
     assert eligible_catalog.splitlines() == [
         f"- {agent.value}: {summary}" for agent, summary in specialists
     ]
-    (tmp_path / "task-10.1-openai-request.json").write_text(
-        json.dumps(wire_request, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    fmt = cast(dict[str, Any], captured[0]["response_format"])
-    assert fmt["type"] == "json_schema"
-    assert fmt["json_schema"]["strict"] is True
-    assert fmt["json_schema"]["schema"]["additionalProperties"] is False
+    assert "response_format" not in wire_request
 
 
 # --- 2) Greeting-only: zero tool calls, zero skill body reads, real descriptors in request ---
@@ -255,7 +232,8 @@ async def test_no_tools_request_guides_plain_text_response() -> None:
     assert request.tools == ()
     prompt = str(request.items[0].content)
     assert "No tools are available for this step" in prompt
-    assert "capability and message_key to null" in prompt
+    assert "Reply directly in Markdown" in prompt
+    assert "artifact_state" not in prompt
 
 
 @pytest.mark.asyncio
@@ -639,8 +617,8 @@ async def test_repair_explains_outcome_for_answer_with_optional_followup() -> No
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED
     repair_prompt = str(gateway.step_requests[1].items[0].content)
-    assert "Use ANSWER with a text block if you can answer now" in repair_prompt
-    assert "NEEDS_INPUT requires a question block" in repair_prompt
+    assert "Reply in Markdown using only verified tool results" in repair_prompt
+    assert "ask a focused question only if essential information is missing" in repair_prompt
 
 
 @pytest.mark.asyncio
@@ -937,7 +915,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v8"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v9"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())

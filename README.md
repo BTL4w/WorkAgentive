@@ -27,6 +27,11 @@ in order before the current turn. The runtime skips pairs whose payloads or
 source references fail retention or access checks. The full request remains
 subject to the model input budget.
 
+The conversation tool loop asks the model for Markdown replies and streams text
+when answer previews are enabled. Tool calls use their typed argument schemas.
+The runtime publishes replies and verified tool results using the existing chat
+response blocks.
+
 ## Current implementation
 
 Status as of **2026-10-06**, after Phase 5 Task 9 (`6487ca1`):

@@ -1,5 +1,6 @@
 """Provider-neutral native tool steps; separate from the structured v1 API."""
 
+from collections.abc import Callable
 from typing import Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -107,6 +108,8 @@ class ToolModelRequest[OutputT: BaseModel](_Contract):
     items: tuple[ToolItem, ...]
     tools: tuple[ToolSchema, ...]
     response_schema: type[OutputT] = Field(exclude=True)
+    # When supplied, adapt plain provider text to the internal response type.
+    text_to_final: Callable[[str], OutputT] | None = Field(default=None, exclude=True)
     timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     max_output_tokens: int = Field(default=4000, gt=0, le=8000, strict=True)
 

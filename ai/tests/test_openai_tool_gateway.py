@@ -661,6 +661,83 @@ class Preview:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool_selected", [False, True])
+async def test_markdown_stream_uses_preview_with_tools_and_aborts_on_tool_calls(
+    tool_selected: bool,
+) -> None:
+    from collections.abc import AsyncIterator
+
+    from langchain_core.messages import AIMessageChunk
+
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.model_gateway.answer_preview import answer_preview_scope
+
+    preview = Preview()
+
+    class StreamingChat(StubChat):
+        def bind_tools(self, tools: list[dict[str, object]], **kwargs: object) -> "StreamingChat":
+            assert tools
+            assert "response_format" not in kwargs
+            assert kwargs["stream_usage"] is True
+            return self
+
+        async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
+            yield AIMessageChunk(content="**Chào Lâm!**")
+            assert preview.parts == [(0, "**Chào Lâm!**")]
+            if tool_selected:
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "automation__preview",
+                            "args": '{"project_reference":"p1"}',
+                            "id": "c1",
+                            "index": 0,
+                        }
+                    ],
+                    response_metadata={"finish_reason": "tool_calls"},
+                )
+                yield AIMessageChunk(content="Suppressed tool commentary")
+            else:
+                yield AIMessageChunk(
+                    content="\n\nRất vui được gặp bạn.",
+                    response_metadata={"finish_reason": "stop"},
+                )
+
+    stub = StreamingChat(AssertionError("preview should use astream"))
+
+    def factory(**_: object) -> StreamingChat:
+        return stub
+
+    adapter = OpenAINativeToolGateway(
+        model_name="configured-model",
+        api_key=SecretStr("fake-key"),
+        chat_model_factory=factory,
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="turn-1.step-1",
+        items=request().items,
+        tools=request().tools,
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+    )
+    with answer_preview_scope(preview, ModelFinalResponse):
+        result = await adapter.generate_step(req)
+    if tool_selected:
+        assert result.tool_call and result.tool_call.name == "automation__preview"
+        assert result.final is None
+        assert result.commentary is None
+        assert preview.aborted
+        assert preview.parts == [(0, "**Chào Lâm!**")]
+    else:
+        assert result.final and result.final.blocks[0].text == (
+            "**Chào Lâm!**\n\nRất vui được gặp bạn."
+        )
+        assert not preview.aborted
+        assert preview.parts == [(0, "**Chào Lâm!**"), (0, "\n\nRất vui được gặp bạn.")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "openrouter"])
 async def test_only_native_final_text_streams_before_schema_validation(
     provider: Literal["openai", "openrouter"],

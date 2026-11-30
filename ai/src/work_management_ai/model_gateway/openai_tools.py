@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol, TypedDict, cast
 
 from langchain_core.messages import (
     AIMessage,
@@ -20,6 +20,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.model_gateway.answer_preview import (
+    MAX_PREVIEW_CHARACTERS,
     AnswerPreviewSink,
     AnswerTextExtractor,
     current_answer_preview,
@@ -46,8 +47,14 @@ class _Runnable(Protocol):
     def astream(self, messages: list[BaseMessage]) -> AsyncGenerator[BaseMessage]: ...
 
 
+class _StreamOptions(TypedDict, total=False):
+    stream_usage: bool
+
+
 class _ChatModel(Protocol):
-    def bind(self, *, response_format: dict[str, object], stream_usage: bool) -> _Runnable: ...
+    def bind(
+        self, *, response_format: dict[str, object] = ..., stream_usage: bool = ...
+    ) -> _Runnable: ...
 
     def bind_tools(
         self,
@@ -55,7 +62,8 @@ class _ChatModel(Protocol):
         *,
         strict: bool,
         parallel_tool_calls: bool,
-        response_format: dict[str, object],
+        response_format: dict[str, object] = ...,
+        stream_usage: bool = ...,
     ) -> _Runnable: ...
 
 
@@ -223,12 +231,18 @@ def _visible_text(raw: AIMessage) -> str:
 
 
 async def _stream_final(
-    runnable: _Runnable, messages: list[BaseMessage], preview: AnswerPreviewSink
+    runnable: _Runnable,
+    messages: list[BaseMessage],
+    preview: AnswerPreviewSink,
+    *,
+    plain_text: bool,
 ) -> AIMessageChunk:
     combined: AIMessageChunk | None = None
     usage = None
     finish_reason: object = None
-    extractor: AnswerTextExtractor | None = AnswerTextExtractor()
+    extractor = None if plain_text else AnswerTextExtractor()
+    preview_active = True
+    preview_characters = 0
     async with aclosing(runnable.astream(messages)) as stream:
         async for chunk in stream:
             if not isinstance(chunk, AIMessageChunk):
@@ -238,25 +252,32 @@ async def _stream_final(
             if reason is not None:
                 finish_reason = reason if finish_reason in (None, reason) else "conflicting_finish"
             combined = chunk if combined is None else combined + chunk
-            if extractor is None:
+            if not preview_active:
                 continue
             if (
                 chunk.tool_call_chunks
+                or chunk.tool_calls
                 or chunk.invalid_tool_calls
                 or chunk.additional_kwargs.get("refusal")
                 or finish_reason not in (None, "stop")
                 or not isinstance(chunk.content, str)
             ):
                 await preview.abort()
-                extractor = None
+                preview_active = False
                 continue
             if not chunk.content:
                 continue
             try:
-                parts = extractor.feed(chunk.content)
+                if extractor is None:
+                    preview_characters += len(chunk.content)
+                    if preview_characters > MAX_PREVIEW_CHARACTERS:
+                        raise ValueError("preview exceeds output limit")
+                    parts = ((0, chunk.content),)
+                else:
+                    parts = extractor.feed(chunk.content)
             except (ValueError, RecursionError):
                 await preview.abort()
-                extractor = None
+                preview_active = False
             else:
                 for index, text in parts:
                     await preview.append(index, text)
@@ -302,7 +323,12 @@ class OpenAINativeToolGateway:
         try:
             if not self._model_name.strip():
                 raise ValueError("missing configured model")
-            final_schema = _strict_schema(request.response_schema.model_json_schema(), root=True)
+            text_to_final = request.text_to_final
+            final_schema = (
+                _strict_schema(request.response_schema.model_json_schema(), root=True)
+                if text_to_final is None
+                else None
+            )
             declarations: list[dict[str, object]] = []
             for schema in request.tools:
                 if schema.input_contract is None:
@@ -333,29 +359,47 @@ class OpenAINativeToolGateway:
                         use_responses_api=False,
                     ),
                 )
-                response_format: dict[str, object] = {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "orchestrator_final",
-                        "strict": True,
-                        "schema": final_schema,
-                    },
-                }
                 preview = (
-                    current_answer_preview(request.response_schema) if not declarations else None
+                    current_answer_preview(request.response_schema)
+                    if final_schema is None or not declarations
+                    else None
                 )
+                stream_options: _StreamOptions = {"stream_usage": True} if preview else {}
                 async with asyncio.timeout(request.timeout_seconds):
-                    if preview is not None:
-                        runnable = chat.bind(response_format=response_format, stream_usage=True)
-                        raw = await _stream_final(runnable, messages, preview)
-                    else:
+                    if final_schema is not None:
+                        response_format: dict[str, object] = {
+                            "type": "json_schema",
+                            "json_schema": {
+                                "name": "orchestrator_final",
+                                "strict": True,
+                                "schema": final_schema,
+                            },
+                        }
+                        if preview is not None:
+                            runnable = chat.bind(response_format=response_format, stream_usage=True)
+                        else:
+                            runnable = chat.bind_tools(
+                                declarations,
+                                strict=True,
+                                parallel_tool_calls=False,
+                                response_format=response_format,
+                            )
+                    elif declarations:
                         runnable = chat.bind_tools(
                             declarations,
                             strict=True,
                             parallel_tool_calls=False,
-                            response_format=response_format,
+                            **stream_options,
                         )
-                        raw = await runnable.ainvoke(messages)
+                    else:
+                        runnable = chat.bind(**stream_options)
+                    raw = (
+                        await _stream_final(
+                            runnable, messages, preview, plain_text=text_to_final is not None
+                        )
+                        if preview is not None
+                        else await runnable.ainvoke(messages)
+                    )
         except ValidationError:
             raise ModelInvalidOutputError("model output failed schema validation") from None
         except Exception as error:
@@ -399,7 +443,7 @@ class OpenAINativeToolGateway:
                 ):
                     raise ValueError("unadmitted tool or reused call ID")
                 schema.input_contract.model_validate(call.arguments)
-                if text.strip():
+                if text_to_final is None and text.strip():
                     try:
                         request.response_schema.model_validate_json(text)
                     except (ValidationError, ValueError):
@@ -408,11 +452,15 @@ class OpenAINativeToolGateway:
                         raise ValueError("call and final are mutually exclusive")
                 return ToolModelResponse[OutputT](
                     tool_call=call,
-                    commentary=text or None,
+                    commentary=(text or None) if text_to_final is None else None,
                     model_ref=f"{self._provider}:{self._model_name}",
                     usage=usage,
                 )
-            final = request.response_schema.model_validate_json(text)
+            final = (
+                request.response_schema.model_validate_json(text)
+                if text_to_final is None
+                else text_to_final(text)
+            )
             return ToolModelResponse[OutputT](
                 final=final, model_ref=f"{self._provider}:{self._model_name}", usage=usage
             )

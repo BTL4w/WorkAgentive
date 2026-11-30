@@ -94,7 +94,7 @@ class ModelFinalBlock(_Contract):
 
 
 class ModelFinalResponse(_Contract):
-    """Bounded model-facing final schema compatible with strict provider JSON Schema."""
+    """Internal candidate used to verify and publish the Orchestrator's answer."""
 
     outcome: Literal["ANSWER", "NEEDS_INPUT", "CAPABILITY_UNAVAILABLE"] = Field(
         description=(
@@ -123,6 +123,19 @@ class ModelFinalResponse(_Contract):
         max_length=100,
         description="Short machine-readable stop reason.",
     )
+
+    @classmethod
+    def from_markdown(cls, text: str) -> Self:
+        """Wrap a public answer for the existing publication and recovery contracts."""
+        if not text.strip() or len(text) > 8_000:
+            raise ValueError("FINAL_ANSWER_TEXT_INVALID")
+        return cls(
+            outcome="ANSWER",
+            summary=text.strip()[:4000],
+            blocks=(ModelFinalBlock(kind="text", text=text),),
+            artifact_state="NONE",
+            stop_reason="ANSWERED",
+        )
 
     @model_validator(mode="after")
     def non_blank_summary(self) -> Self:

@@ -370,9 +370,9 @@ class BudgetedToolLoopGateway:
         inputs += _bytes([tool.model_dump(mode="json") for tool in request.tools]) + 64 * len(
             request.tools
         )
-        inputs += (
-            _bytes(request.response_schema.model_json_schema()) + 1024 + 64 * len(request.items)
-        )
+        inputs += 1024 + 64 * len(request.items)
+        if request.text_to_final is None:
+            inputs += _bytes(request.response_schema.model_json_schema())
         receipt = await self._reserve(context, inputs, request.max_output_tokens)
         seconds = min(request.timeout_seconds, receipt.seconds_remaining, 60)
         bounded = request.model_copy(update={"timeout_seconds": seconds})

@@ -578,18 +578,18 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
     engine = create_database_engine(settings)
     redis = create_redis_runtime(settings)
     release = asyncio.Event()
-    prefix = '{"outcome":"ANSWER","summary":"Reply","blocks":[{"kind":"text","text":"Draft prefix'
-    artifact = "APPLIED" if reject else "NONE"
-    suffix = f' completed"}}],"artifact_state":"{artifact}","stop_reason":"DONE"}}'
+    prefix, suffix = "**Draft prefix**", " completed"
 
     class Provider:
         attempts = 0
 
-        def bind(self, **_: object) -> "Provider":
+        def bind(self, **kwargs: object) -> "Provider":
+            assert "response_format" not in kwargs
             return self
 
-        def bind_tools(self, *_: object, **_kwargs: object) -> "Provider":
-            assert not enabled
+        def bind_tools(self, *_: object, **kwargs: object) -> "Provider":
+            assert "response_format" not in kwargs
+            assert kwargs.get("stream_usage", False) is enabled
             return self
 
         async def ainvoke(self, _: list[BaseMessage]) -> AIMessage:
@@ -603,7 +603,7 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
             await release.wait()
             yield AIMessageChunk(
                 content=suffix,
-                response_metadata={"finish_reason": "stop"},
+                response_metadata={"finish_reason": "length" if reject else "stop"},
                 usage_metadata={"input_tokens": 12, "output_tokens": 7, "total_tokens": 19},
             )
 
@@ -745,7 +745,7 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
                 assert "Draft prefix" not in str(canonical.messages)
                 assert provider.attempts == 2
             else:
-                assert blocks == ({"kind": "text", "text": "Draft prefix completed"},)
+                assert blocks == ({"kind": "text", "text": "**Draft prefix** completed"},)
                 assert provider.attempts == 1
     finally:
         await redis.aclose()

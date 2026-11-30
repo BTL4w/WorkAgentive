@@ -858,6 +858,7 @@ class _GraphHandlers:
             items=self._run.step_items,
             tools=self._run.step_tools,
             response_schema=ModelFinalResponse,
+            text_to_final=ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
             max_output_tokens=min(4000, self._orch.limits.output_tokens),
         )
@@ -895,8 +896,8 @@ class _GraphHandlers:
                     "step": step,
                     "repair_attempts": state["repair_attempts"] + 1,
                     "repair_hint": (
-                        "Return either exactly one valid permitted tool call or a valid "
-                        "final structured response matching the schema."
+                        "Return one valid permitted tool call, or answer the user directly "
+                        "in Markdown."
                     ),
                     "route": "prepare",
                 }
@@ -1153,20 +1154,14 @@ class _GraphHandlers:
         except FinalVerificationError as exc:
             await self._run.abort_preview()
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
-                repair_hint = (
-                    "Use ANSWER with a text block if you can answer now, even if you "
-                    "include an optional follow-up question. Use NEEDS_INPUT only when "
-                    "essential information is missing. NEEDS_INPUT requires a question block."
-                    if exc.code == "NEEDS_INPUT_REQUIRES_QUESTION_BLOCK"
-                    else (
-                        "Cite only observed evidence and match artifact_state "
-                        "to verified tool outcomes."
-                    )
-                )
                 return {
                     "repair_attempts": state["repair_attempts"] + 1,
                     "candidate_final": None,
-                    "repair_hint": f"Final output rejected ({exc.code}). {repair_hint}",
+                    "repair_hint": (
+                        f"Previous answer could not be verified ({exc.code}). "
+                        "Reply in Markdown using only verified tool results and ask a focused "
+                        "question only if essential information is missing."
+                    ),
                     "route": "prepare",
                 }
             return {
