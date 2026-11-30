@@ -134,6 +134,7 @@ class Settings(BaseSettings):
     ai_title_model: str = Field(default="gpt-4o-mini", min_length=1)
     ai_title_timeout_seconds: float = Field(default=3, gt=0, le=10)
     openai_api_key: SecretStr | None = None
+    openrouter_endpoint: str = ""
     openrouter_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "OPEN_ROUTER_API")
     )

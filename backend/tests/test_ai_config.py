@@ -27,6 +27,7 @@ def test_mock_provider_is_valid_without_external_credentials() -> None:
 
 def test_openrouter_selects_separate_main_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPEN_ROUTER_API", "router-test-key")
+    monkeypatch.setenv("APP_OPENROUTER_ENDPOINT", "sail-research/fp4")
     settings = Settings(
         environment="local",
         ai_provider="openrouter",
@@ -35,6 +36,7 @@ def test_openrouter_selects_separate_main_credentials(monkeypatch: pytest.Monkey
     )
 
     assert settings.main_model_api_key == SecretStr("router-test-key")
+    assert settings.openrouter_endpoint == "sail-research/fp4"
     assert settings.openai_api_key == SecretStr("title-test-key")
     assert settings.ai_title_model == "gpt-4o-mini"
 

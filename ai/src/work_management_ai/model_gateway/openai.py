@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from functools import partial
 from typing import Literal, Protocol, cast, override
 
 from langchain_openai import ChatOpenAI
@@ -105,13 +106,17 @@ class OpenAIModelGateway:
         model_name: str,
         api_key: SecretStr,
         provider: Literal["openai", "openrouter"] = "openai",
+        openrouter_endpoint: str = "",
         chat_model_factory: _ChatModelFactory | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
         default_factory = (
-            cast(_ChatModelFactory, create_openrouter_chat_model)
+            partial(
+                cast(_ChatModelFactory, create_openrouter_chat_model),
+                openrouter_endpoint=openrouter_endpoint,
+            )
             if provider == "openrouter"
             else _create_chat_model
         )

@@ -201,6 +201,7 @@ Demo accounts all use the local-only password `WorkDemo123!`:
 | `disabled` | Default configuration; exercise manual flows and explicit AI-unavailable behavior. |
 | `mock` | Deterministic local demos and automated tests, with no provider credentials. |
 | `openai` | Hosted calls through the Model Gateway; requires `APP_AI_MODEL` and `APP_OPENAI_API_KEY` in the ignored environment configuration. |
+| `openrouter` | Hosted calls through OpenRouter; requires `APP_AI_MODEL` and `OPENROUTER_API_KEY`. Set `APP_OPENROUTER_ENDPOINT` to a provider endpoint slug to route the main model exclusively to that endpoint. |
 
 Set `APP_AI_MODEL_CONTEXT_WINDOWS` to a JSON object mapping `provider:model` to the
 context limit published for that model and endpoint. The chat ring divides the

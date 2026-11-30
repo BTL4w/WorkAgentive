@@ -35,7 +35,16 @@ def create_openrouter_chat_model(
     timeout_seconds: float,
     use_responses_api: bool,
     max_output_tokens: int | None = None,
+    openrouter_endpoint: str = "",
 ) -> _OpenRouterChatOpenAI:
+    routing: dict[str, object] = {
+        "require_parameters": True,
+        "data_collection": "deny",
+        "zdr": True,
+    }
+    if endpoint := openrouter_endpoint.strip():
+        routing["only"] = [endpoint]
+
     return _OpenRouterChatOpenAI(
         model=model_name,
         api_key=api_key,
@@ -45,7 +54,7 @@ def create_openrouter_chat_model(
         max_completion_tokens=max_output_tokens,
         use_responses_api=use_responses_api,
         extra_body={
-            "provider": {"require_parameters": True, "data_collection": "deny", "zdr": True},
+            "provider": routing,
             "reasoning": {"enabled": False},
         },
     )

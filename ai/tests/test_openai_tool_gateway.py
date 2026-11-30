@@ -580,8 +580,10 @@ async def test_text_observation_is_not_double_json_encoded() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["", "sail-research/fp4"])
 async def test_openrouter_uses_typed_completions_and_private_routing(
     monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
 ) -> None:
     from work_management_ai.model_gateway.contracts import ModelMessage, StructuredModelRequest
     from work_management_ai.model_gateway.openai import OpenAIModelGateway
@@ -616,8 +618,12 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     credential = SecretStr("router-fixture")
-    native = OpenAINativeToolGateway(model_name=model, api_key=credential, provider="openrouter")
-    structured = OpenAIModelGateway(model_name=model, api_key=credential, provider="openrouter")
+    native = OpenAINativeToolGateway(
+        model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
+    )
+    structured = OpenAIModelGateway(
+        model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
+    )
     native_result = await native.generate_step(request())
     structured_result = await structured.generate_structured(
         StructuredModelRequest(
@@ -632,13 +638,16 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     assert native_result.model_ref == structured_result.model_ref == f"openrouter:{model}"
     assert len(captured) == 2
     assert captured[0]["max_tokens"] == 120
+    expected_routing: dict[str, object] = {
+        "require_parameters": True,
+        "data_collection": "deny",
+        "zdr": True,
+    }
+    if endpoint:
+        expected_routing["only"] = [endpoint]
     for payload in captured:
         assert payload["model"] == model
-        assert payload["provider"] == {
-            "require_parameters": True,
-            "data_collection": "deny",
-            "zdr": True,
-        }
+        assert payload["provider"] == expected_routing
         assert payload["reasoning"] == {"enabled": False}
         assert "max_completion_tokens" not in payload
         assert "parallel_tool_calls" not in payload

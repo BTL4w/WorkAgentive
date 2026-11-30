@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
+from functools import partial
 from typing import Literal, Protocol, TypedDict, cast
 
 from langchain_core.messages import (
@@ -299,13 +300,16 @@ class OpenAINativeToolGateway:
         model_name: str,
         api_key: SecretStr,
         provider: Literal["openai", "openrouter"] = "openai",
+        openrouter_endpoint: str = "",
         chat_model_factory: Callable[..., object] | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
         self._factory = chat_model_factory or (
-            create_openrouter_chat_model if provider == "openrouter" else _create_chat_model
+            partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
+            if provider == "openrouter"
+            else _create_chat_model
         )
 
     @property

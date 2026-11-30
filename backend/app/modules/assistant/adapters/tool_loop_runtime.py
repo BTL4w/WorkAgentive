@@ -206,7 +206,10 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
     api_key = settings.main_model_api_key
     if provider in ("openai", "openrouter") and api_key is not None:
         return OpenAINativeToolGateway(
-            model_name=settings.ai_model, api_key=api_key, provider=provider
+            model_name=settings.ai_model,
+            api_key=api_key,
+            provider=provider,
+            openrouter_endpoint=settings.openrouter_endpoint,
         )
     return MockModelGateway(fixtures={}, model_ref=settings.ai_model or "mock")
 
