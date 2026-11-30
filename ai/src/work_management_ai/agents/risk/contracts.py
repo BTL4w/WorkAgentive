@@ -12,6 +12,13 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class RiskTaskChoice(Contract):
+    task_title: str | None = Field(
+        max_length=300,
+        description="Exact title stated in the request, or null for missing or ambiguous tasks.",
+    )
+
+
 class RiskQuestion(Contract):
     task_reference: str = Field(min_length=1, max_length=300)
     locale: Literal["vi", "en"]

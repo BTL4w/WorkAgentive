@@ -25,7 +25,6 @@ from app.modules.planning_runs.domain.models import (
     ProposalStatus,
     ProposalVersion,
     ResourceVersionMismatchError,
-    UnsupportedPlanningCapabilityError,
     WorkflowCheckpoint,
     WorkflowRun,
     WorkflowRunStateError,
@@ -48,10 +47,6 @@ def actor(role: MembershipRole, organization_id: UUID | None = None) -> Authenti
 class FakeRuntime:
     workflow_version = "1.0.0"
     verifier_version = "1.0.0"
-
-    def validate_capability(self, message: str) -> None:
-        if "assignee recommendation" in message.casefold():
-            raise UnsupportedPlanningCapabilityError
 
     def validate_proposal_content(self, content: dict[str, object]) -> dict[str, object]:
         if "project" not in content or "tasks" not in content:
@@ -325,23 +320,18 @@ async def test_create_replays_same_request_and_rejects_changed_payload() -> None
 
 
 @pytest.mark.asyncio
-async def test_unsupported_future_capability_is_explicit_and_creates_no_job() -> None:
+async def test_planning_job_accepts_brief_with_incidental_workload_constraints() -> None:
     repository = FakeRepository()
+    result = await run_service(repository).create_planning_run(
+        actor=actor(MembershipRole.MANAGER),
+        message="Plan the conference around our workload capacity",
+        locale="en",
+        request_id="request-4",
+        idempotency_key="planning-create-key",
+    )
 
-    with pytest.raises(UnsupportedPlanningCapabilityError):
-        await run_service(repository).create_planning_run(
-            actor=actor(MembershipRole.MANAGER),
-            message="Give me an assignee recommendation",
-            locale="en",
-            request_id="request-4",
-            idempotency_key="planning-create-key",
-        )
-
-    assert repository.jobs == []
-    assert (
-        "planning_run.created",
-        "UnsupportedPlanningCapabilityError",
-    ) in repository.audit
+    assert result.run.workflow_name == "project_planning"
+    assert len(repository.jobs) == 1
 
 
 @pytest.mark.asyncio

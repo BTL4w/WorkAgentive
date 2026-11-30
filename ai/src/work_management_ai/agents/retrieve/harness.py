@@ -479,11 +479,7 @@ class _RetrieveRun:
 
     async def read(self) -> None:
         urls = list(self.value.explicit_public_urls)
-        if re.search(
-            r"\b(details?|quote)\b|chi tiết|nguyên văn",
-            " ".join(self.value.search_queries or (self.value.query,)),
-            re.I,
-        ):
+        if self.value.read_source_pages:
             urls.extend(source.canonical_url for source in self.state.sources)
         for index, url in enumerate(
             tuple(dict.fromkeys(urls))[: self.budget.limits.max_page_reads]

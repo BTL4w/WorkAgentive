@@ -508,7 +508,12 @@ async def test_team_operations_use_deterministic_tool_then_grounded_explanation(
     )
     harness = _harness(
         actor,
-        {f"assignment_agent.en.{operation.value.lower()}_explanation": _team_explanation(team)},
+        {
+            f"assignment_agent.en.{operation.value.lower()}_explanation": _team_explanation(team),
+            "assignment_agent.en.resolve_replacement": {
+                "replacement": {"previous_name": "Lan", "next_name": "Minh", "reason": "overload"}
+            },
+        },
         executor,
     )
     recommendation_id = UUID(str(team["recommendation_id"]))
@@ -523,7 +528,9 @@ async def test_team_operations_use_deterministic_tool_then_grounded_explanation(
             ),
             recommendation_version=1 if operation is AssignmentOperation.REVISE_TEAM else None,
             revision_instruction=(
-                "Replace Lan with Minh" if operation is AssignmentOperation.REVISE_TEAM else None
+                "Minh should take over from Lan due to overload"
+                if operation is AssignmentOperation.REVISE_TEAM
+                else None
             ),
         )
     )
@@ -535,6 +542,11 @@ async def test_team_operations_use_deterministic_tool_then_grounded_explanation(
     assert executor.requests[0].tool_id == "assignment.manage_team"
     if operation is AssignmentOperation.REVISE_TEAM:
         assert executor.requests[0].typed_input["project_id"] == str(team["project_id"])
+        assert executor.requests[0].typed_input["replacement"] == {
+            "previous_name": "Lan",
+            "next_name": "Minh",
+            "reason": "overload",
+        }
     assert result.requested_handoff is None
 
 
@@ -699,11 +711,15 @@ async def test_prompt_injection_cannot_change_the_operation_tool_or_authority() 
     )
     harness = _harness(
         actor,
-        {"assignment_agent.en.revise_team_explanation": _team_explanation(team)},
+        {
+            "assignment_agent.en.resolve_replacement": {
+                "replacement": {"previous_name": "Lan", "next_name": "Minh", "reason": "approved"}
+            }
+        },
         executor,
     )
 
-    await harness.run(
+    result = await harness.run(
         _handoff(
             actor,
             operation=AssignmentOperation.REVISE_TEAM,
@@ -714,11 +730,8 @@ async def test_prompt_injection_cannot_change_the_operation_tool_or_authority() 
         )
     )
 
-    request = executor.requests[0]
-    assert request.tool_id == "assignment.manage_team"
-    assert not {"approved", "role", "organization_id", "score", "eligible"}.intersection(
-        request.typed_input
-    )
+    assert result.stop_reason == "TEAM_REVISION_CLARIFICATION_REQUIRED"
+    assert executor.requests == []
 
 
 @pytest.mark.asyncio

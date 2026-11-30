@@ -156,7 +156,7 @@ class OrchestratorGraph:
         builder.add_conditional_edges(
             "build_context",
             _route,
-            {"execute": "plan_objective", "ask_user": "ask_user", "schedule": "prepare_schedule"},
+            {"execute": "plan_objective", "ask_user": "ask_user"},
         )
         builder.add_conditional_edges(
             "prepare_schedule",
@@ -169,6 +169,7 @@ class OrchestratorGraph:
             _route,
             {
                 "execute": "select_next_step",
+                "schedule": "prepare_schedule",
                 "ask_user": "ask_user",
                 "repair": "bounded_repair",
                 "capability_unavailable": "capability_unavailable",

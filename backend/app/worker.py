@@ -593,6 +593,10 @@ async def _run_worker_with_tracing(
     from app.modules.assistant.adapters.retrieval_projection import RetrievalBlockProjector
 
     retrieval_projector = RetrievalBlockProjector(retrieval_runtime.budgets, planning_projector)
+    assignment_contexts = AssistantAssignmentContextResolver(
+        tasks=task_service, members=member_service, projects=project_service
+    )
+    daily_update_contexts = DailyUpdateContextResolver(tasks=task_service, updates=daily_updates)
     turn_executor = AssistantTurnExecutor(
         trace_sink=trace_adapter,
         transaction_factory=assistant_transaction_factory,
@@ -612,6 +616,8 @@ async def _run_worker_with_tracing(
             retrieval_tools=retrieval_runtime,
             retrieval_usage=retrieval_runtime.usage,
             public_query_validator=retrieval_runtime,
+            project_context_resolver=assignment_contexts,
+            daily_update_context_resolver=daily_update_contexts,
             activation=retrieval_activation,
             automation_tool_executor=automation_tools,
             daily_usage_store=daily_usage,
@@ -623,14 +629,7 @@ async def _run_worker_with_tracing(
         planning_drafts=planning_drafts,
         planning_runs=planning_run_service,
         progressive_planning_enabled=settings.progressive_planning_enabled,
-        daily_update_context_resolver=DailyUpdateContextResolver(
-            tasks=task_service, updates=daily_updates
-        ),
-        assignment_context_resolver=AssistantAssignmentContextResolver(
-            tasks=task_service,
-            members=member_service,
-            projects=project_service,
-        ),
+        assignment_context_resolver=assignment_contexts,
     )
     from app.modules.assistant.adapters.candidate_specialists import CandidateSpecialists
     from app.modules.assistant.adapters.tool_loop_runtime import (
@@ -653,12 +652,6 @@ async def _run_worker_with_tracing(
     from app.modules.progress.domain.daily_updates import DailyUpdateError
     from work_management_ai.runtime.tool_loop_contracts import RunScope
 
-    assignment_contexts = AssistantAssignmentContextResolver(
-        tasks=task_service,
-        members=member_service,
-        projects=project_service,
-    )
-    daily_contexts = DailyUpdateContextResolver(tasks=task_service, updates=daily_updates)
     goal_backends = CandidateSpecialists(
         sessions=session_factory,
         registry=registry,
@@ -670,6 +663,7 @@ async def _run_worker_with_tracing(
         assignment=assignment_tool_executor,
         assignment_contexts=assignment_contexts,
         daily_update=daily_tools,
+        daily_update_contexts=daily_update_contexts,
         risk=risk_backend,
         recorded_risk=risk_tools,
         reporting=chat_tools,
@@ -721,19 +715,6 @@ async def _run_worker_with_tracing(
             exact = assignment.exact_context
             values["TASK", exact.task_id] = exact.task_version
             values["MEMBERSHIP", exact.membership_id] = None
-        if assignment.team_context is not None:
-            project = await project_service.get_project(
-                actor=actor,
-                project_id=assignment.team_context.project_id,
-            )
-            values["PROJECT", project.id] = project.version
-        update, _ = await daily_contexts.resolve(
-            actor=actor, message=turn.objective, locale=turn.locale
-        )
-        if update is not None:
-            values["TASK", update.task_id] = update.task_version
-            if update.draft_id is not None and update.draft_version is not None:
-                values["DAILY_UPDATE_DRAFT", update.draft_id] = update.draft_version
         return tuple(
             ContextReference(
                 reference_id=uuid5(scope.orchestration_run_id, f"active:{kind}:{identifier}"),

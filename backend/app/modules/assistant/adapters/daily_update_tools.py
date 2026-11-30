@@ -1,6 +1,5 @@
 """Daily Update tools reuse owner-authorized application transactions."""
 
-import re
 from typing import Literal, cast
 from uuid import UUID
 
@@ -183,29 +182,22 @@ class DailyUpdateToolAdapter:
 class DailyUpdateContextResolver:
     """Resolve exact visible Task titles; ambiguity never selects a Task by guess."""
 
-    DRAFT_PATTERN = re.compile(
-        r"^\s*(?:daily update draft|cập nhật bản nháp)\s+"
-        r"([0-9a-f-]{36})\s*:\s*(.+)$",
-        re.I | re.S,
-    )
-    PATTERN = re.compile(
-        r"^\s*(?:daily update|cập nhật hôm nay|cập nhật hằng ngày)\s+"
-        r"(?:for|cho)\s+(.+?)\s*:\s*(.+)$",
-        re.I | re.S,
-    )
-
     def __init__(self, *, tasks: TaskService, updates: DailyUpdateService):
         self.tasks = tasks
         self.updates = updates
 
     async def resolve(
-        self, *, actor: AuthenticatedActor, message: str, locale: Literal["vi", "en"]
+        self,
+        *,
+        actor: AuthenticatedActor,
+        task_title: str | None,
+        draft_reference: str | None,
+        report: str,
+        locale: Literal["vi", "en"],
     ) -> tuple[DailyUpdateHandoff | None, bool]:
-        draft_match = self.DRAFT_PATTERN.match(message)
-        if draft_match is not None:
-            identifier, report = draft_match.groups()
+        if draft_reference is not None:
             try:
-                draft = await self.updates.get_draft(actor, UUID(identifier))
+                draft = await self.updates.get_draft(actor, UUID(draft_reference))
                 if draft.confirmed_update_id or len(draft.items) != 1:
                     return None, True
                 item = draft.items[0]
@@ -225,15 +217,12 @@ class DailyUpdateContextResolver:
                 ), False
             except (DailyUpdateError, ValueError):
                 return None, True
-        match = self.PATTERN.match(message)
-        if match is None:
-            return None, False
-        title, text = match.groups()
-        visible = await self.tasks.find_visible_tasks_by_title(
-            actor=actor, query=title.strip(), limit=20
-        )
-        exact = tuple(t for t in visible if t.title.casefold() == title.strip().casefold())
-        if len(exact) != 1:
+        if task_title is None:
+            return None, True
+        title = task_title.strip()
+        visible = await self.tasks.find_visible_tasks_by_title(actor=actor, query=title, limit=20)
+        exact = tuple(t for t in visible if t.title.casefold() == title.casefold())
+        if len(exact) != 1 or len(visible) == 20:
             return None, True
         task = exact[0]
         try:
@@ -241,5 +230,5 @@ class DailyUpdateContextResolver:
         except DailyUpdateError:
             return None, True
         return DailyUpdateHandoff(
-            text=text, locale=locale, task_id=task.id, task_version=task.version
+            text=report, locale=locale, task_id=task.id, task_version=task.version
         ), False

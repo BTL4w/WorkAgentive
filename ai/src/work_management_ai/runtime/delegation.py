@@ -142,7 +142,12 @@ class DailyUpdateDraftReceiptPort(Protocol):
 
 class GoalDailyUpdateDraftReceiptPort(Protocol):
     async def recover_goal_draft(
-        self, scope: RunScope, *, receipt_id: UUID, task_id: UUID, task_version: int
+        self,
+        scope: RunScope,
+        *,
+        receipt_id: UUID,
+        task_id: UUID | None,
+        task_version: int | None,
     ) -> DailyUpdateResult | None: ...
 
 
@@ -1353,17 +1358,15 @@ class DelegationAdapterV2:
         tasks = [
             ref for ref in handoff.context_references if ref.resource_type.casefold() == "task"
         ]
-        if (
-            self._daily_goal_receipts is None
-            or len(tasks) != 1
-            or (task_version := tasks[0].version) is None
+        if self._daily_goal_receipts is None or (
+            handoff.context_references and (len(tasks) != 1 or tasks[0].version is None)
         ):
             return failed
         receipt = await self._daily_goal_receipts.recover_goal_draft(
             context.scope,
             receipt_id=context.receipt_id,
-            task_id=tasks[0].resource_id,
-            task_version=task_version,
+            task_id=tasks[0].resource_id if tasks else None,
+            task_version=tasks[0].version if tasks else None,
         )
         if receipt is None:
             return failed

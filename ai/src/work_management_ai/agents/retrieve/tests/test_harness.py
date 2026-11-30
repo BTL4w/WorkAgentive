@@ -514,7 +514,9 @@ async def test_lower_handoff_output_cap_is_used_for_the_actual_request() -> None
 @pytest.mark.asyncio
 async def test_page_without_required_publication_date_cannot_replace_eligible_snippet() -> None:
     request = handoff(
-        query="public planning details", filters={"published_after": "2026-01-01T00:00:00Z"}
+        query="public planning guidance",
+        read_source_pages=True,
+        filters={"published_after": "2026-01-01T00:00:00Z"},
     )
     snippet = source().model_copy(update={"published_at": datetime(2026, 2, 1, tzinfo=UTC)})
     page = source("Page publication date is unknown.", method="PAGE_CONTENT")

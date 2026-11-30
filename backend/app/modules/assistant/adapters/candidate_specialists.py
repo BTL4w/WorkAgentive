@@ -18,6 +18,7 @@ from app.modules.assistant.adapters.assignment_tools import (
 )
 from app.modules.assistant.adapters.candidate_access import CandidateAccess
 from app.modules.assistant.adapters.child_job_receipts import PostgreSQLChildJobReceipts
+from app.modules.assistant.adapters.daily_update_tools import DailyUpdateContextResolver
 from app.modules.assistant.adapters.delegation_tools import (
     BackendDelegationTool,
     GoalSpecialistHarness,
@@ -34,6 +35,7 @@ from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
+from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
 from work_management_ai.agents.reporting.harness import ReportingHarness
@@ -205,6 +207,7 @@ class CandidateSpecialists:
     assignment: ToolExecutorPort
     assignment_contexts: AssistantAssignmentContextResolver
     daily_update: ToolExecutorPort
+    daily_update_contexts: DailyUpdateContextResolver
     risk: RiskToolAdapter
     recorded_risk: ToolExecutorPort
     reporting: ToolExecutorPort
@@ -230,6 +233,28 @@ class CandidateSpecialists:
         source = PostgreSQLGoalSourceTurnReader(
             session_factory=self.sessions, actor=actor, scope=scope
         )
+
+        async def resolve_daily_target(
+            request: DailyUpdateRequest, locale: Literal["vi", "en"]
+        ) -> DailyUpdateHandoff | None:
+            current = await self.actors.resolve(
+                organization_id=actor.organization_id,
+                membership_id=actor.membership_id,
+            )
+            if current is None or (current.organization_id, current.membership_id) != (
+                actor.organization_id,
+                actor.membership_id,
+            ):
+                return None
+            value, _ = await self.daily_update_contexts.resolve(
+                actor=current,
+                task_title=request.task_title,
+                draft_reference=request.draft_reference,
+                report=request.report_text,
+                locale=locale,
+            )
+            return value
+
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
                 model_gateway=gateway,
@@ -260,6 +285,7 @@ class CandidateSpecialists:
                 actor_resolver=actors,
                 goal_access=refs,
                 source_turns=source,
+                resolve_target=resolve_daily_target,
             ),
             AgentId.RISK: RiskHarness(
                 model_gateway=gateway,

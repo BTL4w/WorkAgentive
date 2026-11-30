@@ -2,6 +2,7 @@
 
 import os
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
@@ -10,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.execution_fence import ExecutionFenceContext, execution_fence
 from app.modules.assistant.adapters.agent_runtime import CurrentAgentActorResolver
-from app.modules.assistant.adapters.daily_update_tools import DailyUpdateToolAdapter
+from app.modules.assistant.adapters.daily_update_tools import (
+    DailyUpdateContextResolver,
+    DailyUpdateToolAdapter,
+)
 from app.modules.assistant.adapters.delegation_tools import (
     BackendDelegationTool,
     PostgreSQLDailyUpdateReceiptReader,
@@ -47,6 +51,7 @@ from tests.retrieval_fixtures import retrieval_harness as retrieval_harness
 from tests.test_orchestrator_session_log_integration import Journal
 from tests.test_orchestrator_session_log_integration import journal as journal
 from tests.test_orchestrator_tool_pipeline_integration import Policy
+from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -868,13 +873,15 @@ async def test_planning_recovery_reads_committed_effect_before_child_result(
 
 
 @pytest.mark.parametrize(
-    ("goal_directed", "failed_after_effect"), [(False, False), (True, False), (True, True)]
+    ("goal_directed", "failed_after_effect", "from_message"),
+    [(False, False, False), (True, False, False), (True, True, False), (True, False, True)],
 )
 async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
     journal: Journal,
     monkeypatch: pytest.MonkeyPatch,
     goal_directed: bool,
     failed_after_effect: bool,
+    from_message: bool,
 ) -> None:
     engine, sessions, actor, store, scope, lease, _, _ = journal
     project_id, task_id = uuid4(), uuid4()
@@ -903,7 +910,7 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
             await connection.execute(
                 text(
                     "UPDATE assistant_messages SET content_blocks = "
-                    '\'[{"kind":"text","text":"Daily update for Write report: '
+                    '\'[{"kind":"text","text":"For Write report, here is where I am. '
                     "I wrote the first section and am at 25 percent.\"}]'::jsonb "
                     "WHERE organization_id=:org AND id="
                     "(SELECT user_message_id FROM assistant_turns WHERE id=:turn)"
@@ -911,6 +918,9 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
                 {"org": scope.organization_id, "turn": scope.turn_id},
             )
     updates = DailyUpdateService(SqlAlchemyDailyUpdateTransactions(sessions))
+    daily_contexts = DailyUpdateContextResolver(
+        tasks=TaskService(SqlAlchemyTaskTransactionFactory(sessions)), updates=updates
+    )
     context = await updates.context(actor, task_id)
     registry_tools = ToolRegistry.from_resources(
         (
@@ -958,14 +968,34 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
 
     class GoalAccess:
         async def verify(self, handoff: AgentHandoffV2) -> None:
-            assert handoff.context_references == (task_reference,)
+            assert handoff.context_references == (() if from_message else (task_reference,))
             assert (await updates.context(actor, task_id)).task_version == task_reference.version
+
+    async def resolve_target(
+        request: DailyUpdateRequest, locale: Literal["vi", "en"]
+    ) -> DailyUpdateHandoff | None:
+        resolved, issue = await daily_contexts.resolve(
+            actor=actor,
+            task_title=request.task_title,
+            draft_reference=request.draft_reference,
+            report=request.report_text,
+            locale=locale,
+        )
+        assert not issue and resolved is not None
+        assert resolved.task_id == task_id and resolved.task_version == context.task_version
+        return resolved
 
     daily = DailyUpdateHarness(
         actor_resolver=CurrentAgentActorResolver(actors),
         model_gateway=BudgetedToolLoopGateway(
             MockModelGateway(
                 fixtures={
+                    "daily_update.en.resolve_target": {
+                        "request": {
+                            "task_title": "Write report",
+                            "report_text": "I wrote the first section and am at 25 percent.",
+                        }
+                    },
                     "daily_update.en.extract": {
                         "blockers": [],
                         "reported_percent": 25,
@@ -974,10 +1004,13 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
                         "done_text": "Wrote the first section.",
                         "next_steps": "",
                         "needs_clarification": False,
-                    }
+                    },
                 },
                 usage_fixtures={
-                    "daily_update.en.extract": ModelUsage(input_tokens=800, output_tokens=130)
+                    "daily_update.en.resolve_target": ModelUsage(
+                        input_tokens=200, output_tokens=60
+                    ),
+                    "daily_update.en.extract": ModelUsage(input_tokens=800, output_tokens=130),
                 },
             )
         ),
@@ -993,6 +1026,7 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
             )
         ),
         goal_access=GoalAccess() if goal_directed else None,
+        resolve_target=resolve_target if from_message else None,
         source_turns=(
             PostgreSQLGoalSourceTurnReader(session_factory=sessions, actor=actor, scope=scope)
             if goal_directed
@@ -1037,7 +1071,9 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
         )
         tool_version, tool_fingerprint = definition.pin.version, definition.pin.fingerprint
         output_contract = definition.output_contract
-        extra_arguments = {"context_ref_ids": [str(task_reference.reference_id)]}
+        extra_arguments = (
+            {} if from_message else {"context_ref_ids": [str(task_reference.reference_id)]}
+        )
         recover_draft = receipts.recover_goal_draft
     else:
         adapter = DelegationAdapter(
@@ -1163,6 +1199,13 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
         scope, receipt_id=receipt_id, task_id=task_id, task_version=context.task_version
     )
     assert recovered is not None and recovered.assessment_id is not None
+    if from_message:
+        assert (
+            await receipts.recover_goal_draft(
+                scope, receipt_id=receipt_id, task_id=None, task_version=None
+            )
+            == recovered
+        )
     assert (recovered.draft_id, recovered.draft_version) == (
         replayed.wait_ref.resource_id,
         replayed.wait_ref.resource_version,
@@ -1438,6 +1481,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
 
     pins = (project_ref,)
     revision_instruction = None
+    revision_choice = None
     if revise:
         assert team is not None and len(team.selections) == 1
         picked = team.selections[0].membership_id
@@ -1446,9 +1490,14 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
         }
         replacement = alternate_member if picked == actor.membership_id else actor.membership_id
         revision_instruction = (
-            f"Replace {alternatives[picked]} with {alternatives[replacement]} "
-            "because the schedule changed"
+            f"For the team proposal I'd like {alternatives[replacement]} in place of "
+            f"{alternatives[picked]}. The schedule changed."
         )
+        revision_choice = {
+            "previous_name": alternatives[picked],
+            "next_name": alternatives[replacement],
+            "reason": "The schedule changed",
+        }
         pins += (
             project_ref.model_copy(
                 update={
@@ -1557,7 +1606,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
                 fixtures={
                     "assignment_agent.en.goal_intake": {
                         "operation": "RECOMMEND_TEAM" if pending_requirements else operation,
-                        "revision_instruction": revision_instruction,
+                        "replacement": revision_choice,
                     }
                 },
                 usage_fixtures={

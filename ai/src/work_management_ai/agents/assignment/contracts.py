@@ -26,9 +26,30 @@ class AssignmentOperation(StrEnum):
     ASSIGN_TASK_EXPLICITLY = "ASSIGN_TASK_EXPLICITLY"
 
 
+class TeamReplacement(_StrictFrozenModel):
+    previous_name: str = Field(min_length=1, max_length=200)
+    next_name: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=4000)
+
+    def grounded_in(self, instruction: str) -> bool:
+        return (
+            all(
+                part.strip() and part in instruction
+                for part in (self.previous_name, self.next_name, self.reason)
+            )
+            and self.previous_name.casefold() != self.next_name.casefold()
+        )
+
+
+class TeamRevisionChoice(_StrictFrozenModel):
+    replacement: TeamReplacement | None
+
+
 class AssignmentGoalChoice(_StrictFrozenModel):
     operation: AssignmentOperation | None
-    revision_instruction: str | None = Field(max_length=4_000)
+    replacement: TeamReplacement | None = None
+
+    revision_instruction: str | None = Field(default=None, max_length=4_000)
 
 
 class VerifiedAssignmentCommand(_StrictFrozenModel):
@@ -72,6 +93,7 @@ class AssignmentAgentInput(_StrictFrozenModel):
     task_version: int | None = Field(default=None, ge=1)
     membership_id: UUID | None = None
     revision_instruction: str | None = Field(default=None, min_length=1, max_length=4_000)
+    replacement: TeamReplacement | None = None
 
     @model_validator(mode="after")
     def references_match_operation(self) -> "AssignmentAgentInput":
@@ -88,7 +110,7 @@ class AssignmentAgentInput(_StrictFrozenModel):
                 self.project_id is None
                 or self.recommendation_id is None
                 or self.recommendation_version is None
-                or self.revision_instruction is None
+                or (self.revision_instruction is None and self.replacement is None)
             ):
                 raise ValueError("exact recommendation version and instruction are required")
         elif self.operation is AssignmentOperation.ASSIGN_TASK_EXPLICITLY and (

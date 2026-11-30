@@ -9,8 +9,9 @@ from time import monotonic
 from typing import Any, Literal, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from app.modules.assistant.adapters.assignment_tools import AssistantAssignmentContextResolver
 from app.modules.assistant.adapters.daily_update_tools import DailyUpdateContextResolver
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
 from app.modules.assistant.adapters.report_chat_usage import report_chat_job_scope
@@ -28,6 +29,7 @@ from app.modules.planning_runs.application.draft_service import PlanningDraftSer
 from app.modules.planning_runs.application.run_service import PlanningRunService
 from app.modules.planning_runs.domain.models import PlanningRunDomainError
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
+from work_management_ai.agents.daily_update.contracts import DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
 from work_management_ai.agents.orchestrator.contracts import (
     ActiveConversationContext,
@@ -36,11 +38,14 @@ from work_management_ai.agents.orchestrator.contracts import (
     ActorContextResolverPort,
     ConversationExcerpt,
     ExactAssignmentResolution,
+    ExecutionPlan,
     OrchestratorInput,
     OrchestratorOutput,
     OrchestratorTriggerInput,
     PendingFollowup,
+    ProjectAssignmentRequest,
     PublicQueryValidatorPort,
+    StepMode,
 )
 from work_management_ai.agents.orchestrator.harness import OrchestratorHarness
 from work_management_ai.agents.orchestrator.prompts import (
@@ -610,6 +615,95 @@ class InactiveAssignmentToolExecutor(ToolExecutorPort):
         )
 
 
+async def resolve_planned_chat_context(
+    value: OrchestratorInput,
+    plan: ExecutionPlan,
+    *,
+    actors: CurrentActorResolverPort,
+    assignment: AssistantAssignmentContextResolver | None,
+    daily_update: DailyUpdateContextResolver | None,
+) -> ActiveConversationContext:
+    context = value.active_context
+    daily = tuple(step for step in plan.steps if step.target_agent_id is AgentId.DAILY_UPDATE)
+    projects = tuple(
+        step
+        for step in plan.steps
+        if step.target_agent_id is AgentId.ASSIGNMENT
+        and step.capability in {"assignment.recommend_team", "assignment.analyze_workload"}
+        and not (plan.recommend_team_after_project and step.depends_on)
+    )
+    needs_daily = bool(daily) and daily_update is not None and context.daily_update is None
+    needs_project = (
+        bool(projects)
+        and assignment is not None
+        and (context.active_team is None or context.active_team.requested_operation is None)
+    )
+    if not needs_daily and not needs_project:
+        return context
+    actor = await actors.resolve(
+        organization_id=value.actor.organization_id, membership_id=value.actor.membership_id
+    )
+    if actor is None or (actor.organization_id, actor.membership_id) != (
+        value.actor.organization_id,
+        value.actor.membership_id,
+    ):
+        return context
+
+    if needs_daily and daily_update is not None:
+        resolved, issue = None, True
+        if (
+            len(daily) == 1
+            and daily[0].capability == "daily_update.prepare"
+            and (daily[0].mode is StepMode.PROPOSAL)
+        ):
+            try:
+                request = DailyUpdateRequest.model_validate(daily[0].typed_input)
+            except ValidationError:
+                pass
+            else:
+                if request.grounded_in(value.message):
+                    resolved, issue = await daily_update.resolve(
+                        actor=actor,
+                        task_title=request.task_title,
+                        draft_reference=request.draft_reference,
+                        report=request.report_text,
+                        locale=value.locale,
+                    )
+        context = context.model_copy(
+            update={"daily_update": resolved, "daily_update_resolution_issue": issue}
+        )
+
+    if needs_project and assignment is not None:
+        resolution = ExactAssignmentResolution(issue="PROJECT_AMBIGUOUS_OR_NOT_FOUND")
+        if len(projects) == 1:
+            step = projects[0]
+            operation = (
+                "RECOMMEND_TEAM"
+                if step.capability == "assignment.recommend_team"
+                else "ANALYZE_WORKLOAD"
+            )
+            expected_mode = (
+                StepMode.PROPOSAL if operation == "RECOMMEND_TEAM" else StepMode.READ_ONLY
+            )
+            if step.mode is expected_mode:
+                try:
+                    reference = ProjectAssignmentRequest.model_validate(step.typed_input)
+                except ValidationError:
+                    pass
+                else:
+                    if reference.project_name.strip() and reference.project_name in value.message:
+                        resolution = await assignment.resolve_project(
+                            actor=actor, project_name=reference.project_name, operation=operation
+                        )
+        context = context.model_copy(
+            update={
+                "active_team": resolution.team_context or context.active_team,
+                "assignment_resolution_issue": resolution.issue,
+            }
+        )
+    return context
+
+
 def build_execution_engine_factory(
     *,
     model_gateway: ModelGateway,
@@ -631,6 +725,8 @@ def build_execution_engine_factory(
     retrieval_usage: Callable[[AgentHandoff], Awaitable[RetrievalUsagePort]] | None = None,
     activation: ActivationContext | None = None,
     public_query_validator: PublicQueryValidatorPort | None = None,
+    project_context_resolver: AssistantAssignmentContextResolver | None = None,
+    daily_update_context_resolver: DailyUpdateContextResolver | None = None,
 ) -> Callable[[ExecutionRecorderPort], AgentExecutionEngine]:
     """Compose hub-and-spoke Harnesses without opening a database transaction."""
     agent_actor_resolver = CurrentAgentActorResolver(actor_resolver)
@@ -740,6 +836,17 @@ def build_execution_engine_factory(
 
         harnesses = {**harnesses, AgentId.RETRIEVE: _ScopedAgentHarness(ScopedRetrieve())}
 
+    async def resolve_chat_context(
+        value: OrchestratorInput, plan: ExecutionPlan
+    ) -> ActiveConversationContext:
+        return await resolve_planned_chat_context(
+            value,
+            plan,
+            actors=actor_resolver,
+            assignment=project_context_resolver,
+            daily_update=daily_update_context_resolver,
+        )
+
     def factory(recorder: ExecutionRecorderPort) -> AgentExecutionEngine:
         specialists = DurableSpecialistRunner(recorder=recorder, harnesses=harnesses)
         orchestrator = _ScopedOrchestrator(
@@ -752,6 +859,7 @@ def build_execution_engine_factory(
                 automation_tools=automation_tool_executor,
                 activation=activation,
                 public_query_validator=public_query_validator,
+                chat_context_resolver=resolve_chat_context,
             )
         )
         return AgentExecutionEngine(orchestrator)
@@ -783,7 +891,6 @@ class AssistantTurnExecutor:
         registry: AgentRegistry,
         engine_factory: Callable[[ExecutionRecorderPort], AgentExecutionEngine],
         assignment_context_resolver: AssignmentContextResolverPort | None = None,
-        daily_update_context_resolver: DailyUpdateContextResolver | None = None,
         block_projector: Any = None,
         planning_drafts: PlanningDraftService | None = None,
         planning_runs: PlanningRunService | None = None,
@@ -801,7 +908,6 @@ class AssistantTurnExecutor:
         self._registry = registry
         self._engine_factory = engine_factory
         self._assignment_context_resolver = assignment_context_resolver
-        self._daily_update_context_resolver = daily_update_context_resolver
 
     async def execute_job(self, *, job: AssistantJob, actor: AuthenticatedActor) -> None:
         with retrieval_job_scope(job):
@@ -990,12 +1096,6 @@ class AssistantTurnExecutor:
             assignment_resolution_issue = assignment_resolution.issue
             if assignment_resolution.team_context is not None:
                 active_team = assignment_resolution.team_context
-        daily_update = None
-        daily_issue = False
-        if self._daily_update_context_resolver is not None:
-            daily_update, daily_issue = await self._daily_update_context_resolver.resolve(
-                actor=actor, message=turn.objective, locale=turn.locale
-            )
         recorder = PostgreSQLExecutionRecorder(
             transaction_factory=self._transactions,
             registry=self._registry,
@@ -1034,8 +1134,6 @@ class AssistantTurnExecutor:
                     active_context=ActiveConversationContext(
                         progressive_planning_enabled=self._progressive_enabled,
                         recent_messages=tuple(excerpts),
-                        daily_update=daily_update,
-                        daily_update_resolution_issue=daily_issue,
                         active_planning=active_planning,
                         active_team=active_team,
                         exact_assignment=exact_assignment,

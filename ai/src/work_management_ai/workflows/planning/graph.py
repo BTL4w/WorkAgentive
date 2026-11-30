@@ -250,10 +250,7 @@ class PlanningGraph:
         return builder.compile(checkpointer=InMemorySaver())
 
     async def _policy_and_scope_guard(self, state: PlanningState) -> dict[str, object]:
-        decision = evaluate_planning_policy(
-            actor_role=state["actor_role"],
-            user_brief=state["user_brief"],
-        )
+        decision = evaluate_planning_policy(actor_role=state["actor_role"])
         if decision.outcome == "ALLOW":
             updates: dict[str, object] = {"stage": "POLICY_CHECKED"}
         else:

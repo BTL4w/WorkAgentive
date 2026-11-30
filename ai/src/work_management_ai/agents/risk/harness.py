@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 from datetime import UTC, datetime
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -14,6 +13,7 @@ from work_management_ai.agents.risk.contracts import (
     RiskExplanationInput,
     RiskQuestion,
     RiskReplanRequest,
+    RiskTaskChoice,
 )
 from work_management_ai.agents.risk.evaluators.grounding import verify_explanation
 from work_management_ai.agents.risk.prompts.system_v1 import SYSTEM_V1
@@ -21,8 +21,10 @@ from work_management_ai.agents.risk.workflows.graph import RiskGraph, RiskState
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
+    ModelRequestLimits,
     StructuredModelRequest,
 )
+from work_management_ai.model_gateway.errors import ModelGatewayError
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
     AgentHandoffV2,
@@ -54,27 +56,6 @@ from work_management_ai.runtime.skill_bundle import (
 
 class _RiskTaskRequired(ValueError):
     pass
-
-
-def _named_task(objective: str) -> str:
-    match = re.search(
-        r"\b(?:(?:risk\s+(?:of|for)|rủi ro\s+của)\s+"
-        r"(?:(?:the\s+)?(?:task|công việc|nhiệm vụ)\s+)?"
-        r"|(?:task|công việc|nhiệm vụ)\s+)"
-        r"(?P<title>.+?)(?:\s+(?:là gì|như thế nào))?[?!.]*$",
-        objective.strip(),
-        re.IGNORECASE,
-    )
-    if match is None:
-        raise _RiskTaskRequired
-    title = match["title"].strip().strip("\"'“”\u2018\u2019").strip()
-    if not 1 <= len(title) <= 300:
-        raise _RiskTaskRequired
-    try:
-        UUID(title)
-    except ValueError:
-        return title
-    raise _RiskTaskRequired
 
 
 class RiskHarness:
@@ -268,6 +249,47 @@ class _RiskRun:
             raise ValueError("RISK_CONTEXT_CHANGED")
         return facts
 
+    async def resolve_task_title(self, handoff: AgentHandoffV2, state: RiskState) -> str:
+        budget = handoff.budget
+        if state.attempts >= budget.max_model_attempts or not budget.max_output_tokens:
+            raise _RiskTaskRequired
+        objective = handoff.brief.objective
+        state.attempts += 1
+        try:
+            result = await self.harness.gateway.generate_structured(
+                StructuredModelRequest(
+                    invocation_key=f"risk.{handoff.locale}.resolve_task",
+                    messages=(
+                        ModelMessage(
+                            role="system",
+                            content=(
+                                "Extract the title of the single Task whose risk is requested. "
+                                "Return the exact title as written, without surrounding quotes. "
+                                "Use null if it is missing, is ambiguous, or is only an ID."
+                            ),
+                        ),
+                        ModelMessage(role="user", content=objective),
+                    ),
+                    output_schema=RiskTaskChoice,
+                    timeout_seconds=min(30, budget.timeout_seconds),
+                    max_output_tokens=min(200, budget.max_output_tokens),
+                    limits=ModelRequestLimits(
+                        max_text_bytes=budget.max_input_tokens,
+                        max_output_tokens=budget.max_output_tokens,
+                    ),
+                )
+            )
+        except ModelGatewayError as error:
+            raise _RiskTaskRequired from error
+        title = result.parsed.task_title
+        if not title or not title.strip() or title not in objective:
+            raise _RiskTaskRequired
+        try:
+            UUID(title)
+        except ValueError:
+            return title
+        raise _RiskTaskRequired
+
     async def execute_node(self, node: str, state: RiskState) -> None:
         if node == "authorize":
             if isinstance(self.handoff, AgentHandoffV2):
@@ -283,7 +305,7 @@ class _RiskRun:
                 self.value = RiskQuestion(
                     task_reference=str(self.task.resource_id)
                     if self.task is not None
-                    else _named_task(self.handoff.brief.objective),
+                    else await self.resolve_task_title(self.handoff, state),
                     locale=self.handoff.locale,
                     question=self.handoff.brief.objective,
                 )
@@ -318,7 +340,7 @@ class _RiskRun:
             if context is None:
                 raise ValueError("RISK_CONTEXT_REQUIRED")
             try:
-                if self.handoff.budget.max_model_attempts < 1:
+                if state.attempts >= self.handoff.budget.max_model_attempts:
                     raise ValueError("RISK_MODEL_BUDGET")
                 content = json.dumps(
                     {

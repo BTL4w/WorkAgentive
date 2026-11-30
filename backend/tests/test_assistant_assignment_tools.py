@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.modules.assistant.adapters.agent_runtime import resolve_planned_chat_context
 from app.modules.assistant.adapters.assignment_tools import (
     AssignmentApplicationService,
     AssistantAssignmentContextResolver,
@@ -38,6 +39,13 @@ from work_management_ai.agents.assignment.contracts import (
     ProjectWorkloadSnapshot,
     TeamRecommendationSnapshot,
     TeamRequirementsPendingSnapshot,
+)
+from work_management_ai.agents.orchestrator.contracts import (
+    ActiveConversationContext,
+    ExecutionPlan,
+    ExecutionStep,
+    OrchestratorInput,
+    StepMode,
 )
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -280,7 +288,8 @@ async def test_employee_explicit_assignment_resolution_returns_deterministic_den
 
 
 @pytest.mark.asyncio
-async def test_team_request_resolves_one_tenant_visible_project() -> None:
+@pytest.mark.parametrize("project_name", ["Atlas", "Invented"])
+async def test_team_request_resolves_only_project_named_by_user(project_name: str) -> None:
     actor = AuthenticatedActor(
         user_id=uuid4(),
         email="manager@example.test",
@@ -295,23 +304,57 @@ async def test_team_request_resolves_one_tenant_visible_project() -> None:
     class Projects:
         async def list_projects(self, *, query, **_):
             assert query == "Atlas"
-            return SimpleNamespace(items=(project,))
+            return SimpleNamespace(items=(project,), total=1)
 
-    resolver = AssistantAssignmentContextResolver(
-        tasks=None,
-        members=None,
-        projects=Projects(),
+    class Actors:
+        async def resolve(
+            self, *, organization_id: UUID, membership_id: UUID
+        ) -> AuthenticatedActor:
+            assert (organization_id, membership_id) == (actor.organization_id, actor.membership_id)
+            return actor
+
+    message = "Atlas sắp vào giai đoạn mới. Theo bạn nên chọn những ai tham gia?"
+    context = await resolve_planned_chat_context(
+        OrchestratorInput(
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            actor=ActorReference(
+                organization_id=actor.organization_id, membership_id=actor.membership_id
+            ),
+            locale="vi",
+            message=message,
+            active_context=ActiveConversationContext(recent_messages=()),
+        ),
+        ExecutionPlan(
+            objectives=(message,),
+            response_language="vi",
+            steps=(
+                ExecutionStep(
+                    step_id="team",
+                    target_agent_id=AgentId.ASSIGNMENT,
+                    target_agent_version="1.0.0",
+                    capability="assignment.recommend_team",
+                    objective="Prepare a team proposal",
+                    typed_input={"project_name": project_name},
+                    mode=StepMode.PROPOSAL,
+                ),
+            ),
+        ),
+        actors=Actors(),
+        assignment=AssistantAssignmentContextResolver(
+            tasks=None, members=None, projects=Projects()
+        ),
+        daily_update=None,
     )
 
-    result = await resolver.resolve_assignment(
-        actor=actor,
-        message='Recommend a team for Project "Atlas"',
-    )
-
-    assert result.issue is None
-    assert result.team_context is not None
-    assert result.team_context.project_id == project.id
-    assert result.team_context.requested_operation == "RECOMMEND_TEAM"
+    if project_name != "Atlas":
+        assert context.assignment_resolution_issue == "PROJECT_AMBIGUOUS_OR_NOT_FOUND"
+        assert context.active_team is None
+    else:
+        assert context.assignment_resolution_issue is None
+        assert context.active_team is not None
+        assert context.active_team.project_id == project.id
+        assert context.active_team.requested_operation == "RECOMMEND_TEAM"
 
 
 @pytest.mark.asyncio
@@ -417,7 +460,7 @@ async def test_team_revision_replaces_only_exact_named_candidate_at_expected_ver
             project_id=project_id,
             recommendation_id=recommendation_id,
             recommendation_version=2,
-            revision_instruction="Thay Lan bằng Minh vì Lan quá tải",
+            replacement={"previous_name": "Lan", "next_name": "Minh", "reason": "Lan quá tải"},
         ),
         idempotency_key="revise:stable",
     )

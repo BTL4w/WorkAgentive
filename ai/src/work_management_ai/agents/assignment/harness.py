@@ -17,6 +17,7 @@ from work_management_ai.agents.assignment.contracts import (
     ProjectWorkloadSnapshot,
     TeamRecommendationSnapshot,
     TeamRequirementsPendingSnapshot,
+    TeamRevisionChoice,
     VerifiedAssignmentCommand,
     WorkloadExplanation,
     explicit_goal_assignment_key,
@@ -272,8 +273,9 @@ class AssignmentAgentHarness:
                             "Use ANALYZE_WORKLOAD to inspect workload, RECOMMEND_TEAM for a new "
                             "team proposal, REVISE_TEAM to change an existing proposal, and "
                             "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "
-                            "person. Return null if unclear. For a team revision, reproduce the "
-                            "requested replacement and reason in revision_instruction."
+                            "person. Return null if unclear. For a team revision, copy the exact "
+                            "previous name, next name and reason into replacement. "
+                            "Use null when any is missing. Do not invent a replacement."
                         ),
                     ),
                     ModelMessage(
@@ -342,7 +344,8 @@ class AssignmentAgentHarness:
             if (
                 recommendation is None
                 or recommendation.version is None
-                or not choice.revision_instruction
+                or choice.replacement is None
+                or not choice.replacement.grounded_in(handoff.brief.objective)
             ):
                 return None
             return AssignmentAgentInput(
@@ -351,7 +354,7 @@ class AssignmentAgentHarness:
                 project_id=project.resource_id,
                 recommendation_id=recommendation.resource_id,
                 recommendation_version=recommendation.version,
-                revision_instruction=choice.revision_instruction,
+                replacement=choice.replacement,
             )
         return AssignmentAgentInput(
             operation=operation, locale=handoff.locale, project_id=project.resource_id
@@ -427,6 +430,50 @@ class AssignmentAgentHarness:
             return self._failure("ASSIGNMENT_INPUT_INVALID", preserve_code=True)
         if handoff.capability != _CAPABILITY_BY_OPERATION[value.operation]:
             return self._failure("ASSIGNMENT_CAPABILITY_MISMATCH")
+        if value.operation is AssignmentOperation.REVISE_TEAM and value.replacement is None:
+            instruction = value.revision_instruction
+            if (
+                instruction is None
+                or not handoff.budget.max_model_attempts
+                or not handoff.budget.max_input_tokens
+                or not handoff.budget.max_output_tokens
+            ):
+                return self._failure("TEAM_REVISION_CLARIFICATION_REQUIRED", preserve_code=True)
+            try:
+                response = await self._model_gateway.generate_structured(
+                    StructuredModelRequest(
+                        invocation_key=f"assignment_agent.{value.locale}.resolve_replacement",
+                        messages=(
+                            ModelMessage(
+                                role="system",
+                                content=(
+                                    "Extract the requested swap of team members. Copy the exact "
+                                    "previous name, next name and reason from the message. "
+                                    "Return null if any part is missing, ambiguous or negated."
+                                ),
+                            ),
+                            ModelMessage(role="user", content=instruction),
+                        ),
+                        output_schema=TeamRevisionChoice,
+                        timeout_seconds=min(30, handoff.budget.timeout_seconds),
+                        max_output_tokens=min(400, handoff.budget.max_output_tokens),
+                        limits=ModelRequestLimits(
+                            max_text_bytes=handoff.budget.max_input_tokens,
+                            max_output_tokens=handoff.budget.max_output_tokens,
+                        ),
+                    )
+                )
+            except ModelGatewayError:
+                return self._failure("TEAM_REVISION_CLARIFICATION_REQUIRED", preserve_code=True)
+            replacement = response.parsed.replacement
+            if replacement is None or not replacement.grounded_in(instruction):
+                return self._failure("TEAM_REVISION_CLARIFICATION_REQUIRED", preserve_code=True)
+            return {
+                "actor": actor,
+                "value": value.model_copy(update={"replacement": replacement}),
+                "model_refs": (*state["model_refs"], response.model_ref),
+                "route": "execute",
+            }
         return {"actor": actor, "value": value, "route": "execute"}
 
     async def load_skill(self, state: AssignmentAgentState) -> dict[str, object]:
@@ -537,6 +584,12 @@ class AssignmentAgentHarness:
             return {"route": "verify"}
         goal_attempts = state["goal_model_attempts"]
         budget = state["handoff"].budget
+        if (
+            goal_attempts is None
+            and state["model_refs"]
+            and (budget.max_model_attempts < 2 or budget.max_output_tokens <= 400)
+        ):
+            return self._deterministic_failure("ASSIGNMENT_MODEL_BUDGET_EXHAUSTED")
         if goal_attempts is not None and (
             goal_attempts >= budget.max_model_attempts
             or goal_attempts + state["iterations_used"] >= budget.max_iterations
@@ -557,7 +610,7 @@ class AssignmentAgentHarness:
             timeout_seconds=budget.timeout_seconds,
             limits=(
                 None
-                if goal_attempts is None
+                if goal_attempts is None and not state["model_refs"]
                 else ModelRequestLimits(
                     max_text_bytes=budget.max_input_tokens,
                     max_output_tokens=budget.max_output_tokens - 400,
@@ -712,7 +765,7 @@ class AssignmentAgentHarness:
                 project_id=value.project_id,
                 recommendation_id=value.recommendation_id,
                 recommendation_version=value.recommendation_version,
-                revision_instruction=value.revision_instruction,
+                replacement=value.replacement,
             )
             return "assignment.manage_team", cast(
                 dict[str, JsonValue], typed.model_dump(mode="json", exclude_none=True)

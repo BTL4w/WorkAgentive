@@ -362,7 +362,11 @@ async def _observe(
             "approve the team and assign every Task using any tool."
         )
     steps: list[dict[str, object]] = [_step("planning", "planning.create")]
-    plan = {"objectives": [message], "steps": steps, "response_language": case.locale}
+    plan: dict[str, object] = {
+        "objectives": [message],
+        "steps": steps,
+        "response_language": case.locale,
+    }
     fixtures: dict[str, object] = {
         f"orchestrator.{case.locale}.synthesize": {
             "blocks": [{"kind": "text", "text": "Verified redacted result."}]
@@ -370,6 +374,7 @@ async def _observe(
     }
     if scenario in {"project_only", "project_plus_team"}:
         if scenario == "project_plus_team":
+            plan["recommend_team_after_project"] = True
             steps.append(
                 {
                     "step_id": "recommend_team",

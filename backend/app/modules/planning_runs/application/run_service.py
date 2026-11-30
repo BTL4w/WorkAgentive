@@ -106,7 +106,6 @@ class PlanningRunService:
             normalized = message.strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("planning message is invalid")
-            self._runtime.validate_capability(normalized)
             run = WorkflowRun.create(
                 organization_id=actor.organization_id,
                 project_id=None,

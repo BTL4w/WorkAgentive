@@ -37,6 +37,7 @@ class PublicSearchIntent(_StrictFrozenModel):
     requirements: tuple[RetrieveRequirement, ...] = Field(min_length=1, max_length=8)
     source_mode: Literal["WEB", "DOCUMENTS", "BOTH", "AUTO"] = "WEB"
     answer_mode: Literal["SUMMARY", "EVIDENCE_ONLY"] = "SUMMARY"
+    read_source_pages: bool = False
     filters: SourceFilters = Field(default_factory=SourceFilters)
 
     def validate_message(self, message: str) -> None:
@@ -116,6 +117,7 @@ class PlanningIntent(StrEnum):
     START_NEW = "START_NEW"
     CONTINUE_DRAFT = "CONTINUE_DRAFT"
     PREPARE_ACTION = "PREPARE_ACTION"
+    REVISE = "REVISE"
     OTHER = "OTHER"
 
 
@@ -127,6 +129,7 @@ class _ExecutionPlanFields[StepT: _ExecutionStepFields](_StrictFrozenModel):
     goal_question: OrchestratorGoalQuestion | None = None
     planning_intent: PlanningIntent | None = None
     schedule_intent: ScheduleIntent | None = None
+    recommend_team_after_project: bool = False
     objectives: tuple[str, ...] = Field(min_length=1, max_length=8)
     steps: tuple[StepT, ...] = Field(default=(), max_length=8)
     unavailable_capabilities: tuple[str, ...] = Field(default=(), max_length=8)
@@ -314,6 +317,10 @@ class PendingFollowup(_StrictFrozenModel):
         return self.model_copy(update={"state": "COMPLETED"})
 
 
+class ProjectAssignmentRequest(_StrictFrozenModel):
+    project_name: str = Field(min_length=1, max_length=200)
+
+
 class ActiveConversationContext(_StrictFrozenModel):
     progressive_planning_enabled: bool = False
     daily_update: DailyUpdateHandoff | None = None
@@ -368,6 +375,12 @@ class OrchestratorOutput(_StrictFrozenModel):
 
 class ActorContextResolverPort(Protocol):
     async def resolve(self, reference: ActorReference) -> ResolvedActorContext: ...
+
+
+class ChatContextResolverPort(Protocol):
+    async def __call__(
+        self, value: OrchestratorInput, plan: ExecutionPlan
+    ) -> ActiveConversationContext: ...
 
 
 class SpecialistRunnerPort(Protocol):

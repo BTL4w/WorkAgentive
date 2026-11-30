@@ -2,10 +2,10 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DailyContract(BaseModel):
@@ -25,6 +25,38 @@ class DailyUpdateHandoff(DailyContract):
     evidence_refs: tuple[EvidenceRef, ...] = Field(default=(), max_length=10)
     draft_id: UUID | None = None
     draft_version: int | None = Field(default=None, ge=1)
+
+
+class DailyUpdateRequest(DailyContract):
+    task_title: str | None = Field(default=None, min_length=1, max_length=300)
+    draft_reference: str | None = Field(default=None, min_length=1, max_length=36)
+    report_text: str = Field(min_length=1, max_length=8000)
+
+    @model_validator(mode="after")
+    def require_one_target(self) -> Self:
+        if (self.task_title is None) == (self.draft_reference is None):
+            raise ValueError("Specify exactly one Task title or draft reference")
+        return self
+
+    def grounded_in(self, message: str) -> bool:
+        target = self.task_title or self.draft_reference
+        return bool(
+            target
+            and target.strip()
+            and target in message
+            and self.report_text.strip()
+            and self.report_text in message
+        )
+
+
+class DailyUpdateTargetResolver(Protocol):
+    async def __call__(
+        self, request: DailyUpdateRequest, locale: Literal["vi", "en"]
+    ) -> DailyUpdateHandoff | None: ...
+
+
+class DailyUpdateTargetChoice(DailyContract):
+    request: DailyUpdateRequest | None
 
 
 class BlockerDraft(DailyContract):

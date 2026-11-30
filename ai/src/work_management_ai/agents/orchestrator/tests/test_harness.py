@@ -669,6 +669,7 @@ async def test_direct_chat_can_revise_the_active_proposal(
         fixtures={
             "orchestrator.vi.plan": {
                 "objectives": ["Mở rộng proposal hiện tại"],
+                "planning_intent": "REVISE",
                 "steps": [
                     {
                         "step_id": "revise_plan",
@@ -690,7 +691,7 @@ async def test_direct_chat_can_revise_the_active_proposal(
     value = OrchestratorInput(
         conversation_id=uuid4(),
         turn_id=uuid4(),
-        message="Mở rộng kế hoạch hiện tại đến cuối tháng 11",
+        message="Cho kế hoạch hiện tại chạy tới cuối tháng 11",
         locale="vi",
         actor=ActorReference(
             membership_id=actor.membership_id,
@@ -717,10 +718,10 @@ async def test_direct_chat_can_revise_the_active_proposal(
         "operation": "REVISE",
         "workflow_run_id": str(workflow_run_id),
         "locale": "vi",
-        "brief": "Mở rộng kế hoạch hiện tại đến cuối tháng 11",
+        "brief": "Cho kế hoạch hiện tại chạy tới cuối tháng 11",
         "proposal_id": str(proposal_id),
         "expected_proposal_version": 1,
-        "manager_instruction": "Mở rộng kế hoạch hiện tại đến cuối tháng 11",
+        "manager_instruction": "Cho kế hoạch hiện tại chạy tới cuối tháng 11",
     }
 
 
@@ -758,7 +759,7 @@ async def test_plain_chat_cannot_mutate_an_active_proposal(
     value = OrchestratorInput(
         conversation_id=uuid4(),
         turn_id=uuid4(),
-        message="hello",
+        message="Please do not edit the proposal. Just explain it.",
         locale="en",
         actor=ActorReference(
             membership_id=actor.membership_id,
@@ -1515,6 +1516,7 @@ async def test_combined_project_team_plan_emits_durable_pending_followup() -> No
         fixtures={
             "orchestrator.en.plan": {
                 "objectives": ["Create Project Atlas and form its team"],
+                "recommend_team_after_project": True,
                 "steps": [
                     {
                         "step_id": "plan_project",
@@ -1542,7 +1544,7 @@ async def test_combined_project_team_plan_emits_durable_pending_followup() -> No
     )
 
     output = await harness.run_turn(
-        _input(actor, locale="en", message="Create Project Atlas and form a team")
+        _input(actor, locale="en", message="Set up Atlas and suggest who should work on it")
     )
 
     assert [handoff.capability for handoff in runner.handoffs] == ["planning.create"]
@@ -1581,6 +1583,7 @@ async def test_async_combined_plan_waits_for_proposal_before_assignment() -> Non
         fixtures={
             "orchestrator.en.plan": {
                 "objectives": ["Create Project Atlas and form its team"],
+                "recommend_team_after_project": True,
                 "steps": [
                     {
                         "step_id": "plan_project",
@@ -1608,7 +1611,7 @@ async def test_async_combined_plan_waits_for_proposal_before_assignment() -> Non
     )
 
     output = await harness.run_turn(
-        _input(actor, locale="en", message="Create Project Atlas and form a team")
+        _input(actor, locale="en", message="Set up Atlas and suggest who should work on it")
     )
 
     assert [handoff.capability for handoff in runner.handoffs] == ["planning.create"]

@@ -115,7 +115,7 @@ async def test_goal_handoff_uses_pinned_or_resolved_task(case: str):
             "brief": DelegationBrief(
                 objective={
                     "named_en": 'Explain the risk of task "Checkout".',
-                    "named_vi": "Rủi ro của task Checkout là gì?",
+                    "named_vi": "Checkout có nguy cơ trễ không?",
                     "unresolved": "Explain risk for task Checkout",
                 }.get(case, legacy.objective),
                 expected_result="Verified risk",
@@ -128,7 +128,11 @@ async def test_goal_handoff_uses_pinned_or_resolved_task(case: str):
             assert handoff.context_references == (ref,)
 
     result = await RiskHarness(
-        model_gateway=MockModelGateway(fixtures={}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                "risk.vi.resolve_task": {"task_title": None if case == "missing" else "Checkout"}
+            }
+        ),
         tool_executor=tools,
         actor_resolver=Actors(),
         goal_access=Access(),

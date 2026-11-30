@@ -29,7 +29,6 @@ from app.modules.planning_runs.domain.models import (
     Proposal,
     ProposalStatus,
     ProposalVersion,
-    UnsupportedPlanningCapabilityError,
     WorkflowCheckpoint,
     WorkflowEvent,
     WorkflowJob,
@@ -53,7 +52,6 @@ from work_management_ai.workflows.planning.context import (
     PlanningContextRequest,
 )
 from work_management_ai.workflows.planning.graph import PlanningGraph, PlanningGraphResult
-from work_management_ai.workflows.planning.policy import evaluate_planning_policy
 from work_management_ai.workflows.planning.ports import (
     PersistedProposalReference,
     PlanningCheckpoint,
@@ -102,11 +100,6 @@ class PlanningAIRuntime:
 
     def __init__(self, *, progressive_enabled: bool = False) -> None:
         self.workflow_version = "3.0.0" if progressive_enabled else PLANNING_WORKFLOW_VERSION
-
-    def validate_capability(self, message: str) -> None:
-        decision = evaluate_planning_policy(actor_role="MANAGER", user_brief=message)
-        if decision.outcome != "ALLOW":
-            raise UnsupportedPlanningCapabilityError
 
     def validate_proposal_content(self, content: dict[str, object]) -> dict[str, object]:
         if "risk_replan" in content:
@@ -381,44 +374,6 @@ class _Phase2MockModelGateway:
                     if block["kind"] != "FACT"
                 ],
             }
-        if key.startswith("orchestrator.schedule."):
-            message = request.messages[-1].content
-            project = re.search(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,36}", message)
-            quoted = re.search(r'(?:project|dự án)\s+"([^"]+)"', message, re.IGNORECASE)
-            reference = project.group(0) if project else quoted.group(1) if quoted else ""
-            cutoff = re.search(r"\b([0-2][0-9]:[0-5][0-9])\b", message)
-            zone = re.search(r"[A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?", message)
-            lowered = message.casefold()
-            operation = (
-                "PAUSE"
-                if any(x in lowered for x in ("pause", "tạm dừng"))
-                else "RESUME"
-                if any(x in lowered for x in ("resume", "tiếp tục"))
-                else "CONFIGURE"
-            )
-            return {
-                "project_reference": reference,
-                "operation": operation,
-                "timezone": zone.group(0) if zone else None,
-                "cutoff": cutoff.group(1) if cutoff else None,
-                "weekdays": None,
-                "recipient_references": ["SELF"]
-                if any(x in lowered for x in ("cho tôi", "for me", "to me"))
-                else None,
-                "send_when_complete": None,
-                "partial_at_cutoff": None,
-                "narrative_mode": (
-                    "NONE"
-                    if any(
-                        x in lowered
-                        for x in ("disable narrative", "tắt narrative", "tắt diễn giải")
-                    )
-                    else "DRAFT_FOR_MANAGER"
-                )
-                if any(x in lowered for x in ("narrative", "diễn giải"))
-                else None,
-                "narrative_locale": None,
-            }
         if key.startswith("risk.") and key.endswith(".explain"):
             context = cast(dict[str, Any], payload["context"])
             sources = {s["id"]: s for s in context["permitted_sources"]}
@@ -586,6 +541,7 @@ class _Phase2MockModelGateway:
             start = original.index(query, match.start())
             return dict(
                 objectives=["Public web research"],
+                planning_intent="START_NEW" if research_and_plan else None,
                 response_language=locale,
                 steps=[
                     dict(
@@ -844,6 +800,7 @@ class _Phase2MockModelGateway:
                 )
             return {
                 "objectives": [message or "create a Project plan"],
+                "recommend_team_after_project": asks_for_team and assignment_available,
                 "steps": steps,
                 "unavailable_capabilities": [],
                 "response_language": locale,

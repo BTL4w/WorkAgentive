@@ -76,18 +76,20 @@ class RiskToolAdapter:
                 task_id = UUID(value.task_reference)
             except ValueError:
                 matches = await self.tasks.find_visible_tasks_by_title(
-                    actor=actor, query=value.task_reference, limit=2
+                    actor=actor, query=value.task_reference, limit=20
                 )
-                if (
-                    len(matches) != 1
-                    or value.task_reference.casefold() not in matches[0].title.casefold()
-                ):
+                exact = tuple(
+                    task
+                    for task in matches
+                    if task.title.casefold() == value.task_reference.casefold()
+                )
+                if len(exact) != 1 or len(matches) == 20:
                     return ToolExecutionResult(
                         status="REJECTED",
                         typed_output={},
                         safe_error_code="TASK_AMBIGUOUS_OR_NOT_FOUND",
                     )
-                task_id = matches[0].id
+                task_id = exact[0].id
             context = await self.reads.read(actor, task_id, value.expected_fingerprint)
             output = RiskExplanationInput.model_validate(context.model_dump(mode="json"))
             return ToolExecutionResult(

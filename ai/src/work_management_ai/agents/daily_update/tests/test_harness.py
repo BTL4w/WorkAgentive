@@ -1,10 +1,12 @@
 import json
 from datetime import UTC, date, datetime
+from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 from pydantic import BaseModel
 
+from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
 from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
@@ -167,6 +169,57 @@ def goal_handoff(tools: Tools, locale: str = "vi") -> AgentHandoffV2:
         step_id=f"delegate:{receipt_id}",
         idempotency_key=f"goal-delegate:{receipt_id}",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Checkout", "Invented"])
+async def test_goal_resolves_daily_update_from_natural_language(title: str) -> None:
+    tools = Tools()
+    goal = goal_handoff(tools).model_copy(update={"context_references": ()})
+    report = "Đã hoàn thành khảo sát, tiến độ 50%."
+    source = GoalContext(f"Về Checkout, {report}")
+    resolved: list[DailyUpdateRequest] = []
+
+    async def resolve(
+        request: DailyUpdateRequest, locale: Literal["vi", "en"]
+    ) -> DailyUpdateHandoff:
+        resolved.append(request)
+        return DailyUpdateHandoff(
+            text=request.report_text, locale=locale, task_id=tools.task, task_version=2
+        )
+
+    result = await DailyUpdateHarness(
+        model_gateway=MockModelGateway(
+            fixtures={
+                "daily_update.vi.resolve_target": {
+                    "request": {"task_title": title, "report_text": report}
+                },
+                "daily_update.vi.extract": {
+                    "reported_percent": "50",
+                    "remaining_hours": None,
+                    "spent_hours": None,
+                    "done_text": "Hoàn thành khảo sát",
+                    "next_steps": "",
+                    "needs_clarification": False,
+                },
+            }
+        ),
+        tool_executor=tools,
+        actor_resolver=Actors(),
+        source_turns=source,
+        goal_access=source,
+        resolve_target=resolve,
+    ).run(goal)
+
+    if title == "Checkout":
+        assert result.status is AgentRunStatus.AWAITING_HUMAN
+        assert result.model_attempts_used == 2
+        assert resolved[0].task_title == "Checkout"
+        assert result.typed_output["needs_owner_confirmation"] is True
+    else:
+        assert result.status is AgentRunStatus.AWAITING_INPUT
+        assert not resolved
+        assert not tools.calls
 
 
 @pytest.mark.asyncio

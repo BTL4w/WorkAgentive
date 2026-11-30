@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.agents.assignment.contracts import (
     TeamRecommendationSnapshot,
+    TeamReplacement,
     TeamRequirementsPendingSnapshot,
 )
 from work_management_ai.runtime.contracts import ActorReference
@@ -21,7 +22,7 @@ class ManageTeamInput(BaseModel):
     planning_proposal_version: int | None = Field(default=None, ge=1)
     recommendation_id: UUID | None = None
     recommendation_version: int | None = Field(default=None, ge=1)
-    revision_instruction: str | None = Field(default=None, min_length=1, max_length=4_000)
+    replacement: TeamReplacement | None = None
 
     @model_validator(mode="after")
     def exact_references_are_present(self) -> "ManageTeamInput":
@@ -33,7 +34,7 @@ class ManageTeamInput(BaseModel):
             self.project_id is None
             or self.recommendation_id is None
             or self.recommendation_version is None
-            or self.revision_instruction is None
+            or self.replacement is None
         ):
             raise ValueError("exact recommendation version and instruction are required")
         return self

@@ -12,8 +12,9 @@ from work_management_ai.model_gateway.model_context import without_runtime_versi
 from work_management_ai.runtime.contracts import AgentResult, JsonValue, RequestedHandoff
 
 from .retrieval_v1 import RETRIEVAL_INSTRUCTIONS
+from .schedule_v1 import SCHEDULE_INSTRUCTIONS
 
-PROMPT_VERSION = "orchestrator-system-v7"
+PROMPT_VERSION = "orchestrator-system-v8"
 
 _SYSTEM = """You are the work-management Orchestrator Agent.
 Use only phase-activated Specialist Agents.
@@ -25,7 +26,15 @@ delegate, invent an objective or generate a generic plan to fill this gap.
 When a useful goal is known, delegate to Planning CREATE even if the request is
 short, mixed-language or unaccented. Missing nonessential timing, audience or budget
 does not automatically block a draft. Never use word count to decide adequacy.
-For progressive Planning set planning_intent START_NEW, CONTINUE_DRAFT, PREPARE_ACTION or OTHER.
+For Planning set planning_intent START_NEW, CONTINUE_DRAFT, PREPARE_ACTION, REVISE or OTHER.
+Set REVISE only when the current user asks to change an existing proposal or explicitly
+asks for a risk-driven replan. Questions, negations and historical requests do not select REVISE.
+Treat a request to create a new plan based on public research as START_NEW.
+Set recommend_team_after_project only when the user also requests a team recommendation
+for the new Project.
+Use schedule_intent only if schedule_available is true and the user asks to configure,
+pause or resume automated daily summaries. Set only fields grounded in the current request.
+Schedule operations produce a preview for human review.
 A request for another/new plan is START_NEW and uses planning.create even if a draft is active.
 A refinement or answer to its optional question is CONTINUE_DRAFT and uses planning.resume.
 A different topic is OTHER and routes to its appropriate capability.
@@ -38,7 +47,13 @@ Use only exact agent IDs and capability strings from specialist_catalog.
 Represent unavailable capabilities explicitly. Do not output hidden reasoning.
 Read-only steps may be independent; proposal steps must be ordered and human-gated downstream.
 Route Project-only requests only to Planning. Route Assignment only for an explicit team,
-workload, team-revision or exact Task-to-member request supplied through trusted context.
+workload, team-revision or exact Task-to-member request. Task assignment and team revision
+require a verified command or card context. For a team recommendation or workload analysis of an
+existing Project, use assignment.recommend_team (PROPOSAL) or assignment.analyze_workload
+(READ_ONLY) with typed_input.project_name copied exactly from the current request.
+For an explicit Daily Update, use daily_update.prepare in PROPOSAL mode. Supply typed_input
+with report_text copied from the current request and either its task_title or draft_reference.
+Ask for missing or ambiguous parameters. A prepared update requires owner confirmation.
 For combined Project-plus-team requests, keep Assignment dependent on the approved,
 committed Project result. Never manufacture Project, recommendation, Task or member IDs.
 For explicit requests to create a daily/weekly project report use Reporting reporting.prepare_report
@@ -65,6 +80,7 @@ def build_plan_messages(
     mode: str,
     requested_handoff: RequestedHandoff | None,
     prior_plan: ExecutionPlan | None,
+    schedule_available: bool = False,
     specialist_catalog: tuple[dict[str, object], ...],
 ) -> tuple[ModelMessage, ...]:
     recent = [message.model_dump(mode="json") for message in value.active_context.recent_messages]
@@ -78,14 +94,18 @@ def build_plan_messages(
             else None
         ),
         "mode": mode,
+        "schedule_available": schedule_available,
         "requested_handoff": (
             requested_handoff.model_dump(mode="json") if requested_handoff is not None else None
         ),
         "prior_plan": prior_plan.model_dump(mode="json") if prior_plan is not None else None,
         "specialist_catalog": list(specialist_catalog),
     }
+    system = _SYSTEM + RETRIEVAL_INSTRUCTIONS
+    if schedule_available:
+        system += SCHEDULE_INSTRUCTIONS
     return (
-        ModelMessage(role="system", content=_SYSTEM + RETRIEVAL_INSTRUCTIONS),
+        ModelMessage(role="system", content=system),
         ModelMessage(
             role="user",
             content=json.dumps(

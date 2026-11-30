@@ -110,6 +110,7 @@ class RetrieveInput(RetrievalContract):
     locale: Literal["vi", "en"]
     source_mode: Literal["WEB", "DOCUMENTS", "BOTH", "AUTO"] = "WEB"
     answer_mode: Literal["SUMMARY", "EVIDENCE_ONLY"] = "SUMMARY"
+    read_source_pages: bool = False
     search_queries: tuple[ShortText, ...] = Field(default=(), max_length=2)
     requirements: tuple[RetrieveRequirement, ...] = Field(min_length=1, max_length=8)
     filters: SourceFilters = Field(default_factory=SourceFilters)

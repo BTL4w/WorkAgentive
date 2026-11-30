@@ -236,14 +236,24 @@ class PostgreSQLDailyUpdateReceiptReader(_ScopedReceiptReader):
         )
 
     async def recover_goal_draft(
-        self, scope: RunScope, *, receipt_id: UUID, task_id: UUID, task_version: int
+        self,
+        scope: RunScope,
+        *,
+        receipt_id: UUID,
+        task_id: UUID | None,
+        task_version: int | None,
     ) -> DailyUpdateResult | None:
         return await self._recover_draft(
             scope, key=f"goal-delegate:{receipt_id}", task_id=task_id, task_version=task_version
         )
 
     async def _recover_draft(
-        self, scope: RunScope, *, key: str, task_id: UUID, task_version: int
+        self,
+        scope: RunScope,
+        *,
+        key: str,
+        task_id: UUID | None,
+        task_version: int | None,
     ) -> DailyUpdateResult | None:
         if not self._matches_actor(scope):
             return None
@@ -277,6 +287,14 @@ class PostgreSQLDailyUpdateReceiptReader(_ScopedReceiptReader):
                 if "DRAFT" not in bodies or "ASSESS" not in bodies:
                     return None
                 receipt = DailyUpdateDraft.model_validate(bodies["DRAFT"])
+                if len(receipt.items) != 1:
+                    return None
+                if task_id is None and task_version is None:
+                    # The specialist resolved the task from the source turn.
+                    task_id = receipt.items[0].task_id
+                    task_version = receipt.items[0].expected_task_version
+                if task_id is None or task_version is None:
+                    return None
                 assessment = AssessmentJobRef.model_validate(bodies["ASSESS"])
                 draft = await repository.draft(receipt.id)
                 current = await repository.context(

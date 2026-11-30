@@ -36,7 +36,10 @@ pytestmark = [
 @pytest.mark.parametrize("locale", ["vi", "en"])
 @pytest.mark.parametrize("failure", [None, "invalid", "timeout", "employee", "rejected"])
 async def test_chat_previews_schedule_without_creating_business_schedule(
-    harness: Harness, locale: Literal["vi", "en"], failure: str | None
+    harness: Harness,
+    locale: Literal["vi", "en"],
+    failure: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     _, actor, command, schedules, _ = await prepared(harness)
 
@@ -59,25 +62,36 @@ async def test_chat_previews_schedule_without_creating_business_schedule(
         async def run_specialist(self, handoff: AgentHandoff) -> AgentResult:
             raise AssertionError("No schedule Specialist should be created")
 
+    def allow_schedule(_orchestrator: OrchestratorHarness) -> bool:
+        return True
+
     tools = AutomationToolAdapter(actors=CurrentActors(), schedules=schedules)
+    monkeypatch.setattr(OrchestratorHarness, "_schedule_allowed", allow_schedule)
+    schedule_intent = {
+        "project_reference": str(uuid4()) if failure == "rejected" else str(command.project_id),
+        "operation": "CONFIGURE",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "cutoff": "17:00",
+        "weekdays": [1, 2, 3, 4, 5],
+        "recipient_references": ["SELF"],
+        "send_when_complete": True,
+        "partial_at_cutoff": True,
+    }
+    model_response = (
+        {}
+        if failure == "invalid"
+        else TimeoutError()
+        if failure == "timeout"
+        else {
+            "objectives": ["Set up weekday briefings"],
+            "response_language": locale,
+            "schedule_intent": schedule_intent,
+        }
+    )
     gateway = MockModelGateway(
         fixtures={
-            f"orchestrator.schedule.{locale}.v1": {}
-            if failure == "invalid"
-            else TimeoutError()
-            if failure == "timeout"
-            else {
-                "project_reference": str(uuid4())
-                if failure == "rejected"
-                else str(command.project_id),
-                "operation": "CONFIGURE",
-                "timezone": "Asia/Ho_Chi_Minh",
-                "cutoff": "17:00",
-                "weekdays": [1, 2, 3, 4, 5],
-                "recipient_references": ["SELF"],
-                "send_when_complete": True,
-                "partial_at_cutoff": True,
-            }
+            f"orchestrator.{locale}.plan": model_response,
+            f"orchestrator.{locale}.repair": model_response,
         }
     )
     orchestrator = OrchestratorHarness(
@@ -97,7 +111,11 @@ async def test_chat_previews_schedule_without_creating_business_schedule(
                 organization_id=actor.organization_id, membership_id=actor.membership_id
             ),
             locale=locale,
-            message=f"Configure daily summary schedule for project {command.project_id}",
+            message=(
+                f"Điểm tiến độ dự án {command.project_id} lúc 17:00 mỗi ngày làm việc giúp mình."
+                if locale == "vi"
+                else f"Set up a weekday 17:00 briefing for project {command.project_id}."
+            ),
             active_context=ActiveConversationContext(recent_messages=()),
         )
     )

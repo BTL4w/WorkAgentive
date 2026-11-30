@@ -382,6 +382,7 @@ def _gateway(case: Case, tools: EvaluationTools) -> MockModelGateway:
         message_spans=[dict(start=start, end=start + len(query), text=query)],
         source_mode=case.source_mode,
         answer_mode=case.answer_mode,
+        read_source_pages=case.scenario in {"multiple_pages", "partial_page"},
         requirements=[dict(requirement_id="topic", description="Public guidance")],
     )
     plan: dict[str, object] = dict(
@@ -421,7 +422,7 @@ def _gateway(case: Case, tools: EvaluationTools) -> MockModelGateway:
                     mode="PROPOSAL",
                 )
             ],
-            planning_intent="CONTINUE_DRAFT",
+            planning_intent="REVISE",
         )
     elif case.scenario == "work_deadline":
         plan.update(

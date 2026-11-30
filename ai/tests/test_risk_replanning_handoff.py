@@ -135,6 +135,7 @@ async def test_verified_risk_replan_is_bound_by_hub_to_planning(
 
     plan: dict[str, object] = {
         "objectives": ["Replan risk"],
+        "planning_intent": "OTHER" if scenario == "read_only" else "REVISE",
         "steps": [
             {
                 "step_id": "risk",
@@ -163,9 +164,9 @@ async def test_verified_risk_replan_is_bound_by_hub_to_planning(
             message=(
                 "Explain this risk"
                 if scenario == "read_only"
-                else "Điều chỉnh kế hoạch tuần do rủi ro"
+                else "Cho kế hoạch tuần lùi vài ngày vì rủi ro này"
                 if locale == "vi"
-                else "Replan the weekly delivery due to risk"
+                else "Can we finish the delivery a few days later because of this risk?"
             ),
             locale=locale,
             actor=ActorReference(organization_id=uuid4(), membership_id=uuid4()),

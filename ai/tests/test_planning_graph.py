@@ -291,18 +291,15 @@ async def test_verifier_rejection_gets_one_revision_then_persists_draft_errors()
 
 
 @pytest.mark.asyncio
-async def test_unsupported_future_capability_returns_safe_terminal_result() -> None:
-    graph, context, persistence = graph_with({})
+async def test_planning_brief_can_mention_workload_without_routing_to_assignment() -> None:
+    graph, _, persistence = graph_with({"planning.en.generate": load_fixture("en")})
 
-    result = await graph.run(new_state(brief="Recommend the best assignee by workload"))
+    result = await graph.run(
+        new_state(brief="Plan a customer conference within our workload capacity")
+    )
 
-    assert result.interrupt is None
-    assert result.state["stage"] == "UNSUPPORTED"
-    validation = result.state["validation_result"]
-    assert validation is not None
-    assert [item.code for item in validation.errors] == ["UNSUPPORTED_CAPABILITY"]
-    assert context.requests == []
-    assert persistence.proposals == {}
+    assert result.interrupt is not None
+    assert len(persistence.proposals) == 1
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,8 @@ from uuid import NAMESPACE_URL, uuid5
 from work_management_ai.agents.daily_update.contracts import (
     DailyUpdateHandoff,
     DailyUpdateResult,
+    DailyUpdateTargetChoice,
+    DailyUpdateTargetResolver,
     EvidenceRef,
     ExtractedReport,
     ReportingSnapshot,
@@ -22,8 +24,10 @@ from work_management_ai.agents.orchestrator.contracts import ActorContextResolve
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
+    ModelRequestLimits,
     StructuredModelRequest,
 )
+from work_management_ai.model_gateway.errors import ModelGatewayError
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
     AgentHandoffV2,
@@ -62,12 +66,14 @@ class DailyUpdateHarness:
         actor_resolver: ActorContextResolverPort,
         source_turns: SourceTurnTextPort | None = None,
         goal_access: GoalActionAccessPort | None = None,
+        resolve_target: DailyUpdateTargetResolver | None = None,
     ) -> None:
         self.gateway = model_gateway
         self.tools = tool_executor
         self.actors = actor_resolver
         self.source_turns = source_turns
         self.goal_access = goal_access
+        self.resolve_target = resolve_target
         self.manifest = load_yaml_resource(
             "work_management_ai.agents.daily_update", "agent.yaml", AgentManifest
         )
@@ -142,7 +148,9 @@ class DailyUpdateHarness:
             )
         return result
 
-    async def _intake_v2(self, handoff: AgentHandoffV2) -> DailyUpdateHandoff | None:
+    async def _intake_v2(
+        self, handoff: AgentHandoffV2, state: DailyUpdateState
+    ) -> DailyUpdateHandoff | None:
         tasks = tuple(r for r in handoff.context_references if r.resource_type.upper() == "TASK")
         drafts = tuple(
             r for r in handoff.context_references if r.resource_type.upper() == "DAILY_UPDATE_DRAFT"
@@ -150,6 +158,8 @@ class DailyUpdateHarness:
         evidence = tuple(
             r for r in handoff.context_references if r.resource_type.upper() == "EVIDENCE"
         )
+        if not handoff.context_references:
+            return await self._resolve_source_target(handoff, state)
         if len(tasks) != 1 or tasks[0].version is None or len(drafts) > 1:
             return None
         if any(r.version is None or not r.freshness_required for r in (*tasks, *drafts, *evidence)):
@@ -173,6 +183,53 @@ class DailyUpdateHarness:
                 if r.version is not None
             ),
         )
+
+    async def _resolve_source_target(
+        self, handoff: AgentHandoffV2, state: DailyUpdateState
+    ) -> DailyUpdateHandoff | None:
+        budget = handoff.budget
+        if (
+            self.source_turns is None
+            or self.goal_access is None
+            or self.resolve_target is None
+            or budget.max_model_attempts < 2
+            or not budget.max_output_tokens
+        ):
+            return None
+        await self.goal_access.verify(handoff)
+        message = await self.source_turns.read(handoff)
+        state["model_attempts"] += 1
+        try:
+            choice = await self.gateway.generate_structured(
+                StructuredModelRequest(
+                    invocation_key=f"daily_update.{handoff.locale}.resolve_target",
+                    messages=(
+                        ModelMessage(
+                            role="system",
+                            content=(
+                                "Identify the target of an explicit Daily Update report. "
+                                "Copy exactly one Task title or draft ID and the report text "
+                                "from the current message. If unclear or no report is requested, "
+                                "return null. Never invent a reference."
+                            ),
+                        ),
+                        ModelMessage(role="user", content=message),
+                    ),
+                    output_schema=DailyUpdateTargetChoice,
+                    timeout_seconds=min(30, budget.timeout_seconds),
+                    max_output_tokens=min(2000, budget.max_output_tokens),
+                    limits=ModelRequestLimits(
+                        max_text_bytes=budget.max_input_tokens,
+                        max_output_tokens=budget.max_output_tokens,
+                    ),
+                )
+            )
+        except ModelGatewayError:
+            return None
+        request = choice.parsed.request
+        if request is None or not request.grounded_in(message):
+            return None
+        return await self.resolve_target(request, handoff.locale)
 
     async def _tool(
         self, state: DailyUpdateState, value: DailyUpdateToolInput
@@ -217,7 +274,7 @@ class DailyUpdateHarness:
                     requested_tool_ids=("daily_update.prepare@1",),
                     requested_skill_ids=skills,
                 )
-                value = await self._intake_v2(handoff)
+                value = await self._intake_v2(handoff, state)
                 if value is None:
                     state["status"] = AgentRunStatus.AWAITING_INPUT
                     state["stopped"] = True

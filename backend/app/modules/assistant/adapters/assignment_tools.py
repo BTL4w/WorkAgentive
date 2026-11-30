@@ -3,7 +3,7 @@
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol
 from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -132,19 +132,6 @@ class CurrentActorResolverPort(Protocol):
 
 class AssignmentApplicationService:
     """Translate AI Tool contracts into existing deterministic use cases."""
-
-    _REVISION_PATTERNS = (
-        re.compile(
-            r"^\s*replace\s+(?P<old>.+?)\s+with\s+(?P<new>.+?)"
-            r"(?:\s+because\s+(?P<reason>.+))?\s*$",
-            re.I,
-        ),
-        re.compile(
-            r"^\s*thay\s+(?P<old>.+?)\s+bằng\s+(?P<new>.+?)"
-            r"(?:\s+vì\s+(?P<reason>.+))?\s*$",
-            re.I,
-        ),
-    )
 
     def __init__(
         self,
@@ -294,22 +281,14 @@ class AssignmentApplicationService:
             value.project_id is None
             or value.recommendation_id is None
             or value.recommendation_version is None
-            or value.revision_instruction is None
+            or value.replacement is None
         ):
             raise ValueError("TEAM_REVISION_CONTEXT_REQUIRED")
-        match = next(
-            (
-                pattern.match(value.revision_instruction)
-                for pattern in self._REVISION_PATTERNS
-                if pattern.match(value.revision_instruction)
-            ),
-            None,
-        )
-        if match is None:
+        old_name = _normalize_reference(value.replacement.previous_name)
+        new_name = _normalize_reference(value.replacement.next_name)
+        reason = value.replacement.reason.strip()
+        if not old_name or not new_name or old_name.casefold() == new_name.casefold():
             raise ValueError("TEAM_REVISION_CLARIFICATION_REQUIRED")
-        old_name = _normalize_reference(match.group("old"))
-        new_name = _normalize_reference(match.group("new"))
-        reason = (match.group("reason") or "").strip()
         if not reason:
             raise ValueError("TEAM_REVISION_REASON_REQUIRED")
 
@@ -578,43 +557,6 @@ class AssistantAssignmentContextResolver:
         ),
     )
 
-    _PROJECT_PATTERNS: tuple[
-        tuple[Literal["RECOMMEND_TEAM", "ANALYZE_WORKLOAD"], re.Pattern[str]], ...
-    ] = (
-        (
-            "RECOMMEND_TEAM",
-            re.compile(
-                r"^\s*(?:recommend|create|form)\s+(?:a\s+)?team\s+for\s+"
-                r"(?:project\s+)?(?P<project>.+?)\s*$",
-                re.I,
-            ),
-        ),
-        (
-            "ANALYZE_WORKLOAD",
-            re.compile(
-                r"^\s*analy[sz]e\s+(?:the\s+)?workload\s+(?:for|of)\s+"
-                r"(?:project\s+)?(?P<project>.+?)\s*$",
-                re.I,
-            ),
-        ),
-        (
-            "RECOMMEND_TEAM",
-            re.compile(
-                r"^\s*(?:đề xuất|tạo|lập)\s+(?:một\s+)?(?:đội|nhóm)\s+"
-                r"(?:cho|của)\s+(?:dự án\s+)?(?P<project>.+?)\s*$",
-                re.I,
-            ),
-        ),
-        (
-            "ANALYZE_WORKLOAD",
-            re.compile(
-                r"^\s*phân tích\s+(?:khối lượng|tải)\s+(?:cho|của)\s+"
-                r"(?:dự án\s+)?(?P<project>.+?)\s*$",
-                re.I,
-            ),
-        ),
-    )
-
     def __init__(
         self,
         *,
@@ -626,9 +568,26 @@ class AssistantAssignmentContextResolver:
         self._members = members
         self._projects = projects
 
-    @staticmethod
-    def _reference(value: str) -> str:
-        return _normalize_reference(value)
+    async def resolve_project(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_name: str,
+        operation: Literal["RECOMMEND_TEAM", "ANALYZE_WORKLOAD"],
+    ) -> ExactAssignmentResolution:
+        if self._projects is None or not project_name.strip():
+            return ExactAssignmentResolution(issue="PROJECT_AMBIGUOUS_OR_NOT_FOUND")
+        projects = await self._projects.list_projects(
+            actor=actor, query=project_name, page=1, page_size=20
+        )
+        exact = tuple(
+            item for item in projects.items if item.name.casefold() == project_name.casefold()
+        )
+        if len(exact) != 1 or projects.total > len(projects.items):
+            return ExactAssignmentResolution(issue="PROJECT_AMBIGUOUS_OR_NOT_FOUND")
+        return ExactAssignmentResolution(
+            team_context=ActiveTeamContext(project_id=exact[0].id, requested_operation=operation)
+        )
 
     @classmethod
     def is_explicit_assignment(cls, message: str) -> bool:
@@ -647,40 +606,7 @@ class AssistantAssignmentContextResolver:
             None,
         )
         if match is None:
-            project_match = next(
-                (
-                    (operation, pattern.match(message))
-                    for operation, pattern in self._PROJECT_PATTERNS
-                    if pattern.match(message)
-                ),
-                None,
-            )
-            if project_match is None:
-                return ExactAssignmentResolution()
-            if self._projects is None:
-                return ExactAssignmentResolution(issue="PROJECT_AMBIGUOUS_OR_NOT_FOUND")
-            operation, matched = project_match
-            assert matched is not None
-            project_name = _normalize_reference(matched.group("project"))
-            projects = await self._projects.list_projects(
-                actor=actor,
-                query=project_name,
-                page=1,
-                page_size=2,
-            )
-            exact_projects = tuple(
-                item for item in projects.items if item.name.casefold() == project_name.casefold()
-            )
-            if len(exact_projects) != 1:
-                return ExactAssignmentResolution(issue="PROJECT_AMBIGUOUS_OR_NOT_FOUND")
-            return ExactAssignmentResolution(
-                team_context=ActiveTeamContext(
-                    project_id=exact_projects[0].id,
-                    requested_operation=cast(
-                        Literal["RECOMMEND_TEAM", "ANALYZE_WORKLOAD"], operation
-                    ),
-                )
-            )
+            return ExactAssignmentResolution()
         task_reference = _normalize_reference(match.group("task"))
         member_reference = _normalize_reference(match.group("member"))
         task_limit = 20

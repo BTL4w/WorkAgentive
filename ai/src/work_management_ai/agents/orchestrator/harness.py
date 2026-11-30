@@ -1,12 +1,12 @@
 """Guarded runtime for bounded Orchestrator planning and delegation."""
 
 import asyncio
-import re
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import (
     ActorContextResolverPort,
+    ChatContextResolverPort,
     ExecutionPlan,
     ExecutionPlanDraft,
     ExecutionStep,
@@ -19,7 +19,6 @@ from work_management_ai.agents.orchestrator.contracts import (
     PlanningIntent,
     PublicQueryValidatorPort,
     PublicSearchIntent,
-    ScheduleIntent,
     SpecialistRunnerPort,
     StepMode,
 )
@@ -33,7 +32,6 @@ from work_management_ai.agents.orchestrator.prompts import (
     build_plan_messages,
     build_synthesis_messages,
 )
-from work_management_ai.agents.orchestrator.prompts.schedule_v1 import build_schedule_messages
 from work_management_ai.agents.orchestrator.workflows.graph import (
     OrchestratorGraph,
     OrchestratorState,
@@ -83,28 +81,6 @@ _MAX_PLAN_REPAIRS = 1
 _MAX_REPLANS = 2
 _MAX_HANDOFFS = 6
 _ACTIVE_PHASE = 5
-_REVISION_SIGNALS = (
-    "add",
-    "change",
-    "chỉnh",
-    "cập nhật",
-    "delete",
-    "dời",
-    "edit",
-    "extend",
-    "kéo dài",
-    "mở rộng",
-    "move",
-    "remove",
-    "revise",
-    "replan",
-    "rút ngắn",
-    "sửa",
-    "thay đổi",
-    "thêm",
-    "update",
-    "xóa",
-)
 
 
 def resolve_interaction_outcome(result: AgentResult) -> InteractionOutcome | None:
@@ -211,6 +187,7 @@ class OrchestratorHarness:
         automation_tools: ToolExecutorPort | None = None,
         activation: ActivationContext | None = None,
         public_query_validator: PublicQueryValidatorPort | None = None,
+        chat_context_resolver: ChatContextResolverPort | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._registry = registry
@@ -220,6 +197,7 @@ class OrchestratorHarness:
         self._automation_tools = automation_tools
         self._activation = activation
         self._public_query_validator = public_query_validator
+        self._chat_context_resolver = chat_context_resolver
         self._graph = OrchestratorGraph(self)
         self._trigger_graph = OrchestratorTriggerGraph(self)
 
@@ -268,43 +246,30 @@ class OrchestratorHarness:
         }
 
     async def build_context(self, state: OrchestratorState) -> dict[str, object]:
-        message = state["value"].message.casefold()
-        if self._automation_tools and any(
-            signal in message
-            for signal in (
-                "daily summary",
-                "daily summaries",
-                "tổng hợp hằng ngày",
-                "tổng hợp hàng ngày",
-            )
-        ):
-            return {"route": "schedule"}
         if state["value"].active_context.daily_update_resolution_issue:
             return {"route": "ask_user", "stop_reason": "DAILY_UPDATE_CLARIFICATION_REQUIRED"}
         if state["value"].active_context.assignment_resolution_issue is not None:
             return {"route": "ask_user", "stop_reason": "ASSIGNMENT_CLARIFICATION_REQUIRED"}
         return {"route": "execute"}
 
+    def _schedule_allowed(self) -> bool:
+        manifest = self._registry.resolve(AgentId.ORCHESTRATOR, "1.0.0", active_phase=4).manifest
+        return (
+            "automation.preview@1" in manifest.allowed_tools
+            and manifest.runtime.max_tool_calls >= 1
+        )
+
     async def prepare_schedule(self, state: OrchestratorState) -> dict[str, object]:
         actor, value = state["current_actor"], state["value"]
         if actor is None or actor.role not in {"MANAGER", "ADMIN"}:
             return self._failure("SCHEDULE_FORBIDDEN")
-        manifest = self._registry.resolve(AgentId.ORCHESTRATOR, "1.0.0", active_phase=4).manifest
-        if (
-            "automation.preview@1" not in manifest.allowed_tools
-            or manifest.runtime.max_tool_calls < 1
-        ):
+        if not self._schedule_allowed():
             return self._failure("TOOL_NOT_ALLOWED")
-        assert self._automation_tools is not None
+        plan = state["plan"]
+        if self._automation_tools is None or plan is None or plan.schedule_intent is None:
+            return self._failure("SCHEDULE_PREVIEW_UNAVAILABLE")
+        intent = plan.schedule_intent
         try:
-            response = await self._model_gateway.generate_structured(
-                StructuredModelRequest(
-                    invocation_key=f"orchestrator.schedule.{value.locale}.v1",
-                    messages=build_schedule_messages(value.message),
-                    output_schema=ScheduleIntent,
-                    timeout_seconds=30,
-                )
-            )
             request = ToolExecutionRequest(
                 tool_id="automation.preview",
                 tool_version="1.0.0",
@@ -314,10 +279,10 @@ class OrchestratorHarness:
                 actor=value.actor,
                 typed_input=cast(
                     dict[str, JsonValue],
-                    response.parsed.model_copy(
+                    intent.model_copy(
                         update={
                             "narrative_locale": value.locale
-                            if response.parsed.narrative_mode == "DRAFT_FOR_MANAGER"
+                            if intent.narrative_mode == "DRAFT_FOR_MANAGER"
                             else None
                         }
                     ).model_dump(mode="json"),
@@ -328,18 +293,12 @@ class OrchestratorHarness:
                 return self._failure("SCHEDULE_PREVIEW_UNAVAILABLE")
             block = DailySummaryResponseBlock.model_validate(result.typed_output)
             return {
-                "plan": ExecutionPlan(
-                    objectives=(value.message,),
-                    response_language=value.locale,
-                    schedule_intent=response.parsed,
-                ),
                 "blocks": (block,),
                 "status": OrchestratorStatus.AWAITING_HUMAN,
                 "stop_reason": "SCHEDULE_CONFIRMATION_REQUIRED",
-                "model_refs": (*state["model_refs"], response.model_ref),
                 "route": "execute",
             }
-        except (ModelGatewayError, ValueError, TimeoutError):
+        except (ValueError, TimeoutError):
             return self._failure("SCHEDULE_PREVIEW_UNAVAILABLE")
 
     async def plan_objective(self, state: OrchestratorState) -> dict[str, object]:
@@ -379,6 +338,12 @@ class OrchestratorHarness:
                 mode=mode,
                 requested_handoff=requested,
                 prior_plan=state["prior_plan"],
+                schedule_available=(
+                    self._automation_tools is not None
+                    and state["current_actor"] is not None
+                    and state["current_actor"].role in {"MANAGER", "ADMIN"}
+                    and self._schedule_allowed()
+                ),
                 specialist_catalog=tuple(
                     specialist for specialist in catalog if str(specialist["agent_id"]) in available
                 ),
@@ -585,14 +550,28 @@ class OrchestratorHarness:
                             raise PublicQueryError() from None
             if plan.response_language != state["value"].locale:
                 raise ExecutionPlanError("RESPONSE_LANGUAGE_MISMATCH")
+            value = state["value"]
+            if self._chat_context_resolver is not None and plan.steps:
+                context = await self._chat_context_resolver(value, plan)
+                if context.daily_update_resolution_issue:
+                    return {
+                        "route": "ask_user",
+                        "stop_reason": "DAILY_UPDATE_CLARIFICATION_REQUIRED",
+                    }
+                if context.assignment_resolution_issue is not None:
+                    return {
+                        "route": "ask_user",
+                        "stop_reason": "ASSIGNMENT_CLARIFICATION_REQUIRED",
+                        "value": value.model_copy(update={"active_context": context}),
+                    }
+                value = value.model_copy(update={"active_context": context})
             for step in plan.steps:
                 if step.target_agent_id is AgentId.DAILY_UPDATE and (
-                    state["value"].active_context.daily_update is None
-                    or step.mode is not StepMode.PROPOSAL
+                    value.active_context.daily_update is None or step.mode is not StepMode.PROPOSAL
                 ):
                     raise ExecutionPlanError("DAILY_UPDATE_TRUSTED_CONTEXT_REQUIRED")
-            self._validate_planning_context(plan, state["value"])
-            self._validate_assignment_context(plan, state["value"])
+            self._validate_planning_context(plan, value)
+            self._validate_assignment_context(plan, value)
             requested = state["pending_requested_handoff"]
             prior = state["prior_plan"]
             if requested is not None and prior is not None:
@@ -613,9 +592,11 @@ class OrchestratorHarness:
             return {"route": "manual_fallback", "stop_reason": "EXECUTION_PLAN_INVALID"}
         if plan.goal_question is not None:
             return {"route": "ask_user"}
+        if plan.schedule_intent is not None:
+            return {"route": "schedule"}
         if not plan.steps and plan.unavailable_capabilities:
             return {"route": "capability_unavailable"}
-        return {"route": "execute", "pending_requested_handoff": None}
+        return {"route": "execute", "pending_requested_handoff": None, "value": value}
 
     @staticmethod
     def _validate_retrieval_plan(plan: ExecutionPlan, value: OrchestratorInput) -> None:
@@ -638,20 +619,7 @@ class OrchestratorHarness:
                     raise PublicQueryError()
                 for dependency in step.depends_on:
                     if dependency in retrieval:
-                        public_intent = PublicSearchIntent.model_validate(
-                            retrieval[dependency].typed_input
-                        )
-                        instruction = value.message
-                        for span in sorted(
-                            public_intent.message_spans, key=lambda span: span.start, reverse=True
-                        ):
-                            instruction = instruction[: span.start] + instruction[span.end :]
-                        if not re.search(
-                            r"create (?:a )?plan|and plan\b|"
-                            r"tạo (?:kế hoạch|plan)|lập (?:kế hoạch|plan)",
-                            instruction,
-                            re.I,
-                        ):
+                        if plan.planning_intent is not PlanningIntent.START_NEW:
                             raise PublicQueryError()
                         intent = PublicSearchIntent.model_validate(
                             retrieval[dependency].typed_input
@@ -674,10 +642,13 @@ class OrchestratorHarness:
             ):
                 raise ExecutionPlanError("OTHER_INTENT_CANNOT_MUTATE_PLANNING")
             if step.capability == "planning.revise":
+                if step.mode is not StepMode.PROPOSAL:
+                    raise ExecutionPlanError("PLANNING_REVISION_REQUIRES_PROPOSAL")
                 if active is None or active.proposal_id is None or active.proposal_version is None:
                     raise ExecutionPlanError("PLANNING_REVISION_CONTEXT_MISSING")
-                if active.requested_operation != "REVISE" and not _has_revision_signal(
-                    value.message
+                if (
+                    active.requested_operation != "REVISE"
+                    and plan.planning_intent is not PlanningIntent.REVISE
                 ):
                     raise ExecutionPlanError("PLANNING_REVISION_INTENT_MISSING")
             elif step.capability == "planning.resume" and (
@@ -718,10 +689,11 @@ class OrchestratorHarness:
             step.step_id for step in plan.steps if step.capability == "planning.create"
         }
         combined_is_explicit = (
-            _has_combined_project_team_signal(value.message)
+            plan.recommend_team_after_project
             and bool(planning_steps)
             and all(
                 step.capability == "assignment.recommend_team"
+                and step.mode is StepMode.PROPOSAL
                 and bool(planning_steps.intersection(step.depends_on))
                 for step in assignment_steps
             )
@@ -862,6 +834,7 @@ class OrchestratorHarness:
                     requirements=intent.requirements,
                     source_mode=intent.source_mode,
                     answer_mode=intent.answer_mode,
+                    read_source_pages=intent.read_source_pages,
                     filters=intent.filters,
                 ).model_dump(mode="json"),
             )
@@ -1061,12 +1034,15 @@ class OrchestratorHarness:
                     or binding.observation_ids != tuple(o.id for o in card.observations)
                     or binding.affected_week_ids != card.affected_week_ids
                     or risk.requested_handoff.target_capability != "planning.revise"
-                    or not _has_revision_signal(state["value"].message)
                 ):
                     raise ValueError("RISK_REPLAN_CONTEXT_INVALID")
                 plan = state["plan"]
-                if plan is None or state["replans_used"] >= _MAX_REPLANS:
-                    raise ValueError("RISK_REPLAN_BUDGET")
+                if (
+                    plan is None
+                    or plan.planning_intent is not PlanningIntent.REVISE
+                    or state["replans_used"] >= _MAX_REPLANS
+                ):
+                    raise ValueError("RISK_REPLAN_NOT_REQUESTED_OR_BUDGET_EXCEEDED")
                 registered = self._registry.resolve(AgentId.PLANNING, "1.0.0", _ACTIVE_PHASE)
                 candidate = plan.model_copy(
                     update={
@@ -1740,21 +1716,3 @@ class OrchestratorHarness:
             replans_used=0,
             model_refs=(),
         )
-
-
-def _has_revision_signal(message: str) -> bool:
-    normalized = message.casefold()
-    return any(
-        re.search(rf"(?<!\w){re.escape(signal)}(?!\w)", normalized) is not None
-        for signal in _REVISION_SIGNALS
-    )
-
-
-def _has_combined_project_team_signal(message: str) -> bool:
-    normalized = message.casefold()
-    has_project = any(token in normalized for token in ("project", "dự án"))
-    has_team = any(
-        token in normalized
-        for token in ("form a team", "create a team", "team", "đội ngũ", "nhóm", "nhân sự")
-    )
-    return has_project and has_team

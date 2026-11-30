@@ -409,8 +409,6 @@ class PlanningRuntimePort(Protocol):
     workflow_version: str
     verifier_version: str
 
-    def validate_capability(self, message: str) -> None: ...
-
     def validate_proposal_content(self, content: dict[str, object]) -> dict[str, object]: ...
 
     def validate_proposal_deterministically(
