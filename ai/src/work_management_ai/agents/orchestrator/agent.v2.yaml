@@ -28,7 +28,7 @@ runtime:
   model_policy: native_tool_calling
 
 allowed_skills: []
-allowed_tools: []
+allowed_tools: [get_agent_capabilities@1]
 
 approval:
   produced_writes: NEVER

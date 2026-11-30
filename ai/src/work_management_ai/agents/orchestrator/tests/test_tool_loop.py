@@ -92,6 +92,10 @@ from work_management_ai.runtime.tool_loop_contracts import (
     WaitReference,
 )
 from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
+from work_management_ai.tools.agent_capabilities.backend import (
+    CAPABILITIES_TOOL,
+    AgentCapabilitiesBackend,
+)
 from work_management_ai.tools.context.contracts import (
     ContextFact,
     ContextGap,
@@ -930,7 +934,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v6"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v7"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -1429,7 +1433,7 @@ async def test_specialist_overview_is_in_system_message_without_delegate_tool() 
 
     assert isinstance(result, PublishedResponse)
     request = gw.step_requests[0]
-    assert request.tools == ()
+    assert [tool.wire_name for tool in request.tools] == ["get_agent_capabilities"]
     assert [item.role for item in request.items] == ["system", "user"]
     instructions, _, capabilities = str(request.items[0].content).partition("\n\n## Capabilities\n")
     assert instructions.startswith("# Global Instructions\n")
@@ -1437,10 +1441,102 @@ async def test_specialist_overview_is_in_system_message_without_delegate_tool() 
     introduction, _, trailing = capabilities.partition("\n\ncapabilities:")
     assert "WorkAgentive capabilities" in introduction
     catalog, _, step_instructions = trailing.partition("\n\n")
-    assert step_instructions.startswith("No tools are available for this step")
+    assert not step_instructions
     assert yaml.safe_load(f"capabilities:{catalog}") == {
         "capabilities": [{"id": "planning", "description": description}]
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("planning_visible", [True, False])
+async def test_capability_discovery_reads_only_the_selected_eligible_agent(
+    planning_visible: bool,
+) -> None:
+    specialists = [(AgentId.WORK_INTELLIGENCE, "Answers work questions.")]
+    if planning_visible:
+        specialists.append((AgentId.PLANNING, "Prepares plan proposals."))
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        message="What can Planning do?",
+        responses=(
+            {
+                "tool_call": {
+                    "call_id": "inspect-planning",
+                    "name": "get_agent_capabilities",
+                    "arguments": {"agent_id": "planning"},
+                }
+            },
+            _answer_fixture("Capability request answered."),
+        ),
+        use_packaged_manifest=True,
+        specialists=tuple(specialists),
+    )
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    gateway.assert_complete()
+    observation = next(
+        item.content for item in gateway.step_requests[1].items if item.kind == "tool_result"
+    )
+    assert isinstance(observation, dict)
+    assert set(observation) == {"agent_id", "capabilities"}
+    assert observation["agent_id"] == "planning"
+    entries = observation["capabilities"]
+    assert isinstance(entries, list)
+    if planning_visible:
+        assert all(isinstance(entry, dict) for entry in entries)
+        details = cast(list[dict[str, JsonValue]], entries)
+        assert [entry["id"] for entry in details] == [
+            "planning.create",
+            "planning.resume",
+            "planning.revise",
+            "planning.explain",
+        ]
+        assert all(
+            set(entry)
+            == {"id", "name", "description", "when_to_use", "when_not_to_use", "side_effect"}
+            for entry in details
+        )
+        assert details[0]["side_effect"] == "draft_write"
+    else:
+        assert entries == []
+
+
+@pytest.mark.asyncio
+async def test_capability_details_are_not_projected_after_specialist_access_changes() -> None:
+    available = [(AgentId.PLANNING, "Prepares plan proposals.")]
+
+    def specialists(_scope: RunScope) -> tuple[tuple[AgentId, str], ...]:
+        return tuple(available)
+
+    class RevokingCapabilitiesBackend(AgentCapabilitiesBackend):
+        async def revalidate_result(
+            self, context: ToolInvocationContext, result: BackendToolResult
+        ) -> None:
+            await super().revalidate_result(context, result)
+            available.clear()
+
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        message="What can Planning do?",
+        responses=(
+            {
+                "tool_call": {
+                    "call_id": "inspect-planning",
+                    "name": "get_agent_capabilities",
+                    "arguments": {"agent_id": "planning"},
+                }
+            },
+        ),
+        use_packaged_manifest=True,
+        backends={CAPABILITIES_TOOL: RevokingCapabilitiesBackend(specialists)},
+    )
+    orch.delegate_specialists = specialists
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "CAPABILITY_DETAILS_STALE"
+    assert len(gateway.step_requests) == 1
 
 
 @pytest.mark.asyncio

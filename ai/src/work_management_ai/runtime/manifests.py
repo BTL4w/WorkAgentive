@@ -372,6 +372,7 @@ class ToolLoopAgentManifest(_ManifestModel):
     @model_validator(mode="after")
     def bounded_orchestrator_only(self) -> Self:
         root_tools = {
+            "get_agent_capabilities@1",
             "load_skill@1",
             "delegate_agent@1",
             "delegate_agent@2",

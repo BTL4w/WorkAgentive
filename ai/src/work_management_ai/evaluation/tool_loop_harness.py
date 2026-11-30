@@ -74,6 +74,11 @@ from work_management_ai.runtime.tool_loop_contracts import (
 )
 from work_management_ai.runtime.tool_pipeline import PreparedTool, ToolPipeline
 from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.tools.agent_capabilities.backend import (
+    CAPABILITIES_TOOL,
+    CAPABILITIES_TOOL_RESOURCE,
+    AgentCapabilitiesBackend,
+)
 from work_management_ai.tools.context.contracts import (
     ContextReadObservation,
 )
@@ -452,6 +457,7 @@ def make_harness(
     )
     tools = ToolRegistry.from_resources(
         (
+            CAPABILITIES_TOOL_RESOURCE,
             ("work_management_ai.tools.skills", "load.yaml"),
             ("work_management_ai.tools.context", "projects.v103.yaml"),
             ("work_management_ai.tools.context", "project.yaml"),
@@ -550,7 +556,13 @@ def make_harness(
     history = SessionHistory(store, now=lambda: FIXTURE_TIME)
     budget = InMemoryBudget(limits=limits)
 
-    all_backends: dict[str, Any] = {"load_skill@1": SkillLoaderBackend(skill_loader)}
+    def select_specialists(request: RunScope) -> tuple[tuple[AgentId, str], ...]:
+        return specialists if request == scope else ()
+
+    all_backends: dict[str, Any] = {
+        "load_skill@1": SkillLoaderBackend(skill_loader),
+        CAPABILITIES_TOOL: AgentCapabilitiesBackend(select_specialists),
+    }
     if backends:
         all_backends.update(backends)
 
@@ -601,7 +613,7 @@ def make_harness(
         observation_sink=obs_by_id,
         model_ref=model_ref,
         clock=lambda: FIXTURE_TIME,
-        delegate_specialists=lambda _: specialists,
+        delegate_specialists=select_specialists,
     )
     return orchestrator, value, scope, lease, gateway, store, resources, projector
 

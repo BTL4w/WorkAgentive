@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import pairwise
 from uuid import UUID, uuid4, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import (
@@ -814,6 +815,24 @@ class _GraphHandlers:
             return {
                 "fallback_code": projected.status,
                 "fallback_stop_reason": projected.status,
+                "route": "fallback",
+            }
+
+        # A resumed turn may have a new role or activation. Recheck discovery observations
+        # before including them in the next model request.
+        eligible_ids = tuple(agent_id.value for agent_id, _ in specialists)
+        if any(
+            call.call is not None
+            and call.call.name == "get_agent_capabilities"
+            and result.kind == "tool_result"
+            and isinstance(result.content, dict)
+            and bool(result.content.get("capabilities"))
+            and result.content.get("agent_id") not in eligible_ids
+            for call, result in pairwise(projected.items)
+        ):
+            return {
+                "fallback_code": "CAPABILITY_DETAILS_STALE",
+                "fallback_stop_reason": "CAPABILITY_DETAILS_STALE",
                 "route": "fallback",
             }
 

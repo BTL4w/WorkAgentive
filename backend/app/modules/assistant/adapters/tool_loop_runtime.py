@@ -111,9 +111,15 @@ from work_management_ai.runtime.tool_loop_contracts import (
 )
 from work_management_ai.runtime.tool_pipeline import RecoverableToolBackend, ToolPipeline
 from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.tools.agent_capabilities.backend import (
+    CAPABILITIES_TOOL,
+    CAPABILITIES_TOOL_RESOURCE,
+    AgentCapabilitiesBackend,
+)
 from work_management_ai.tools.context.contracts import ContextReadObservation
 
 _TOOL_RESOURCES = (
+    CAPABILITIES_TOOL_RESOURCE,
     ("work_management_ai.tools.skills", "load.yaml"),
     ("work_management_ai.tools.context", "projects.v103.yaml"),
     ("work_management_ai.tools.context", "project.yaml"),
@@ -492,6 +498,8 @@ class ToolLoopTurnExecutor:
             "load_skill@1": SkillLoaderBackend(loader),
             **specialized.backends,
         }
+        if specialized.specialists is not None:
+            backends[CAPABILITIES_TOOL] = AgentCapabilitiesBackend(specialized.specialists)
         catalog.readiness = _AvailableBackends(access, frozenset(backends))
         lease, checkpoint = await self._prepare_history(
             scope, log, catalog, job, pin, turn.objective

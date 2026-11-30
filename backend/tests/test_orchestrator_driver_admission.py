@@ -48,7 +48,8 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert pin is not None
     assert pin.driver == "tool_loop"
     assert pin.agent_version == "2.0.0"
-    assert len(pin.tool_versions) >= 5 and len(pin.skill_versions) == 1
+    assert tuple(tool.reference for tool in pin.tool_versions) == ("get_agent_capabilities@1",)
+    assert pin.skill_versions == ()
     assert pin.tool_versions[0].fingerprint
     assert pin.model_ref == "main-model"
     assert settings.ai_title_model == "auxiliary-model"
@@ -71,7 +72,6 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert rollback.resolve_saved(pin) == pin
     for pin_name, pins in (
         ("tool_versions", pin.tool_versions),
-        ("skill_bundle_fingerprints", pin.skill_bundle_fingerprints),
         ("specialist_versions", pin.specialist_versions),
     ):
         with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
@@ -79,6 +79,9 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
         changed = pins[0].model_copy(update={"fingerprint": "changed-with-the-same-version"})
         with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
             rollback.resolve_saved(pin.model_copy(update={pin_name: (changed, *pins[1:])}))
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        unexpected_skill = pin.model_copy(update={"skill_bundle_fingerprints": pin.tool_versions})
+        rollback.resolve_saved(unexpected_skill)
 
 
 @pytest.mark.parametrize("field", ["driver_pin", "orchestrator_driver", "organization_id"])

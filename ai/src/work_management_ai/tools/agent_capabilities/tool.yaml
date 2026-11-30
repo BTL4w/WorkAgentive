@@ -1,0 +1,21 @@
+schema_version: "2.0"
+name: get_agent_capabilities
+version: "1.0.0"
+owner: ai-runtime
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.agent_capabilities.contracts.AgentCapabilitiesInput
+output_contract: work_management_ai.tools.agent_capabilities.contracts.AgentCapabilitiesOutput
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+trace_metadata: [tool_id, duration_ms, result_status]
+description: >-
+  Inspect one eligible Specialist when the user asks what it can do, when to
+  use it, or what effects its capabilities can have. Use the exact agent ID
+  from the current capabilities list. An empty list means the Specialist's
+  details are unavailable in this session. Use the overview for broad questions
+  about WorkAgentive. This tool only reads descriptions.

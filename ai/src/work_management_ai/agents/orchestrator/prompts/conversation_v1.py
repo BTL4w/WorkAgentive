@@ -9,7 +9,7 @@ from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
-PROMPT_VERSION = "orchestrator-tool-loop.v6"
+PROMPT_VERSION = "orchestrator-tool-loop.v7"
 
 _ORCHESTRATOR_DEVELOPER = """\
 ## Internal role
@@ -74,7 +74,9 @@ def build_conversation_prompt(
     system += (
         "\n\n## Capabilities\n"
         "The list below summarizes WorkAgentive capabilities for this session. "
-        "Use the tools offered for this step to determine what you can do now."
+        "Use the tools offered for this step to determine what you can do now. "
+        "For questions about a specific Specialist's capabilities, use "
+        "get_agent_capabilities when offered."
         f"\n\n{overview}"
     )
 
