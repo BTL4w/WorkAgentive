@@ -934,7 +934,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v7"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v8"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -1435,11 +1435,13 @@ async def test_specialist_overview_is_in_system_message_without_delegate_tool() 
     request = gw.step_requests[0]
     assert [tool.wire_name for tool in request.tools] == ["get_agent_capabilities"]
     assert [item.role for item in request.items] == ["system", "user"]
-    instructions, _, capabilities = str(request.items[0].content).partition("\n\n## Capabilities\n")
+    instructions, _, capabilities = str(request.items[0].content).partition(
+        "\n\n## Available Specialist Agents:"
+    )
     assert instructions.startswith("# Global Instructions\n")
     assert instructions.index("# Orchestrator\n") < instructions.index("## Output\n")
     introduction, _, trailing = capabilities.partition("\n\ncapabilities:")
-    assert "WorkAgentive capabilities" in introduction
+    assert "a Specialist Agent in the WorkAgentive system" in introduction
     catalog, _, step_instructions = trailing.partition("\n\n")
     assert not step_instructions
     assert yaml.safe_load(f"capabilities:{catalog}") == {
