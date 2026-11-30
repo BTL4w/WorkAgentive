@@ -89,14 +89,21 @@ class CandidateAccess:
     async def revalidate(
         self, scope: RunScope, refs: tuple[HistoryReference, ...]
     ) -> RevalidatedContext:
-        if any(
+        current = self._facts.scope
+        if (scope.organization_id, scope.membership_id, scope.conversation_id) != (
+            current.organization_id,
+            current.membership_id,
+            current.conversation_id,
+        ) or any(
             isinstance(ref, PayloadReference) and ref.organization_id != scope.organization_id
             for ref in refs
         ):
             return RevalidatedContext(allowed=False, references=())
         try:
+            # The current lease authorizes this model request. The journal separately
+            # verifies ownership, scope and liveness of each historical payload.
             await self.assert_refs(
-                scope, tuple(ref for ref in refs if isinstance(ref, ContextReference))
+                current, tuple(ref for ref in refs if isinstance(ref, ContextReference))
             )
         except ToolPolicyError as error:
             return RevalidatedContext(

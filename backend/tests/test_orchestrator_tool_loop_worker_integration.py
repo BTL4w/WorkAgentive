@@ -66,6 +66,124 @@ class PlanningSnapshot:
         return None
 
 
+async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversation() -> None:
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+    )
+
+    organization_id, membership_id = uuid4(), uuid4()
+    settings = Settings(
+        environment="test",
+        ai_provider="mock",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(organization_id,),
+    )
+    engine = create_database_engine(settings)
+    try:
+        async with engine.begin() as connection:
+            await seed_members(connection, ((organization_id, membership_id),))
+            user_id = await connection.scalar(
+                text("SELECT user_id FROM memberships WHERE id=:id"), {"id": membership_id}
+            )
+        assert isinstance(user_id, UUID)
+        actor = AuthenticatedActor(
+            user_id=user_id,
+            email="actor@example.test",
+            display_name="Minh",
+            membership_id=membership_id,
+            organization_id=organization_id,
+            organization_name="Pilot",
+            role=MembershipRole.MANAGER,
+        )
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLAssistantTransactionFactory(sessions)
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        artifacts = build_candidate_artifacts()
+        admission = DriverAdmission(settings, artifacts)
+        service = AssistantService(
+            transaction_factory=transactions,
+            planning_snapshot=PlanningSnapshot(),
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=admission,
+        )
+        conversations: list[UUID] = []
+        for title in ("Capabilities", "Separate conversation"):
+            conversation = await service.create_conversation(
+                actor=actor, locale="en", title=title, request_id=title, idempotency_key=title
+            )
+            conversations.append(conversation.conversation.id)
+
+        async def run_turn(
+            conversation_id: UUID, question: str, answer: str
+        ) -> list[tuple[str | None, JsonValue]]:
+            submitted = await service.post_message(
+                actor=actor,
+                conversation_id=conversation_id,
+                message=question,
+                locale="en",
+                card_action=None,
+                if_match_version=None,
+                request_id=question,
+                idempotency_key=question,
+            )
+            key = f"orchestrator.tool_loop:{submitted.run.id}"
+            final: dict[str, JsonValue] = {
+                "outcome": "ANSWER",
+                "summary": "Short summary.",
+                "blocks": [{"kind": "text", "text": answer, "citations": []}],
+                "artifact_state": "NONE",
+                "stop_reason": "ANSWERED",
+            }
+            gateway = MockModelGateway(
+                fixtures={key: {"final": final}},
+                usage_fixtures={key: ModelUsage(input_tokens=10, output_tokens=7)},
+            )
+            executor = ToolLoopTurnExecutor(
+                sessions=sessions,
+                transactions=transactions,
+                actors=actors,
+                admission=admission,
+                artifacts=artifacts,
+                gateway=gateway,
+            )
+            execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+            worker = AssistantJobService(
+                transaction_factory=transactions,
+                handler=execution.execute,
+                organization_scopes={organization_id},
+            )
+            assert await worker.run_once(worker_id="history-test", organization_id=organization_id)
+            snapshot = await service.get_conversation(actor=actor, conversation_id=conversation_id)
+            assert snapshot.turns[-1].status.value == "COMPLETED"
+            (request,) = gateway.step_requests
+            return [(item.role, item.content) for item in request.items if item.role != "system"]
+
+        conversation, separate = conversations
+        long_answer = "Chi tiết kế hoạch. " * 400 + "Kết thúc."
+        assert await run_turn(conversation, "Hello", long_answer) == [("user", "Hello")]
+        await run_turn(conversation, "What can Planning do?", "1. Create plans\n2. Revise plans.")
+        assert await run_turn(separate, "A private topic", "A separate answer") == [
+            ("user", "A private topic")
+        ]
+        await run_turn(conversation, "How does revision work?", "Start with the current draft.")
+        assert await run_turn(
+            conversation, "Give me an example.", "Update the launch timeline."
+        ) == [
+            ("user", "Hello"),
+            ("assistant", long_answer),
+            ("user", "What can Planning do?"),
+            ("assistant", "1. Create plans\n2. Revise plans."),
+            ("user", "How does revision work?"),
+            ("assistant", "Start with the current draft."),
+            ("user", "Give me an example."),
+        ]
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.parametrize("planning", [False, True])
 async def test_candidate_worker_executes_the_saved_pin_after_rollback(planning: bool) -> None:
     await run_candidate_turn(planning=planning)

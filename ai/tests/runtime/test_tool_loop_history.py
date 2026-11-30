@@ -9,6 +9,7 @@ from work_management_ai.runtime.session_history import (
     ContextAccessPort,
     HistoryLimits,
     HistoryReference,
+    PriorTurn,
     RevalidatedContext,
     RevalidatedSkills,
     SessionHistory,
@@ -319,26 +320,49 @@ async def test_projected_tool_output_cannot_contain_hidden_reasoning() -> None:
 
 
 @pytest.mark.asyncio
-async def test_prior_turns_are_bounded_whole_pairs() -> None:
-    from work_management_ai.runtime.session_history import PriorTurn
-
+@pytest.mark.parametrize("expired", [False, True])
+async def test_prior_turns_replay_whole_pairs_outside_current_run_limits(expired: bool) -> None:
     f = Fixture()
+    objective = f.payload({"kind": "MESSAGE", "role": "user", "text": "Current goal"})
+    f.checkpoint = f.checkpoint.model_copy(update={"objective_ref": objective})
     prior_scope = f.scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
     prior = PriorTurn(
         scope=prior_scope,
         request_ref=f.payload({"kind": "MESSAGE", "role": "user", "text": "Prior goal"}),
-        response_ref=f.payload({"kind": "MESSAGE", "role": "assistant", "text": "Prior answer"}),
+        response_ref=f.payload(
+            {
+                "kind": "MESSAGE",
+                "role": "assistant",
+                "text": "Short summary",
+                "verified_publication": {
+                    "output": {
+                        "blocks": [
+                            {"kind": "text", "text": "Prior answer"},
+                            {"kind": "work_evidence", "summary": "Verified detail"},
+                        ],
+                    },
+                },
+            }
+        ),
     )
+    if expired:
+        f.payloads.expired.add(prior.response_ref.payload_id)
     history = await SessionHistory(f.payloads, now=lambda: f.now).project(
         f.scope,
         (),
         checkpoint=f.checkpoint,
         access=f.access,
-        limits=HistoryLimits(),
+        limits=HistoryLimits(max_items=1, max_references=1),
         prior_turns=(prior,),
     )
-    assert [item.role for item in history.items] == ["user", "assistant"]
     assert history.status == "READY"
+    assert [item.role for item in history.items] == (
+        ["user"] if expired else ["user", "assistant", "user"]
+    )
+    assert history.items[-1].content == "Current goal"
+    if not expired:
+        assert history.items[1].content == "Prior answer\nVerified detail"
+    assert [gap.reason for gap in history.gaps] == (["CONTEXT_EXPIRED"] if expired else [])
 
 
 @pytest.mark.asyncio

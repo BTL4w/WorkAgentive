@@ -8,10 +8,12 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased, load_only
 
 from app.modules.assistant.adapters.database_models import (
     AssistantConversationModel,
     AssistantJobModel,
+    AssistantMessageModel,
     AssistantTurnModel,
     OrchestrationRunModel,
 )
@@ -26,6 +28,7 @@ from app.modules.assistant.adapters.session_models import (
 )
 from app.modules.assistant.adapters.session_usage_models import OrchestrationUsageModel
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
+from app.modules.assistant.domain.models import AssistantTurnStatus, OrchestrationRunStatus
 from app.modules.assistant.domain.session import (
     RuntimeState,
     SessionError,
@@ -42,6 +45,8 @@ from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
+from work_management_ai.runtime.session_history import PriorTurn
+from work_management_ai.runtime.tool_loop_contracts import PayloadReference, RunScope
 
 
 class PostgreSQLSessionRepository:
@@ -85,6 +90,117 @@ class PostgreSQLSessionRepository:
         value = await self.session.scalar(select(func.clock_timestamp()))
         assert isinstance(value, datetime)
         return value
+
+    async def prior_turns(
+        self, scope: RunScope, *, before_message_id: UUID
+    ) -> tuple[PriorTurn, ...]:
+        """Select journal references in chat order without loading payload bodies."""
+        message, turn, run = AssistantMessageModel, AssistantTurnModel, OrchestrationRunModel
+        start, final = aliased(EventRow), aliased(EventRow)
+        request, response = aliased(PayloadRow), aliased(PayloadRow)
+        before_sequence = (
+            select(message.sequence)
+            .where(
+                message.organization_id == scope.organization_id,
+                message.conversation_id == scope.conversation_id,
+                message.id == before_message_id,
+            )
+            .scalar_subquery()
+        )
+        final_sequence = (
+            select(func.max(EventRow.sequence))
+            .where(
+                EventRow.organization_id == StateRow.organization_id,
+                EventRow.orchestration_run_id == StateRow.orchestration_run_id,
+                EventRow.kind == "turn.completed",
+                EventRow.agent_run_id.is_(None),
+            )
+            .correlate(StateRow)
+            .scalar_subquery()
+        )
+        rows = await self.session.execute(
+            select(StateRow.turn_id, StateRow.orchestration_run_id, request, response)
+            .select_from(StateRow)
+            .join(
+                run,
+                (run.organization_id == StateRow.organization_id)
+                & (run.id == StateRow.orchestration_run_id),
+            )
+            .join(
+                turn,
+                (turn.organization_id == StateRow.organization_id) & (turn.id == StateRow.turn_id),
+            )
+            .join(
+                message,
+                (message.organization_id == turn.organization_id)
+                & (message.id == turn.user_message_id),
+            )
+            .join(
+                start,
+                (start.organization_id == StateRow.organization_id)
+                & (start.orchestration_run_id == StateRow.orchestration_run_id)
+                & (start.sequence == 1)
+                & (start.kind == "turn.started"),
+            )
+            .join(
+                final,
+                (final.organization_id == StateRow.organization_id)
+                & (final.orchestration_run_id == StateRow.orchestration_run_id)
+                & (final.sequence == final_sequence),
+            )
+            .join(
+                request,
+                (request.organization_id == start.organization_id)
+                & (request.id == start.payload_id),
+            )
+            .join(
+                response,
+                (response.organization_id == final.organization_id)
+                & (response.id == final.payload_id),
+            )
+            .options(
+                load_only(
+                    request.id,
+                    request.organization_id,
+                    request.fingerprint,
+                    request.expires_at,
+                    raiseload=True,
+                ),
+                load_only(
+                    response.id,
+                    response.organization_id,
+                    response.fingerprint,
+                    response.expires_at,
+                    raiseload=True,
+                ),
+            )
+            .where(
+                StateRow.organization_id == scope.organization_id,
+                StateRow.conversation_id == scope.conversation_id,
+                StateRow.membership_id == scope.membership_id,
+                turn.status == AssistantTurnStatus.COMPLETED.value,
+                run.status == OrchestrationRunStatus.COMPLETED.value,
+                message.sequence < before_sequence,
+            )
+            .order_by(message.sequence)
+        )
+
+        def reference(payload: PayloadRow) -> PayloadReference:
+            return PayloadReference(
+                payload_id=payload.id,
+                organization_id=payload.organization_id,
+                fingerprint=payload.fingerprint,
+                expires_at=payload.expires_at,
+            )
+
+        return tuple(
+            PriorTurn(
+                scope=scope.model_copy(update={"turn_id": turn_id, "orchestration_run_id": run_id}),
+                request_ref=reference(question),
+                response_ref=reference(answer),
+            )
+            for turn_id, run_id, question, answer in rows
+        )
 
     async def state(self, scope: SessionScope, *, lock: bool = False) -> RuntimeState | None:
         query = select(StateRow).where(

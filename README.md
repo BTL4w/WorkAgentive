@@ -21,6 +21,12 @@ prompt to fit the shared input budget across attempts. In conversation, the
 assistant introduces itself as WorkAgentive and describes the capabilities
 available to the user in the current session.
 
+The Orchestrator tool loop loads all completed tool-loop turns from the same
+conversation and actor. It sends their user messages and verified answer text
+in order before the current turn. The runtime skips pairs whose payloads or
+source references fail retention or access checks. The full request remains
+subject to the model input budget.
+
 ## Current implementation
 
 Status as of **2026-10-06**, after Phase 5 Task 9 (`6487ca1`):

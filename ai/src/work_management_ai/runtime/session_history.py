@@ -79,10 +79,11 @@ class HistoryPayloadPort(Protocol):
 
 
 class HistoryLimits(_Contract):
+    """Bounds for the current run journal. The gateway budgets the full request."""
+
     max_items: int = Field(default=48, ge=1, le=64, strict=True)
     max_records: int = Field(default=256, ge=1, le=512, strict=True)
     max_references: int = Field(default=64, ge=1, le=128, strict=True)
-    max_prior_turns: int = Field(default=2, ge=0, le=4, strict=True)
 
 
 class MessagePayload(_Contract):
@@ -169,6 +170,29 @@ def _visible_value(value: JsonValue) -> None:
     elif isinstance(value, list):
         for item in value:
             _visible_value(item)
+
+
+def _prior_response_text(payload: MessagePayload) -> str:
+    # The journal may also include a short model summary. Use the verified text
+    # shown to the user when it is present, so references to earlier answers work.
+    output = (payload.verified_publication or {}).get("output")
+    blocks = output.get("blocks") if isinstance(output, dict) else None
+    if not isinstance(blocks, list):
+        return payload.text
+    parts: list[str] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        match block.get("kind"):
+            case "text":
+                content = block.get("text")
+            case "work_evidence":
+                content = block.get("summary")
+            case _:
+                continue
+        if isinstance(content, str):
+            parts.append(content)
+    return "\n".join(parts) or payload.text
 
 
 def _skill_observation(output: LoadedSkill) -> dict[str, JsonValue]:
@@ -528,14 +552,11 @@ class SessionHistory:
             # The model gateway reserves the input budget for the full request.
             if len(items) > limits.max_items:
                 raise _Stop("HISTORY_LIMIT")
-            # Prior turns are optional, application-selected completed snapshots.
-            # Keep whole user/final pairs, newest first for admission, oldest
-            # first in the resulting request. Never fetch another tenant/owner.
-            current_refs, current_evidence = tuple(refs), tuple(evidence)
-            optional: list[tuple[ToolItem, ...]] = []
-            retained_prior: list[tuple[RunScope, tuple[HistoryReference, ...]]] = []
-            selected = prior_turns[-limits.max_prior_turns :] if limits.max_prior_turns else ()
-            for prior in reversed(selected):
+            # Prior turns arrive from the application in chat order. Keep whole
+            # user/final pairs after checking scope, access and retention.
+            current_refs = tuple(refs)
+            prior_items: list[ToolItem] = []
+            for prior in prior_turns:
                 if (
                     (
                         prior.scope.organization_id,
@@ -554,46 +575,26 @@ class SessionHistory:
                     )
                     if user.role != "user" or final.role != "assistant":
                         raise _Stop("HISTORY_INVALID")
-                    await self._access(prior.scope, (*user.references, *final.references), access)
+                    prior_evidence = (*user.references, *final.references)
+                    payload_refs = (prior.request_ref, prior.response_ref)
+                    await self._access(prior.scope, (*payload_refs, *prior_evidence), access)
+                    if any(ref.expires_at <= self.now() for ref in payload_refs):
+                        raise _Stop("CONTEXT_EXPIRED")
                 except _Stop as stop:
                     gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
                     continue
-                pair = (
-                    ToolItem(kind="message", role="user", content=user.text),
-                    ToolItem(kind="message", role="assistant", content=final.text),
-                )
-                candidate = (
-                    *pair,
-                    *(item for group in reversed(optional) for item in group),
-                    *items,
-                )
-                candidate_refs = (*refs, prior.request_ref, prior.response_ref)
-                candidate_evidence = (*evidence, *user.references, *final.references)
-                if (
-                    len(candidate) > limits.max_items
-                    or len(candidate_refs) + len(candidate_evidence) > limits.max_references
-                ):
-                    gaps.append(HistoryGap(reason="HISTORY_LIMIT"))
-                    continue
-                optional.append(pair)
-                retained_prior.append(
+                prior_items.extend(
                     (
-                        prior.scope,
-                        (
-                            prior.request_ref,
-                            prior.response_ref,
-                            *user.references,
-                            *final.references,
+                        ToolItem(kind="message", role="user", content=user.text),
+                        ToolItem(
+                            kind="message", role="assistant", content=_prior_response_text(final)
                         ),
                     )
                 )
-                refs.extend((prior.request_ref, prior.response_ref))
-                evidence.extend((*user.references, *final.references))
-            items = (*(item for group in reversed(optional) for item in group), *items)
-            await self._access(scope, (*current_refs, *current_evidence), access)
-            for prior_scope, prior_refs in retained_prior:
-                await self._access(prior_scope, prior_refs, access)
-            for ref in refs:
+                refs.extend(payload_refs)
+            items = (*prior_items, *items)
+            await self._access(scope, (*current_refs, *evidence), access)
+            for ref in current_refs:
                 if ref.expires_at <= self.now():
                     raise _Stop("CONTEXT_EXPIRED", ref)
             await self._skill_access(scope, checkpoint.skill_versions, skill_access)

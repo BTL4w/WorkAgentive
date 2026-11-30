@@ -76,6 +76,7 @@ from work_management_ai.runtime.session_history import (
     ContextPayload,
     HistoryLimits,
     MessagePayload,
+    PriorTurn,
     SessionHistory,
     ToolArgumentsPayload,
     ToolResultPayload,
@@ -188,6 +189,7 @@ class _SegmentRun:
     lease: RunLease
     interval_id: UUID
     checkpoint: ToolLoopCheckpoint
+    prior_turns: tuple[PriorTurn, ...] = ()
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
     step_tools: tuple[ToolSchema, ...] = ()
@@ -368,6 +370,7 @@ class OrchestratorRunner:
         checkpoint: ToolLoopCheckpoint | None,
         lease: RunLease,
         verified_context_refs: tuple[ContextReference, ...] = (),
+        prior_turns: tuple[PriorTurn, ...] = (),
         resume_wait: WaitReference | None = None,
         interval_id: UUID | None = None,
     ) -> OrchestratorExecutionResult:
@@ -430,6 +433,7 @@ class OrchestratorRunner:
                     interval_id=interval_id,
                     verified_context_refs=verified_context_refs,
                 )
+                run.prior_turns = prior_turns
                 run.resume_wait = resume_wait
                 try:
                     graph = ToolLoopGraph(_GraphHandlers(self, run))
@@ -717,6 +721,7 @@ class _GraphHandlers:
             access=self._orch.access,
             limits=self._orch.history_limits,
             checkpoint=self._run.checkpoint,
+            prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
         )
         resumed = (

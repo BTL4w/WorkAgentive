@@ -583,6 +583,11 @@ class ToolLoopTurnExecutor:
                 )
             )
         else:
+            async with self._transactions(actor) as transaction:
+                prior_turns = await PostgreSQLSessionRepository(transaction.session).prior_turns(
+                    scope,
+                    before_message_id=turn.user_message_id,
+                )
             with retrieval_job_scope(job), report_chat_job_scope(job):
                 async with asyncio.TaskGroup() as tasks:
                     heartbeat = tasks.create_task(self._renew(job, actor, lease))
@@ -601,6 +606,7 @@ class ToolLoopTurnExecutor:
                                 active_context=ActiveConversationContext(recent_messages=()),
                             ),
                             scope=scope,
+                            prior_turns=prior_turns,
                             checkpoint=checkpoint,
                             lease=lease,
                             resume_wait=(
