@@ -1,0 +1,77 @@
+agent_id: work_intelligence
+description: >-
+  Answers questions about internal Projects, Tasks, and personal assignments
+  using evidence the requester is authorized to read.
+capabilities:
+  - id: work.answer_question
+    name: Answer Work Questions
+    description: >-
+      Answer a work question using verified project, task, dependency,
+      acceptance, or progress evidence. Ask for clarification when the target
+      is ambiguous.
+    when_to_use:
+      - Explaining what the available work records show.
+      - Answering a question that needs evidence from an authorized work resource.
+    when_not_to_use:
+      - Drafting a periodic management report.
+      - Explaining the drivers of a stored risk assessment in detail.
+    examples:
+      - "What evidence shows that checkout testing is complete?"
+      - "Vì sao chưa thể bắt đầu task kiểm thử tích hợp?"
+    side_effect: read_only
+    skill_refs: [answer_work_question@1]
+    tags: [work, progress, evidence]
+
+  - id: work.read_project
+    name: Read Project Information
+    description: >-
+      Resolve an authorized Project and return the project details or progress
+      information available to the requester.
+    when_to_use:
+      - Looking up a named Project or its current details.
+      - Checking the progress recorded for a specific Project.
+    when_not_to_use:
+      - Creating or revising a Project plan proposal.
+      - Looking up a single Task's acceptance criteria.
+    examples:
+      - "Show me the current progress of the Mobile Checkout project."
+      - "Cho tôi xem thông tin dự án Nâng cấp CRM."
+    side_effect: read_only
+    skill_refs: [answer_work_question@1]
+    tags: [work, project, lookup]
+
+  - id: work.read_task
+    name: Read Task Information
+    description: >-
+      Resolve an authorized Task and return its available details, such as
+      status, dependencies, or acceptance criteria.
+    when_to_use:
+      - Checking the state or prerequisites of a specific Task.
+      - Finding the acceptance criteria for a Task.
+    when_not_to_use:
+      - Changing a Task's state, schedule, or assignee.
+      - Finding the requester's next assignment across their own work.
+    examples:
+      - "Which tasks block API integration testing?"
+      - "Tiêu chí nghiệm thu của task Tích hợp webhook là gì?"
+    side_effect: read_only
+    skill_refs: [answer_work_question@1]
+    tags: [work, task, dependency, acceptance-criteria]
+
+  - id: work.read_my_tasks
+    name: Read My Tasks
+    description: >-
+      List Tasks assigned to the current requester or identify their next Task
+      using the available workload records and next-task policy.
+    when_to_use:
+      - Checking the requester's own assignments.
+      - Asking which assigned Task to work on next.
+    when_not_to_use:
+      - Comparing workload across teammates.
+      - Reassigning Tasks or generating a staffing recommendation.
+    examples:
+      - "What is the next task assigned to me?"
+      - "Cho tôi xem các task tôi đang phụ trách."
+    side_effect: read_only
+    skill_refs: [answer_work_question@1]
+    tags: [work, my-tasks, next-task]

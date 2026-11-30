@@ -1,0 +1,42 @@
+agent_id: retrieve
+description: >-
+  Finds public web evidence and synthesizes cited answers when public web
+  access is enabled for the current runtime.
+capabilities:
+  - id: retrieval.search_web
+    name: Find Public Web Sources
+    description: >-
+      Search for public sources on a topic explicitly supplied by the user.
+      Read eligible public pages when supported and collect source references
+      and evidence for the requested topic. A workflow that supports
+      evidence-only responses can return those sources directly.
+    when_to_use:
+      - Finding official public documentation or primary sources.
+      - Collecting source links and evidence for a public research question.
+    when_not_to_use:
+      - Looking up internal Projects, Tasks, or private documents.
+      - Sending internal project facts or private identifiers to a web provider.
+    examples:
+      - "Find official public documentation on PostgreSQL transaction isolation."
+      - "Tìm nguồn chính thức công khai về chuẩn OpenAPI."
+    side_effect: read_only
+    skill_refs: [web_search_and_summarize@1]
+    tags: [retrieval, public-web, sources]
+
+  - id: retrieval.summarize_web
+    name: Summarize Public Web Evidence
+    description: >-
+      Synthesize a cited answer from verified public web evidence. State
+      coverage gaps when the available sources cannot support a requested claim.
+    when_to_use:
+      - Comparing findings across public sources.
+      - Summarizing a public topic with citations to supporting evidence.
+    when_not_to_use:
+      - Returning only source links or evidence for the user to review directly.
+      - Drawing conclusions about private project data.
+    examples:
+      - "Summarize what the public Kubernetes documentation says about readiness probes, with sources."
+      - "Tóm tắt các khuyến nghị công khai về khả năng truy cập biểu mẫu và dẫn nguồn."
+    side_effect: read_only
+    skill_refs: [web_search_and_summarize@1]
+    tags: [retrieval, public-web, synthesis, citations]

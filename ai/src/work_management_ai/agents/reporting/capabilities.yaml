@@ -1,0 +1,61 @@
+agent_id: reporting
+description: >-
+  Prepares daily or weekly Project report drafts and explains reporting
+  snapshots using verified metrics, source facts, and period limitations.
+capabilities:
+  - id: reporting.draft
+    name: Draft a Report Narrative
+    description: >-
+      Draft the narrative for an existing report from its verified snapshot.
+      Check claims and numbers against captured Project metrics before saving
+      a proposed report version for Manager review.
+    when_to_use:
+      - Generating a narrative from a report snapshot that already exists.
+      - Preparing the summary, progress, and concerns for review within a report.
+    when_not_to_use:
+      - Creating a report draft for a new period from chat.
+      - Publishing the report or altering its captured metrics.
+    examples:
+      - "Draft the narrative for the existing Mobile Checkout weekly report."
+      - "Soạn phần tổng kết và vấn đề cần theo dõi từ snapshot báo cáo đã có."
+    side_effect: draft_write
+    skill_refs: [summarize_verified_project_metrics@1, draft_management_report@1]
+    tags: [reporting, narrative, metrics, manager-review]
+
+  - id: reporting.prepare_report
+    name: Prepare a Project Report
+    description: >-
+      Create or retrieve a daily or weekly draft for the identified Project and
+      reporting period. Use verified captured metrics and make the draft
+      available for review.
+    when_to_use:
+      - Requesting a daily or weekly Project report draft from chat.
+      - Preparing a report for a named Project and day or week.
+    when_not_to_use:
+      - Asking for a status summary without creating a report draft.
+      - Publishing or distributing a report.
+    examples:
+      - "Prepare a draft report for Mobile Checkout for last week."
+      - "Soạn báo cáo ngày hôm nay cho dự án Nâng cấp CRM."
+    side_effect: draft_write
+    skill_refs: [summarize_verified_project_metrics@1, draft_management_report@1]
+    tags: [reporting, project, daily-report, weekly-report]
+
+  - id: reporting.explain_snapshot
+    name: Explain a Reporting Snapshot
+    description: >-
+      Explain verified Project status for an identified reporting period or an
+      exact snapshot. Report the metrics, observation window, and relevant
+      limitations, including incomplete coverage.
+    when_to_use:
+      - Asking what a Project's daily or weekly metrics show.
+      - Explaining figures or limitations in a specific report snapshot.
+    when_not_to_use:
+      - Creating or updating a report draft.
+      - Reading the current details of an individual Task.
+    examples:
+      - "Explain the metrics in last week's Mobile Checkout snapshot."
+      - "Tóm tắt tình hình dự án CRM tuần này dựa trên số liệu đã xác minh."
+    side_effect: read_only
+    skill_refs: [summarize_verified_project_metrics@1]
+    tags: [reporting, snapshot, metrics, status]

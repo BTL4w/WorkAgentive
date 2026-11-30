@@ -1,0 +1,81 @@
+agent_id: assignment
+description: >-
+  Analyzes Project workload, prepares or revises Project Team proposals, and
+  handles verified explicit requests to assign a specific Task to a specific
+  member.
+capabilities:
+  - id: assignment.recommend_team
+    name: Recommend a Project Team
+    description: >-
+      Create a Project Team proposal from staffing requirements, eligible
+      member skills, and projected capacity. Explain the recommendations and
+      any staffing gaps for review.
+    when_to_use:
+      - Staffing a Project with known role requirements.
+      - Preparing an initial team proposal from a planning proposal.
+    when_not_to_use:
+      - Changing an existing recommendation version.
+      - Committing a Task assignment or applying a team proposal.
+    examples:
+      - "Recommend a Project Team for the checkout redesign based on capacity and required skills."
+      - "Đề xuất nhóm triển khai CRM gồm một backend và một QA."
+    side_effect: draft_write
+    skill_refs: [recommend_project_team@1]
+    tags: [assignment, staffing, team-proposal]
+
+  - id: assignment.revise_team
+    name: Revise a Project Team Proposal
+    description: >-
+      Create a revised version of an identified team proposal from an explicit
+      change request, such as a named replacement with a reason. The revised
+      team remains subject to review.
+    when_to_use:
+      - Replacing a named candidate in a specific team proposal.
+      - Revising a proposal after new availability information is supplied.
+    when_not_to_use:
+      - Creating the first team proposal for a Project.
+      - Changing live Task assignments.
+    examples:
+      - "In team proposal v2, replace Mai with Linh because Mai is on leave."
+      - "Trong đề xuất đội v2, thay An bằng Bình vì An đã hết công suất."
+    side_effect: draft_write
+    skill_refs: [recommend_project_team@1]
+    tags: [assignment, team-proposal, revision]
+
+  - id: assignment.analyze_workload
+    name: Analyze Project Workload
+    description: >-
+      Read the verified workload projection for an identified Project and
+      explain capacity, current demand, overload, or room for additional work.
+    when_to_use:
+      - Checking which members have capacity in a Project's workload projection.
+      - Understanding why a member is projected to be overloaded.
+    when_not_to_use:
+      - Listing the requester's own Tasks.
+      - Reassigning work to resolve an overload.
+    examples:
+      - "Who is projected to be overloaded on the Mobile Checkout project?"
+      - "Trong dự án CRM, ai còn công suất để nhận thêm việc?"
+    side_effect: read_only
+    skill_refs: [analyze_workload@1]
+    tags: [assignment, workload, capacity]
+
+  - id: assignment.assign_task_explicitly
+    name: Assign a Specific Task
+    description: >-
+      Commit an assignment only after an explicit user command resolves to the
+      exact Task, current Task version, and member, and the application verifies
+      the request and the actor's authority. Return the committed result and
+      any workload warnings.
+    when_to_use:
+      - An authorized requester explicitly asks to assign a named Task to a named member.
+      - The Task and assignee can be verified unambiguously.
+    when_not_to_use:
+      - Asking who would be the best assignee.
+      - Applying an entire staffing proposal or inferring a missing assignee.
+    examples:
+      - "Assign task API Integration in Mobile Checkout to Linh Nguyen."
+      - "Giao task Kiểm thử webhook của dự án CRM cho Nguyễn Minh Anh."
+    side_effect: explicit_write
+    skill_refs: []
+    tags: [assignment, task, assignee, committed-change]

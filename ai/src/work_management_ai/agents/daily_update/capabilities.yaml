@@ -1,0 +1,24 @@
+agent_id: daily_update
+description: >-
+  Turns a user's progress report and available evidence into a Daily Update
+  draft for the Task owner to review and confirm.
+capabilities:
+  - id: daily_update.prepare
+    name: Prepare a Daily Update Draft
+    description: >-
+      Extract completed work, blockers, reported progress, time, and next steps
+      when stated. Compare the report with authorized original evidence when
+      available and prepare or update a draft for the identified Task. The
+      Task owner confirms the update before it changes official progress.
+    when_to_use:
+      - Drafting an update from a progress message for a specific Task.
+      - Adding details or checking available evidence for a pending draft.
+    when_not_to_use:
+      - Reading the current progress of a Task without drafting an update.
+      - Confirming or publishing an update on behalf of the Task owner.
+    examples:
+      - "Draft my Daily Update for API Integration. The tests passed and the staging deployment is blocked."
+      - "Soạn cập nhật cho task Kiểm thử webhook. Hôm nay đã test 8 ca, còn thiếu dữ liệu staging."
+    side_effect: draft_write
+    skill_refs: [extract_daily_update@1, compare_daily_update_evidence@1]
+    tags: [daily-update, task, progress, evidence, owner-review]

@@ -1,0 +1,81 @@
+# Descriptive metadata for capability discovery and inspection.
+agent_id: planning
+description: >-
+  Creates, resumes, revises, and explains Project plans. It prepares drafts and
+  proposals for Manager review, including weekly replanning when verified risk
+  context is available.
+capabilities:
+  - id: planning.create
+    name: Create Project Plan
+    description: >-
+      Start a planning run from the user's objectives and constraints. Prepare
+      an editable plan with deliverables, tasks, dependencies, and timing as
+      the available inputs permit. Ask for missing decisions when required.
+    when_to_use:
+      - Turning a new project brief into a work plan.
+      - Breaking a project objective into milestones and tasks.
+    when_not_to_use:
+      - Continuing an existing planning run.
+      - Staffing or assigning the tasks in an approved plan.
+    examples:
+      - "Create a project plan for a three-month checkout redesign."
+      - "Lập kế hoạch triển khai hệ thống chấm công trong 8 tuần."
+    side_effect: draft_write
+    skill_refs: [create_project_plan@1]
+    tags: [planning, project, milestone]
+
+  - id: planning.resume
+    name: Continue a Planning Run
+    description: >-
+      Continue the identified planning run using the user's answer or draft
+      instructions. In a supported draft workflow, prepare the selected draft
+      for Manager review when the required scheduling information is supplied.
+    when_to_use:
+      - Supplying information requested by a paused planning run.
+      - Continuing work on a specific, still-editable planning draft.
+    when_not_to_use:
+      - Starting a plan from a new brief.
+      - Revising a proposal that already has its own review version.
+    examples:
+      - "For the draft you asked about, the deadline is June 30 and we have two developers."
+      - "Tiếp tục bản nháp kế hoạch với ngày bắt đầu là 5/1."
+    side_effect: draft_write
+    skill_refs: [create_project_plan@1]
+    tags: [planning, continuation, draft]
+
+  - id: planning.revise
+    name: Revise a Plan Proposal
+    description: >-
+      Request changes to an identified proposal version for Manager review.
+      The legacy risk-to-planning flow can also prepare a weekly replanning
+      proposal for the affected weeks when the risk handoff is verified.
+    when_to_use:
+      - Changing the scope, sequence, or timing of a specific proposal.
+      - Preparing a weekly adjustment through the verified risk-to-planning flow.
+    when_not_to_use:
+      - Answering a question about a proposal without changing it.
+      - Applying schedule changes to live work.
+    examples:
+      - "Revise proposal v3 to move the pilot after acceptance testing."
+      - "Đề xuất điều chỉnh kế hoạch tuần dựa trên đánh giá rủi ro này."
+    side_effect: draft_write
+    skill_refs: [revise_project_plan@1]
+    tags: [planning, revision, weekly-replanning]
+
+  - id: planning.explain
+    name: Explain a Plan Proposal
+    description: >-
+      Retrieve the identified plan proposal and its current workflow state.
+      Explain available proposal details or what decision the workflow awaits.
+    when_to_use:
+      - Understanding which proposal version is under review.
+      - Asking what approval or next step is pending for a specific proposal.
+    when_not_to_use:
+      - Requesting edits to the proposal.
+      - Asking for live task progress outside the proposal.
+    examples:
+      - "Explain the current state of the checkout rollout plan proposal."
+      - "Đề xuất kế hoạch này đang chờ ai duyệt?"
+    side_effect: read_only
+    skill_refs: [create_project_plan@1]
+    tags: [planning, proposal, review-status]

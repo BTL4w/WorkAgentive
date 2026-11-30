@@ -1,0 +1,24 @@
+agent_id: risk
+description: >-
+  Explains stored delivery-risk assessments and evidence concerns from
+  authorized observations, rationale, limitations, and recommendations.
+capabilities:
+  - id: risk.explain
+    name: Explain a Verified Risk Assessment
+    description: >-
+      Explain the available risk assessment for an identified Task, including
+      the stored risk band, contributing facts, limitations, and recommended
+      actions when available. Surface pending, stale, or unavailable assessment
+      status when applicable.
+    when_to_use:
+      - Asking why a Task's stored assessment shows elevated risk.
+      - Reviewing verified evidence gaps or discrepancies in a Daily Update.
+    when_not_to_use:
+      - Computing a new risk score or replacing the stored assessment.
+      - Changing deadlines or creating a weekly replanning proposal.
+    examples:
+      - "Why is the API Integration task marked high risk?"
+      - "Bằng chứng nào khiến cập nhật của task Kiểm thử webhook bị đánh dấu có vấn đề?"
+    side_effect: read_only
+    skill_refs: [explain_verified_risk@1, review_evidence_concerns@1]
+    tags: [risk, task, evidence, explanation]

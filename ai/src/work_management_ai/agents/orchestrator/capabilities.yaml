@@ -1,0 +1,80 @@
+agent_id: orchestrator
+description: >-
+  Owns the user-facing turn. It interprets the request, resolves context,
+  coordinates eligible Specialists, and assembles a grounded response with
+  the status of any drafts, reviews, or committed actions.
+capabilities:
+  - id: orchestration.plan
+    name: Plan a Multi-Step Request
+    description: >-
+      Decide what information, clarification, or Specialist work the request
+      needs. Respect dependencies and pause dependent work at review gates.
+    when_to_use:
+      - Coordinating a request that spans more than one work area.
+      - Resolving task order when one result is needed before another step.
+    when_not_to_use:
+      - Building the actual milestones and tasks for a Project plan.
+      - Asking a follow-up question that can already be answered from context.
+    examples:
+      - "Review the verified status and identify what needs to happen before proposing changes to the plan."
+      - "Xem tình hình dự án rồi xác định cần kiểm tra gì trước khi đề xuất điều chỉnh."
+    side_effect: read_only
+    skill_refs: []
+    tags: [orchestration, intent, coordination]
+
+  - id: orchestration.delegate
+    name: Delegate Work to a Specialist
+    description: >-
+      Route a scoped request to an eligible Specialist with the objective and
+      applicable context. The Specialist and runtime enforce the permissions
+      and side effects of the requested capability.
+    when_to_use:
+      - A request requires a Specialist capability and the target can be resolved.
+      - Independent requests can each be handled by an eligible Specialist.
+    when_not_to_use:
+      - A direct reply can satisfy the request from the current conversation.
+      - A required permission, review, or verified target is missing.
+    examples:
+      - "Prepare a draft weekly report for Mobile Checkout."
+      - "Kiểm tra tải công việc của đội dự án CRM."
+    side_effect: delegated
+    skill_refs: []
+    tags: [orchestration, delegation, specialist]
+
+  - id: orchestration.synthesize
+    name: Synthesize Specialist Results
+    description: >-
+      Combine available evidence and Specialist results into a coherent
+      response. Preserve which work completed, which changes were committed,
+      and which items still await input or review.
+    when_to_use:
+      - Explaining the outcome of a multi-step request.
+      - Reporting partial results and identifying what remains pending.
+    when_not_to_use:
+      - Treating a draft or pending review as a committed change.
+      - Filling missing evidence with unsupported conclusions.
+    examples:
+      - "Summarize the workload findings and the status of the proposed team."
+      - "Tóm tắt phần đã hoàn thành và phần nào còn chờ tôi duyệt."
+    side_effect: read_only
+    skill_refs: []
+    tags: [orchestration, synthesis, status, evidence]
+
+  - id: orchestration.explore
+    name: Explore Work Context
+    description: >-
+      In the tool-loop driver, use available authorized context tools to
+      identify a Project or retrieve missing Project or actor context needed
+      for the current request.
+    when_to_use:
+      - Resolving a Project name before handing off a request.
+      - Finding missing Project or requester context when the relevant tools are enabled.
+    when_not_to_use:
+      - Searching the public web.
+      - Selecting one target arbitrarily when multiple Projects match.
+    examples:
+      - "Find which Project I mean by CRM before preparing the report."
+      - "Tìm đúng dự án Nâng cấp CRM trước khi xem tải công việc."
+    side_effect: read_only
+    skill_refs: []
+    tags: [orchestration, context, project-resolution, tool-loop]
