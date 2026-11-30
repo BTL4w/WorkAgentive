@@ -915,7 +915,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v9"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v11"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -942,9 +942,9 @@ def test_conversation_prompt_separates_public_identity_from_agent_role(
     )
     assert content.startswith(f"{shared}\n\n# Orchestrator\n\n")
     assert "## Internal role" in content
-    assert "## User-facing communication" in content
-    assert "Introduce yourself as WorkAgentive, an AI assistant" in content
-    assert "capabilities available in the current session" in content
+    assert "## User-facing Communication" in content
+    assert "Communicate as WorkAgentive, a unified AI assistant" in content
+    assert "Use capability metadata as evidence, not as a" in content
     assert ("No tools are available for this step" in content) is not tools_available
 
 
