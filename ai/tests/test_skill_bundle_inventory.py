@@ -11,6 +11,7 @@ from work_management_ai.runtime.skill_registry import SkillRegistry
 _SKILLS = (
     "analyze_workload",
     "answer_work_question",
+    "clarify_user_objective",
     "compare_daily_update_evidence",
     "create_project_plan",
     "draft_management_report",

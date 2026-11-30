@@ -113,9 +113,21 @@ from work_management_ai.tools.delegation.contracts import (
 
 
 @pytest.mark.asyncio
-async def test_candidate_accepts_markdown_without_sending_a_final_schema() -> None:
+@pytest.mark.parametrize(
+    ("message", "markdown"),
+    [
+        ("Xin chào", "**Xin chào!**\n\nTôi có thể giúp gì cho bạn hôm nay?"),
+        (
+            "Tôi muốn xây dựng hệ thống quản lý nhân sự",
+            "Bạn muốn **trao đổi về phạm vi** hay **lập bản nháp kế hoạch**?",
+        ),
+    ],
+    ids=["greeting", "clarification"],
+)
+async def test_candidate_accepts_markdown_without_sending_a_final_schema(
+    message: str, markdown: str
+) -> None:
     captured: list[dict[str, object]] = []
-    markdown = "**Xin chào!**\n\nTôi có thể giúp gì cho bạn hôm nay?"
 
     def respond(req: httpx.Request) -> httpx.Response:
         captured.append(json.loads(req.content))
@@ -162,9 +174,9 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema() -> No
         adapter = OpenAINativeToolGateway(
             model_name="configured-model", api_key=SecretStr("fake"), chat_model_factory=factory
         )
-        orch, value, scope, lease, _, _, _, _ = _make_harness(
+        orch, value, scope, lease, _, store, _, _ = _make_harness(
             responses=(),
-            message="Xin chào",
+            message=message,
             specialists=specialists,
         )
         orch.gateway = adapter
@@ -174,11 +186,15 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema() -> No
     assert result.output.status is OrchestratorStatus.COMPLETED
     assert isinstance(result.output.blocks[0], TextResponseBlock)
     assert result.output.blocks[0].text == markdown
+    checkpoint = await store.load_checkpoint(scope)
+    assert checkpoint is not None
+    assert result.wait_ref is checkpoint.pending_wait is None
+    assert not any(record.kind == "run.waiting" for record in store.records)
     assert len(captured) == 1
     wire_request = captured[0]
     messages = cast(list[dict[str, str]], wire_request["messages"])
     assert [message["role"] for message in messages] == ["system", "user"]
-    assert messages[1]["content"] == "Xin chào"
+    assert messages[1]["content"] == message
     assert messages[0]["content"].count("`explore_work_context`") == 1
     assert "include_overview_if_unique" in messages[0]["content"]
     skill_catalog = messages[0]["content"].split("## Available skills", maxsplit=1)[1]
