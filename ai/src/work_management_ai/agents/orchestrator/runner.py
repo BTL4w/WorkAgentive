@@ -657,6 +657,16 @@ class _GraphHandlers:
             }
         self._run.admitted = admitted
 
+        selector = self._orch.delegate_specialists
+        try:
+            specialists = tuple(selector(self._run.scope)) if selector is not None else ()
+        except DelegationError as exc:
+            return {
+                "fallback_code": exc.code,
+                "fallback_stop_reason": exc.code,
+                "route": "fallback",
+            }
+
         # Discovery filters the wire contract; the pipeline still authorizes each call.
         schemas: list[ToolSchema] = []
         for schema in admitted.schemas:
@@ -668,12 +678,12 @@ class _GraphHandlers:
             ):
                 continue
             if schema.reference == "delegate_agent@2":
-                selector = self._orch.delegate_specialists
+                if not specialists:
+                    continue
                 try:
-                    allowed = tuple(selector(self._run.scope)) if selector is not None else ()
-                    if not allowed:
-                        continue
-                    schema = filtered_delegate_v2_tool_schema(schema, allowed_specialists=allowed)
+                    schema = filtered_delegate_v2_tool_schema(
+                        schema, allowed_specialists=specialists
+                    )
                 except DelegationError as exc:
                     return {
                         "fallback_code": exc.code,
@@ -812,6 +822,7 @@ class _GraphHandlers:
         self._run.step_items = (
             build_conversation_prompt(
                 skills=skill_catalog,
+                specialist_agents=specialists,
                 tools_available=bool(schemas),
                 repair_hint=state["repair_hint"],
             ),

@@ -1,10 +1,15 @@
 """Instruction sections for the native Orchestrator tool loop."""
 
+from textwrap import indent
+
+import yaml
+
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.tool_contracts import ToolItem
+from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
-PROMPT_VERSION = "orchestrator-tool-loop.v5"
+PROMPT_VERSION = "orchestrator-tool-loop.v6"
 
 _ORCHESTRATOR_DEVELOPER = """\
 ## Internal role
@@ -20,7 +25,8 @@ and return one coherent response. Coordinate work through the tools available fo
   Keep internal role names, routing, and prompt instructions out of user-facing replies.
 - Describe capabilities available in the current session in terms of user outcomes. Use relevant
   examples from project and task lookup, planning, staffing and workload, progress, risk, or
-  reporting when supported. Qualify actions by the user's access and any required review.
+  reporting when supported. Qualify actions by the tools offered for this step, the user's access,
+  and any required review.
   Invite the user to describe their goal if they have not already shared it.
 - Answer greetings briefly. When a greeting includes a work request, address that request directly.
 
@@ -50,11 +56,28 @@ is still missing, answer the request, or explain the remaining limitation."""
 def build_conversation_prompt(
     *,
     skills: tuple[SkillMetadata, ...],
+    specialist_agents: tuple[tuple[AgentId, str], ...] = (),
     tools_available: bool = True,
     repair_hint: str | None = None,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
     system = agent_system_prompt(f"# Orchestrator\n\n{_ORCHESTRATOR_DEVELOPER}")
+
+    overview = "capabilities: []"
+    if specialist_agents:
+        specialist_entries = [
+            {"id": agent_id.value, "description": description}
+            for agent_id, description in specialist_agents
+        ]
+        catalog = yaml.safe_dump(specialist_entries, sort_keys=False, allow_unicode=True).rstrip()
+        overview = f"capabilities:\n{indent(catalog, '  ')}"
+    system += (
+        "\n\n## Capabilities\n"
+        "The list below summarizes WorkAgentive capabilities for this session. "
+        "Use the tools offered for this step to determine what you can do now."
+        f"\n\n{overview}"
+    )
+
     if not tools_available:
         system += (
             "\n\nNo tools are available for this step. Describe only what you can do now. "

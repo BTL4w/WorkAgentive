@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 import pytest
+import yaml
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr
 
@@ -929,7 +930,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v5"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v6"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -1403,6 +1404,43 @@ async def test_filtered_delegate_specialists_hide_inactive_branches_from_model_r
     assert "assignment: Analyzes verified workload." in delegate_schema.description
     assert "planning" not in delegate_schema.description
     assert "retrieve" not in delegate_schema.description
+    system = str(gw.step_requests[0].items[0].content)
+    _, _, trailing = system.partition("\n\ncapabilities:")
+    catalog, _, step_instructions = trailing.partition("\n\n")
+    assert step_instructions.startswith("## Available skills\n")
+    assert yaml.safe_load(f"capabilities:{catalog}") == {
+        "capabilities": [
+            {"id": "work_intelligence", "description": "Answers work questions from evidence."},
+            {"id": "assignment", "description": "Analyzes verified workload."},
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_specialist_overview_is_in_system_message_without_delegate_tool() -> None:
+    description = "Prepares plans: drafts for Manager review."
+    orch, value, scope, lease, gw, _, _, _ = _make_harness(
+        responses=(_answer_fixture("Hello."),),
+        use_packaged_manifest=True,
+        specialists=((AgentId.PLANNING, description),),
+    )
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    request = gw.step_requests[0]
+    assert request.tools == ()
+    assert [item.role for item in request.items] == ["system", "user"]
+    instructions, _, capabilities = str(request.items[0].content).partition("\n\n## Capabilities\n")
+    assert instructions.startswith("# Global Instructions\n")
+    assert instructions.index("# Orchestrator\n") < instructions.index("## Output\n")
+    introduction, _, trailing = capabilities.partition("\n\ncapabilities:")
+    assert "WorkAgentive capabilities" in introduction
+    catalog, _, step_instructions = trailing.partition("\n\n")
+    assert step_instructions.startswith("No tools are available for this step")
+    assert yaml.safe_load(f"capabilities:{catalog}") == {
+        "capabilities": [{"id": "planning", "description": description}]
+    }
 
 
 @pytest.mark.asyncio
@@ -1536,6 +1574,9 @@ async def test_no_admitted_specialists_omits_delegate_tool(no_selector: bool) ->
     gw.assert_complete()
     assert isinstance(result, PublishedResponse)
     assert "delegate_agent" not in {tool.wire_name for tool in gw.step_requests[0].tools}
+    assert "\n\ncapabilities: []\n\n## Available skills\n" in str(
+        gw.step_requests[0].items[0].content
+    )
 
 
 # --- 15) Recovery with expired historical payload stops safely before reading body ---
