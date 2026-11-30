@@ -349,10 +349,21 @@ class AssistantResponseRef(BaseModel):
     message_id: UUID
 
 
+class ContextUsageResponse(BaseModel):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    context_window_tokens: int | None = Field(
+        default=None, gt=0, exclude_if=lambda value: value is None
+    )
+
+
 class ConversationSnapshotResponse(BaseModel):
     conversation: ConversationResponse
     messages: list[MessageResponse]
     response_refs: list[AssistantResponseRef] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    context_usage: ContextUsageResponse | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

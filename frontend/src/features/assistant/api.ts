@@ -44,9 +44,13 @@ export function listConversations(): Promise<AssistantConversation[]> {
 }
 
 export function getConversation(
-  conversationId: string, includeResponseRefs = false,
+  conversationId: string,
+  { includeResponseRefs = false, includeContextUsage = false } = {},
 ): Promise<ApiResult<ConversationSnapshot>> {
-  const query = includeResponseRefs ? "?include_response_refs=true" : "";
+  const params = new URLSearchParams();
+  if (includeResponseRefs) params.set("include_response_refs", "true");
+  if (includeContextUsage) params.set("include_context_usage", "true");
+  const query = params.size ? `?${params}` : "";
   return requestJsonWithMetadata(`/api/v1/ai/conversations/${conversationId}${query}`, {
     schema: conversationSnapshotSchema,
   });

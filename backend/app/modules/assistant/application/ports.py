@@ -43,12 +43,20 @@ class AssistantTurnMutationResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ContextUsage:
+    input_tokens: int
+    output_tokens: int
+    model_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AssistantConversationSnapshot:
     conversation: AssistantConversation
     messages: tuple[AssistantMessage, ...]
     turns: tuple[AssistantTurn, ...]
     orchestration_runs: tuple[OrchestrationRun, ...]
     events: tuple[AssistantEvent, ...]
+    context_usage: ContextUsage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +158,10 @@ class AssistantRepository(Protocol):
     async def get_conversation_snapshot(
         self, *, actor: AuthenticatedActor, conversation_id: UUID
     ) -> AssistantConversationSnapshot | None: ...
+
+    async def latest_context_usage(
+        self, *, actor: AuthenticatedActor, conversation_id: UUID
+    ) -> ContextUsage | None: ...
 
     async def list_conversations(
         self, *, actor: AuthenticatedActor, limit: int

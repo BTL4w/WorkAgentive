@@ -128,7 +128,10 @@ export function AssistantShell({
   const snapshotKey = activeConversationId ? assistantKeys.conversation(organizationId, membershipId, activeConversationId) : null;
   const snapshot = useQuery({
     queryKey: snapshotKey ?? [...assistantKeys.scope(organizationId, membershipId), "new"],
-    queryFn: () => getConversation(activeConversationId as string, true).then((result) => result.data),
+    queryFn: () => getConversation(activeConversationId as string, {
+      includeResponseRefs: true,
+      includeContextUsage: true,
+    }).then((result) => result.data),
     enabled: assistantActive && activeConversationId !== null,
     staleTime: 0,
     refetchOnMount: "always",
@@ -380,7 +383,15 @@ export function AssistantShell({
           onSelectPrompt={(prompt) => { setMessage(prompt); setFocusSignal((n) => n + 1); }}
         />}
         {teamRevisionTarget ? <div className="assistant-revision-context" role="status"><span>{t("teamRecommendation.revisionContext", { version: teamRevisionTarget.recommendation_version })}</span><button type="button" onClick={() => setTeamRevisionTarget(null)}>{t("teamRecommendation.cancelRevision")}</button></div> : null}
-        <Composer value={message} disabled={submitting} autoFocus={!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0} focusSignal={focusSignal} onChange={setMessage} onSubmit={submitComposer} />
+        <Composer
+          value={message}
+          disabled={submitting}
+          autoFocus={!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0}
+          focusSignal={focusSignal}
+          contextUsage={snapshot.data?.context_usage}
+          onChange={setMessage}
+          onSubmit={submitComposer}
+        />
       </div> : <div className="assistant-workspace-pane">
         <header className="assistant-workspace-header">
           <div className="assistant-workspace-breadcrumb">

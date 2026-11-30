@@ -240,10 +240,18 @@ export const assistantAnswerPreviewEventSchema = z.discriminatedUnion("kind", [
 export type AssistantAnswerPreviewEvent = z.infer<typeof assistantAnswerPreviewEventSchema>;
 export type AssistantResponseRef = z.infer<typeof assistantResponseRefSchema>;
 
+const contextUsageSchema = strict({
+  input_tokens: z.number().int().nonnegative(),
+  output_tokens: z.number().int().nonnegative(),
+  context_window_tokens: z.number().int().positive().optional(),
+});
+export type ContextUsage = z.infer<typeof contextUsageSchema>;
+
 export const conversationSnapshotSchema = strict({
   conversation: conversationSchema,
   messages: z.array(assistantMessageSchema),
   response_refs: z.array(assistantResponseRefSchema).optional(),
+  context_usage: contextUsageSchema.optional(),
 });
 export const assistantTurnAcceptedSchema = strict({
   conversation_id: uuid,

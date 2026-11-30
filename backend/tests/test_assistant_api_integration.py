@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from app.modules.assistant.application.ports import (
     AssistantConversationMutationResult,
     AssistantConversationSnapshot,
     AssistantTurnMutationResult,
+    ContextUsage,
 )
 from app.modules.assistant.application.service import AssistantServiceError, ResourceNotFoundError
 from app.modules.assistant.domain.models import (
@@ -503,3 +505,58 @@ async def test_response_refs_are_opt_in_and_omit_activity_messages() -> None:
             "message_id": new["messages"][1]["id"],
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_context_usage_is_opt_in_and_omitted_when_unavailable() -> None:
+    actor = _actor()
+
+    class Usage(StubAssistantService):
+        usage: ContextUsage | None = ContextUsage(input_tokens=300, output_tokens=24)
+
+        async def get_conversation(self, **kwargs: Any) -> AssistantConversationSnapshot:
+            snapshot = await super().get_conversation(**kwargs)
+            return (
+                replace(snapshot, context_usage=self.usage)
+                if kwargs.get("include_context_usage")
+                else snapshot
+            )
+
+    service = Usage(actor)
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(actor, service)), base_url="http://testserver"
+    ) as client:
+        path = f"/api/v1/ai/conversations/{service.conversation.id}"
+        params = {"include_context_usage": True}
+        assert "context_usage" not in (await client.get(path)).json()
+        measured = (await client.get(path, params=params)).json()
+        assert measured["context_usage"] == {"input_tokens": 300, "output_tokens": 24}
+        service.usage = None
+        assert "context_usage" not in (await client.get(path, params=params)).json()
+
+
+@pytest.mark.asyncio
+async def test_context_usage_uses_the_measured_models_configured_context_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = _actor()
+    monkeypatch.setenv("APP_AI_MODEL_CONTEXT_WINDOWS", '{"openrouter:example/model":1000}')
+
+    class Usage(StubAssistantService):
+        model_ref = "openrouter:example/model"
+
+        async def get_conversation(self, **kwargs: Any) -> AssistantConversationSnapshot:
+            snapshot = await super().get_conversation(**kwargs)
+            return replace(snapshot, context_usage=ContextUsage(300, 24, model_ref=self.model_ref))
+
+    service = Usage(actor)
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(actor, service)), base_url="http://testserver"
+    ) as client:
+        path = f"/api/v1/ai/conversations/{service.conversation.id}"
+        params = {"include_context_usage": True}
+        measured = (await client.get(path, params=params)).json()["context_usage"]
+        assert measured == {"input_tokens": 300, "output_tokens": 24, "context_window_tokens": 1000}
+        service.model_ref = "openrouter:example/other-model"
+        measured = (await client.get(path, params=params)).json()["context_usage"]
+        assert measured == {"input_tokens": 300, "output_tokens": 24}

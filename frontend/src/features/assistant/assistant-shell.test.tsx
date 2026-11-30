@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 
@@ -99,6 +99,45 @@ describe("AssistantShell", () => {
   afterEach(() => {
     globalThis.history.replaceState({}, "", "/");
     vi.unstubAllGlobals();
+  });
+
+  it("refreshes the context window progress arc and its tooltip with the conversation snapshot", async () => {
+    let usage: { input_tokens: number; output_tokens: number; context_window_tokens: number } | undefined = undefined;
+    let poll: (() => void) | undefined;
+    const fetchSnapshot = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/v1/ai/conversations") {
+        return response({ items: [conversation] });
+      }
+      return response({ conversation, messages: [], context_usage: usage });
+    });
+    vi.stubGlobal("fetch", fetchSnapshot);
+    renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={(options) => {
+      poll = options.onPoll;
+      return noEvents();
+    }} />);
+
+    const counter = screen.getByLabelText("Context window · Chưa có số liệu token");
+    expect(counter.textContent).toBe("");
+    expect(counter.querySelector("circle[stroke-dasharray]")).toBeNull();
+    await waitFor(() => expect(fetchSnapshot).toHaveBeenCalledWith(
+      `/api/v1/ai/conversations/${conversationId}?include_response_refs=true&include_context_usage=true`,
+      expect.anything(),
+    ));
+    await waitFor(() => expect(poll).toBeDefined());
+    usage = { input_tokens: 2542, output_tokens: 260, context_window_tokens: 1_048_576 };
+    act(() => poll?.());
+
+    const ring = await screen.findByLabelText("Context window · 2.802 token");
+    expect(ring.textContent).toBe("");
+    expect(ring.querySelector("circle[stroke-dasharray]")).toHaveAttribute("stroke-dasharray", `${2802 / 1_048_576} 1`);
+    const tooltip = screen.getByRole("tooltip", { hidden: true });
+    expect(ring).toHaveAttribute("aria-describedby", tooltip.id);
+    expect(within(tooltip).getByText("Context usage")).toBeInTheDocument();
+    expect(within(tooltip).getByText("0,27%")).toBeInTheDocument();
+    expect(tooltip).toHaveTextContent("2.802 / 1M tokens");
+    expect(tooltip).toHaveTextContent("Input 2.542");
+    expect(tooltip).toHaveTextContent("Output 260");
+    expect(within(tooltip).queryByText(/Lần gọi mô hình/)).not.toBeInTheDocument();
   });
 
   it("updates the sidebar title when the conversation snapshot changes", async () => {

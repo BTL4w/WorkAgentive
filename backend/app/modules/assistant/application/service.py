@@ -313,11 +313,17 @@ class AssistantService:
         *,
         actor: AuthenticatedActor,
         conversation_id: UUID,
+        include_context_usage: bool = False,
     ) -> AssistantConversationSnapshot:
         async with self._transactions(actor) as txn:
             snapshot = await txn.repository.get_conversation_snapshot(
                 actor=actor, conversation_id=conversation_id
             )
+            if snapshot is not None and include_context_usage:
+                usage = await txn.repository.latest_context_usage(
+                    actor=actor, conversation_id=conversation_id
+                )
+                snapshot = replace(snapshot, context_usage=usage)
             await txn.commit()
         if snapshot is None:
             raise ResourceNotFoundError()

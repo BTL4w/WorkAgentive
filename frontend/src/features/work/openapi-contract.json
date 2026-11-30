@@ -1081,7 +1081,8 @@
         "properties": {
           "conversation": "ref:ConversationResponse",
           "messages": "array:ref:MessageResponse",
-          "response_refs": "array:ref:AssistantResponseRef|null"
+          "response_refs": "array:ref:AssistantResponseRef|null",
+          "context_usage": "null|ref:ContextUsageResponse"
         }
       },
       "AssistantResponseRef": {
@@ -1094,6 +1095,17 @@
           "turn_id": "string:uuid",
           "orchestration_run_id": "string:uuid",
           "message_id": "string:uuid"
+        }
+      },
+      "ContextUsageResponse": {
+        "required": [
+          "input_tokens",
+          "output_tokens"
+        ],
+        "properties": {
+          "input_tokens": "integer",
+          "output_tokens": "integer",
+          "context_window_tokens": "integer|null"
         }
       },
       "ReportResponseBlock": {

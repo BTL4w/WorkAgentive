@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, func, select, text, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.assistant.adapters.continuation_models import OrchestrationWaitModel
@@ -24,16 +24,19 @@ from app.modules.assistant.adapters.database_models import (
     ToolInvocationModel,
 )
 from app.modules.assistant.adapters.session_models import OrchestrationRuntimeStateModel
+from app.modules.assistant.adapters.session_usage_models import OrchestrationUsageModel
 from app.modules.assistant.application.answer_preview import AnswerPreviewFrame
 from app.modules.assistant.application.driver_admission import ContinuationAdmission
 from app.modules.assistant.application.ports import (
     AssistantConversationMutationResult,
     AssistantConversationSnapshot,
     AssistantTurnMutationResult,
+    ContextUsage,
     ConversationTitleInput,
     LinkedWorkflowEvent,
 )
 from app.modules.assistant.application.projection_service import advance_pending_followup
+from app.modules.assistant.application.session_service import fingerprint
 from app.modules.assistant.domain.models import (
     AgentCheckpoint,
     AgentHandoffRecord,
@@ -67,6 +70,7 @@ from app.modules.work.adapters.database_models import IdempotencyRecordModel, Id
 from app.modules.work.planning.assignment.adapters.database_models import TeamRequirementSetModel
 from work_management_ai.agents.orchestrator.contracts import PendingFollowup
 from work_management_ai.runtime.context_exploration import ContextUseAccessPort
+from work_management_ai.runtime.contracts import AgentId
 
 _IDEMPOTENCY_TTL = timedelta(hours=24)
 
@@ -1131,6 +1135,93 @@ class PostgreSQLAssistantRepository:
             orchestration_runs=tuple(orchestration_domain(model) for model in run_models),
             events=tuple(_event(model) for model in event_models),
         )
+
+    async def latest_context_usage(
+        self, *, actor: AuthenticatedActor, conversation_id: UUID
+    ) -> ContextUsage | None:
+        run = OrchestrationRunModel
+        turn = AssistantTurnModel
+        pin = run.execution_plan["driver_pin"]
+        runs = (
+            select(
+                run.id,
+                pin["model_provider"].as_string().label("provider"),
+                pin["model_ref"].as_string().label("model"),
+            )
+            .join(turn, (turn.organization_id == run.organization_id) & (turn.id == run.turn_id))
+            .where(
+                run.organization_id == actor.organization_id,
+                run.actor_membership_id == actor.membership_id,
+                turn.conversation_id == conversation_id,
+                turn.actor_membership_id == actor.membership_id,
+                live_payload(turn, "assistant_turns"),
+                live_payload(run, "orchestration_runs"),
+            )
+            .cte()
+        )
+        usage = OrchestrationUsageModel
+        native = (
+            select(
+                usage.settled["input_tokens"].as_integer().label("input_tokens"),
+                usage.settled["output_tokens"].as_integer().label("output_tokens"),
+                usage.started_at.label("called_at"),
+                usage.operation_id.label("call_id"),
+                runs.c.provider,
+                runs.c.model,
+            )
+            .join(runs, runs.c.id == usage.orchestration_run_id)
+            .where(
+                usage.organization_id == actor.organization_id,
+                usage.kind == "MODEL",
+                usage.allocation_id.is_(None),
+                usage.closed.is_(True),
+                usage.settled.is_not(None),
+                # Settling without provider usage charges the reservation to the run budget.
+                usage.settlement_fingerprint != fingerprint(None),
+            )
+        )
+        agent = AgentRunModel
+        invocation = AgentModelInvocationModel
+        legacy = (
+            select(
+                invocation.input_tokens,
+                invocation.output_tokens,
+                invocation.created_at,
+                invocation.id,
+                invocation.provider,
+                invocation.model,
+            )
+            .join(
+                agent,
+                (agent.organization_id == invocation.organization_id)
+                & (agent.id == invocation.agent_run_id),
+            )
+            .join(runs, runs.c.id == agent.orchestration_run_id)
+            .where(
+                invocation.organization_id == actor.organization_id,
+                agent.agent_id == AgentId.ORCHESTRATOR.value,
+                agent.parent_agent_run_id.is_(None),
+                invocation.input_tokens >= 0,
+                invocation.output_tokens >= 0,
+            )
+        )
+        measured = union_all(native, legacy).subquery()
+        query = (
+            select(
+                measured.c.input_tokens,
+                measured.c.output_tokens,
+                measured.c.provider,
+                measured.c.model,
+            )
+            .order_by(measured.c.called_at.desc(), measured.c.call_id.desc())
+            .limit(1)
+        )
+        result = (await self._session.execute(query)).one_or_none()
+        if result is None:
+            return None
+        inputs, outputs, provider, model = result
+        model_ref = f"{provider}:{model}" if provider and model else None
+        return ContextUsage(inputs, outputs, model_ref=model_ref)
 
     async def list_conversations(
         self, *, actor: AuthenticatedActor, limit: int

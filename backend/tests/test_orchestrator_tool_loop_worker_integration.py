@@ -117,7 +117,10 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
             conversations.append(conversation.conversation.id)
 
         async def run_turn(
-            conversation_id: UUID, question: str, answer: str
+            conversation_id: UUID,
+            question: str,
+            answer: str,
+            usage: ModelUsage | None = None,
         ) -> list[tuple[str | None, JsonValue]]:
             submitted = await service.post_message(
                 actor=actor,
@@ -139,7 +142,7 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
             }
             gateway = MockModelGateway(
                 fixtures={key: {"final": final}},
-                usage_fixtures={key: ModelUsage(input_tokens=10, output_tokens=7)},
+                usage_fixtures={key: usage} if usage is not None else {},
             )
             executor = ToolLoopTurnExecutor(
                 sessions=sessions,
@@ -163,8 +166,15 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
 
         conversation, separate = conversations
         long_answer = "Chi tiết kế hoạch. " * 400 + "Kết thúc."
-        assert await run_turn(conversation, "Hello", long_answer) == [("user", "Hello")]
-        await run_turn(conversation, "What can Planning do?", "1. Create plans\n2. Revise plans.")
+        assert await run_turn(
+            conversation, "Hello", long_answer, ModelUsage(input_tokens=10, output_tokens=7)
+        ) == [("user", "Hello")]
+        await run_turn(
+            conversation,
+            "What can Planning do?",
+            "1. Create plans\n2. Revise plans.",
+            ModelUsage(input_tokens=120, output_tokens=23),
+        )
         assert await run_turn(separate, "A private topic", "A separate answer") == [
             ("user", "A private topic")
         ]
@@ -180,6 +190,19 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
             ("assistant", "Start with the current draft."),
             ("user", "Give me an example."),
         ]
+        snapshot = await service.get_conversation(
+            actor=actor, conversation_id=conversation, include_context_usage=True
+        )
+        assert snapshot.context_usage is not None
+        assert snapshot.context_usage.model_ref == "mock:mock"
+        assert (snapshot.context_usage.input_tokens, snapshot.context_usage.output_tokens) == (
+            120,
+            23,
+        )
+        other = await service.get_conversation(
+            actor=actor, conversation_id=separate, include_context_usage=True
+        )
+        assert other.context_usage is None
     finally:
         await engine.dispose()
 

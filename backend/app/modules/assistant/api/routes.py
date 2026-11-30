@@ -36,6 +36,7 @@ from app.modules.assistant.api.dependencies import (
 from app.modules.assistant.api.schemas import (
     AssistantResponseRef,
     AssistantTurnAcceptedResponse,
+    ContextUsageResponse,
     ConversationListResponse,
     ConversationResponse,
     ConversationSnapshotResponse,
@@ -206,11 +207,20 @@ async def get_conversation(
     conversation_id: UUID,
     actor: ActorDependency,
     service: AssistantServiceDependency,
+    request: Request,
     response: Response,
     include_response_refs: bool = False,
+    include_context_usage: Annotated[
+        bool,
+        Query(description="Include the latest measured token counts for the Orchestrator."),
+    ] = False,
 ) -> ConversationSnapshotResponse:
     try:
-        snapshot = await service.get_conversation(actor=actor, conversation_id=conversation_id)
+        snapshot = await service.get_conversation(
+            actor=actor,
+            conversation_id=conversation_id,
+            include_context_usage=include_context_usage,
+        )
     except AssistantServiceError as error:
         _raise_assistant_error(error)
     response.headers["ETag"] = f'"{snapshot.conversation.version}"'
@@ -241,10 +251,20 @@ async def get_conversation(
                         message_id=canonical_id,
                     )
                 )
+    usage = snapshot.context_usage if include_context_usage else None
+    context_usage = None
+    if usage is not None:
+        limits = request.app.state.settings.ai_model_context_windows
+        context_usage = ContextUsageResponse(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            context_window_tokens=limits.get(usage.model_ref),
+        )
     return ConversationSnapshotResponse(
         conversation=ConversationResponse.from_domain(snapshot.conversation),
         messages=messages,
         response_refs=refs,
+        context_usage=context_usage,
     )
 
 

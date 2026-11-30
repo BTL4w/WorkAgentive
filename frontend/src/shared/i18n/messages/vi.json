@@ -419,6 +419,11 @@
     "navigation": { "label": "Điều hướng chính", "projects": "Projects", "myTasks": "Task của tôi", "evaluations": "Đánh giá AI", "peopleCapacity": "Con người & kỹ năng", "assignTask": "Giao task" },
     "conversations": {"close": "Đóng danh sách cuộc trò chuyện", "label": "Danh sách cuộc trò chuyện", "new": "Cuộc trò chuyện mới", "recent": "Gần đây", "toggle": "Ẩn hoặc hiện danh sách cuộc trò chuyện", "empty": "Chưa có cuộc trò chuyện.", "untitled": "Cuộc trò chuyện mới", "pinned": "Đã ghim", "pin": "Ghim chat", "unpin": "Bỏ ghim chat", "options": "Tùy chọn chat", "rename": "Đổi tên", "delete": "Xóa chat", "titleLabel": "Tên cuộc trò chuyện", "cancel": "Hủy", "save": "Lưu", "saving": "Đang lưu…", "confirmDelete": "Xác nhận xóa", "deleteConfirm": "Xóa khỏi danh sách chat? Dữ liệu nghiệp vụ đã xác nhận vẫn được giữ lại.", "mutationError": "Không thể cập nhật chat. Chat có thể đang xử lý hoặc đã thay đổi. Hãy thử lại.", "searchPlaceholder": "Lọc cuộc trò chuyện…", "noMatches": "Không có cuộc trò chuyện phù hợp."},
     "composer": { "label": "Nhắn cho Trợ lý AI", "placeholder": "Hỏi về công việc hoặc yêu cầu lập kế hoạch…", "mode": "Tự động điều phối · Multi-agent", "shortcut": "Enter gửi · Shift+Enter xuống dòng", "send": "Gửi" },
+    "contextWindow": {
+      "label": "Context window · {count}",
+      "total": "{total, number} token",
+      "unavailable": "Chưa có số liệu token"
+    },
     "empty": { "title": "Tôi có thể giúp gì cho bạn?", "description": "Hỏi về công việc hiện tại hoặc mô tả project bạn muốn lập kế hoạch." },
     "starter": {
       "manager": {

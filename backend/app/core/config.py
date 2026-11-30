@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     report_evaluation_hosted_enabled: bool = False
     report_evaluation_budget_tokens: int = Field(default=100000, ge=1, le=1000000)
     ai_model: str = ""
+    ai_model_context_windows: dict[str, PositiveInt] = Field(default_factory=dict)
     ai_title_model: str = Field(default="gpt-4o-mini", min_length=1)
     ai_title_timeout_seconds: float = Field(default=3, gt=0, le=10)
     openai_api_key: SecretStr | None = None

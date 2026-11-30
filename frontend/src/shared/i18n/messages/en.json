@@ -419,6 +419,11 @@
     "navigation": { "label": "Primary navigation", "projects": "Projects", "myTasks": "My Tasks", "evaluations": "AI evaluation", "peopleCapacity": "People & skills", "assignTask": "Assign task" },
     "conversations": {"close": "Close conversation list", "label": "Conversation list", "new": "New conversation", "recent": "Recent", "toggle": "Show or hide conversation list", "empty": "No conversations yet.", "untitled": "New conversation", "pinned": "Pinned", "pin": "Pin chat", "unpin": "Unpin chat", "options": "Chat options", "rename": "Rename", "delete": "Delete chat", "titleLabel": "Conversation title", "cancel": "Cancel", "save": "Save", "saving": "Saving…", "confirmDelete": "Confirm delete", "deleteConfirm": "Remove this chat? Confirmed business records will be retained.", "mutationError": "Could not update chat. It may be processing or changed. Please try again.", "searchPlaceholder": "Filter conversations…", "noMatches": "No matching conversations."},
     "composer": { "label": "Message the AI Assistant", "placeholder": "Ask about work or request a project plan…", "mode": "Auto-routed · Multi-agent", "shortcut": "Enter to send · Shift+Enter for new line", "send": "Send" },
+    "contextWindow": {
+      "label": "Context window · {count}",
+      "total": "{total, plural, one {# token} other {# tokens}}",
+      "unavailable": "Token count unavailable"
+    },
     "empty": { "title": "How can I help?", "description": "Ask about current work or describe a project you want to plan." },
     "starter": {
       "manager": {

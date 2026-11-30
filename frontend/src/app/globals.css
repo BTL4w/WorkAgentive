@@ -2111,6 +2111,82 @@ summary:focus-visible {
   font-size: 11px;
   white-space: nowrap;
 }
+.assistant-composer-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.assistant-context-window {
+  position: relative;
+}
+.assistant-context-window-ring {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+.assistant-context-window-track {
+  stroke: var(--border-strong);
+}
+.assistant-context-window-progress {
+  stroke: var(--chat-muted);
+}
+.assistant-context-window-ring:focus-visible {
+  outline-offset: 2px;
+}
+.assistant-context-window-details {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: calc(100% + 8px);
+  display: grid;
+  visibility: hidden;
+  gap: 6px;
+  min-width: 11.5rem;
+  width: max-content;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--chat-muted);
+  box-shadow: var(--shadow-md);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.assistant-context-window-details::after {
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+  content: "";
+}
+.assistant-context-window:hover .assistant-context-window-details,
+.assistant-context-window-ring:focus-visible + .assistant-context-window-details {
+  visibility: visible;
+}
+.assistant-context-window-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+}
+.assistant-context-window-total {
+  font-size: 13px;
+}
+.assistant-context-window-total strong {
+  font-size: 15px;
+}
+.assistant-context-window-details strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.assistant-context-window-breakdown {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  font-size: 11px;
+}
 .assistant-composer button {
   display: grid;
   width: 34px;

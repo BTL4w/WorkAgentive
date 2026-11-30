@@ -361,9 +361,11 @@ class AgentRecordingModelGateway:
         status = InvocationStatus.SUCCEEDED
         safe_error_code = None
         model_ref = "unknown:unavailable"
+        usage = None
         try:
             response = await self._gateway.generate_structured(request)
             model_ref = response.model_ref
+            usage = response.usage
         except Exception as error:
             status = InvocationStatus.FAILED
             safe_error_code = _safe_model_error_code(error)
@@ -393,6 +395,8 @@ class AgentRecordingModelGateway:
                     else request.invocation_key
                 ),
                 status=status,
+                input_tokens=usage.input_tokens if usage else None,
+                output_tokens=usage.output_tokens if usage else None,
                 duration_ms=max(0, int((monotonic() - started) * 1000)),
                 safe_error_code=safe_error_code,
             )

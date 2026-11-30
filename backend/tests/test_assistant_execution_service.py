@@ -26,6 +26,7 @@ from app.modules.assistant.domain.models import (
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
 from work_management_ai.model_gateway.contracts import (
+    ModelUsage,
     StructuredModelRequest,
     StructuredModelResponse,
 )
@@ -262,6 +263,7 @@ async def test_model_gateway_records_safe_metadata_after_transaction_free_call(
             return StructuredModelResponse(
                 parsed=request.output_schema.model_validate({"answer": "safe"}),
                 model_ref="mock:model-v1",
+                usage=ModelUsage(input_tokens=300, output_tokens=24),
             )
 
     gateway = AgentRecordingModelGateway(
@@ -302,6 +304,7 @@ async def test_model_gateway_records_safe_metadata_after_transaction_free_call(
     assert recorded is not None
     assert recorded.agent_run_id == agent_run_id
     assert recorded.invocation_key == request.invocation_key
+    assert (recorded.input_tokens, recorded.output_tokens) == (300, 24)
     assert not hasattr(recorded, "messages")
 
 

@@ -202,6 +202,11 @@ Demo accounts all use the local-only password `WorkDemo123!`:
 | `mock` | Deterministic local demos and automated tests, with no provider credentials. |
 | `openai` | Hosted calls through the Model Gateway; requires `APP_AI_MODEL` and `APP_OPENAI_API_KEY` in the ignored environment configuration. |
 
+Set `APP_AI_MODEL_CONTEXT_WINDOWS` to a JSON object mapping `provider:model` to the
+context limit published for that model and endpoint. The chat ring divides the
+latest measured input plus output tokens by that limit. An unconfigured model
+still shows its measured counts in the tooltip.
+
 Manual Project/Task, assignment, Daily Update and metrics-only report flows remain
 available with AI disabled. The worker is still needed for background in-app
 summary delivery. Mock results verify workflow behavior; they do not measure
