@@ -105,7 +105,6 @@ def build_conversation_prompt(
         "Each entry below represents a Specialist Agent in the WorkAgentive system "
         "that is eligible for this session. Its description summarizes what that agent "
         "can help with. "
-
         f"\n\n{overview}"
     )
 
