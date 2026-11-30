@@ -28,7 +28,12 @@ runtime:
   model_policy: native_tool_calling
 
 allowed_skills: []
-allowed_tools: [get_agent_capabilities@1]
+allowed_tools:
+  - get_agent_capabilities@1
+  - delegate_agent@2
+  - explore_projects@1
+  - read_project_context@1
+  - read_actor_context@1
 
 approval:
   produced_writes: NEVER

@@ -159,7 +159,7 @@ class ToolLoopEvaluationReport(BaseModel):
     agent_schema_version: str
     output_schema_version: Literal["2.0"] = "2.0"
     tool_pins: tuple[VersionPin, ...]
-    skill_pin: VersionPin
+    skill_pin: VersionPin | None
     skill_descriptor_sha256: str
     skill_body_sha256: str
     case_set_version: Literal["1.1"] = "1.1"
@@ -437,14 +437,14 @@ class Trial:
                         [str(self.ref_id)],
                     )
                 workload = next((item for item in observed if item.call_id == "assignment"), None)
-                if workload is None:
+                if workload is None or not isinstance(workload.content, dict):
                     raise ValueError("WORKLOAD_OBSERVATION_MISSING")
-                observation = DelegateAgentOutputV2.model_validate(workload.content)
-                fact = WorkloadFact.model_validate(observation.typed_output)
+                observation = workload.content
+                fact = WorkloadFact.model_validate(observation.get("typed_output"))
                 self.observation_seen = (fact.allocated_hours, fact.capacity_hours) == (
                     self.hours,
                     40,
-                ) and observation.evidence == (self.ref(scope),)
+                ) and observation.get("evidence") == [self.ref(scope).model_dump(mode="json")]
                 if not self.observation_seen:
                     raise ValueError("WORKLOAD_OBSERVATION_MISSING")
                 if fact.allocated_hours > fact.capacity_hours:
@@ -690,7 +690,7 @@ async def evaluate_tool_loop(
         manifest_sha256=registered.fingerprint,
         agent_schema_version=registered.manifest.schema_version,
         tool_pins=registered.tool_pins,
-        skill_pin=registered.skill_pins[0],
+        skill_pin=next(iter(registered.skill_pins), None),
         skill_descriptor_sha256=canonical_manifest_fingerprint(skill.bundle),
         skill_body_sha256=skill.bundle.instructions.sha256,
         case_set_sha256=sha256(json.dumps(case_identity, ensure_ascii=False).encode()).hexdigest(),

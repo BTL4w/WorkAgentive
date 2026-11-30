@@ -32,6 +32,13 @@ when answer previews are enabled. Tool calls use their typed argument schemas.
 The runtime publishes replies and verified tool results using the existing chat
 response blocks.
 
+The [Orchestrator v2 manifest](ai/src/work_management_ai/agents/orchestrator/agent.v2.yaml)
+allows `get_agent_capabilities@1`, `delegate_agent@2`, `explore_projects@1`,
+`read_project_context@1`, and `read_actor_context@1` from the first model step.
+The runtime filters this set by permissions and backend readiness, and only
+offers delegation when a Specialist is eligible. Skill loading and schedule
+preview are disabled in this manifest.
+
 ## Current implementation
 
 Status as of **2026-10-06**, after Phase 5 Task 9 (`6487ca1`):

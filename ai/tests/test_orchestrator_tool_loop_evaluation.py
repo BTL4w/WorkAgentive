@@ -26,6 +26,7 @@ async def test_required_bilingual_runtime_cases_pass() -> None:
     assert report.legacy_authored_cases == 60
     assert report.case_set_version == "1.1"
     assert report.hosted_quality == "NOT_RUN"
+    assert report.skill_pin is None
     for case in report.cases:
         assert case.status == "PASS"
         assert case.trials

@@ -48,7 +48,13 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert pin is not None
     assert pin.driver == "tool_loop"
     assert pin.agent_version == "2.0.0"
-    assert tuple(tool.reference for tool in pin.tool_versions) == ("get_agent_capabilities@1",)
+    assert {tool.reference for tool in pin.tool_versions} == {
+        "get_agent_capabilities@1",
+        "delegate_agent@2",
+        "explore_projects@1",
+        "read_project_context@1",
+        "read_actor_context@1",
+    }
     assert pin.skill_versions == ()
     assert pin.tool_versions[0].fingerprint
     assert pin.model_ref == "main-model"

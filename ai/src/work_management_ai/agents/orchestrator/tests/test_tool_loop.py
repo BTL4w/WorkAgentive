@@ -849,10 +849,17 @@ async def test_actual_driver_handles_narrow_explore_scenarios(scenario: str) -> 
         observation = next(
             item.content for item in gw.step_requests[1].items if item.kind == "tool_result"
         )
-        output = ContextReadObservation.model_validate(observation)
-        assert all("overview" not in record.returned for record in output.coverage)
-        assert {fact.field for fact in output.facts} == {"project.name"}
-        assert output.source_content_refs == ()
+        assert isinstance(observation, dict)
+        assert observation["tool_reference"] == "explore_projects"
+        assert "tool_version" not in observation
+        coverage = observation["coverage"]
+        facts = observation["facts"]
+        assert isinstance(coverage, list) and isinstance(facts, list)
+        assert all(
+            "overview" not in ReadCoverage.model_validate(record).returned for record in coverage
+        )
+        assert {ContextFact.model_validate(fact).field for fact in facts} == {"project.name"}
+        assert observation["source_content_refs"] == []
     if scenario == "ambiguous":
         assert result.output.status is OrchestratorStatus.AWAITING_INPUT
         assert len(projector.unresolved_resources(projector.current)) == 2
@@ -1402,7 +1409,7 @@ async def test_filtered_delegate_specialists_hide_inactive_branches_from_model_r
 
 
 @pytest.mark.asyncio
-async def test_specialist_overview_is_in_system_message_without_delegate_tool() -> None:
+async def test_packaged_manifest_offers_tools_and_specialist_overview_on_first_step() -> None:
     description = "Prepares plans: drafts for Manager review."
     orch, value, scope, lease, gw, _, _, _ = _make_harness(
         responses=(_answer_fixture("Hello."),),
@@ -1414,7 +1421,16 @@ async def test_specialist_overview_is_in_system_message_without_delegate_tool() 
 
     assert isinstance(result, PublishedResponse)
     request = gw.step_requests[0]
-    assert [tool.wire_name for tool in request.tools] == ["get_agent_capabilities"]
+    tools = {tool.reference: tool for tool in request.tools}
+    assert tools.keys() == {
+        "get_agent_capabilities@1",
+        "delegate_agent@2",
+        "explore_projects@1",
+        "read_project_context@1",
+        "read_actor_context@1",
+    }
+    delegate_properties = cast(dict[str, Any], tools["delegate_agent@2"].parameters["properties"])
+    assert delegate_properties["agent_id"]["const"] == "planning"
     assert [item.role for item in request.items] == ["system", "user"]
     instructions, _, capabilities = str(request.items[0].content).partition(
         "\n\n## Available Specialist Agents:"

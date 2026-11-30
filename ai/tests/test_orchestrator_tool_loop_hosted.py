@@ -48,7 +48,7 @@ from work_management_ai.tools.context.contracts import (
 )
 
 type Locale = Literal["vi", "en"]
-type Probe = Literal["greeting", "ambiguous", "32h", "48h", "skill-overview"]
+type Probe = Literal["greeting", "ambiguous", "32h", "48h", "project-overview"]
 
 
 class BoundedNativeGateway(RecordingGateway):
@@ -72,12 +72,12 @@ def _case(locale: Locale, probe: Probe) -> ToolLoopCase:
         else "ambiguity"
     )
     case = next(c for c in REQUIRED_CASES if c.locale == locale and c.scenario == scenario)
-    if probe != "skill-overview":
+    if probe != "project-overview":
         return case
     text = (
-        "Dùng kỹ năng khám phá ngữ cảnh công việc để xác minh và tóm tắt dự án Sao Mai."
+        "Xác minh và tóm tắt tổng quan dự án Sao Mai."
         if locale == "vi"
-        else "Use the work context exploration skill to verify and summarize Project Sao Mai."
+        else "Verify and summarize the overview of Project Sao Mai."
     )
     return replace(case, prompt=text)
 
@@ -241,7 +241,7 @@ def hosted_settings() -> tuple[str, SecretStr]:
     reason="hosted Orchestrator pilot is opt-in",
 )
 @pytest.mark.parametrize("locale", ["vi", "en"])
-@pytest.mark.parametrize("probe", ["greeting", "ambiguous", "32h", "48h", "skill-overview"])
+@pytest.mark.parametrize("probe", ["greeting", "ambiguous", "32h", "48h", "project-overview"])
 async def test_hosted_native_tool_loop(
     locale: Locale, probe: Probe, hosted_settings: tuple[str, SecretStr]
 ) -> None:
@@ -275,7 +275,7 @@ async def test_hosted_native_tool_loop(
         backends={
             "delegate_agent@2": FixtureToolBackend(trial.delegate),
             "explore_projects@1": FixtureToolBackend(
-                _project_overview if probe == "skill-overview" else trial.explore
+                _project_overview if probe == "project-overview" else trial.explore
             ),
         },
     )
@@ -352,10 +352,7 @@ async def test_hosted_native_tool_loop(
     if probe == "48h":
         assert result.wait_ref is not None and result.wait_ref.kind == "HUMAN_DECISION"
         assert result.wait_ref.resource_id == trial.expected_resource_id
-    if probe == "skill-overview":
-        # Loading and verifying the same pinned artifact can both read the body.
-        # The pilot measures the model's tool calls, not package I/O.
-        assert called.count("load_skill@1") == 1
-        assert called.count("explore_projects@1") == 1 and "read_project_context@1" not in called
-    if probe in {"greeting", "32h", "skill-overview"}:
+    if probe == "project-overview":
+        assert called == ("explore_projects@1",) and resources.bodies_read == 0
+    if probe in {"greeting", "32h", "project-overview"}:
         assert result.output.status is OrchestratorStatus.COMPLETED
