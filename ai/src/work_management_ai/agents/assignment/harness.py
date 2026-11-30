@@ -34,6 +34,7 @@ from work_management_ai.agents.assignment.workflows.graph import (
     AssignmentAgentState,
 )
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -268,7 +269,7 @@ class AssignmentAgentHarness:
                 messages=(
                     ModelMessage(
                         role="system",
-                        content=(
+                        content=agent_system_prompt(
                             "Choose the Assignment operation that fits the objective. "
                             "Use ANALYZE_WORKLOAD to inspect workload, RECOMMEND_TEAM for a new "
                             "team proposal, REVISE_TEAM to change an existing proposal, and "
@@ -446,7 +447,7 @@ class AssignmentAgentHarness:
                         messages=(
                             ModelMessage(
                                 role="system",
-                                content=(
+                                content=agent_system_prompt(
                                     "Extract the requested swap of team members. Copy the exact "
                                     "previous name, next name and reason from the message. "
                                     "Return null if any part is missing, ambiguous or negated."

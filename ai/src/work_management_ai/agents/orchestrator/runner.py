@@ -811,7 +811,6 @@ class _GraphHandlers:
         self._run.history_evidence = projected.evidence
         self._run.step_items = (
             build_conversation_prompt(
-                locale=self._run.value.locale,
                 skills=skill_catalog,
                 tools_available=bool(schemas),
                 repair_hint=state["repair_hint"],

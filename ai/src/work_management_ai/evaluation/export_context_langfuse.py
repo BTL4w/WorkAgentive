@@ -154,7 +154,7 @@ def export_report(
 
         evaluators.append(scores)
     result = client.run_experiment(
-        name="WorkCrew Explore evaluator",
+        name="WorkAgentive Explore evaluator",
         run_name=f"task-8.4-{report.run_id.hex}",
         experiment_id=report.run_id.hex,
         data=cases,

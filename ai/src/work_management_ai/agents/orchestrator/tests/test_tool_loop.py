@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -285,10 +286,10 @@ async def test_greeting_zero_tools_with_real_descriptions_and_skill_metadata(
     # Canonical Skill metadata reaches the model without loading the body.
     assert [item.role for item in req.items] == ["system", "user"]
     system = str(req.items[0].content)
-    assert "observed facts" in system
+    assert "Distinguish facts, inferences, assumptions, and recommendations." in system
     assert "Let the Specialist choose its method." in system
-    language = "Vietnamese" if locale == "vi" else "English"
-    assert f"Respond in {language} unless the user requests " in system
+    assert "Default to Vietnamese for user-facing responses" in system
+    assert "The session language is" not in system
     assert by_wire["delegate_agent"].reference == "delegate_agent@2"
     assert "include_overview_if_unique" in cast(
         dict[str, object], by_wire["explore_projects"].parameters["properties"]
@@ -928,23 +929,37 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v3"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v5"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
-    system = build_conversation_prompt(locale="en", skills=())
+    system = build_conversation_prompt(skills=())
     assert system.role == "system"
     content = str(system.content)
-    assert content.startswith("You are a WorkCrew assistant.")
-    assert "Respond in English unless the user requests Vietnamese." in content
     assert "# Orchestrator" in content.splitlines()
-    assert [line for line in content.splitlines() if line.startswith("## ")] == [
-        "## Identity",
-        "## Responsibility",
-        "## Rules",
-        "## Output",
-    ]
     for internal_detail in ("ExecutionPlan", PROMPT_VERSION, "Available skills", "load_skill"):
         assert internal_detail not in content
+
+
+@pytest.mark.parametrize("tools_available", [True, False])
+def test_conversation_prompt_separates_public_identity_from_agent_role(
+    tools_available: bool,
+) -> None:
+    prompt = build_conversation_prompt(skills=(), tools_available=tools_available)
+    content = str(prompt.content)
+
+    assert content.startswith("# Global Instructions\n\nYou are an AI agent within WorkAgentive,")
+    shared = (
+        files("work_management_ai.agents.shared")
+        .joinpath("global_instructions.md")
+        .read_text(encoding="utf-8")
+        .strip()
+    )
+    assert content.startswith(f"{shared}\n\n# Orchestrator\n\n")
+    assert "## Internal role" in content
+    assert "## User-facing communication" in content
+    assert "Introduce yourself as WorkAgentive, an AI assistant" in content
+    assert "capabilities available in the current session" in content
+    assert ("No tools are available for this step" in content) is not tools_available
 
 
 # --- 10) Verified known context skips reads & fresh Project creation skips listing ---

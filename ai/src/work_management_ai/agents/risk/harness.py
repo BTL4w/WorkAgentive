@@ -18,6 +18,7 @@ from work_management_ai.agents.risk.contracts import (
 from work_management_ai.agents.risk.evaluators.grounding import verify_explanation
 from work_management_ai.agents.risk.prompts.system_v1 import SYSTEM_V1
 from work_management_ai.agents.risk.workflows.graph import RiskGraph, RiskState
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -262,7 +263,7 @@ class _RiskRun:
                     messages=(
                         ModelMessage(
                             role="system",
-                            content=(
+                            content=agent_system_prompt(
                                 "Extract the title of the single Task whose risk is requested. "
                                 "Return the exact title as written, without surrounding quotes. "
                                 "Use null if it is missing, is ambiguous, or is only an ID."
@@ -365,7 +366,7 @@ class _RiskRun:
                     StructuredModelRequest(
                         invocation_key=f"risk.{self.value.locale}.explain",
                         messages=(
-                            ModelMessage(role="system", content=system),
+                            ModelMessage(role="system", content=agent_system_prompt(system)),
                             ModelMessage(role="user", content=content),
                         ),
                         output_schema=RiskExplanation,

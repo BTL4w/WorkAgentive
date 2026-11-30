@@ -1,10 +1,10 @@
-Với WorkCrew, mình đề xuất tập trung vào 6 dự án open source, trong đó Deep Agents, Pydantic AI, OpenAI Agents SDK và OpenClaw là những nguồn đáng học nhất để cải tiến Agent Harness hiện tại.
+Với WorkAgentive, mình đề xuất tập trung vào 6 dự án open source, trong đó Deep Agents, Pydantic AI, OpenAI Agents SDK và OpenClaw là những nguồn đáng học nhất để cải tiến Agent Harness hiện tại.
 
-Điều quan trọng là WorkCrew đã có FastAPI, LangGraph, PostgreSQL, Orchestrator và Specialist Agents. Vì vậy, mục tiêu không phải thay toàn bộ framework, mà là kế thừa những cơ chế tốt nhất để xây dựng một Agentic Supervisor đáng tin cậy, có khả năng tự chọn công cụ, giao việc, quản lý context, xử lý lỗi và kiểm soát tác động lên dữ liệu nghiệp vụ.
+Điều quan trọng là WorkAgentive đã có FastAPI, LangGraph, PostgreSQL, Orchestrator và Specialist Agents. Vì vậy, mục tiêu không phải thay toàn bộ framework, mà là kế thừa những cơ chế tốt nhất để xây dựng một Agentic Supervisor đáng tin cậy, có khả năng tự chọn công cụ, giao việc, quản lý context, xử lý lỗi và kiểm soát tác động lên dữ liệu nghiệp vụ.
 
 ## 1. Những dự án nên ưu tiên nghiên cứu
 
-Đây là bảng xếp hạng theo mức độ phù hợp với WorkCrew, không phải theo GitHub stars.
+Đây là bảng xếp hạng theo mức độ phù hợp với WorkAgentive, không phải theo GitHub stars.
 
 | Ưu tiên | Dự án             | Thành phần đáng học nhất                                    | Khuyến nghị           |
 | ------- | ----------------- | ----------------------------------------------------------- | --------------------- |
@@ -41,13 +41,13 @@ GitHub+1
 
 
 
-Với WorkCrew, có ba ý tưởng đặc biệt giá trị.
+Với WorkAgentive, có ba ý tưởng đặc biệt giá trị.
 
 Thứ nhất: Middleware thay vì nhồi toàn bộ logic vào Orchestrator.
 
 Ví dụ, thay vì một hàm `run()` vừa gọi model, kiểm tra quyền, lựa chọn tools, xử lý lỗi, rồi tổng hợp kết quả, có thể tách thành các thành phần độc lập:
 
-| Middleware             | Trách nhiệm trong WorkCrew                             |
+| Middleware             | Trách nhiệm trong WorkAgentive                             |
 | ---------------------- | ------------------------------------------------------ |
 | `ToolPolicyMiddleware` | Lọc tools theo role, project, phase và permission      |
 | `BudgetMiddleware`     | Giới hạn tokens, tool calls, specialist handoffs       |
@@ -56,13 +56,13 @@ Ví dụ, thay vì một hàm `run()` vừa gọi model, kiểm tra quyền, l�
 | `TracingMiddleware`    | Theo dõi model calls, tool calls, handoffs và latency  |
 | `RecoveryMiddleware`   | Phân loại lỗi và quyết định retry, repair hoặc dừng    |
 
-Tên trên là thiết kế đề xuất cho WorkCrew, không phải tên API được Deep Agents cung cấp.
+Tên trên là thiết kế đề xuất cho WorkAgentive, không phải tên API được Deep Agents cung cấp.
 
 Thứ hai: Context isolation. Khi Supervisor giao việc cho Risk Agent, specialist chỉ cần project facts, tiến độ, deadline và task dependencies liên quan. Nó không cần toàn bộ lịch sử chat, output của Planning Agent hay dữ liệu của project khác.
 
 Thứ ba: Skills và progressive disclosure. Khi AI Project Reporter được phát triển, bạn có thể cung cấp cho nó một bộ hướng dẫn chuyên biệt về việc thu thập evidence, lập báo cáo và đánh giá trạng thái. Không cần nhét toàn bộ hướng dẫn này vào system prompt của tất cả agents.
 
-Điểm cần tránh: TodoList của Deep Agents dành cho quá trình thực hiện công việc của agent. Nó không nên thay thế project plan, task hay workflow state đang được lưu trong PostgreSQL của WorkCrew.
+Điểm cần tránh: TodoList của Deep Agents dành cho quá trình thực hiện công việc của agent. Nó không nên thay thế project plan, task hay workflow state đang được lưu trong PostgreSQL của WorkAgentive.
 
 ### Pydantic AI — học cách thiết kế hệ thống tool và hook
 
@@ -96,7 +96,7 @@ Tool authorization: Backend có thực sự cho phép thực hiện tool với a
 
 Một ý tưởng rất đáng kế thừa nữa là Capability composition. Bạn có thể định nghĩa một `PlanningCapability` chứa hướng dẫn, toolset, output schema, validation và hooks, thay vì rải những thành phần này khắp hệ thống.
 
-Pydantic AI Harness hiện cũng có planning, subagents, context management và step persistence. Tuy nhiên, bộ Harness vẫn có API 0.x có thể thay đổi giữa các minor release, nên với WorkCrew mình ưu tiên học thiết kế hơn là phụ thuộc trực tiếp vào toàn bộ package.&#x20;
+Pydantic AI Harness hiện cũng có planning, subagents, context management và step persistence. Tuy nhiên, bộ Harness vẫn có API 0.x có thể thay đổi giữa các minor release, nên với WorkAgentive mình ưu tiên học thiết kế hơn là phụ thuộc trực tiếp vào toàn bộ package.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
 
@@ -116,7 +116,7 @@ GitHub+1
 
 
 
-Với kiến trúc hub-and-spoke của WorkCrew, mình ưu tiên học Manager / Agents-as-tools, chứ không phải handoff tự do.
+Với kiến trúc hub-and-spoke của WorkAgentive, mình ưu tiên học Manager / Agents-as-tools, chứ không phải handoff tự do.
 
 Ví dụ Supervisor nhận yêu cầu:
 
@@ -148,13 +148,13 @@ GitHub+1
 
 
 
-Đối với WorkCrew, mình muốn kế thừa khái niệm `DelegationRun` có trạng thái và định danh riêng, thay vì Supervisor đơn giản `await specialist.run()` mà không có thông tin để khôi phục.
+Đối với WorkAgentive, mình muốn kế thừa khái niệm `DelegationRun` có trạng thái và định danh riêng, thay vì Supervisor đơn giản `await specialist.run()` mà không có thông tin để khôi phục.
 
 Một specialist invocation nên ghi lại `run_id`, `parent_run_id`, `specialist_id`, `status`, `attempt`, `deadline`, `context_refs`, `result_ref` và lỗi nếu có.
 
 Nhờ đó, Supervisor biết specialist nào đang chạy, hoàn tất, thất bại hoặc phải dừng, và có thể tiếp tục tổng hợp khi một số nhánh đã hoàn thành.
 
-Cảnh báo quan trọng: OpenClaw công khai rằng một gateway được thiết kế cho một trust boundary, không phải một lớp cách ly an toàn giữa nhiều tenant không tin cậy nhau. Vì WorkCrew quản lý project và quyền truy cập của nhiều người dùng, bạn phải giữ authorization và tenant isolation tại backend riêng, không sao chép giả định bảo mật của OpenClaw.&#x20;
+Cảnh báo quan trọng: OpenClaw công khai rằng một gateway được thiết kế cho một trust boundary, không phải một lớp cách ly an toàn giữa nhiều tenant không tin cậy nhau. Vì WorkAgentive quản lý project và quyền truy cập của nhiều người dùng, bạn phải giữ authorization và tenant isolation tại backend riêng, không sao chép giả định bảo mật của OpenClaw.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://docs.openclaw.ai\&sz=32)
 
@@ -166,7 +166,7 @@ OpenClaw+1
 
 [GitHub](https://github.com/langchain-ai/langgraph?utm_source=chatgpt.com) · [Persistence](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/persistence.mdx?utm_source=chatgpt.com) · [Interrupts](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/interrupts.mdx?utm_source=chatgpt.com)
 
-LangGraph vẫn là lựa chọn phù hợp cho kiến trúc hiện tại. Checkpoint và interrupt cho phép tạm dừng, lưu graph state và tiếp tục xử lý, đặc biệt hữu ích khi WorkCrew phải đợi người dùng xác nhận kế hoạch.&#x20;
+LangGraph vẫn là lựa chọn phù hợp cho kiến trúc hiện tại. Checkpoint và interrupt cho phép tạm dừng, lưu graph state và tiếp tục xử lý, đặc biệt hữu ích khi WorkAgentive phải đợi người dùng xác nhận kế hoạch.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
 
@@ -196,7 +196,7 @@ OpenAI Developers
 
 
 
-Với WorkCrew, mình đặc biệt quan tâm đến sự phân tách:
+Với WorkAgentive, mình đặc biệt quan tâm đến sự phân tách:
 
 - Application sở hữu giao diện, dữ liệu và quyền.
 - Agent runtime sở hữu model/tool loop.
@@ -204,7 +204,7 @@ Với WorkCrew, mình đặc biệt quan tâm đến sự phân tách:
 
 Đó là nguyên tắc tốt để giữ AI layer độc lập với nghiệp vụ.
 
-Nhưng Codex được tối ưu mạnh cho coding workflows. WorkCrew chủ yếu quản lý task, project và quyết định nghiệp vụ, nên mình không khuyên tích hợp nguyên Codex runtime vào hệ thống.
+Nhưng Codex được tối ưu mạnh cho coding workflows. WorkAgentive chủ yếu quản lý task, project và quyết định nghiệp vụ, nên mình không khuyên tích hợp nguyên Codex runtime vào hệ thống.
 
 ## 3. Hai dự án bổ sung cũng rất đáng đọc
 
@@ -212,7 +212,7 @@ Nhưng Codex được tối ưu mạnh cho coding workflows. WorkCrew chủ yế
 
 OpenCode
 
-[GitHub](https://github.com/anomalyco/opencode?utm_source=chatgpt.com). Đáng học về `allow / ask / deny`, phân quyền theo từng agent, cơ chế ngăn vòng lặp tool và quyền tạo subagents. Rất phù hợp khi thiết kế tool policy của WorkCrew.&#x20;
+[GitHub](https://github.com/anomalyco/opencode?utm_source=chatgpt.com). Đáng học về `allow / ask / deny`, phân quyền theo từng agent, cơ chế ngăn vòng lặp tool và quyền tạo subagents. Rất phù hợp khi thiết kế tool policy của WorkAgentive.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://opencode.ai\&sz=32)
 
@@ -224,7 +224,7 @@ OpenCode+1
 
 OpenHands Software Agent SDK
 
-[GitHub](https://github.com/OpenHands/software-agent-sdk?utm_source=chatgpt.com). Đáng học về Agent Server, event streaming, workspace isolation và phân tách SDK/backend/frontend. Phù hợp hơn nếu WorkCrew có chức năng tự động hóa tác vụ kỹ thuật hoặc thực thi code về sau.&#x20;
+[GitHub](https://github.com/OpenHands/software-agent-sdk?utm_source=chatgpt.com). Đáng học về Agent Server, event streaming, workspace isolation và phân tách SDK/backend/frontend. Phù hợp hơn nếu WorkAgentive có chức năng tự động hóa tác vụ kỹ thuật hoặc thực thi code về sau.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
 
@@ -240,7 +240,7 @@ GitHub+1
 
 
 
-## 4. Kiến trúc harness mình sẽ xây cho WorkCrew
+## 4. Kiến trúc harness mình sẽ xây cho WorkAgentive
 
 Đề xuất: Hybrid Agentic Supervisor
 
@@ -288,7 +288,7 @@ Người dùng yêu cầu thay đổi deadline dự án Website A. Supervisor g�
 
 Nếu dữ liệu đã thay đổi trong lúc chờ phê duyệt, hệ thống phải yêu cầu refresh hoặc lập draft mới, không được áp dụng kế hoạch cũ một cách mù quáng.
 
-Đây là nơi WorkCrew khác một chatbot multi-agent đơn thuần.
+Đây là nơi WorkAgentive khác một chatbot multi-agent đơn thuần.
 
 ## 5. Thứ tự kế thừa thực tế
 
@@ -304,9 +304,9 @@ Nếu dữ liệu đã thay đổi trong lúc chờ phê duyệt, hệ thống p
 
 Để đánh giá có thực sự tốt hơn hệ thống hiện tại, mình sẽ xây một bộ test gồm routing đúng specialist, chặn tool không có quyền, không tạo mutation trùng sau retry, resume sau crash, handling khi thiếu dữ liệu và khả năng tổng hợp kết quả từ nhiều specialist. Đồng thời so sánh latency, token cost và tỉ lệ hoàn thành task với baseline hiện tại.
 
-Điều này có giá trị hơn việc chỉ chứng minh WorkCrew có nhiều agents.
+Điều này có giá trị hơn việc chỉ chứng minh WorkAgentive có nhiều agents.
 
-## 6. Kết luận cho WorkCrew
+## 6. Kết luận cho WorkAgentive
 
 Nếu chỉ có thời gian nghiên cứu sâu ba codebase, mình chọn:
 
@@ -314,4 +314,4 @@ Deep Agents để học tổ chức harness và context/delegation; Pydantic AI 
 
 Sau đó dùng OpenClaw và OpenCode làm tài liệu tham khảo cho execution policy, còn LangGraph tiếp tục đảm nhiệm stateful runtime. Codex thích hợp để học cách xây một agent runtime có giao diện tích hợp với ứng dụng.
 
-Mình sẽ không đề xuất rewrite WorkCrew sang CrewAI, AutoGen, một swarm framework khác hay lồng thêm nhiều agent runtimes chỉ vì chúng cung cấp sẵn subagents. Đối với một sản phẩm AI-native work management, đóng góp kỹ thuật có giá trị nhất là biến Orchestrator hiện tại thành một harness nhỏ gọn, có khả năng mở rộng nhưng vẫn kiểm soát được mọi hành động nghiệp vụ.&#x20;
+Mình sẽ không đề xuất rewrite WorkAgentive sang CrewAI, AutoGen, một swarm framework khác hay lồng thêm nhiều agent runtimes chỉ vì chúng cung cấp sẵn subagents. Đối với một sản phẩm AI-native work management, đóng góp kỹ thuật có giá trị nhất là biến Orchestrator hiện tại thành một harness nhỏ gọn, có khả năng mở rộng nhưng vẫn kiểm soát được mọi hành động nghiệp vụ.&#x20;

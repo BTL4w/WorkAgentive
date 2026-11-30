@@ -21,6 +21,7 @@ from work_management_ai.agents.daily_update.workflows.graph import (
     DailyUpdateState,
 )
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -206,7 +207,7 @@ class DailyUpdateHarness:
                     messages=(
                         ModelMessage(
                             role="system",
-                            content=(
+                            content=agent_system_prompt(
                                 "Identify the target of an explicit Daily Update report. "
                                 "Copy exactly one Task title or draft ID and the report text "
                                 "from the current message. If unclear or no report is requested, "
@@ -335,7 +336,7 @@ class DailyUpdateHarness:
                 StructuredModelRequest(
                     invocation_key=f"daily_update.{value.locale}.extract",
                     messages=(
-                        ModelMessage(role="system", content=system),
+                        ModelMessage(role="system", content=agent_system_prompt(system)),
                         ModelMessage(
                             role="user",
                             content=json.dumps(

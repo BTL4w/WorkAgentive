@@ -1,4 +1,4 @@
-# WorkCrew
+# WorkAgentive
 
 AI-native work management with a coordinated crew of agents.
 
@@ -8,30 +8,18 @@ a bounded Orchestrator delegates to Specialist Agents through typed handoffs.
 AI prepares drafts and proposals, while application authorization and human gates
 control business writes.
 
-## Product name and GitHub repository
+## Product name and assistant instructions
 
-The product is **WorkCrew**. The UI uses this name in both Vietnamese and English;
-the API documentation is titled **WorkCrew API**. The intended GitHub repository
-name is `workcrew`.
+The product is **WorkAgentive** in both Vietnamese and English. The OpenAPI
+documentation uses **WorkAgentive API**. The source repository is
+[BTL4w/WorkAgentive](https://github.com/BTL4w/WorkAgentive).
 
-To rename the existing repository on GitHub:
-
-1. Open <https://github.com/BTL4w/ai-native-work-management/settings>.
-2. In **General → Repository name**, enter `workcrew` and click **Rename**.
-3. After the GitHub rename succeeds, update this checkout's SSH remote:
-
-```bash
-cd /home/btl4w/code/ai-native-work-management
-git remote set-url origin git@github.com:BTL4w/workcrew.git
-git remote -v
-```
-
-The local checkout directory can retain its current name. Python package/import
-names, database/session identifiers and Compose project/volume names remain
-unchanged to preserve the existing development environment and data.
-
-These instructions do not rename the remote repository or commit/push local
-changes automatically. See [GitHub's repository rename documentation](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository).
+The Orchestrator and work Specialists start their prompts with the shared
+[Global Instructions](ai/src/work_management_ai/agents/shared/global_instructions.md),
+followed by role and task instructions. Retrieve uses its concise synthesis
+prompt to fit the shared input budget across attempts. In conversation, the
+assistant introduces itself as WorkAgentive and describes the capabilities
+available to the user in the current session.
 
 ## Current implementation
 

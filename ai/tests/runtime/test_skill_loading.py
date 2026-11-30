@@ -316,7 +316,7 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
     from .test_tool_pipeline import Log
 
     f = SkillFixture(tmp_path, monkeypatch, body=b"a" * length)
-    prompt = build_conversation_prompt(locale="en", skills=f.loader.catalog(f.scope))
+    prompt = build_conversation_prompt(skills=f.loader.catalog(f.scope))
     assert "`fixture_context`" in str(prompt.content)
     assert "fixture_context@1" not in str(prompt.content)
     selector_schema = LoadSkillInput.model_json_schema()["properties"]["skill_ref"]

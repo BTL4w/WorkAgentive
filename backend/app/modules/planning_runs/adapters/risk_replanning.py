@@ -48,6 +48,7 @@ from app.modules.work.planning.adapters.database_models import (
 from app.modules.work.planning.domain.acceptance_criteria import AcceptanceCriterionDraft
 from work_management_ai.agents.planning.prompts.risk_replan_v1 import RISK_REPLAN_SYSTEM_PROMPT
 from work_management_ai.agents.planning.risk_replanning import WeeklyReplanModelOutput
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -388,7 +389,7 @@ class RiskReplanningJobHandler:
             messages=(
                 ModelMessage(
                     role="system",
-                    content=RISK_REPLAN_SYSTEM_PROMPT,
+                    content=agent_system_prompt(RISK_REPLAN_SYSTEM_PROMPT),
                 ),
                 ModelMessage(
                     role="user",

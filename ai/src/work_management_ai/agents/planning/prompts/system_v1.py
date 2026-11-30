@@ -3,6 +3,7 @@
 import json
 
 from work_management_ai.agents.planning.contracts import PlanningAgentInput
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 from work_management_ai.runtime.contracts import ContextReference
 
@@ -30,7 +31,7 @@ def build_step_plan_messages(
     return (
         ModelMessage(
             role="system",
-            content=(
+            content=agent_system_prompt(
                 "Never approve, apply, persist directly, or invent authority.\n\n"
                 "## Output\n"
                 "Return the typed PlanningStepPlan for the current objective. "

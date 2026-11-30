@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 
 PROMPT_VERSION = "assignment-agent-system-v2"
@@ -24,7 +25,7 @@ def build_explanation_messages(
     return (
         ModelMessage(
             role="system",
-            content=(
+            content=agent_system_prompt(
                 "Explain only the supplied deterministic snapshot in the requested locale. "
                 "Do not infer protected attributes, approval, eligibility, scores, people, "
                 "requirements or authority.\n\n"

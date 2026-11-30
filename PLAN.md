@@ -1086,7 +1086,7 @@ slice uses the existing Exa HTTP adapter.
 The [external retrieval design](docs/superpowers/specs/2026-10-18-external-retrieval-and-personal-gmail-design.md)
 records the proposed web search, document RAG and external connector sequence.
 If an MCP adapter is authorized, map reviewed operations from allowlisted
-servers to typed application-owned contracts. WorkCrew checks agent tool
+servers to typed application-owned contracts. WorkAgentive checks agent tool
 allowlists, actor and tenant scope, and provider permissions at execution.
 The Orchestrator uses typed handoffs for retrieval, and external writes follow
 the existing human approval and audit rules.

@@ -2,6 +2,7 @@
 
 import json
 
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
     WorkIntelligenceInput,
@@ -40,7 +41,7 @@ def build_step_plan_messages(
         "context_references": [item.model_dump(mode="json") for item in context_references],
     }
     return (
-        ModelMessage(role="system", content=_SYSTEM),
+        ModelMessage(role="system", content=agent_system_prompt(_SYSTEM)),
         ModelMessage(role="user", content=json.dumps(payload, ensure_ascii=False, sort_keys=True)),
     )
 
@@ -61,7 +62,7 @@ def build_answer_messages(
     return (
         ModelMessage(
             role="system",
-            content=(
+            content=agent_system_prompt(
                 "Use only supplied evidence. Keep hidden reasoning out of the answer.\n\n"
                 "## Output\n"
                 "Return a typed grounded answer. Include evidence IDs and exact field/value "

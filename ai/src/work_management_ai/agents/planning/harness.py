@@ -24,6 +24,7 @@ from work_management_ai.agents.planning.workflows.graph import (
     PlanningAgentGraph,
     PlanningAgentState,
 )
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -139,7 +140,7 @@ class PlanningAgentHarness:
                         messages=(
                             ModelMessage(
                                 role="system",
-                                content=(
+                                content=agent_system_prompt(
                                     "Choose a Planning operation for this goal. Ask for "
                                     "clarification by returning a null operation when intent "
                                     "or the target is unclear. Return an anchor date only if "

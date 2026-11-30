@@ -88,7 +88,7 @@ class Settings(BaseSettings):
             raise ValueError("reporting_timezone must be an IANA timezone") from exc
         return value
 
-    name: str = "WorkCrew API"
+    name: str = "WorkAgentive API"
     version: str = "0.1.0"
     environment: Literal["local", "test", "production"] = "local"
     debug: bool = False

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 from work_management_ai.workflows.planning.context import PermittedPlanningContext
 
@@ -72,7 +73,7 @@ def build_progressive_messages(
         "repair_codes": repair_codes,
     }
     return (
-        ModelMessage(role="system", content=_SYSTEM),
+        ModelMessage(role="system", content=agent_system_prompt(_SYSTEM)),
         ModelMessage(
             role="user",
             content=json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":")),

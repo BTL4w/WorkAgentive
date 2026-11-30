@@ -3,6 +3,7 @@
 import json
 from typing import Literal
 
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 from work_management_ai.schemas.planning import PlanningModelOutput
 
@@ -68,7 +69,7 @@ def build_planning_messages(
     return (
         ModelMessage(
             role="system",
-            content=(
+            content=agent_system_prompt(
                 f"[TRUSTED_INSTRUCTIONS]\n{_TRUSTED_INSTRUCTIONS}\n"
                 f"Write user-facing plan text in {_OUTPUT_LANGUAGE[locale]}.\n\n"
                 f"## Output\nReturn only the typed plan. {bounded_action}"
@@ -102,7 +103,7 @@ def build_revision_messages(
     return (
         ModelMessage(
             role="system",
-            content=(
+            content=agent_system_prompt(
                 f"[TRUSTED_INSTRUCTIONS]\n{_TRUSTED_INSTRUCTIONS}\n"
                 f"Write user-facing plan text in {_OUTPUT_LANGUAGE[locale]}.\n"
                 "Revise only the exact supplied proposal. Preserve stable refs. "

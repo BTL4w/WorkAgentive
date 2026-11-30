@@ -26,6 +26,7 @@ from work_management_ai.agents.reporting.prompts.summary_v1 import SUMMARY_V1
 from work_management_ai.agents.reporting.prompts.system_v1 import SYSTEM_V1
 from work_management_ai.agents.reporting.usage import ReportingUsagePort, reporting_attempt_scope
 from work_management_ai.agents.reporting.workflows.graph import ReportingGraph, ReportingState
+from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -173,7 +174,7 @@ class ReportingHarness:
                         messages=(
                             ModelMessage(
                                 role="system",
-                                content=(
+                                content=agent_system_prompt(
                                     "Select preparation of a draft or explanation of status "
                                     "for the given goal. Use null operation to ask for "
                                     "clarification. Select the period requested "
@@ -568,7 +569,9 @@ class _ReportingRun:
                             StructuredModelRequest(
                                 invocation_key=key,
                                 messages=(
-                                    ModelMessage(role="system", content=system),
+                                    ModelMessage(
+                                        role="system", content=agent_system_prompt(system)
+                                    ),
                                     ModelMessage(role="user", content=content),
                                 ),
                                 output_schema=schema,

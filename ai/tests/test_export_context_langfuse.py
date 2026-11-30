@@ -44,7 +44,7 @@ class FakeClient:
     ) -> Result:
         self.run_name, self.data = run_name, data
         self.metadata = metadata
-        assert name == "WorkCrew Explore evaluator"
+        assert name == "WorkAgentive Explore evaluator"
         assert experiment_id in run_name and metadata["corpus_sha256"]
         assert task(item=data[0])["status"] == data[0]["input"]["status"]
         items = [
