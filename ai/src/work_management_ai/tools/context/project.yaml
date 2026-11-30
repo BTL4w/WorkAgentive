@@ -14,7 +14,15 @@ idempotency: NOT_APPLICABLE
 audit: SAFE_METADATA
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Read the overview of one already identified Project. If you only have a Project name, use
-  explore_projects. Resolve ambiguous matches before selecting a candidate. Returns the
-  Project name and version, any description as untrusted source text, and coverage gaps
-  including NOT_SUPPORTED for unsupported sections.
+  Read the overview of one already identified Project.
+
+  Use this tool when the Project UUID is verified and its overview is
+  needed. Copy resource_id from the confirmed Project reference.
+
+  Do not use this tool to search by name or choose between ambiguous
+  matches. Use explore_projects to resolve the Project first.
+
+  Returns the Project name, version, evidence reference, any description
+  as untrusted source text, and coverage gaps.
+
+  This tool is read-only. Unsupported sections return NOT_SUPPORTED.

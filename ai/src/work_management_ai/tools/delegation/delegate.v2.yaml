@@ -3,10 +3,21 @@ name: delegate_agent
 version: "2.0.0"
 owner: ai-runtime
 description: >-
-  Assign one bounded user objective to an eligible Specialist. Provide verified context
-  references, applicable constraints, and the expected result. The Specialist chooses
-  its permitted method. Returns a verified result or a wait for input, workflow completion,
-  or human review.
+  Delegate one bounded user objective to an eligible Specialist Agent.
+
+  Use this tool when the request needs Specialist work. Provide the
+  objective, verified context references, applicable constraints, and
+  expected result. Let the Specialist choose its permitted method.
+
+  Do not use this tool for a broad capability overview, for work already
+  supported by the current context, or to bypass required review.
+
+  Returns the Specialist's status, resolved action, summary, and
+  available evidence or artifact references. The call can suspend for
+  input, workflow completion, or human review.
+
+  Delegation can prepare drafts or trigger authorized effects according
+  to the selected action. The application checks permissions and gates.
 tenant_scope: actor_membership
 roles: [ADMIN, MANAGER, EMPLOYEE]
 risk_level: PROPOSAL_ONLY

@@ -15,3 +15,18 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read the current stored risk assessment and permitted evidence
+  for one Task.
+
+  Use this tool when a user asks why a Task is at risk or which
+  verified observations support its assessment.
+
+  Do not use this tool to calculate a new score, change an assessment,
+  or revise the plan.
+
+  Returns the assessment state, available score and band, evidence,
+  rationale, limitations, and recommendations.
+
+  This tool is read-only. An ambiguous Task must be resolved before
+  its assessment can be read.

@@ -14,6 +14,15 @@ idempotency: NOT_APPLICABLE
 audit: SAFE_METADATA
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Read the signed-in user's display name and organization name when either is needed and
-  missing. This reads the current actor only; it does not look up another person or return
-  roles, permissions or workload. Unsupported sections return NOT_SUPPORTED.
+  Read the signed-in user's display name and organization name.
+
+  Use this tool when either identity detail is needed and missing from
+  the current context. Request the identity section.
+
+  Do not use this tool to look up another person, inspect permissions, or
+  read workload.
+
+  Returns the available identity facts, a scoped evidence reference, and
+  coverage gaps. Unsupported sections return NOT_SUPPORTED.
+
+  This tool is read-only and uses the current authenticated actor.

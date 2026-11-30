@@ -15,3 +15,15 @@ audit: SAFE_METADATA
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read members' workload and capacity for one identified Project.
+
+  Use this tool when comparing allocations, assessing overload, or
+  checking available capacity for a Project with a verified ID.
+
+  Do not use this tool to propose a team or change an assignment.
+
+  Returns a timestamped Project snapshot with weekly allocations,
+  effective capacity, remaining capacity, and workload ratios.
+
+  This tool is read-only.

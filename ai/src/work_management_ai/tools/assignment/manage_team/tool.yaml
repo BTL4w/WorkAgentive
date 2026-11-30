@@ -15,3 +15,17 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Prepare or revise a Project Team recommendation for review.
+
+  Use this tool to propose a team against approved staffing requirements,
+  or to request a replacement in a specific recommendation version.
+
+  Do not use this tool to read workload alone, assign a Task, or
+  approve a team.
+
+  Returns selected members, alternatives, coverage gaps, and the
+  recommendation version, or a pending-requirements status.
+
+  This tool may save a recommendation version. Applying a proposed
+  team requires a separate approval.

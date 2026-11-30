@@ -15,3 +15,19 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Start or manage a planning workflow for a Project plan.
+
+  Use this tool to create a plan draft, supply requested input, update
+  a draft, request a revision, explain a proposal, or prepare a draft
+  for a Manager decision. Supply the required workflow and version
+  references for existing work.
+
+  Do not use this tool to apply a plan, approve a proposal, or update
+  live Tasks and schedules.
+
+  Returns the workflow ID and status, any draft or proposal references,
+  and the input or review step it is awaiting.
+
+  Operations can create or advance a planning run and save draft or
+  proposal state. Applying a plan requires a separate decision.

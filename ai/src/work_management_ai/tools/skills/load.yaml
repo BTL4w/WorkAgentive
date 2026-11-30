@@ -14,7 +14,17 @@ idempotency: NOT_APPLICABLE
 audit: SAFE_METADATA
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Load the Markdown instructions for a Skill explicitly requested by the user or needed for
-  the work, using its exact reference from the current Skill catalog. For a declared companion
-  file, load the instructions first and then supply the companion ID. The result includes
-  verified content and its version. Use context tools to retrieve facts.
+  Load the instructions or a declared companion resource for a Skill.
+
+  Use this tool when the task matches a Skill in the current catalog or
+  the user requests one. Copy its exact identifier. Load the instructions
+  before requesting a companion resource by its declared ID.
+
+  Do not use this tool to retrieve work facts, open arbitrary files, or
+  grant new tool permissions.
+
+  Returns verified content, the resource type, and available companion
+  IDs and tool references.
+
+  This tool reads approved package resources. Runtime access rules
+  continue to apply to any tool mentioned in the instructions.

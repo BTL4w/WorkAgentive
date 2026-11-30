@@ -15,3 +15,17 @@ audit: SAFE_METADATA
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Search the public web for sources matching a user-supplied query.
+
+  Use this tool for an explicit public-web lookup when candidate
+  sources are needed. Use source filters when the request specifies them.
+
+  Do not use this tool to search private work records, send internal
+  context to a provider, or fetch the full text of a page.
+
+  Returns candidate evidence with source details and search snippets,
+  limits, and retrieval usage.
+
+  The query goes to the configured provider under the public-egress
+  policy. Search results may be stored as evidence for the run.

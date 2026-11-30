@@ -15,3 +15,17 @@ audit: SAFE_METADATA
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Retrieve text evidence from a bounded set of authorized public URLs.
+
+  Use this tool when the user's public research request requires
+  checking source pages rather than relying on search snippets.
+
+  Do not use this tool for private or internal URLs, unrestricted
+  browsing, or content outside the authorized public lookup.
+
+  Returns available page evidence with source references, freshness,
+  limitations, and retrieval usage.
+
+  Requests go to the configured provider after public URL and egress
+  checks. Retrieved evidence may be stored for the run.

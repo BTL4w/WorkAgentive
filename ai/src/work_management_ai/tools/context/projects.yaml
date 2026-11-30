@@ -14,7 +14,16 @@ idempotency: NOT_APPLICABLE
 audit: SAFE_METADATA
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Find Projects visible to the current actor by name or search phrase when the Project has not
-  been uniquely identified. Returns candidates and a resolution status. One candidate on a
-  partial page is still unresolved. Use read_project_context for the overview of an already
-  identified Project.
+  Find Projects visible to the current actor by name or search phrase.
+
+  Use this tool when the request needs a Project and its identity is
+  unresolved. Use the returned cursor to continue the same search.
+
+  Do not use this tool to read the overview of an already identified
+  Project. Use read_project_context with its verified UUID.
+
+  Returns visible candidates, evidence references, resolution status,
+  and pagination or coverage information.
+
+  This tool is read-only. A single candidate on a partial page is still
+  unresolved.

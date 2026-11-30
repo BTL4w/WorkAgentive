@@ -15,3 +15,17 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Assign one identified Task to one identified organization member.
+
+  Use this tool when an authorized user explicitly requests the
+  assignment and the Task ID, current Task version, and member are verified.
+
+  Do not use this tool for recommendations, tentative preferences, or
+  unresolved Task or member references.
+
+  Returns the assigned Task ID and version, assignee, workload before
+  and after the change, and any warning codes.
+
+  This tool commits the assignment. The application checks authority,
+  the expected Task version, and idempotency before writing.

@@ -445,7 +445,7 @@ class _ToolManifestFields[SchemaVersion: str](_ManifestModel):
 
 
 class ToolManifest(_ToolManifestFields[Literal["1.0"]]):
-    pass
+    description: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 class ToolManifestV2(_ToolManifestFields[Literal["2.0"]]):
@@ -483,8 +483,10 @@ def load_yaml_resource[ManifestT: BaseModel](
 
 
 def canonical_manifest_fingerprint(manifest: BaseModel) -> str:
+    # Legacy tool descriptions are documentation. Native descriptions are part of the wire contract.
+    exclude = {"description"} if isinstance(manifest, ToolManifest) else None
     payload = json.dumps(
-        manifest.model_dump(mode="json"),
+        manifest.model_dump(mode="json", exclude=exclude),
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

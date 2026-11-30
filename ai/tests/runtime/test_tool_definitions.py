@@ -55,6 +55,7 @@ def test_candidate_definition_requires_meaningful_description(description: str |
 def test_legacy_tool_remains_resolvable_and_is_excluded_from_candidate_definitions() -> None:
     manifest = load_tool_manifest_resource("work_management_ai.tools.automation", "tool.yaml")
     assert isinstance(manifest, ToolManifest)
+    assert manifest.description is not None
     registry = ToolRegistry([manifest])
     assert registry.resolve("automation.preview@1").fingerprint == (
         "c640c62628d470401f7869476210a9e8f46ab452710cf93a2e1fcb5cc0c2669b"

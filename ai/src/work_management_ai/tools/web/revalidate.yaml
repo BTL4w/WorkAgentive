@@ -15,3 +15,17 @@ audit: SAFE_METADATA
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Check whether stored web evidence is still usable in the current run.
+
+  Use this tool before citing or reusing evidence when the expected
+  evidence IDs and fingerprints are known.
+
+  Do not use this tool to search the web, fetch new pages, or import
+  evidence from another run.
+
+  Returns the valid evidence IDs and check time. Unavailable or
+  expired evidence can cause the check to be rejected.
+
+  This tool reads stored evidence and records usage. It makes no
+  external provider request.

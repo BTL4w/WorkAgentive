@@ -16,6 +16,16 @@ evidence_output: false
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Prepare a preview of an explicitly requested daily summary schedule. Permission
-  and the required human confirmation are enforced by the application. The
-  preview does not activate or change a schedule.
+  Prepare a daily summary schedule change for review.
+
+  Use this tool when the user explicitly asks to configure, pause, or
+  resume the daily summary schedule for a Project.
+
+  Do not use this tool to send a summary, apply a schedule change, or
+  answer a question about Project status.
+
+  Returns the resolved Project ID, requested operation, expected schedule
+  version, and draft ID when configuration produces a draft.
+
+  Configuration may save a draft. The application enforces access and
+  human confirmation before changing the live schedule.

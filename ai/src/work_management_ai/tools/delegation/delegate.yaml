@@ -3,15 +3,23 @@ name: delegate_agent
 version: "1.0.0"
 owner: ai-runtime
 description: >-
-  Delegate one bounded objective to an activated Specialist agent using its registered
-  capability and typed business input. Supply authorized context_ref_ids from prior
-  exploration when the Specialist needs resolved Project or actor facts, plus any task
-  constraints and expected_result. Returns either a normalized Specialist observation
-  (including drafts or verified facts) or a durable wait reference when user input,
-  Manager approval or an asynchronous workflow result is required. Delegation never
-  grants permissions, bypasses human approval gates or authorizes direct writes;
-  child model and tool usage count toward the run's conserved budget and idempotent
-  receipts prevent duplicate proposals or workflows on replay.
+  Delegate one bounded objective using an eligible Specialist's registered
+  capability and typed business input.
+
+  Use this tool when the requested capability and required inputs are
+  known. Supply authorized context references, relevant constraints, and
+  the expected result.
+
+  Do not use this tool to inspect capabilities, to delegate an unresolved
+  objective, or to apply a write that requires a separate user decision.
+
+  Returns a normalized Specialist observation with available facts,
+  evidence, or draft references. The call can suspend for input, Manager
+  approval, or an asynchronous workflow result.
+
+  The Specialist may prepare drafts under existing policy. Child usage
+  counts toward the run budget, and receipts protect against duplicate
+  proposals or workflows on replay.
 tenant_scope: actor_membership
 roles: [ADMIN, MANAGER, EMPLOYEE]
 risk_level: PROPOSAL_ONLY

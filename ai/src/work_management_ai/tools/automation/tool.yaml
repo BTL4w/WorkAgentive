@@ -15,3 +15,17 @@ audit: REQUIRED
 evidence_output: false
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status]
+description: >-
+  Prepare a daily summary schedule change for review.
+
+  Use this tool when the user explicitly requests configuration, pause,
+  or resume for a Project's daily summary schedule.
+
+  Do not use this tool to send a summary, apply a schedule change, or
+  answer questions about Project progress.
+
+  Returns the Project ID, requested operation, expected schedule
+  version, and draft ID when configuration produces a draft.
+
+  Configuration may save a draft. The live schedule changes only
+  after the application receives the required confirmation.

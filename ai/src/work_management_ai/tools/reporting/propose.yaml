@@ -15,3 +15,15 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Store a checked narrative proposal for a specific report snapshot.
+
+  Use this tool after grounding and numeric checks when a draft
+  narrative is ready to submit for Manager review.
+
+  Do not use this tool to publish or send a report, revise source
+  metrics, or store text with unsupported claims.
+
+  Returns a receipt with the saved report version ID.
+
+  This tool persists a proposal. Publication is a separate action.

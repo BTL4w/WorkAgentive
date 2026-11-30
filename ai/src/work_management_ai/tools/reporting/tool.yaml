@@ -15,3 +15,16 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read the verified reporting context for a specific report version
+  and snapshot.
+
+  Use this tool before drafting a report narrative, verifying an
+  edited narrative, or preparing a scheduled summary from its snapshot.
+
+  Do not use this tool to create, publish, or distribute a report.
+
+  Returns the snapshot, captured metrics and source facts, the base
+  report version, and the edited narrative when applicable.
+
+  This tool is read-only. It checks access and the expected snapshot hash.

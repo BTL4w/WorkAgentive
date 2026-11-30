@@ -14,8 +14,17 @@ idempotency: NOT_APPLICABLE
 audit: SAFE_METADATA
 trace_metadata: [tool_id, duration_ms, result_status]
 description: >-
-  Inspect one eligible Specialist when the user asks what it can do, when to
-  use it, or what effects its capabilities can have. Use the exact agent ID
-  from the current capabilities list. An empty list means the Specialist's
-  details are unavailable in this session. Use the overview for broad questions
-  about WorkAgentive. This tool only reads descriptions.
+  Read the capability descriptions of one eligible Specialist Agent.
+
+  Use this tool when the user asks what a specific Specialist can do, when
+  to use one of its capabilities, or what effects it can have. Copy the
+  exact agent ID from the current capabilities list.
+
+  Do not use this tool for a broad overview of WorkAgentive or to execute
+  a Specialist capability.
+
+  Returns the agent ID and a list of capabilities with their names,
+  descriptions, usage boundaries, and side effects.
+
+  This tool is read-only. An empty list means the Specialist's details
+  are unavailable in the current session.

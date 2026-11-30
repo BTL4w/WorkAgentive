@@ -15,3 +15,18 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Resolve a Project reporting request from chat and prepare its draft
+  or read the relevant status snapshot.
+
+  Use this tool when the user asks for a daily or weekly report draft,
+  or asks what the figures show for a Project and period.
+
+  Do not use this tool to publish or distribute a report, edit
+  captured metrics, or create a draft for a status-only question.
+
+  Returns Project resolution and an available draft card or verified
+  status context. Ambiguous Project matches require clarification.
+
+  Explicit draft requests can create report state. Status lookups
+  read the available metrics without publishing a report.

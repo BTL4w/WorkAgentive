@@ -15,3 +15,19 @@ audit: REQUIRED
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read the context for a Daily Update, prepare a draft, or assess a
+  specific draft version.
+
+  Use this tool when preparing an update for a verified Task. Select
+  CONTEXT for the Task's reporting context, DRAFT to save the extracted
+  update, or ASSESS to check a saved draft.
+
+  Do not use this tool to confirm an update or publish progress on
+  behalf of the Task owner.
+
+  Returns the reporting snapshot or the draft and Task versions, with
+  an assessment ID when available.
+
+  Drafting and assessment can persist review records. Official
+  progress changes only after the required confirmation.

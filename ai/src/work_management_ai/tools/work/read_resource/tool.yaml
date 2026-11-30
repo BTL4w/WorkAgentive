@@ -15,3 +15,17 @@ audit: SAFE_METADATA
 evidence_output: true
 freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read one authorized Project, Task, dependency, or acceptance criterion.
+
+  Use this tool when the resource type and ID are known, or to resolve
+  a Task by title.
+
+  Do not use this tool for general Project discovery, a list of the
+  current user's Tasks, or writing changes to a resource.
+
+  Returns a unique, ambiguous, or not-found resolution and the scoped
+  evidence for a resolved resource.
+
+  This tool is read-only. Clarify ambiguous Task titles before using
+  a result as evidence.

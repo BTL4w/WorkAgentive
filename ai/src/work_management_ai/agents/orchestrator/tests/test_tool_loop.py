@@ -287,6 +287,9 @@ async def test_greeting_zero_tools_with_real_descriptions_and_skill_metadata(
         assert len(by_wire[name].description) >= 80
         props = cast(dict[str, dict[str, object]], by_wire[name].parameters["properties"])
         assert all(field.get("description") for field in props.values())
+    assert by_wire["load_skill"].description == (
+        orch.catalog.tools.candidate_schemas(("load_skill@1",))[0].description
+    )
 
     # Canonical Skill metadata reaches the model without loading the body.
     assert [item.role for item in req.items] == ["system", "user"]
