@@ -13,6 +13,7 @@ _SKILLS = (
     "answer_work_question",
     "clarify_user_objective",
     "compare_daily_update_evidence",
+    "coordinate_specialists",
     "create_project_plan",
     "draft_management_report",
     "explain_verified_risk",
