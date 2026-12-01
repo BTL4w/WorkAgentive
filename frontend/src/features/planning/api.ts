@@ -10,6 +10,7 @@ import { taskPageSchema, type Task } from "@/features/work/contracts";
 
 import {
   acceptanceCriterionPageSchema,
+  approvedPlanOutlineResponseSchema,
   acceptanceCriterionSchema,
   dependencyPageSchema,
   goalPageSchema,
@@ -86,6 +87,13 @@ function remove(path: string, version: number, key: string): Promise<void> {
     method: "DELETE",
     headers: { "Idempotency-Key": key, "If-Match": `"${version}"` },
   });
+}
+
+export async function getApprovedPlanOutline(projectId: string) {
+  const result = await requestJson(`/api/v1/projects/${projectId}/planning-outline`, {
+    schema: approvedPlanOutlineResponseSchema,
+  });
+  return result.outline;
 }
 
 export async function getProjectPlanBundle(projectId: string): Promise<ProjectPlanBundle> {

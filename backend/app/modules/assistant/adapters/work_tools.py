@@ -23,7 +23,7 @@ from app.modules.assistant.domain.models import (
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.work.application.project_service import ProjectService
 from app.modules.work.application.task_service import TaskService
-from app.modules.work.domain.projects import ProjectNotFoundError
+from app.modules.work.domain.projects import Project, ProjectNotFoundError
 from app.modules.work.domain.tasks import TaskNotFoundError, TaskStatus
 from app.modules.work.planning.application.manual_service import (
     ManualPlanningService,
@@ -327,7 +327,7 @@ class WorkToolExecutor:
                 version = task.version
             elif ref.resource_type == "PROJECT":
                 project = await self._projects.get_project(actor=actor, project_id=ref.resource_id)
-                fields = {"name": project.name, "description": project.description}
+                fields = await self._project_evidence_fields(actor, project)
                 version = project.version
             elif ref.resource_type == "DEPENDENCY":
                 row = await self._planning.get_dependency(
@@ -355,6 +355,18 @@ class WorkToolExecutor:
         return version == ref.version and (
             ref.fingerprint is None or _fingerprint(fields) == ref.fingerprint
         )
+
+    async def _project_evidence_fields(
+        self, actor: AuthenticatedActor, project: Project
+    ) -> dict[str, JsonValue]:
+        fields: dict[str, JsonValue] = {"name": project.name, "description": project.description}
+        outline = await self._projects.get_approved_plan_outline(actor=actor, project_id=project.id)
+        if outline is not None:
+            context = outline.completion_context()
+            fields["approved_plan_remaining_item_count"] = context["remaining_item_count"]
+            fields["approved_plan_completion_assessment"] = context["completion_assessment"]
+            fields["approved_plan"] = context
+        return fields
 
     async def _resolve(self, reference: ActorReference) -> AuthenticatedActor | None:
         actor = await self._actor_resolver.resolve(
@@ -441,6 +453,7 @@ class WorkToolExecutor:
                 project = await self._projects.get_project(
                     actor=actor, project_id=UUID(value.reference)
                 )
+                fields = await self._project_evidence_fields(actor, project)
             except (ValueError, ProjectNotFoundError):
                 return self._success(
                     organization_id=actor.organization_id,
@@ -454,7 +467,7 @@ class WorkToolExecutor:
                 resource_type="PROJECT",
                 resource_id=project.id,
                 resource_version=project.version,
-                fields={"name": project.name, "description": project.description},
+                fields=fields,
                 observed_at=observed_at,
             )
             return self._success(

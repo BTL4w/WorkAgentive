@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -16,7 +16,11 @@ from app.modules.identity.api.dependencies import get_authenticated_actor
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
 from app.modules.work.application.ports import ProjectMutationResult, ProjectPage
-from app.modules.work.domain.projects import Project, ProjectVersionMismatchError
+from app.modules.work.domain.projects import (
+    Project,
+    ProjectNotFoundError,
+    ProjectVersionMismatchError,
+)
 
 
 def _actor(role: MembershipRole = MembershipRole.MANAGER) -> AuthenticatedActor:
@@ -54,6 +58,13 @@ class StubProjectService:
 
     async def get_project(self, **_: object) -> Project:
         return self.project
+
+    async def get_approved_plan_outline(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> None:
+        if actor.organization_id != self.project.organization_id or project_id != self.project.id:
+            raise ProjectNotFoundError
+        return None
 
     async def create_project(self, **values: Any) -> ProjectMutationResult:
         self.last_create = values
@@ -151,3 +162,15 @@ async def test_project_create_rejects_unknown_or_invalid_business_fields() -> No
     assert unknown.status_code == 422
     assert empty.status_code == 422
     assert service.last_create is None
+
+
+@pytest.mark.asyncio
+async def test_planning_outline_endpoint_returns_null_for_visible_legacy_project() -> None:
+    actor = _actor()
+    service = StubProjectService(actor)
+    transport = ASGITransport(app=_app(actor, service))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get(f"/api/v1/projects/{service.project.id}/planning-outline")
+        assert response.status_code == 200 and response.json() == {"outline": None}
+        missing = await client.get(f"/api/v1/projects/{uuid4()}/planning-outline")
+    assert missing.status_code == 404

@@ -479,6 +479,26 @@
     "error": { "title": "Unable to complete request", "safe": "The request could not be completed. Internal details are not displayed.", "manual": "Continue manually", "reference": "Reference: {requestId}" }
   },
   "planning": {
+    "outline": {
+      "title": "Approved plan",
+      "created": "Tasks created at approval",
+      "remaining": "Remaining outline",
+      "empty": "None",
+      "unavailable": "Could not load the approved plan.",
+      "retry": "Retry",
+      "included": "In scope",
+      "excluded": "Out of scope",
+      "successCriteria": "Success criteria",
+      "unknown": "Unconfirmed",
+      "met": "Applies",
+      "unmet": "Does not apply",
+      "condition": "{condition} · {status}",
+      "requiredness": {
+        "REQUIRED": "Required",
+        "OPTIONAL": "Optional",
+        "CONDITIONAL": "Conditional"
+      }
+    },
     "title": "Project plan",
     "readOnly": "Read only",
     "common": { "loading": "Loading plan…", "saving": "Saving…", "targetDate": "Target date", "noTargetDate": "Unavailable", "position": "Position", "positionValue": "Position: {position}", "selectTask": "Select a task" },

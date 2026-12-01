@@ -9,6 +9,7 @@ from typing import Protocol
 from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 from app.modules.work.domain.projects import Project, ProjectDraft, ProjectPatch
 
 
@@ -34,6 +35,10 @@ class ProjectRepository(Protocol):
     async def get_project(
         self, *, actor: AuthenticatedActor, project_id: UUID
     ) -> Project | None: ...
+
+    async def get_approved_plan_outline(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> ApprovedPlanOutlineV1 | None: ...
 
     async def create_project(
         self,

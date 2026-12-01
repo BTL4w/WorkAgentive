@@ -68,6 +68,13 @@ class FakeProjectTransaction(AbstractAsyncContextManager["FakeProjectTransaction
             return None
         return self.project
 
+    async def get_approved_plan_outline(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> None:
+        if await self.get_project(actor=actor, project_id=project_id) is None:
+            raise ProjectNotFoundError
+        return None
+
     async def create_project(
         self,
         *,

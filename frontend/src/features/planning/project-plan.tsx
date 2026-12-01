@@ -18,6 +18,7 @@ import {
   deleteGoal,
   deleteMilestone,
   deleteProjectWeek,
+  getApprovedPlanOutline,
   getProjectPlanBundle,
   updateAcceptanceCriterion,
   updateDependency,
@@ -27,6 +28,7 @@ import {
 } from "./api";
 import type {
   AcceptanceCriterion,
+  ApprovedPlanOutline,
   Goal,
   Milestone,
   ProjectPlan,
@@ -86,6 +88,11 @@ export function ProjectPlanPanel({
     queryFn: () => getProjectPlanBundle(projectId),
     select: (bundle) => ({ ...bundle.plan, taskOptions: bundle.tasks }),
   });
+  const outline = useQuery({
+    queryKey: [...planKey, "approved-outline"],
+    queryFn: () => getApprovedPlanOutline(projectId),
+    enabled: !taskId,
+  });
   const [editor, setEditor] = useState<Editor | null>(null);
 
   function updatePlan(update: (current: ProjectPlan) => ProjectPlan) {
@@ -116,6 +123,16 @@ export function ProjectPlanPanel({
         </h3>
         {!canManage ? <span className="status-pill">{t("readOnly")}</span> : null}
       </div>
+
+      {!taskId && outline.data ? <ApprovedOutlineSection value={outline.data} /> : null}
+      {!taskId && outline.isError ? (
+        <div className="mt-5 flex items-center gap-3 text-sm" role="status">
+          {t("outline.unavailable")}
+          <button className="text-button" type="button" onClick={() => void outline.refetch()}>
+            {t("outline.retry")}
+          </button>
+        </div>
+      ) : null}
 
       {taskId ? (
         <CriteriaSection
@@ -151,6 +168,72 @@ export function ProjectPlanPanel({
       {editor?.kind === "dependency" ? <DependencyDialog item={editor.item} tasks={taskOptions} onClose={() => setEditor(null)} onReload={reload} onSaved={(saved) => { updatePlan((current) => ({ ...current, dependencies: editor.item ? current.dependencies.map((item) => item.id === saved.id ? saved : item) : [...current.dependencies, saved] })); setEditor(null); }} /> : null}
       {editor?.kind === "criterion" && taskId ? <CriterionDialog item={editor.item} taskId={taskId} nextPosition={criteria.length + 1} onClose={() => setEditor(null)} onReload={reload} onSaved={(saved) => { updatePlan((current) => ({ ...current, acceptance_criteria: editor.item ? current.acceptance_criteria.map((item) => item.id === saved.id ? saved : item) : [...current.acceptance_criteria, saved] })); setEditor(null); }} /> : null}
       {editor?.kind === "delete" ? <DeleteDialog projectId={projectId} editor={editor} onClose={() => setEditor(null)} onReload={reload} onDeleted={() => { const deleted = editor.item.id; updatePlan((current) => ({ ...current, goal: editor.resource === "goal" ? null : current.goal, milestones: current.milestones.filter((item) => item.id !== deleted), project_weeks: current.project_weeks.filter((item) => item.id !== deleted), dependencies: current.dependencies.filter((item) => item.id !== deleted), acceptance_criteria: current.acceptance_criteria.filter((item) => item.id !== deleted) })); setEditor(null); }} /> : null}
+    </section>
+  );
+}
+
+function ApprovedOutlineSection({ value }: { value: ApprovedPlanOutline }) {
+  const t = useTranslations("planning.outline");
+  const { outline } = value;
+  const remaining = new Set(value.remaining_item_ids);
+  const created = outline.work_items.filter((item) => Object.hasOwn(value.task_ids_by_plan_item, item.id));
+  const upcoming = outline.work_items.filter((item) => remaining.has(item.id));
+
+  function conditionLabel(condition: string | null, met: boolean | null) {
+    return condition ? t("condition", {
+      condition,
+      status: t(met === null ? "unknown" : met ? "met" : "unmet"),
+    }) : null;
+  }
+
+  return (
+    <section className="mt-6 rounded-2xl border border-[var(--border)] p-5" aria-labelledby="approved-plan-title">
+      <h4 id="approved-plan-title" className="font-semibold">{t("title")}</h4>
+      <p className="mt-2">{outline.objective}</p>
+      <ul className="mt-4 space-y-2">
+        {outline.deliverables.map((item) => (
+          <li key={item.id}>
+            <span className="font-medium">{item.title}</span>
+            <span className="ml-2 text-sm text-slate-600">{t(`requiredness.${item.requiredness}`)}</span>
+            {item.condition ? <p className="text-sm">{conditionLabel(item.condition, item.condition_met)}</p> : null}
+            {item.acceptance_criteria.length ? (
+              <ul className="list-disc pl-5 text-sm">
+                {item.acceptance_criteria.map((criterion) => (
+                  <li key={criterion.id}>{criterion.statement} ({t(`requiredness.${criterion.requiredness}`)})</li>
+                ))}
+              </ul>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        {[
+          { title: t("included"), values: outline.scope_in },
+          { title: t("excluded"), values: outline.scope_out },
+        ].filter(({ values }) => values.length).map(({ title, values }) => (
+          <div key={title}>
+            <h5 className="text-sm font-semibold">{title}</h5>
+            <ul className="mt-1 list-disc pl-4 text-sm">{values.map((entry, index) => <li key={`${index}-${entry}`}>{entry}</li>)}</ul>
+          </div>
+        ))}
+        {outline.success_criteria.length ? (
+          <div>
+            <h5 className="text-sm font-semibold">{t("successCriteria")}</h5>
+            <ul className="mt-1 list-disc pl-4 text-sm">{outline.success_criteria.map((item) => (
+              <li key={item.id}>{item.statement} ({t(`requiredness.${item.requiredness}`)}){item.condition ? <p>{conditionLabel(item.condition, item.condition_met)}</p> : null}</li>
+            ))}</ul>
+          </div>
+        ) : null}
+        {[
+          { title: t("created"), items: created },
+          { title: t("remaining"), items: upcoming },
+        ].map(({ title, items }) => (
+          <div key={title}>
+            <h5 className="text-sm font-semibold">{title}</h5>
+            {items.length ? <ul className="mt-1 list-disc pl-4 text-sm">{items.map((item) => <li key={item.id}>{item.title}</li>)}</ul> : <p className="mt-1 text-sm text-slate-600">{t("empty")}</p>}
+          </div>
+        ))}
+      </div>
     </section>
   );
 }

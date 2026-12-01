@@ -19,7 +19,10 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.adapters.ai_runtime import PlanningAIRuntime
 from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
 from app.modules.planning_runs.adapters.transaction import PostgreSQLPlanningRunTransactionFactory
-from app.modules.planning_runs.application.approval_ports import ApprovalDecision
+from app.modules.planning_runs.application.approval_ports import (
+    ApprovalDecision,
+    ApprovalDecisionResult,
+)
 from app.modules.planning_runs.application.approval_service import ApprovalService
 from app.modules.planning_runs.application.draft_ports import AdaptiveDraftReceipt
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
@@ -511,15 +514,22 @@ async def seed_pending_adaptive_approval(
 
 
 @pytest.mark.asyncio
-async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
+async def test_prepare_and_apply_adaptive_review_atomically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from app.modules.planning_runs.api.schemas import ProposalVersionResponse
     from app.modules.planning_runs.application.proposal_service import ProposalService
     from app.modules.planning_runs.domain.drafts import AdaptivePreparation
     from app.modules.planning_runs.domain.models import (
         PlanningRunForbiddenError,
         ProposalValidationError,
-        UnsupportedPlanningCapabilityError,
     )
+    from app.modules.reporting.adapters.transaction import ReportTransactions
+    from app.modules.reporting.domain.commands import CaptureReportCommand
+    from app.modules.reporting.domain.periods import ReportKind, normalize_period
+    from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
+    from app.modules.work.application.project_service import ProjectService
+    from app.modules.work.domain.projects import ProjectNotFoundError
     from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
 
     engine = create_database_engine(Settings(environment="test"))
@@ -549,6 +559,15 @@ async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
                         "acceptance_criteria": [
                             {"id": "DC", "statement": "Available", "requiredness": "REQUIRED"}
                         ],
+                    },
+                    {"id": "Later", "title": "Follow-up", "requiredness": "OPTIONAL"},
+                ],
+                "milestones": [
+                    {
+                        "id": "M",
+                        "title": "Course available",
+                        "deliverable_ids": ["D"],
+                        "target_day": 2,
                     }
                 ],
                 "work_items": [
@@ -566,7 +585,7 @@ async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
                     },
                     {
                         "plan_item_id": "F",
-                        "parent_id": "D",
+                        "parent_id": "Later",
                         "title": "Future edits",
                         "kind": "TASK",
                         "maturity": "OUTLINED",
@@ -689,16 +708,6 @@ async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
                 request_id="edit",
                 idempotency_key="edit",
             )
-        with pytest.raises(UnsupportedPlanningCapabilityError):
-            await approval.decide(
-                actor=actor,
-                approval_id=result.approval_id,
-                decision=ApprovalDecision.APPROVE,
-                expected_proposal_version=1,
-                reason=None,
-                request_id="approve",
-                idempotency_key="approve",
-            )
         async with engine.connect() as connection:
             org = {"org": actor.organization_id}
             assert (
@@ -724,5 +733,156 @@ async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
                     )
                     == 0
                 )
+        from app.modules.planning_runs.adapters import repository as planning_repository
+
+        async def fail_after_business_writes(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("simulated final write failure")
+
+        async def approve() -> ApprovalDecisionResult:
+            return await approval.decide(
+                actor=actor,
+                approval_id=result.approval_id,
+                decision=ApprovalDecision.APPROVE,
+                expected_proposal_version=result.proposal_version,
+                reason=None,
+                request_id="approve",
+                idempotency_key="approve",
+            )
+
+        from app.modules.organization.domain.roles import MembershipRole
+        from app.modules.planning_runs.domain.models import ProposalStaleError
+
+        colleague_user, colleague_id = uuid4(), uuid4()
+        employee_user, employee_id = uuid4(), uuid4()
+        async with engine.begin() as connection:
+            for user_id, member_id, role in (
+                (colleague_user, colleague_id, "MANAGER"),
+                (employee_user, employee_id, "EMPLOYEE"),
+            ):
+                await connection.execute(
+                    text(
+                        "INSERT INTO users (id,email_normalized,email_display,"
+                        "display_name,password_hash) VALUES (:id,:email,:email,'Reader','hash')"
+                    ),
+                    {"id": user_id, "email": f"{user_id.hex}@example.test"},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO memberships (id,organization_id,user_id,role) "
+                        "VALUES (:id,:org,:user,:role)"
+                    ),
+                    {"id": member_id, "org": actor.organization_id, "user": user_id, "role": role},
+                )
+        colleague = replace(actor, user_id=colleague_user, membership_id=colleague_id)
+        employee = replace(
+            actor, user_id=employee_user, membership_id=employee_id, role=MembershipRole.EMPLOYEE
+        )
+        with pytest.raises((PlanningRunForbiddenError, PlanningRunNotFoundError)):
+            await approval.decide(
+                actor=colleague,
+                approval_id=result.approval_id,
+                decision=ApprovalDecision.APPROVE,
+                expected_proposal_version=result.proposal_version,
+                reason=None,
+                request_id="other-manager",
+                idempotency_key="other-manager",
+            )
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM approvals WHERE id=:id"), {"id": result.approval_id}
+                )
+                == "PENDING"
+            )
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE memberships SET is_active=false WHERE id=:mid"),
+                {"mid": actor.membership_id},
+            )
+        with pytest.raises(PlanningRunForbiddenError):
+            await approve()
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE memberships SET is_active=true WHERE id=:mid"),
+                {"mid": actor.membership_id},
+            )
+            await connection.execute(
+                text(
+                    "UPDATE workflow_checkpoints SET state=jsonb_set(state,'{review_fingerprint}',"
+                    "to_jsonb(CAST(:digest AS text))) WHERE workflow_run_id=:run "
+                    "AND node='await_manager_decision'"
+                ),
+                {"run": run_id, "digest": "0" * 64},
+            )
+        with pytest.raises(ProposalStaleError):
+            await approve()
+        result = await prepare((saved.id_mapping["T"],), "prepare-after-stale")
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                planning_repository, "capture_project_baselines", fail_after_business_writes
+            )
+            with pytest.raises(RuntimeError, match="simulated final write failure"):
+                await approve()
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM projects WHERE organization_id=:org"),
+                    {"org": actor.organization_id},
+                )
+                == 0
+            )
+        applied = await approve()
+        assert (await approve()).created == applied.created
+        project_id = applied.created.project_id
+        assert project_id is not None and len(applied.created.task_ids) == 1
+        projects = ProjectService(
+            SqlAlchemyProjectTransactionFactory(create_session_factory(engine))
+        )
+        outline = await projects.get_approved_plan_outline(actor=actor, project_id=project_id)
+        assert outline is not None
+        assert outline.task_ids_by_plan_item == {saved.id_mapping["T"]: applied.created.task_ids[0]}
+        assert outline.milestone_ids_by_plan_item == {
+            saved.id_mapping["M"]: applied.created.milestone_ids[0]
+        }
+        assert outline.remaining_item_ids == (saved.id_mapping["F"],)
+        assert outline.approval_id == result.approval_id
+        assert "Private note" not in outline.model_dump_json()
+        assert (
+            await projects.get_approved_plan_outline(actor=colleague, project_id=project_id)
+            == outline
+        )
+        with pytest.raises(PlanningRunNotFoundError):
+            await service.get_snapshot(actor=colleague, draft_id=binding.draft_id)
+        with pytest.raises(ProjectNotFoundError):
+            await projects.get_approved_plan_outline(actor=employee, project_id=project_id)
+        with pytest.raises(ProjectNotFoundError):
+            await projects.get_approved_plan_outline(actor=outsider, project_id=project_id)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE tasks SET status='DONE', version=version+1 WHERE id=:task"),
+                {"task": applied.created.task_ids[0]},
+            )
+        report_transactions = ReportTransactions(create_session_factory(engine), "UTC")
+        async with report_transactions(colleague) as repository:
+            await repository.authenticate()
+            await repository.authorize_project(project_id)
+            now = await repository.captured_at()
+            report = await repository.snapshot_reader.capture(
+                CaptureReportCommand(
+                    report_id=uuid4(),
+                    snapshot_id=uuid4(),
+                    project_id=project_id,
+                    captured_at=now,
+                    period=normalize_period(ReportKind.DAILY, now.date(), "UTC", now),
+                )
+            )
+        assert report.verified_hash()
+        assert report.metrics["tasks.status.done_count"].value == 1
+        report_outline = next(
+            source for source in report.sources if source.resource_type == "APPROVED_PLAN_OUTLINE"
+        )
+        assert report_outline.facts["remaining_items"] == ["Future edits"]
+        assert report_outline.facts["completion_assessment"] == "UNVERIFIED"
+        assert "APPROVED_SCOPE_COMPLETION_UNVERIFIED" in report.limitations
     finally:
         await engine.dispose()

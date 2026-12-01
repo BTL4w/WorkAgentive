@@ -100,6 +100,7 @@ function planFetch({ criteria = [], mutation, goal = null, milestones = [], week
     const path = String(input);
     const mutated = mutation?.(path, init);
     if (mutated) return mutated;
+    if (path === `/api/v1/projects/${projectId}/planning-outline`) return response({ outline: null });
     if (path.startsWith("/api/v1/goals?")) return response(page(goal ? [goal] : []));
     if (path.startsWith("/api/v1/milestones?")) return response(page(milestones));
     if (path.startsWith(`/api/v1/projects/${projectId}/weeks?`)) return response(page(weeks));
@@ -325,4 +326,40 @@ describe("ProjectPlanPanel", () => {
     await waitFor(() => expect(goalLoads).toBeGreaterThan(1));
     expect(screen.getByRole("button", { name: "Add milestone" })).toBeEnabled();
   });
+});
+
+it("keeps the approved outline visible when all current tasks are done", async () => {
+  const done: Task = { ...task, status: "DONE" };
+  vi.stubGlobal("fetch", planFetch({
+    mutation: (path) => {
+      if (path.startsWith("/api/v1/tasks?")) return response(page([done]));
+      if (path !== `/api/v1/projects/${projectId}/planning-outline`) return;
+      return response({
+        outline: {
+          schema_version: "approved-plan-outline.v1",
+          remaining_item_ids: [secondTaskId],
+          task_ids_by_plan_item: { [taskId]: taskId },
+          outline: {
+            objective: "Launch the course",
+            scope_in: [],
+            scope_out: [],
+            success_criteria: [],
+            deliverables: [{ id: goal.id, title: "Course", requiredness: "REQUIRED", condition: null, condition_met: null, acceptance_criteria: [] }],
+            work_items: [
+              { id: taskId, title: done.title },
+              { id: secondTaskId, title: "Prepare the next module" },
+            ],
+          },
+        },
+      });
+    },
+  }));
+  try {
+    renderPanel({ locale: "en", tasks: [done] });
+    expect(await screen.findByRole("heading", { name: "Approved plan" })).toBeVisible();
+    expect(screen.getByText("Prepare the next module")).toBeVisible();
+    expect(screen.getByText("Remaining outline")).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

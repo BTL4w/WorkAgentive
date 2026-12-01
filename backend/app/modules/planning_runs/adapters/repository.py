@@ -87,6 +87,7 @@ from app.modules.work.adapters.database_models import (
     TaskModel,
 )
 from app.modules.work.application.shared_commands import build_project_draft, build_task_draft
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 from app.modules.work.domain.projects import ProjectError
 from app.modules.work.domain.tasks import TaskError, TaskStatus
 from app.modules.work.planning.adapters.database_models import (
@@ -296,22 +297,35 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         request_fingerprint = str(values["request_fingerprint"])
         operation = f"approval.decision:{approval_id}"
 
-        decision_content = await self._session.scalar(
-            select(ProposalVersionModel.content)
-            .join(
-                ApprovalModel,
-                (
-                    (ApprovalModel.organization_id == ProposalVersionModel.organization_id)
-                    & (ApprovalModel.proposal_id == ProposalVersionModel.proposal_id)
-                    & (ApprovalModel.proposal_version_number == ProposalVersionModel.version_number)
-                ),
+        decision_source = (
+            await self._session.execute(
+                select(ProposalVersionModel.content, ProposalVersionModel.workflow_version)
+                .join(
+                    ApprovalModel,
+                    (
+                        (ApprovalModel.organization_id == ProposalVersionModel.organization_id)
+                        & (ApprovalModel.proposal_id == ProposalVersionModel.proposal_id)
+                        & (
+                            ApprovalModel.proposal_version_number
+                            == ProposalVersionModel.version_number
+                        )
+                    ),
+                )
+                .where(
+                    ApprovalModel.organization_id == actor.organization_id,
+                    ApprovalModel.id == approval_id,
+                )
             )
-            .where(
-                ApprovalModel.organization_id == actor.organization_id,
-                ApprovalModel.id == approval_id,
-            )
+        ).one_or_none()
+        is_adaptive = (
+            decision_source is not None
+            and decision_source.workflow_version == ADAPTIVE_WORKFLOW_VERSION
         )
-        if decision_content is not None and "risk_replan" in decision_content:
+        if is_adaptive and not await self._session.scalar(
+            select(active_actor_scope(actor, manager=True))
+        ):
+            raise PlanningRunForbiddenError
+        if decision_source is not None and "risk_replan" in decision_source.content:
             await self.authenticate_risk_plan_actor(actor=actor)
 
         replay = await self._find_replay(
@@ -350,6 +364,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         )
         if approval_model is None:
             raise PlanningRunNotFoundError
+
+        if is_adaptive and not await self._session.scalar(
+            select(active_actor_scope(actor, manager=True))
+        ):
+            raise PlanningRunForbiddenError
 
         # A concurrent same-key request may have completed while this request
         # waited on the approval lock. Re-read after acquiring the final lock.
@@ -412,11 +431,27 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             raise PlanningRunNotFoundError
         if run_model.status != WorkflowRunStatus.WAITING_FOR_DECISION.value:
             raise ApprovalStateConflictError
-        if decision is ApprovalDecision.APPROVE and (
+        from app.modules.planning_runs.adapters.draft_repository import (
+            PostgreSQLPlanningDraftReader,
+        )
+
+        adaptive_run = (
             run_model.workflow_version == ADAPTIVE_WORKFLOW_VERSION
             or version_model.planning_review is not None
-        ):
-            raise UnsupportedPlanningCapabilityError("adaptive plan application is unavailable")
+        )
+        draft_reader = None
+        if adaptive_run:
+            # Resolve authority before reporting stale source data. A stale decision
+            # causes a separate lifecycle mutation, so a non-owner must never reach it.
+            active_membership = await self._session.scalar(
+                select(func.lock_active_membership(actor.organization_id, actor.membership_id))
+            )
+            if not active_membership or not await self._session.scalar(
+                select(active_actor_scope(actor, manager=True))
+            ):
+                raise PlanningRunForbiddenError
+            draft_reader = PostgreSQLPlanningDraftReader(self._session)
+            await draft_reader.authorize(actor, run_model.id)
         checkpoint = await self._session.scalar(
             select(WorkflowCheckpointModel)
             .where(
@@ -445,6 +480,21 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         if not bool(current_validation.get("can_approve", False)):
             raise ProposalValidationError
 
+        review: PlanningReviewV1 | None = None
+        if adaptive_run and decision is ApprovalDecision.APPROVE:
+            from app.modules.planning_runs.adapters.adaptive_apply import verify_adaptive_review
+
+            assert draft_reader is not None
+            review = await verify_adaptive_review(
+                drafts=draft_reader,
+                actor=actor,
+                run=run_model,
+                version=version_model,
+                checkpoint=checkpoint,
+                approval_id=approval_id,
+                content=normalized,
+            )
+
         now = datetime.now(UTC)
         idempotency = self._new_idempotency(
             actor=actor,
@@ -462,6 +512,9 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                     now=now,
                     request_id=request_id,
                     idempotency_key=idempotency_key,
+                    adaptive_review=(review, approval_id, proposal_model.id, expected_version)
+                    if review is not None
+                    else None,
                 )
             except (
                 AcceptanceCriterionError,
@@ -582,6 +635,14 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         assert isinstance(actor, AuthenticatedActor)
         assert isinstance(approval_id, UUID)
         expected_version = cast(int, values["expected_proposal_version"])
+        proposal_id = await self._session.scalar(
+            select(ApprovalModel.proposal_id).where(
+                ApprovalModel.organization_id == actor.organization_id,
+                ApprovalModel.id == approval_id,
+            )
+        )
+        if proposal_id is not None:
+            await self._lock_proposal_workflow(actor.organization_id, proposal_id)
         approval = await self._session.scalar(
             select(ApprovalModel)
             .where(
@@ -839,6 +900,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         now: datetime,
         request_id: str = "approved-plan-capture",
         idempotency_key: str | None = None,
+        adaptive_review: tuple[PlanningReviewV1, UUID, UUID, int] | None = None,
     ) -> CreatedBusinessIds:
         if "risk_replan" in content:
             return await RiskPlanPersistence(self._session, self._reporting_timezone).apply(
@@ -865,19 +927,18 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             description=cast(str | None, project_data.get("description")),
         )
         project_id = uuid4()
-        self._session.add(
-            ProjectModel(
-                id=project_id,
-                organization_id=actor.organization_id,
-                name=project_draft.name,
-                description=project_draft.description,
-                version=1,
-                created_by_membership_id=actor.membership_id,
-                updated_by_membership_id=actor.membership_id,
-                created_at=now,
-                updated_at=now,
-            )
+        project = ProjectModel(
+            id=project_id,
+            organization_id=actor.organization_id,
+            name=project_draft.name,
+            description=project_draft.description,
+            version=1,
+            created_by_membership_id=actor.membership_id,
+            updated_by_membership_id=actor.membership_id,
+            created_at=now,
+            updated_at=now,
         )
+        self._session.add(project)
         await self._session.flush()
         goal_draft = GoalDraft.create(
             project_id=project_id,
@@ -1141,6 +1202,21 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                 )
             )
         await self._session.flush()
+        if adaptive_review is not None:
+            review, approval_id, proposal_id, proposal_version = adaptive_review
+            project.approved_plan_outline = ApprovedPlanOutlineV1(
+                proposal_id=proposal_id,
+                proposal_version=proposal_version,
+                approval_id=approval_id,
+                draft_binding=review.binding,
+                review_fingerprint=review.fingerprint,
+                outline=review.outline,
+                remaining_item_ids=review.remaining_item_ids,
+                task_ids_by_plan_item={UUID(ref): task_id for ref, task_id in task_by_ref.items()},
+                milestone_ids_by_plan_item={
+                    UUID(ref): milestone_id for ref, milestone_id in milestone_by_ref.items()
+                },
+            ).model_dump(mode="json")
         await capture_project_baselines(
             self._session,
             actor,

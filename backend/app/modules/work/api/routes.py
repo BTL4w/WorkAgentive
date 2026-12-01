@@ -14,6 +14,7 @@ from app.modules.work.api.dependencies import ProjectServiceDependency
 from app.modules.work.api.schemas import (
     ProjectCreateRequest,
     ProjectPageResponse,
+    ProjectPlanningOutlineResponse,
     ProjectResponse,
     ProjectUpdateRequest,
 )
@@ -151,6 +152,23 @@ async def get_project(
         _raise_project_error(error)
     response.headers["ETag"] = f'"{project.version}"'
     return ProjectResponse.from_domain(project)
+
+
+@router.get(
+    "/{project_id}/planning-outline",
+    response_model=ProjectPlanningOutlineResponse,
+    responses=_ERROR_RESPONSES,
+)
+async def get_project_planning_outline(
+    project_id: UUID,
+    actor: ActorDependency,
+    service: ProjectServiceDependency,
+) -> ProjectPlanningOutlineResponse:
+    try:
+        outline = await service.get_approved_plan_outline(actor=actor, project_id=project_id)
+    except ProjectError as error:
+        _raise_project_error(error)
+    return ProjectPlanningOutlineResponse(outline=outline)
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse, responses=_ERROR_RESPONSES)

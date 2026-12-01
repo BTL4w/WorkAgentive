@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
 from app.modules.work.adapters.database_models import (
@@ -26,6 +27,7 @@ from app.modules.work.application.ports import (
     ProjectPage,
     ProjectRepository,
 )
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 from app.modules.work.domain.projects import (
     IdempotencyKeyReusedError,
     Project,
@@ -128,11 +130,14 @@ class SqlAlchemyProjectRepository:
             total=total or 0,
         )
 
-    async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project | None:
+    async def _visible_project(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> ProjectModel | None:
         await self._activate_actor(actor)
         predicates = [
             ProjectModel.organization_id == actor.organization_id,
             ProjectModel.id == project_id,
+            active_actor_scope(actor, manager=actor.role is not MembershipRole.EMPLOYEE),
         ]
         if actor.role is MembershipRole.EMPLOYEE:
             predicates.append(
@@ -144,8 +149,21 @@ class SqlAlchemyProjectRepository:
                 )
                 .exists()
             )
-        model = await self._session.scalar(select(ProjectModel).where(*predicates))
+        return await self._session.scalar(select(ProjectModel).where(*predicates))
+
+    async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project | None:
+        model = await self._visible_project(actor=actor, project_id=project_id)
         return _to_domain(model) if model is not None else None
+
+    async def get_approved_plan_outline(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> ApprovedPlanOutlineV1 | None:
+        model = await self._visible_project(actor=actor, project_id=project_id)
+        if model is None:
+            raise ProjectNotFoundError
+        if model.approved_plan_outline is None:
+            return None
+        return ApprovedPlanOutlineV1.model_validate(model.approved_plan_outline)
 
     async def _find_replay(
         self,
