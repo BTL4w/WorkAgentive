@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     exa_api_key: SecretStr | None = None
     progressive_planning_enabled: bool = False
     adaptive_planning_enabled: bool = False
+    adaptive_planning_skills_enabled: bool = False
     report_evaluation_hosted_enabled: bool = False
     report_evaluation_budget_tokens: int = Field(default=100000, ge=1, le=1000000)
     ai_model: str = ""

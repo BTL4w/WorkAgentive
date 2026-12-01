@@ -238,13 +238,13 @@ function AdaptiveDraftRevision({
   const [field, setField] = useState("");
   const [instruction, setInstruction] = useState("");
   const { items, criteria } = revisionTargets(snapshot.content);
-  if (!items.length && !criteria.length) return null;
   const criterion = criteria.find((item) => item.id === target);
-  const operations: ("update_acceptance" | "update_item")[] = [
-    criterion ? "update_acceptance" : "update_item",
-  ];
-  const fields: readonly string[] = criterion ? criterionFields : itemFields;
-  const valid = (criterion || items.some((item) => item.id === target)) && fields.includes(field) && instruction.trim();
+  const objective = target === snapshot.draft_id;
+  const operation: "update_objective" | "update_acceptance" | "update_item" =
+    objective ? "update_objective" : criterion ? "update_acceptance" : "update_item";
+  const fields: readonly string[] = objective ? ["objective"] : criterion ? criterionFields : itemFields;
+  const valid = (objective || criterion || items.some((item) => item.id === target))
+    && fields.includes(field) && instruction.trim();
   return (
     <details>
       <summary>{a("revise")}</summary>
@@ -258,7 +258,7 @@ function AdaptiveDraftRevision({
             kind: "PLANNING_DRAFT_UPDATE",
             adaptive_edit: {
               target_ids: criterion ? [criterion.parentId, target] : [target],
-              operations,
+              operations: [operation],
               field_masks: { [target]: [field] },
             },
           }, instruction.trim());
@@ -275,6 +275,7 @@ function AdaptiveDraftRevision({
             }}
           >
             <option value="">{a("chooseTarget")}</option>
+            <option value={snapshot.draft_id}>{a("fields.objective")}</option>
             {items.length > 0 && (
               <optgroup label={a("workItems")}>
                 {items.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}

@@ -66,6 +66,11 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     PublishedResponse,
 )
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
+from work_management_ai.agents.planning.contracts import (
+    ADAPTIVE_PLANNING_AGENT_VERSION,
+    ADAPTIVE_PLANNING_MANIFESTS,
+    ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
+)
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.mock import MockModelGateway
@@ -201,7 +206,8 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
         if identifier == AgentId.RETRIEVE and not retrieval_enabled:
             continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", "agent.v2.yaml")
-    registry.register_resource("work_management_ai.agents.planning", "agent.adaptive.yaml")
+    for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
+        registry.register_resource("work_management_ai.agents.planning", resource)
 
 
 def build_native_gateway(settings: Settings) -> NativeToolGateway:
@@ -222,7 +228,7 @@ class DriverAdmission:
         self._settings = settings
         self._artifacts = artifacts
 
-    def _pin(self, *, adaptive: bool = False) -> PinnedDriver:
+    def _pin(self, *, planning_version: str | None = None) -> PinnedDriver:
         provider = self._settings.ai_provider
         if provider == "disabled":
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
@@ -232,9 +238,9 @@ class DriverAdmission:
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
         agent = self._artifacts.agent
         specialist_pins = self._artifacts.specialist_pins
-        if adaptive:
+        if planning_version is not None:
             manifest = load_agent_manifest_resource(
-                "work_management_ai.agents.planning", "agent.adaptive.yaml"
+                "work_management_ai.agents.planning", ADAPTIVE_PLANNING_MANIFESTS[planning_version]
             )
             specialist_pins = tuple(
                 VersionPin(
@@ -261,7 +267,9 @@ class DriverAdmission:
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
-        if pin != self._pin() and pin != self._pin(adaptive=True):
+        if pin != self._pin() and not any(
+            pin == self._pin(planning_version=version) for version in ADAPTIVE_PLANNING_MANIFESTS
+        ):
             raise SessionError("DRIVER_PIN_MISMATCH")
         return pin
 
@@ -284,7 +292,14 @@ class DriverAdmission:
             or settings.ai_provider == "disabled"
         ):
             return None
-        return self._pin(adaptive=settings.adaptive_planning_enabled)
+        planning_version = None
+        if settings.adaptive_planning_enabled:
+            planning_version = (
+                ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION
+                if settings.adaptive_planning_skills_enabled
+                else ADAPTIVE_PLANNING_AGENT_VERSION
+            )
+        return self._pin(planning_version=planning_version)
 
 
 class _CanonicalExploration:
@@ -570,7 +585,8 @@ class ToolLoopTurnExecutor:
                 else ()
             )
             if self._planning_references is not None and any(
-                verify.reference == AgentId.PLANNING.value and verify.version == "2.0.0"
+                verify.reference == AgentId.PLANNING.value
+                and verify.version in ADAPTIVE_PLANNING_MANIFESTS
                 for verify in pin.specialist_versions
             ):
                 seeded = (*seeded, *await self._planning_references.from_conversation(actor, turn))

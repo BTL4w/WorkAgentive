@@ -1,0 +1,22 @@
+schema_version: "2.0"
+name: evaluate_plan
+version: "1.0.0"
+owner: planning-agent
+description: "Use when the user asks whether an identified draft or proposal is actionable, feasible, or sufficient to meet its stated outcomes."
+runnable_by_agents: [planning]
+allowed_tools: []
+risk_level: READ_ONLY
+input_contract: work_management_ai.workflows.planning.adaptive_materialization.SharedPlanOutline
+output_contract: work_management_ai.agents.planning.contracts.AdaptivePlanningAssessment
+evaluators: [planning_schema@1, planning_invariants@1, planning_grounding@1]
+triggers: ["request for a plan assessment"]
+required_context: [authenticated_actor, tenant_scope, context_references]
+approval: NONE
+stop_conditions: [review_findings_or_missing_evidence]
+instructions:
+  id: instructions
+  path: evaluate-plan/SKILL.md
+  sha256: 5139cfeba8db2637447ea19700db641f521ce9bee60d365af48b87cc7908a2df
+  size_bytes: 1289
+  media_type: text/markdown
+resources: []

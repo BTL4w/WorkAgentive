@@ -1,9 +1,15 @@
 """Adaptive planning saves sufficient drafts and repairs only actionable failures."""
 
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel
 
+from work_management_ai.model_gateway.contracts import (
+    StructuredModelRequest,
+    StructuredModelResponse,
+)
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
 from work_management_ai.schemas.progressive_planning import DraftBinding
@@ -12,7 +18,11 @@ from work_management_ai.workflows.planning.adaptive_graph import (
     AdaptivePlanningState,
     run_adaptive_planning,
 )
-from work_management_ai.workflows.planning.adaptive_patch import DraftPatch, RequestedChangeScope
+from work_management_ai.workflows.planning.adaptive_patch import (
+    DraftPatch,
+    RequestedChangeScope,
+    allocate_candidate_ids,
+)
 from work_management_ai.workflows.planning.context import (
     PermittedPlanningContext,
     PlanningContextRequest,
@@ -139,8 +149,6 @@ async def test_graph_repairs_rejected_draft_without_unnecessary_extra_call() -> 
 
 @pytest.mark.asyncio
 async def test_restarted_graph_recognizes_a_candidate_rejected_before_crash() -> None:
-    from dataclasses import replace
-
     store = Store(error="DEPENDENCY_CYCLE")
     model = MockModelGateway(fixtures={"planning.adaptive.en.create": {"draft": candidate()}})
     first = await run_adaptive_planning(
@@ -165,3 +173,80 @@ async def test_restarted_graph_recognizes_a_candidate_rejected_before_crash() ->
     )
     assert result.safe_error_code == "PLANNING_NO_PROGRESS"
     assert store.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["create", "revise", "unbound", "ablated"])
+async def test_adaptive_skills_activate_for_matching_goals_and_skip_unneeded_skill(
+    mode: str,
+) -> None:
+    class RecordingGateway(MockModelGateway):
+        prompts: list[str]
+
+        def __init__(self, fixtures: dict[str, object]) -> None:
+            super().__init__(fixtures=fixtures)
+            self.prompts = []
+
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            self.prompts.append("\n".join(message.content for message in request.messages))
+            return await super().generate_structured(request)
+
+    class PatchStore(Store):
+        async def patch_draft(
+            self, patch: DraftPatch, requested_scope: RequestedChangeScope
+        ) -> DraftBinding:
+            self.calls += 1
+            return patch.binding
+
+    store = PatchStore()
+    request = replace(
+        state(),
+        skill_refs=()
+        if mode == "ablated"
+        else ("construct_project_plan@1", "maintain_project_plan@1", "evaluate_plan@1"),
+    )
+    reply: dict[str, object] = {"draft": candidate()}
+    if mode in {"revise", "unbound"}:
+        draft, ids = allocate_candidate_ids(PlanningDraftCandidate.model_validate(candidate()))
+        target = ids["publish"]
+        scope = RequestedChangeScope(
+            target_ids=(target,),
+            operations=("update_item",),
+            evidence_refs=("brief",),
+            field_masks={target: frozenset({"title"})},
+        )
+        request = replace(
+            request,
+            current_draft=draft,
+            current_binding=store.binding,
+            authorized_scope=scope if mode == "revise" else None,
+        )
+        reply = {
+            "patch": {
+                "binding": store.binding,
+                "operations": [
+                    {"op": "update_item", "target_id": target, "title": "Publish approved page"},
+                ],
+            },
+            "requested_scope": scope,
+        }
+    gateway = RecordingGateway(
+        {
+            f"planning.adaptive.en.{'revise' if mode == 'revise' else 'create'}": reply,
+        }
+    )
+    result = await run_adaptive_planning(
+        request, gateway=gateway, context_port=Context(), persistence=store
+    )
+    if mode == "unbound":
+        assert result.outcome == "NEEDS_INPUT"
+        assert not gateway.prompts and store.calls == 0
+        return
+    assert result.outcome == "DRAFT_AVAILABLE"
+    assert len(gateway.prompts) == store.calls == 1
+    prompt = gateway.prompts[0]
+    assert ("# Construct a project plan" in prompt) == (mode == "create")
+    assert ("# Maintain a project plan" in prompt) == (mode == "revise")
+    assert "# Evaluate a plan" not in prompt

@@ -213,8 +213,9 @@ async def test_candidate_worker_executes_the_saved_pin_after_rollback(planning: 
     await run_candidate_turn(planning=planning)
 
 
-async def test_adaptive_candidate_publishes_exact_draft_after_worker_wake() -> None:
-    await run_candidate_turn(planning=True, adaptive=True)
+@pytest.mark.parametrize("skills", [False, True])
+async def test_adaptive_candidate_publishes_exact_draft_after_worker_wake(skills: bool) -> None:
+    await run_candidate_turn(planning=True, adaptive=True, skills=skills)
 
 
 async def test_adaptive_candidate_binds_question_after_worker_wake(
@@ -241,6 +242,7 @@ async def run_candidate_turn(
     *,
     planning: bool,
     adaptive: bool = False,
+    skills: bool = False,
     clarification: bool = False,
     interrupt: Callable[
         [AsyncEngine, AssistantJob, AssistantJobService, list[Exception]], Awaitable[None]
@@ -272,6 +274,7 @@ async def run_candidate_turn(
         ai_model="native-test",
         progressive_planning_enabled=True,
         adaptive_planning_enabled=adaptive,
+        adaptive_planning_skills_enabled=skills,
         orchestrator_driver="tool_loop",
         orchestrator_tool_loop_organizations=(organization_id,),
     )
@@ -378,7 +381,7 @@ async def run_candidate_turn(
             for pin in registry.specialist_pins(
                 goal_directed=True,
                 versions={
-                    AgentId.PLANNING: "2.0.0"
+                    AgentId.PLANNING: ("2.1.0" if skills else "2.0.0")
                     if adaptive
                     else next(
                         item.version
@@ -475,7 +478,11 @@ async def run_candidate_turn(
             actors=actors,
             admission=DriverAdmission(
                 settings.model_copy(
-                    update={"orchestrator_driver": "legacy", "adaptive_planning_enabled": False}
+                    update={
+                        "orchestrator_driver": "legacy",
+                        "adaptive_planning_enabled": False,
+                        "adaptive_planning_skills_enabled": False,
+                    }
                 ),
                 artifacts,
             ),

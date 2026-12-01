@@ -279,7 +279,7 @@ const adaptiveDraftCardBinding = {
 const adaptiveEditSchema = strict({
   target_ids: z.array(uuid),
   operations: z.array(z.enum([
-    "update_item", "update_acceptance", "add_child", "add_dependency",
+    "update_objective", "update_item", "update_acceptance", "add_child", "add_dependency",
     "remove_dependency", "remove_item",
   ])),
   field_masks: z.record(uuid, z.array(z.string())),

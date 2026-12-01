@@ -406,6 +406,7 @@
           "DETAILED": "Đã chi tiết"
         },
         "fields": {
+          "objective": "Mục tiêu kế hoạch",
           "title": "Tiêu đề",
           "description": "Mô tả",
           "expected_outcome": "Kết quả mong đợi",

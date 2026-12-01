@@ -16,6 +16,10 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     RequestedHandoff,
 )
+from work_management_ai.workflows.planning.adaptive_materialization import (
+    PlanningReviewV1,
+    SharedPlanOutline,
+)
 
 
 class _StrictFrozenModel(BaseModel):
@@ -124,6 +128,11 @@ class PlanningStepPlan(_StrictFrozenModel):
 
 
 ADAPTIVE_PLANNING_AGENT_VERSION = "2.0.0"
+ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.1.0"
+ADAPTIVE_PLANNING_MANIFESTS = {
+    ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
+    ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
+}
 
 type AdaptivePlanningOperation = Literal[
     PlanningOperation.CREATE,
@@ -161,17 +170,28 @@ class AdaptivePlanningIntent(_StrictFrozenModel):
     target_version: int | None = Field(default=None, ge=1, strict=True)
 
 
+class AdaptivePlanningAssessmentIntent(AdaptivePlanningIntent):
+    assess: bool = False
+
+
+class AdaptivePlanningAssessment(_StrictFrozenModel):
+    summary: str = Field(min_length=1, max_length=4000)
+
+
 class AdaptivePlanningGoal(_StrictFrozenModel):
     """Planning intent with source text and an exact runtime-bound target."""
 
     operation: AdaptivePlanningOperation
     source_text: str = Field(min_length=1, max_length=8_000)
     target: ContextReference | None = None
+    assess: bool = False
 
     @model_validator(mode="after")
     def validate_target(self) -> "AdaptivePlanningGoal":
         if not self.source_text.strip():
             raise ValueError("PLANNING_SOURCE_TURN_EMPTY")
+        if self.assess and self.operation is not PlanningOperation.EXPLAIN:
+            raise ValueError("PLANNING_ASSESSMENT_REQUIRES_READ")
         if self.operation is PlanningOperation.CREATE:
             if self.target is not None:
                 raise ValueError("PLANNING_TARGET_UNEXPECTED")
@@ -188,6 +208,10 @@ class AdaptivePlanningGoal(_StrictFrozenModel):
 class AdaptivePlanningReceipt(_StrictFrozenModel):
     output: PlanningAgentOutput | None = None
     evidence: tuple[ContextReference, ...] = Field(default=(), max_length=16)
+    assessment_outline: SharedPlanOutline | None = None
+    prepared_review: PlanningReviewV1 | None = None
+    historical: bool = False
+    remaining_item_ids: tuple[UUID, ...] = ()
     question: str | None = Field(default=None, min_length=1, max_length=4_000)
 
     @model_validator(mode="after")

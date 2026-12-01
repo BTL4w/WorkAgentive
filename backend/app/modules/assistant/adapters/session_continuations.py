@@ -58,7 +58,7 @@ from app.modules.planning_runs.adapters.database_models import (
 )
 from app.modules.planning_runs.domain.models import WorkflowEvent
 from app.modules.reporting.adapters.usage_models import ReportGenerationJobModel
-from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_AGENT_VERSION
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.runtime.context_exploration import ContextUseAccessPort
 from work_management_ai.runtime.continuation import ResolvedContextBinding
 from work_management_ai.runtime.contracts import PlanningDraftResponseBlock, QuestionResponseBlock
@@ -896,7 +896,7 @@ class PostgreSQLContinuations:
                     outcome = await self._workflow_outcome(actor, row, linked)
                     if (
                         row.kind == "WORKFLOW_RESULT"
-                        and agent.agent_version == ADAPTIVE_PLANNING_AGENT_VERSION
+                        and agent.agent_version in ADAPTIVE_PLANNING_MANIFESTS
                         and outcome in {"DRAFT_AVAILABLE", "NEEDS_INPUT"}
                     ):
                         blocks, _, _ = AssistantProjectionService.map_workflow_event(linked)

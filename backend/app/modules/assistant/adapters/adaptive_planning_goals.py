@@ -22,6 +22,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStatus,
 )
 from work_management_ai.agents.planning.contracts import (
+    ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
     AdaptivePlanningError,
     AdaptivePlanningGoal,
     AdaptivePlanningReceipt,
@@ -29,6 +30,12 @@ from work_management_ai.agents.planning.contracts import (
     PlanningOperation,
 )
 from work_management_ai.runtime.contracts import AgentHandoffV2, ContextReference
+from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+from work_management_ai.workflows.planning.adaptive_materialization import (
+    PlanningReviewV1,
+    SharedPlanOutline,
+    shareable_plan_outline,
+)
 
 
 def _proposal_digest(version: ProposalVersion) -> str:
@@ -185,6 +192,10 @@ class AssistantAdaptivePlanning:
             if goal.target is None:
                 raise PlanningRunNotFoundError
             resource = await self.references.read(self.actor, handoff.source_turn_ref, goal.target)
+            outline: SharedPlanOutline | None = None
+            prepared_review: PlanningReviewV1 | None = None
+            remaining: tuple[UUID, ...] = ()
+            historical = False
             if isinstance(resource, PlanningDraftSnapshot):
                 draft = resource
                 brief = cast(dict[str, object], draft.content.content.get("brief", {}))
@@ -193,12 +204,20 @@ class AssistantAdaptivePlanning:
                     draft.content.content.get("objective", brief.get("objective", {})),
                 )
                 title = str(objective.get("value", ""))
+                if (
+                    goal.assess
+                    and draft.content.content.get("schema_version") == "planning-draft.v2"
+                ):
+                    adaptive = PlanningDraftV2.model_validate(draft.content.content)
+                    outline = shareable_plan_outline(adaptive, {})
+                    remaining = tuple(item.plan_item_id for item in adaptive.work_items)
                 summary = (
                     f"Bản nháp v{draft.draft_version}: {title}"
                     if handoff.locale == "vi"
                     else f"Draft v{draft.draft_version}: {title}"
                 )
-                if draft.current_version != draft.draft_version:
+                historical = draft.current_version != draft.draft_version
+                if historical:
                     summary += (
                         " (bản lịch sử)" if handoff.locale == "vi" else " (historical version)"
                     )
@@ -222,12 +241,17 @@ class AssistantAdaptivePlanning:
                     else f"Proposal v{version.version_number}"
                 )
                 if review is not None:
+                    if goal.assess:
+                        prepared_review = review
+                        outline = review.outline
+                        remaining = review.remaining_item_ids
                     summary += f" · {len(review.selected_item_ids)} " + (
                         "công việc đã chọn để duyệt"
                         if handoff.locale == "vi"
                         else "tasks selected for review"
                     )
-                if version.version_number != proposal.current_version_number:
+                historical = version.version_number != proposal.current_version_number
+                if historical:
                     summary += (
                         " (bản lịch sử)" if handoff.locale == "vi" else " (historical version)"
                     )
@@ -251,7 +275,14 @@ class AssistantAdaptivePlanning:
                     awaiting="NONE",
                     public_summary=resource.input_goal_text,
                 )
-            return AdaptivePlanningReceipt(output=output, evidence=(goal.target,))
+            return AdaptivePlanningReceipt(
+                output=output,
+                evidence=(goal.target,),
+                assessment_outline=outline,
+                prepared_review=prepared_review,
+                historical=historical,
+                remaining_item_ids=remaining,
+            )
         except (PlanningRunDomainError, ValueError) as error:
             raise AdaptivePlanningError("PLANNING_CONTEXT_UNAVAILABLE") from error
 
@@ -274,6 +305,11 @@ class AssistantAdaptivePlanning:
                     locale=handoff.locale,
                     request_id=key,
                     idempotency_key=f"assistant:{handoff.source_turn_ref}:planning:create:v2",
+                    planning_agent_version=(
+                        handoff.target_agent_version
+                        if handoff.target_agent_version == ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION
+                        else None
+                    ),
                 )
             else:
                 if goal.target is None:

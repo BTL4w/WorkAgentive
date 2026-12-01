@@ -42,6 +42,8 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
+from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate, PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding, PlanningQuestion
@@ -418,6 +420,27 @@ async def execute_adaptive_job(
                 node_grants=authorized.node_grants,
                 edge_grants=authorized.edge_grants,
             )
+        pinned_version: object = job.payload.get("planning_agent_version")
+        if job.job_type == "planning.resume":
+            pinned_version = await session.scalar(
+                select(WorkflowJobModel.payload["planning_agent_version"].astext).where(
+                    WorkflowJobModel.organization_id == run.organization_id,
+                    WorkflowJobModel.workflow_run_id == run.id,
+                    WorkflowJobModel.job_type == "planning.start",
+                )
+            )
+        skill_refs: tuple[str, ...] = ()
+        if pinned_version is not None:
+            if (
+                not isinstance(pinned_version, str)
+                or pinned_version not in ADAPTIVE_PLANNING_MANIFESTS
+            ):
+                raise WorkflowRunStateError("adaptive planning agent pin unavailable")
+            skill_refs = load_yaml_resource(
+                "work_management_ai.agents.planning",
+                ADAPTIVE_PLANNING_MANIFESTS[pinned_version],
+                GoalDirectedAgentManifest,
+            ).allowed_skills
         progress = (
             latest.state if latest and latest.state.get("execution_id") == str(job.id) else {}
         )
@@ -438,6 +461,7 @@ async def execute_adaptive_job(
         model_calls_used=int(progress.get("model_calls_used", 0)),
         repair_codes=tuple(progress.get("repair_codes", ())),
         rejected_candidate_digests=tuple(progress.get("rejected_candidate_digests", ())),
+        skill_refs=skill_refs,
     )
     gateway = ProgressiveBudgetGateway(
         WorkflowRecordingModelGateway(

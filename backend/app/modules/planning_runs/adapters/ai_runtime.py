@@ -521,13 +521,27 @@ class _Phase2MockModelGateway:
             }
         if key.startswith("planning_agent.") and key.endswith(".adaptive_goal_intake"):
             source = str(payload.get("source_turn", "")).casefold()
-            if any(token in source for token in ("explain", "giải thích", "evaluate", "đánh giá")):
-                return {"operation": "EXPLAIN"}
+            assess = any(token in source for token in ("evaluate", "đánh giá"))
+            if assess or any(token in source for token in ("explain", "giải thích")):
+                return {
+                    "operation": "EXPLAIN",
+                    **(
+                        {"assess": assess} if "assess" in request.output_schema.model_fields else {}
+                    ),
+                }
             if any(token in source for token in ("revise", "update", "sửa", "điều chỉnh")):
                 return {"operation": "UPDATE_DRAFT"}
             if len(source.split()) >= 4:
                 return {"operation": "CREATE"}
             return {"operation": None}
+        if key.startswith("planning_agent.") and key.endswith(".assess_plan"):
+            return {
+                "summary": (
+                    "Cần đối chiếu tiêu chí nghiệm thu với bằng chứng thực tế."
+                    if locale == "vi"
+                    else "Compare the acceptance criteria with actual evidence."
+                )
+            }
         raise ModelUnavailableError("model fixture unavailable")
 
     @staticmethod

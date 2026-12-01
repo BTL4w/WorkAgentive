@@ -17,7 +17,7 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRecommendationSnapshot,
 )
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
-from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_AGENT_VERSION
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -372,7 +372,7 @@ def _build_output(
 
 
 def _is_adaptive_planning(agent_id: AgentId, version: str) -> bool:
-    return agent_id is AgentId.PLANNING and version == ADAPTIVE_PLANNING_AGENT_VERSION
+    return agent_id is AgentId.PLANNING and version in ADAPTIVE_PLANNING_MANIFESTS
 
 
 def _planning_clarification(

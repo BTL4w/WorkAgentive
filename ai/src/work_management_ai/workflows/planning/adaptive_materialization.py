@@ -186,7 +186,7 @@ class PlanningReviewV1(PlanningReviewContent):
     fingerprint: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
-def _shareable_outline(
+def shareable_plan_outline(
     draft: PlanningDraftV2, conditions: Mapping[UUID, bool]
 ) -> SharedPlanOutline:
     def text_value(value: str | int | list[str] | None) -> str | int | tuple[str, ...] | None:
@@ -645,7 +645,7 @@ def evaluate_materialization(
             for ref, issues in reasons.items()
         ),
         findings=tuple(findings),
-        outline=_shareable_outline(draft, conditions),
+        outline=shareable_plan_outline(draft, conditions),
         selected_item_ids=tuple(ref for ref in items if ref in selected),
         remaining_item_ids=tuple(
             ref for ref in items if ref not in selected and ref not in existing

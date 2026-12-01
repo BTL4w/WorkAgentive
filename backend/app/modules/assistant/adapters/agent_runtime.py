@@ -52,6 +52,7 @@ from work_management_ai.agents.orchestrator.prompts import (
     PROMPT_VERSION as ORCHESTRATOR_PROMPT_VERSION,
 )
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
+from work_management_ai.agents.planning.skills import ADAPTIVE_SKILL_RESOURCES
 from work_management_ai.agents.reporting.harness import ReportingHarness
 from work_management_ai.agents.reporting.usage import ReportingUsagePort
 from work_management_ai.agents.retrieve.budget import RetrievalUsagePort
@@ -555,7 +556,7 @@ def build_agent_registry(
         if enabled
         else _AGENT_RESOURCES
     )
-    skill_registry = SkillRegistry.from_resources(skills)
+    skill_registry = SkillRegistry.from_resources((*skills, *ADAPTIVE_SKILL_RESOURCES))
     tool_registry = ToolRegistry(
         load_yaml_resource(package, resource, ToolManifest) for package, resource in tools
     )

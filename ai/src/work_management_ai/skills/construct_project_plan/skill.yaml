@@ -1,0 +1,22 @@
+schema_version: "2.0"
+name: construct_project_plan
+version: "1.0.0"
+owner: planning-agent
+description: "Use when a concrete project objective needs a new plan with deliverables and a practical next step."
+runnable_by_agents: [planning]
+allowed_tools: []
+risk_level: PROPOSAL_ONLY
+input_contract: work_management_ai.agents.planning.contracts.AdaptivePlanningGoal
+output_contract: work_management_ai.workflows.planning.adaptive_graph.AdaptiveCreateDecision
+evaluators: [planning_schema@1, planning_invariants@1, planning_grounding@1]
+triggers: ["concrete project objective needs decomposition"]
+required_context: [authenticated_actor, tenant_scope, context_references]
+approval: ALWAYS
+stop_conditions: [next_step_or_decisive_question]
+instructions:
+  id: instructions
+  path: construct-project-plan/SKILL.md
+  sha256: bd75e9ae28e39b5453360340f51f01ad725b7dfe6dcff1b9a79dccb5c78d6907
+  size_bytes: 1258
+  media_type: text/markdown
+resources: []

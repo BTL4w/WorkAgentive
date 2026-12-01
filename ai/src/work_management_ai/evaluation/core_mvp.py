@@ -6,6 +6,7 @@ import subprocess
 import sys
 from typing import Any
 
+from .adaptive_planning import evaluate_adaptive_matrix, measure_adaptive_postgres
 from .orchestrator_tool_loop import evaluate_tool_loop
 from .phase5_cases import load_cases
 from .phase5_reporting import MockReportingEvaluationGateway, run_reporting_suite
@@ -54,6 +55,18 @@ def main() -> int:
     candidate = asyncio.run(evaluate_tool_loop())
     reports["orchestrator_tool_loop"] = candidate.model_dump(mode="json")
     gates["orchestrator_tool_loop"] = candidate.passed
+    baseline_boundaries = {
+        (observation.scenario, observation.locale): observation.status == "PASS"
+        for observation in progressive.observations
+        if observation.scenario == "stale-approval" and observation.status != "NOT_RUN"
+    }
+    adaptive = asyncio.run(
+        evaluate_adaptive_matrix(
+            baseline_boundaries=baseline_boundaries, adaptive_boundaries=measure_adaptive_postgres()
+        )
+    )
+    reports["adaptive_planning"] = adaptive.model_dump(mode="json")
+    gates["adaptive_planning_p0"] = adaptive.promotion_status == "PASS"
     passed = evaluate_core_gate(gates)
     print(
         json.dumps(

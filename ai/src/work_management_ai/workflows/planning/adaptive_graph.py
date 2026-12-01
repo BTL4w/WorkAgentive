@@ -9,6 +9,11 @@ from uuid import UUID
 from pydantic import model_validator
 from pydantic.json_schema import DEFAULT_REF_TEMPLATE, GenerateJsonSchema, JsonSchemaMode
 
+from work_management_ai.agents.planning.skills import (
+    CONSTRUCT_PLAN,
+    MAINTAIN_PLAN,
+    load_adaptive_skill,
+)
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
@@ -129,6 +134,7 @@ class AdaptivePlanningState:
     max_model_calls: int = 3
     repair_codes: tuple[str, ...] = ()
     rejected_candidate_digests: tuple[str, ...] = ()
+    skill_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,11 +204,17 @@ async def run_adaptive_planning(
 
     if state.actor_role not in {"ADMIN", "MANAGER"}:
         return failed("PLANNING_ROLE_FORBIDDEN")
-    if state.current_draft is not None and state.authorized_scope is None:
+    if state.current_draft is not None and (
+        state.current_binding is None or state.authorized_scope is None
+    ):
         return AdaptivePlanningResult(
             "NEEDS_INPUT", used, state.current_binding, _scope_question(state.locale)
         )
 
+    skill = load_adaptive_skill(
+        CONSTRUCT_PLAN if state.current_draft is None else MAINTAIN_PLAN, state.skill_refs
+    )
+    instructions = _INSTRUCTIONS if skill is None else f"{_INSTRUCTIONS}\n\n{skill}"
     data: dict[str, object] = {
         "brief": state.user_brief,
         "locale": state.locale,
@@ -250,7 +262,7 @@ async def run_adaptive_planning(
         output_reservation = 2400 if used == 0 else 800
         used += 1
         messages = (
-            ModelMessage("system", _INSTRUCTIONS),
+            ModelMessage("system", instructions),
             ModelMessage("user", json.dumps(data, ensure_ascii=False, sort_keys=True)),
         )
         try:

@@ -406,6 +406,7 @@
           "DETAILED": "Detailed"
         },
         "fields": {
+          "objective": "Planning objective",
           "title": "Title",
           "description": "Description",
           "expected_outcome": "Expected outcome",

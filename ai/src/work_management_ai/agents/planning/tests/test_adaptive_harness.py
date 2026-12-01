@@ -19,6 +19,7 @@ from work_management_ai.runtime.contracts import (
     InteractionOutcome,
     ResolvedActorContext,
 )
+from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
 
 from .test_harness import (
     RecordingToolExecutor,
@@ -39,6 +40,7 @@ class _AdaptiveApplication:
         self.source_reads: list[AgentHandoffV2] = []
         self.bound: contracts.AdaptivePlanningGoal | None = None
         self.question: str | None = None
+        self.assessment_outline: SharedPlanOutline | None = None
 
     async def verify(self, handoff: AgentHandoffV2) -> None:
         if self.denied:
@@ -56,7 +58,9 @@ class _AdaptiveApplication:
     ) -> contracts.AdaptivePlanningReceipt:
         self.reads.append(goal)
         assert goal.target is not None
-        return contracts.AdaptivePlanningReceipt(output=self.output, evidence=(goal.target,))
+        return contracts.AdaptivePlanningReceipt(
+            output=self.output, evidence=(goal.target,), assessment_outline=self.assessment_outline
+        )
 
     async def execute(
         self, handoff: AgentHandoffV2, goal: contracts.AdaptivePlanningGoal
@@ -68,7 +72,10 @@ class _AdaptiveApplication:
 
 
 def _adaptive_handoff(
-    actor: ResolvedActorContext, refs: tuple[ContextReference, ...] = ()
+    actor: ResolvedActorContext,
+    refs: tuple[ContextReference, ...] = (),
+    *,
+    version: str = "2.0.0",
 ) -> AgentHandoffV2:
     legacy = _handoff(actor, operation=PlanningOperation.CREATE)
     return AgentHandoffV2.model_validate(
@@ -76,7 +83,7 @@ def _adaptive_handoff(
             **legacy.model_dump(
                 exclude={"schema_version", "typed_input", "objective", "capability"}
             ),
-            "target_agent_version": "2.0.0",
+            "target_agent_version": version,
             "locale": "en",
             "timezone": "UTC",
             "source_turn_ref": uuid4(),
@@ -259,3 +266,65 @@ async def test_adaptive_application_question_has_no_workflow_wait() -> None:
     assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
     assert result.typed_output == {"question": app.question}
     assert not app.effects
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assess", [True, False])
+async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> None:
+    actor = _actor()
+    ref = _planning_ref(actor, "planning_draft", 2)
+    app = _AdaptiveApplication(
+        PlanningAgentOutput(
+            operation=PlanningOperation.EXPLAIN,
+            workflow_run_id=uuid4(),
+            workflow_status="DRAFT_AVAILABLE",
+            proposal_id=None,
+            approval_id=None,
+            awaiting="NONE",
+            public_summary="Draft v2",
+            draft_id=ref.resource_id,
+            draft_version=2,
+        )
+    )
+    app.assessment_outline = SharedPlanOutline(
+        objective="Publish the pilot",
+        scope_in=(),
+        scope_out=(),
+        success_criteria=(),
+        deliverables=(),
+        work_items=(),
+        milestones=(),
+        dependencies=(),
+        review_checkpoints=(),
+    )
+    gateway = MockModelGateway(
+        fixtures={
+            "planning_agent.en.adaptive_goal_intake": {"operation": "EXPLAIN", "assess": assess},
+            **(
+                {
+                    "planning_agent.en.assess_plan": {
+                        "summary": "The acceptance evidence is missing."
+                    }
+                }
+                if assess
+                else {}
+            ),
+        }
+    )
+    harness = PlanningAgentHarness(
+        model_gateway=gateway,
+        tool_executor=RecordingToolExecutor(_tool_result(_output(PlanningOperation.CREATE))),
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=app,
+        source_turns=app,
+        adaptive_planning=app,
+    )
+    result = await harness.run(_adaptive_handoff(actor, (ref,), version="2.1.0"))
+
+    assert isinstance(result, GoalDirectedAgentResult)
+    assert result.typed_output["public_summary"] == (
+        "The acceptance evidence is missing." if assess else "Draft v2"
+    )
+    assert result.model_attempts_used == (2 if assess else 1)
+    assert result.evidence == (ref,) and not app.effects
+    gateway.assert_complete()

@@ -25,6 +25,7 @@ from work_management_ai.schemas.progressive_planning import (
 from work_management_ai.workflows.planning.adaptive_validation import evidence_findings
 
 type DraftOperation = Literal[
+    "update_objective",
     "update_item",
     "update_acceptance",
     "add_child",
@@ -34,7 +35,7 @@ type DraftOperation = Literal[
 ]
 type DraftRef = UUID | TemporaryRef
 type Record = dict[str, object]
-type ChangeCollection = Literal["deliverables", "work_items", "dependencies"]
+type ChangeCollection = Literal["objective", "deliverables", "work_items", "dependencies"]
 type NodeOperation = Literal["add_child", "remove_item"]
 type EdgeOperation = Literal["add_dependency", "remove_dependency"]
 type NodeGrants = dict[NodeOperation, frozenset[TemporaryRef]]
@@ -115,6 +116,12 @@ class ValidatedDraftScope:
         )
 
 
+class UpdateObjective(StrictPlanningModel):
+    op: Literal["update_objective"]
+    target_id: UUID
+    objective: PlanningField
+
+
 class UpdateItem(StrictPlanningModel):
     op: Literal["update_item"]
     target_id: UUID
@@ -161,7 +168,13 @@ class RemoveItem(StrictPlanningModel):
 
 
 type PatchOperation = Annotated[
-    UpdateItem | UpdateAcceptance | AddChild | AddDependency | RemoveDependency | RemoveItem,
+    UpdateObjective
+    | UpdateItem
+    | UpdateAcceptance
+    | AddChild
+    | AddDependency
+    | RemoveDependency
+    | RemoveItem,
     Field(discriminator="op"),
 ]
 
@@ -260,8 +273,17 @@ def _index(rows: list[Record], *keys: str) -> dict[tuple[UUID, ...], Record]:
     return {tuple(UUID(cast(str, row[key])) for key in keys): row for row in rows}
 
 
-def _canonical_diff(base: Record, revised: Record) -> tuple[DraftChange, ...]:
+def _canonical_diff(base: Record, revised: Record, draft_id: UUID) -> tuple[DraftChange, ...]:
     changes: list[DraftChange] = []
+    if base["objective"] != revised["objective"]:
+        changes.append(
+            DraftChange(
+                collection="objective",
+                target_ids=(draft_id,),
+                before=cast(Record, base["objective"]),
+                after=cast(Record, revised["objective"]),
+            )
+        )
     collections: tuple[tuple[ChangeCollection, tuple[str, ...]], ...] = (
         ("deliverables", ("id",)),
         ("work_items", ("plan_item_id",)),
@@ -297,7 +319,7 @@ def apply_draft_patch(
     for operation in patch.operations:
         if next(evidence_findings(operation.model_dump(mode="json"), scope.source_refs), None):
             raise ValueError("patch evidence is outside the verified draft scope")
-        if isinstance(operation, (UpdateItem, UpdateAcceptance)):
+        if isinstance(operation, (UpdateObjective, UpdateItem, UpdateAcceptance)):
             fields = operation.model_fields_set - {"op", "target_id", "criterion_id"}
             field_target = (
                 operation.criterion_id
@@ -323,7 +345,12 @@ def apply_draft_patch(
         touched.add(key)
 
     for operation in patch.operations:
-        if isinstance(operation, AddChild):
+        if isinstance(operation, UpdateObjective):
+            if operation.target_id != patch.binding.draft_id:
+                raise ValueError("objective target must match the verified draft binding")
+            mark((operation.target_id,), (operation.target_id,))
+            raw["objective"] = operation.objective.model_dump(mode="json")
+        elif isinstance(operation, AddChild):
             record = operation.item.model_dump(mode="json")
             _resolve_record(record, ids, allow_stable=True)
             item_id = ids[operation.item.plan_item_id]
@@ -413,5 +440,7 @@ def apply_draft_patch(
     raw["work_items"] = list(items.values())
     raw["dependencies"] = list(edges.values())
     candidate = PlanningDraftV2.model_validate(raw)
-    diff = _canonical_diff(base.model_dump(mode="json"), candidate.model_dump(mode="json"))
+    diff = _canonical_diff(
+        base.model_dump(mode="json"), candidate.model_dump(mode="json"), patch.binding.draft_id
+    )
     return DraftPatchResult(candidate, diff, ids)

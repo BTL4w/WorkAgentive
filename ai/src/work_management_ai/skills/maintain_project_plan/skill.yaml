@@ -1,0 +1,22 @@
+schema_version: "2.0"
+name: maintain_project_plan
+version: "1.0.0"
+owner: planning-agent
+description: "Use when a specific editable draft is bound and a local change or blocker affects part of its plan."
+runnable_by_agents: [planning]
+allowed_tools: []
+risk_level: PROPOSAL_ONLY
+input_contract: work_management_ai.schemas.adaptive_planning.PlanningDraftV2
+output_contract: work_management_ai.workflows.planning.adaptive_graph.AdaptiveRevisionDecision
+evaluators: [planning_schema@1, planning_invariants@1, planning_grounding@1]
+triggers: ["bound draft needs a scoped change"]
+required_context: [authenticated_actor, tenant_scope, context_references]
+approval: ALWAYS
+stop_conditions: [scoped_patch_or_decisive_question]
+instructions:
+  id: instructions
+  path: maintain-project-plan/SKILL.md
+  sha256: a277cd3912847b2144b5c4aad5c0726246b8739e5aea79edad9ecc28fe253fc4
+  size_bytes: 887
+  media_type: text/markdown
+resources: []

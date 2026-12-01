@@ -208,7 +208,7 @@ const adaptiveDraftSnapshotSchema = z.strictObject({
     revision: z.strictObject({
       evidence_refs: z.array(z.string()),
       write_set: z.array(z.strictObject({
-        collection: z.enum(["deliverables", "work_items", "dependencies"]),
+        collection: z.enum(["objective", "deliverables", "work_items", "dependencies"]),
         target_ids: z.array(z.uuid()),
       })),
     }).optional(),

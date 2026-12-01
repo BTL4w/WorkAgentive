@@ -42,6 +42,7 @@ from app.modules.planning_runs.application.run_service import PlanningRunService
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
 from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
 from work_management_ai.agents.reporting.harness import ReportingHarness
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
@@ -266,7 +267,10 @@ class CandidateSpecialists:
             goal_directed=True, versions={AgentId.PLANNING: "1.1.0"}
         )
         adaptive_planning = None
-        if any(pin.reference == AgentId.PLANNING.value and pin.version == "2.0.0" for pin in pins):
+        if any(
+            pin.reference == AgentId.PLANNING.value and pin.version in ADAPTIVE_PLANNING_MANIFESTS
+            for pin in pins
+        ):
             if self.planning_references is None or self.adaptive_planning_runs is None:
                 raise ToolPolicyError("PLANNING_CONTEXT_UNAVAILABLE", stop_segment=True)
             adaptive_planning = AssistantAdaptivePlanning(

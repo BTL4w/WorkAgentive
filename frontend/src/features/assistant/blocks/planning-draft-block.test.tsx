@@ -224,3 +224,36 @@ it("allows refining an adaptive draft that cannot yet be prepared", async () => 
   expect(await screen.findByText("Revise draft")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Prepare project creation" })).not.toBeInTheDocument();
 });
+
+
+it("scopes an objective edit to the exact draft", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(adaptiveDraft)));
+  const onAction = vi.fn();
+  renderWithAppProviders(
+    <PlanningDraftBlock block={adaptiveDraftBlock} canManage onAction={onAction} />,
+    "en",
+  );
+
+  fireEvent.click(await screen.findByText("Revise draft"));
+  fireEvent.change(screen.getByLabelText("Item or criterion to revise"), {
+    target: { value: adaptiveDraft.draft_id },
+  });
+  fireEvent.change(screen.getByLabelText("Field to change"), { target: { value: "objective" } });
+  fireEvent.change(screen.getByLabelText("Revision instruction"), {
+    target: { value: "Launch the captioned pilot" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send revision" }));
+  expect(onAction).toHaveBeenCalledWith({
+    kind: "PLANNING_DRAFT_UPDATE",
+    schema_version: "2.0",
+    workflow_run_id: adaptiveDraft.workflow_run_id,
+    draft_id: adaptiveDraft.draft_id,
+    draft_version: adaptiveDraft.draft_version,
+    draft_fingerprint: adaptiveDraft.fingerprint,
+    adaptive_edit: {
+      target_ids: [adaptiveDraft.draft_id],
+      operations: ["update_objective"],
+      field_masks: { [adaptiveDraft.draft_id]: ["objective"] },
+    },
+  }, "Launch the captioned pilot");
+});

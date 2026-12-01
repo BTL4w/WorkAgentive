@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.planning.adaptive import AdaptivePlanningHarness
 from work_management_ai.agents.planning.contracts import (
-    ADAPTIVE_PLANNING_AGENT_VERSION,
+    ADAPTIVE_PLANNING_MANIFESTS,
     AdaptivePlanningPort,
     PlanningAgentInput,
     PlanningAgentOutput,
@@ -95,18 +95,22 @@ class PlanningAgentHarness:
         )
         self._skill_loader = PlanningSkillLoader()
         self._graph = PlanningAgentGraph(self)
-        self._adaptive = AdaptivePlanningHarness(
-            model_gateway=model_gateway,
-            actor_resolver=actor_resolver,
-            access=goal_access,
-            source_turns=source_turns,
-            application=adaptive_planning,
-        )
+        self._adaptive = {
+            version: AdaptivePlanningHarness(
+                model_gateway=model_gateway,
+                actor_resolver=actor_resolver,
+                access=goal_access,
+                source_turns=source_turns,
+                application=adaptive_planning,
+                manifest_file=filename,
+            )
+            for version, filename in ADAPTIVE_PLANNING_MANIFESTS.items()
+        }
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
         if isinstance(handoff, AgentHandoffV2):
-            if handoff.target_agent_version == ADAPTIVE_PLANNING_AGENT_VERSION:
-                return await self._adaptive.run(handoff)
+            if adaptive := self._adaptive.get(handoff.target_agent_version):
+                return await adaptive.run(handoff)
             return await self._run_goal(handoff)
         return await self._graph.run(
             PlanningAgentState(

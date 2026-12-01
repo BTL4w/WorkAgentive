@@ -30,6 +30,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 
 _WRITE_ROLES = frozenset({MembershipRole.ADMIN, MembershipRole.MANAGER})
 
@@ -101,6 +102,7 @@ class PlanningRunService:
         locale: Literal["vi", "en"],
         request_id: str,
         idempotency_key: str,
+        planning_agent_version: str | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor, action="planning_run.created", request_id=request_id
@@ -109,6 +111,16 @@ class PlanningRunService:
             normalized = message.strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("planning message is invalid")
+            if planning_agent_version is not None and (
+                self._runtime.workflow_version != ADAPTIVE_WORKFLOW_VERSION
+                or planning_agent_version not in ADAPTIVE_PLANNING_MANIFESTS
+            ):
+                raise ValueError("invalid adaptive planning agent pin")
+            pin_metadata = (
+                {"planning_agent_version": planning_agent_version}
+                if planning_agent_version is not None
+                else {}
+            )
             run = WorkflowRun.create(
                 organization_id=actor.organization_id,
                 project_id=None,
@@ -128,10 +140,11 @@ class PlanningRunService:
                     "instruction": "START",
                     "locale": locale,
                     "actor_role": actor.role.value,
+                    **pin_metadata,
                 },
             )
             request_fingerprint = fingerprint(
-                "planning_run.create", {"message": normalized, "locale": locale}
+                "planning_run.create", {"message": normalized, "locale": locale, **pin_metadata}
             )
             async with self._transaction_factory(actor) as transaction:
                 admission = self._admission

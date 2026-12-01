@@ -271,3 +271,43 @@ def test_refine_package_and_add_its_child_in_one_patch() -> None:
     ]
     result = apply_draft_patch(draft, patch_for(scope, operations), scope)
     assert result.candidate.work_items[-1].parent_id == result.provisional_refs["new-package"]
+
+
+def test_objective_patch_requires_the_bound_draft_and_preserves_deliverables() -> None:
+    draft, _, scope = setup()
+    target = scope.binding.draft_id
+    authorized = replace(
+        scope,
+        target_ids=frozenset({target}),
+        operations=frozenset({"update_objective"}),
+        field_masks={target: frozenset({"objective"})},
+    )
+    patch = patch_for(
+        authorized,
+        [
+            {
+                "op": "update_objective",
+                "target_id": target,
+                "objective": {
+                    "value": "Launch a pilot course",
+                    "status": "USER_STATED",
+                    "source_refs": ["brief"],
+                },
+            }
+        ],
+    )
+    result = apply_draft_patch(draft, patch, authorized)
+    assert result.candidate.objective.value == "Launch a pilot course"
+    assert result.candidate.deliverables == draft.deliverables
+    assert result.candidate.work_items == draft.work_items
+    assert [(change.collection, change.target_ids) for change in result.diff] == [
+        ("objective", (target,))
+    ]
+    with pytest.raises(ValueError, match="scope"):
+        apply_draft_patch(draft, patch, scope)
+    with pytest.raises(ValueError, match="binding"):
+        apply_draft_patch(
+            draft,
+            patch,
+            replace(authorized, binding=scope.binding.model_copy(update={"draft_id": uuid4()})),
+        )

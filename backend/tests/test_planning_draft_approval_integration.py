@@ -6,6 +6,7 @@ import os
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -36,6 +37,7 @@ from app.modules.planning_runs.domain.models import (
 )
 from tests.test_planning_draft_api_integration import seed
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
+from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_patch import (
     DraftPatch,
     RequestedChangeScope,
@@ -921,5 +923,275 @@ async def test_prepare_and_apply_adaptive_review_atomically(
         assert report_outline.facts["remaining_items"] == ["Future edits"]
         assert report_outline.facts["completion_assessment"] == "UNVERIFIED"
         assert "APPROVED_SCOPE_COMPLETION_UNVERIFIED" in report.limitations
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locale", ["vi", "en"])
+async def test_adaptive_skills_lifecycle_through_partial_approval(
+    locale: Literal["vi", "en"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
+    from app.modules.identity.adapters.current_actor import CurrentActorResolver
+    from app.modules.identity.application.current_actor_service import CurrentActorService
+    from app.modules.planning_runs.adapters import adaptive_mock
+    from app.modules.planning_runs.adapters.ai_runtime import build_planning_job_handlers
+    from app.modules.planning_runs.application.job_service import JobService
+    from app.modules.planning_runs.application.run_service import PlanningRunService
+    from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection, AdaptivePreparation
+    from app.modules.planning_runs.domain.models import ApprovalStateConflictError
+    from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
+    from app.modules.work.application.project_service import ProjectService
+    from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+    from work_management_ai.workflows.planning import adaptive_graph
+    from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
+    from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
+
+    objective = "Ra mắt khóa học thí điểm" if locale == "vi" else "Launch the pilot course"
+    revised = "Ra mắt khóa học có phụ đề" if locale == "vi" else "Launch the captioned course"
+    criterion = "Phụ đề hiển thị đúng" if locale == "vi" else "Captions render correctly"
+    first_title = "Khóa học" if locale == "vi" else "Course"
+    later_title = "Báo cáo nghiệm thu" if locale == "vi" else "Acceptance report"
+    loaded: list[str] = []
+    original_loader = adaptive_graph.load_adaptive_skill
+
+    def observe_skill(reference: str, admitted: tuple[str, ...]) -> str | None:
+        instructions = original_loader(reference, admitted)
+        if instructions:
+            loaded.append(reference)
+        return instructions
+
+    def scripted_turn(payload: dict[str, Any]) -> dict[str, object]:
+        scope = payload.get("authorized_scope")
+        if scope is not None:
+            targets = scope["target_ids"]
+            operation = scope["operations"][0]
+            if operation == "update_objective":
+                change = {
+                    "op": operation,
+                    "target_id": targets[0],
+                    "objective": {
+                        "value": revised,
+                        "status": "USER_STATED",
+                        "source_refs": scope["evidence_refs"],
+                    },
+                }
+            else:
+                change = {
+                    "op": operation,
+                    "target_id": targets[0],
+                    "criterion_id": targets[1],
+                    "statement": criterion,
+                }
+            return {
+                "patch": {"binding": payload["binding"], "operations": [change]},
+                "requested_scope": scope,
+            }
+        source = payload["verified_facts"]["initial_goal_source"]
+        return {
+            "draft": {
+                "schema_version": "planning-draft-candidate.v1",
+                "objective": {"value": objective, "status": "USER_STATED", "source_refs": [source]},
+                "horizon_days": 7,
+                "deliverables": [
+                    {
+                        "id": key,
+                        "title": title,
+                        "requiredness": "REQUIRED",
+                        "acceptance_criteria": [
+                            {
+                                "id": f"{key}-criteria",
+                                "statement": title,
+                                "requiredness": "REQUIRED",
+                            }
+                        ],
+                    }
+                    for key, title in (("course", first_title), ("report", later_title))
+                ],
+                "milestones": [
+                    {
+                        "id": "pilot",
+                        "title": first_title,
+                        "deliverable_ids": ["course"],
+                        "target_day": 2,
+                    }
+                ],
+                "work_items": [
+                    {
+                        "plan_item_id": "start",
+                        "parent_id": "course",
+                        "title": first_title,
+                        "kind": "TASK",
+                        "maturity": "DETAILED",
+                        "estimated_effort_hours": 4,
+                        "schedule": {"start_day": 0, "end_day": 2},
+                        "acceptance_criteria": [
+                            {
+                                "id": "start-criteria",
+                                "statement": first_title,
+                                "requiredness": "REQUIRED",
+                            }
+                        ],
+                    },
+                    {
+                        "plan_item_id": "finish",
+                        "parent_id": "report",
+                        "title": later_title,
+                        "kind": "WORK_PACKAGE",
+                        "maturity": "OUTLINED",
+                    },
+                ],
+            }
+        }
+
+    monkeypatch.setattr(adaptive_mock, "adaptive_fixture", scripted_turn)
+    monkeypatch.setattr(adaptive_graph, "load_adaptive_skill", observe_skill)
+    settings = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=False)
+    engine = create_database_engine(settings)
+    try:
+        actor, _ = await seed(engine)
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
+        runtime = PlanningAIRuntime(adaptive_enabled=True)
+        runs = PlanningRunService(transaction_factory=transactions, runtime=runtime)
+        drafts = PlanningDraftService(
+            transaction_factory=build_draft_transaction_factory(transactions, runtime=runtime)
+        )
+        approvals = ApprovalService(transaction_factory=transactions, runtime=runtime)
+        actors = CurrentActorResolver(
+            CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        )
+        worker = JobService(
+            transaction_factory=transactions,
+            handlers=build_planning_job_handlers(settings, transactions, actors),
+            organization_scopes={actor.organization_id},
+        )
+        started = await runs.create_planning_run(
+            actor=actor,
+            message=objective,
+            locale=locale,
+            request_id="create",
+            idempotency_key="create",
+            planning_agent_version="2.1.0",
+        )
+        run_id = started.run.id
+        assert await worker.run_once("t6", actor.organization_id)
+        events = (await runs.get_workflow_run_snapshot(actor=actor, run_id=run_id)).events
+        publish = next(event for event in events if event.event_type == "planning.draft.created")
+        draft_id = UUID(str(publish.public_payload["draft_id"]))
+
+        async def read() -> tuple[DraftBinding, PlanningDraftV2]:
+            snapshot = await drafts.get_snapshot(actor=actor, draft_id=draft_id)
+            return (
+                DraftBinding(
+                    draft_id=draft_id,
+                    draft_version=snapshot.draft_version,
+                    fingerprint=snapshot.fingerprint,
+                ),
+                PlanningDraftV2.model_validate(snapshot.content.content),
+            )
+
+        async def prepare(binding: DraftBinding, task_id: UUID, key: str) -> PreparedPlanningAction:
+            return await drafts.prepare_action(
+                actor=actor,
+                draft_id=draft_id,
+                expected_draft_version=binding.draft_version,
+                anchor_date=date.today() + timedelta(days=7),
+                request_id=key,
+                idempotency_key=key,
+                adaptive=AdaptivePreparation(
+                    binding=binding,
+                    scope=MaterializationScope(horizon_days=7, selected_item_ids=(task_id,)),
+                ),
+            )
+
+        async def approve(review: PreparedPlanningAction, key: str) -> ApprovalDecisionResult:
+            return await approvals.decide(
+                actor=actor,
+                approval_id=review.approval_id,
+                decision=ApprovalDecision.APPROVE,
+                expected_proposal_version=review.proposal_version,
+                reason=None,
+                request_id=key,
+                idempotency_key=key,
+            )
+
+        async def edit(binding: DraftBinding, scope: DraftScopeSelection, message: str) -> None:
+            await runs.post_manager_message(
+                actor=actor,
+                run_id=run_id,
+                message=message,
+                request_id=message,
+                idempotency_key=message,
+                adaptive_edit=AdaptiveEditSelection(binding=binding, scope=scope),
+            )
+            assert await worker.run_once("t6", actor.organization_id)
+
+        original, initial = await read()
+        task, later = initial.work_items
+        old_review = await prepare(original, task.plan_item_id, "review-v1")
+        await edit(
+            original,
+            DraftScopeSelection(
+                target_ids=(draft_id,),
+                operations=("update_objective",),
+                field_masks={draft_id: frozenset({"objective"})},
+            ),
+            revised,
+        )
+        second, changed_goal = await read()
+        assert (
+            changed_goal.objective.value == revised
+            and changed_goal.work_items == initial.work_items
+        )
+        with pytest.raises(ApprovalStateConflictError):
+            await approve(old_review, "stale")
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM projects WHERE organization_id = :org"),
+                    {"org": actor.organization_id},
+                )
+                == 0
+            )
+        deliverable = initial.deliverables[0]
+        criterion_id = deliverable.acceptance_criteria[0].id
+        await edit(
+            second,
+            DraftScopeSelection(
+                target_ids=(deliverable.id, criterion_id),
+                operations=("update_acceptance",),
+                field_masks={criterion_id: frozenset({"statement"})},
+            ),
+            criterion,
+        )
+        final, revised_draft = await read()
+        assert [
+            (binding.draft_id, binding.draft_version) for binding in (original, second, final)
+        ] == [(draft_id, 1), (draft_id, 2), (draft_id, 3)]
+        assert revised_draft.work_items == initial.work_items
+        assert revised_draft.deliverables[1] == initial.deliverables[1]
+        assert revised_draft.deliverables[0].acceptance_criteria[0].statement == criterion
+        assert loaded == [
+            "construct_project_plan@1",
+            "maintain_project_plan@1",
+            "maintain_project_plan@1",
+        ]
+        latest = await prepare(final, task.plan_item_id, "review-v3")
+        applied = await approve(latest, "approve-v3")
+        project_id = applied.created.project_id
+        assert project_id is not None
+        projects = ProjectService(
+            SqlAlchemyProjectTransactionFactory(create_session_factory(engine))
+        )
+        outline = await projects.get_approved_plan_outline(actor=actor, project_id=project_id)
+        assert outline is not None and outline.draft_binding == final
+        assert outline.task_ids_by_plan_item == {task.plan_item_id: applied.created.task_ids[0]}
+        assert outline.remaining_item_ids == (later.plan_item_id,)
+        assert outline.outline.deliverables[1].requiredness == "REQUIRED"
+        assert outline.completion_context()["completion_assessment"] == "UNVERIFIED"
+        remaining = outline.completion_context()["remaining_items"]
+        assert isinstance(remaining, list) and later_title in remaining
     finally:
         await engine.dispose()
