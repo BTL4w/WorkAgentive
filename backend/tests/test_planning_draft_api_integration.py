@@ -37,7 +37,9 @@ pytestmark = [
 ]
 
 
-async def seed(engine: AsyncEngine) -> tuple[AuthenticatedActor, UUID]:
+async def seed(
+    engine: AsyncEngine, *, workflow_version: str = "3.0.0"
+) -> tuple[AuthenticatedActor, UUID]:
     actor, run_id = manager(), uuid4()
     async with engine.begin() as connection:
         await connection.execute(
@@ -65,10 +67,15 @@ async def seed(engine: AsyncEngine) -> tuple[AuthenticatedActor, UUID]:
                 "(id,organization_id,requested_by_membership_id,status,workflow_na"
                 "me,workflow_version,verifier_version,input_goal_text) "
                 "VALUES "
-                "(:run,:org,:member,'RUNNING','project_planning','3.0.0','1.0.0','Course "
+                "(:run,:org,:member,'RUNNING','project_planning',:version,'1.0.0','Course "
                 "launch')"
             ),
-            {"run": run_id, "org": actor.organization_id, "member": actor.membership_id},
+            {
+                "run": run_id,
+                "org": actor.organization_id,
+                "member": actor.membership_id,
+                "version": workflow_version,
+            },
         )
     return actor, run_id
 

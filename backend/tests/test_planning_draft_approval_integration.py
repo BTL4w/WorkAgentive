@@ -1,24 +1,42 @@
 """Approval binds an immutable draft and never applies stale or duplicate graphs."""
 
+import asyncio
 import json
 import os
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.core.database import create_database_engine, create_session_factory
+from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.adapters.ai_runtime import PlanningAIRuntime
 from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
 from app.modules.planning_runs.adapters.transaction import PostgreSQLPlanningRunTransactionFactory
 from app.modules.planning_runs.application.approval_ports import ApprovalDecision
 from app.modules.planning_runs.application.approval_service import ApprovalService
+from app.modules.planning_runs.application.draft_ports import AdaptiveDraftReceipt
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.domain.drafts import DraftContent
-from app.modules.planning_runs.domain.models import PlanningRunDomainError
+from app.modules.planning_runs.domain.models import (
+    IdempotencyKeyReusedError,
+    PlanningRunDomainError,
+    PlanningRunNotFoundError,
+    ResourceVersionMismatchError,
+    WorkflowRunStateError,
+)
 from tests.test_planning_draft_api_integration import seed
+from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
+from work_management_ai.workflows.planning.adaptive_patch import (
+    DraftPatch,
+    RequestedChangeScope,
+    ValidatedDraftScope,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -260,3 +278,232 @@ async def test_concurrent_draft_update_and_approval_cannot_apply_outdated_graph(
                 ) == int(applied)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_adaptive_save_patch_replay_stale_and_pending_approval() -> None:
+    engine = create_database_engine(Settings(environment="test"))
+    transactions = PostgreSQLPlanningRunTransactionFactory(create_session_factory(engine))
+    service = PlanningDraftService(
+        transaction_factory=build_draft_transaction_factory(transactions)
+    )
+    try:
+        actor, run_id = await seed(engine, workflow_version="4.0.0")
+        source = f"brief:{run_id}"
+        candidate = PlanningDraftCandidate.model_validate(
+            {
+                "schema_version": "planning-draft-candidate.v1",
+                "objective": {
+                    "value": "Course launch",
+                    "status": "USER_STATED",
+                    "source_refs": [source],
+                },
+                "deliverables": [{"id": "D", "title": "Course", "requiredness": "REQUIRED"}],
+                "work_items": [
+                    {
+                        "plan_item_id": "T",
+                        "parent_id": "D",
+                        "title": "Publish",
+                        "kind": "TASK",
+                        "maturity": "OUTLINED",
+                    }
+                ],
+            }
+        )
+
+        async def save(request: str) -> AdaptiveDraftReceipt:
+            return await service.save_adaptive_candidate(
+                actor=actor,
+                run_id=run_id,
+                candidate=candidate,
+                request_id=request,
+                idempotency_key="save",
+            )
+
+        legacy_actor, legacy_run = await seed(engine)
+        with pytest.raises(WorkflowRunStateError, match="adaptive planning workflow"):
+            await service.save_adaptive_candidate(
+                actor=legacy_actor,
+                run_id=legacy_run,
+                candidate=candidate,
+                request_id="legacy-pin",
+                idempotency_key="legacy-pin",
+            )
+        with pytest.raises(WorkflowRunStateError, match="adaptive draft service"):
+            await service.publish_version(
+                actor=actor,
+                run_id=run_id,
+                expected_draft_version=None,
+                draft=DraftContent(content={"objective": "Legacy shape"}),
+                request_id="wrong-reader",
+                idempotency_key="wrong-reader",
+            )
+        first, concurrent_replay = await asyncio.gather(save("save"), save("duplicate"))
+        assert first == concurrent_replay == await save("lost-response")
+        assert first.binding.draft_version == 1
+        assert not (
+            await service.get_snapshot(actor=actor, draft_id=first.binding.draft_id)
+        ).can_prepare
+        foreign_actor, _ = await seed(engine)
+        with pytest.raises(PlanningRunNotFoundError):
+            await service.save_adaptive_candidate(
+                actor=foreign_actor,
+                run_id=run_id,
+                candidate=candidate,
+                request_id="foreign",
+                idempotency_key="save",
+            )
+        invalid = candidate.model_copy(
+            update={
+                "objective": candidate.objective.model_copy(update={"source_refs": ("unverified",)})
+            }
+        )
+        other_actor, other_run_id = await seed(engine, workflow_version="4.0.0")
+        with pytest.raises(ValueError, match="SOURCE_NOT_PERMITTED"):
+            await service.save_adaptive_candidate(
+                actor=other_actor,
+                run_id=other_run_id,
+                candidate=invalid,
+                request_id="invalid-source",
+                idempotency_key="save",
+            )
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM planning_drafts WHERE workflow_run_id=:run"),
+                    {"run": other_run_id},
+                )
+                == 0
+            )
+        task = first.id_mapping["T"]
+        requested = RequestedChangeScope(
+            target_ids=(task,),
+            operations=("update_item",),
+            evidence_refs=(source,),
+            field_masks={task: frozenset({"title", "description"})},
+        )
+        verified = ValidatedDraftScope(
+            binding=first.binding,
+            target_ids=frozenset((task,)),
+            operations=frozenset(("update_item",)),
+            source_refs=frozenset((source,)),
+            field_masks={task: frozenset({"title", "description"})},
+        )
+
+        # Draft v2 preparation is T3. Seed its pending workflow proposal via the actual tables.
+        proposal_id, approval_id = await seed_pending_adaptive_approval(engine, actor, run_id)
+
+        async def patch(
+            title: str,
+            key: str,
+            *,
+            fingerprint: str | None = None,
+            clear_description: bool = False,
+        ) -> AdaptiveDraftReceipt:
+            binding = (
+                first.binding
+                if fingerprint is None
+                else first.binding.model_copy(update={"fingerprint": fingerprint})
+            )
+            edit: dict[str, object] = {"op": "update_item", "target_id": task, "title": title}
+            if clear_description:
+                edit["description"] = None
+            return await service.patch_adaptive_draft(
+                actor=actor,
+                run_id=run_id,
+                patch=DraftPatch.model_validate(
+                    {
+                        "binding": binding,
+                        "operations": [edit],
+                    }
+                ),
+                requested_scope=requested,
+                verified_scope=replace(verified, binding=binding),
+                request_id=key,
+                idempotency_key=key,
+            )
+
+        with pytest.raises(ResourceVersionMismatchError):
+            await patch("Launch", "wrong-fingerprint", fingerprint="0" * 64)
+        with pytest.raises(WorkflowRunStateError):
+            await service.publish_version(
+                actor=actor,
+                run_id=run_id,
+                expected_draft_version=1,
+                draft=DraftContent(content={"objective": "Replace entire draft"}),
+                request_id="legacy-overwrite",
+                idempotency_key="legacy-overwrite",
+            )
+        unchanged = await patch(" Publish ", "same")
+        assert unchanged.no_op and unchanged.binding == first.binding
+        with pytest.raises(IdempotencyKeyReusedError):
+            await patch("Publish", "same", clear_description=True)
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM approvals WHERE id=:id"), {"id": approval_id}
+                )
+                == "PENDING"
+            )
+        changed = await patch("Launch", "change")
+        assert changed.binding.draft_version == 2
+        assert [change.target_ids for change in changed.diff] == [(task,)]
+        assert changed == await patch("Launch", "change")
+        assert first == await save("replay-after-patch")
+        with pytest.raises(ResourceVersionMismatchError):
+            await patch("Stale", "stale")
+        with pytest.raises(IdempotencyKeyReusedError):
+            await patch("Different", "change")
+        latest = await service.get_snapshot(actor=actor, draft_id=first.binding.draft_id)
+        assert latest.draft_version == 2
+        original = await service.get_snapshot(
+            actor=actor, draft_id=first.binding.draft_id, version=1
+        )
+        assert original.fingerprint == first.binding.fingerprint
+        assert latest.fingerprint == changed.binding.fingerprint
+        assert latest.content.validation["revision"] == {
+            "evidence_refs": [source],
+            "write_set": [{"collection": "work_items", "target_ids": [str(task)]}],
+        }
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM approvals WHERE id=:id"), {"id": approval_id}
+                )
+                == "SUPERSEDED"
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM proposals WHERE id=:id"), {"id": proposal_id}
+                )
+                == "STALE"
+            )
+    finally:
+        await engine.dispose()
+
+
+async def seed_pending_adaptive_approval(
+    engine: AsyncEngine, actor: AuthenticatedActor, run_id: UUID
+) -> tuple[UUID, UUID]:
+    proposal_id, version_id, approval_id = uuid4(), uuid4(), uuid4()
+    args = {
+        "proposal": proposal_id,
+        "version": version_id,
+        "approval": approval_id,
+        "run": run_id,
+        "org": actor.organization_id,
+        "member": actor.membership_id,
+    }
+    async with engine.begin() as connection:
+        for statement in (
+            "INSERT INTO proposals (id,organization_id,workflow_run_id,status)"
+            " VALUES (:proposal,:org,:run,'READY_FOR_DECISION')",
+            "INSERT INTO proposal_versions (id,organization_id,proposal_id,version_number,"
+            "created_by_membership_id,content,schema_version)"
+            " VALUES (:version,:org,:proposal,1,:member,'{}','planning-draft.v2')",
+            "INSERT INTO approvals (id,organization_id,proposal_id,proposal_version_number)"
+            " VALUES (:approval,:org,:proposal,1)",
+            "UPDATE proposals SET approval_id=:approval WHERE id=:proposal",
+        ):
+            await connection.execute(text(statement), args)
+    return proposal_id, approval_id

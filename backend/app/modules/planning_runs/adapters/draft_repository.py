@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.feedback.adapters.payload_repository import assert_context_live, live_payload
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
@@ -23,9 +24,15 @@ from app.modules.planning_runs.adapters.database_models import (
     PlanningDraftModel,
     PlanningDraftVersionModel,
     ProposalModel,
+    WorkflowJobModel,
     WorkflowRunModel,
 )
-from app.modules.planning_runs.application.draft_ports import PlanningDraftRepository
+from app.modules.planning_runs.application.draft_ports import (
+    ADAPTIVE_WORKFLOW_VERSION,
+    AdaptiveDraftReceipt,
+    BuildAdaptiveDraft,
+    PlanningDraftRepository,
+)
 from app.modules.planning_runs.application.draft_service import DraftTransactionFactory
 from app.modules.planning_runs.application.ports import PlanningRuntimePort, PlanningRunTransaction
 from app.modules.planning_runs.domain.drafts import (
@@ -44,6 +51,8 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
 )
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
+from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.workflows.planning.adaptive_validation import PlanningValidationContext
 
 
 def draft_content_fingerprint(draft: DraftContent) -> str:
@@ -72,7 +81,9 @@ class PostgreSQLPlanningDraftRepository:
 
     async def authorize(self, actor: AuthenticatedActor, run_id: UUID) -> None:
         membership = await self._session.scalar(
-            select(MembershipModel).where(
+            select(MembershipModel)
+            .execution_options(populate_existing=True)
+            .where(
                 MembershipModel.organization_id == actor.organization_id,
                 MembershipModel.id == actor.membership_id,
             )
@@ -137,6 +148,7 @@ class PostgreSQLPlanningDraftRepository:
             and run is not None
             and run.status in {"DRAFT_AVAILABLE", "WAITING_FOR_DECISION"}
             and (proposal is None or proposal.status not in {"APPROVED", "REJECTED"})
+            and content.content.get("schema_version") != "planning-draft.v2"
             and not content.validation.get("errors")
             and not content.validation.get("conflicts")
         )
@@ -161,6 +173,117 @@ class PostgreSQLPlanningDraftRepository:
         idempotency_key: str,
         fingerprint: str,
     ) -> PlanningDraftSnapshot:
+        if draft.content.get("schema_version") in (
+            "planning-draft.v2",
+            "planning-draft-candidate.v1",
+        ):
+            raise ValueError("use the adaptive draft service for draft v2")
+        replay = await self._lock_and_find_replay(actor, run_id, idempotency_key, fingerprint)
+        if replay is not None:
+            return await self.get_snapshot(
+                actor, UUID(str(replay["draft_id"])), int(str(replay["version"]))
+            )
+        run, current = await self._publish_state(actor, run_id)
+        number = current.current_version_number if current else 0
+        if run.workflow_version == ADAPTIVE_WORKFLOW_VERSION:
+            raise WorkflowRunStateError("an adaptive draft requires the adaptive draft service")
+        if expected_version != (number or None):
+            raise ResourceVersionMismatchError(number)
+        if current is not None:
+            snapshot = await self.get_snapshot(actor, current.id, number)
+            if snapshot.content.content.get("schema_version") == "planning-draft.v2":
+                raise WorkflowRunStateError("an adaptive draft requires a typed patch")
+        binding = await self._persist_version(
+            actor, run, current, draft, request_id, idempotency_key
+        )
+        self._save_replay(
+            actor,
+            run_id,
+            idempotency_key,
+            fingerprint,
+            {
+                "draft_id": str(binding.draft_id),
+                "version": binding.draft_version,
+            },
+        )
+        return await self.get_snapshot(actor, binding.draft_id, binding.draft_version)
+
+    async def write_adaptive(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        expected_binding: DraftBinding | None,
+        build: BuildAdaptiveDraft,
+        request_id: str,
+        idempotency_key: str,
+        fingerprint: str,
+    ) -> AdaptiveDraftReceipt:
+        replay = await self._lock_and_find_replay(actor, run_id, idempotency_key, fingerprint)
+        await assert_context_live(self._session, actor.organization_id, "workflow_runs", run_id)
+        if replay is not None:
+            return AdaptiveDraftReceipt.model_validate(replay["receipt"])
+        run, current = await self._publish_state(actor, run_id)
+        number = current.current_version_number if current else 0
+        if (expected_binding.draft_version if expected_binding else 0) != number:
+            raise ResourceVersionMismatchError(number)
+        if (
+            run.workflow_name != "project_planning"
+            or run.workflow_version != ADAPTIVE_WORKFLOW_VERSION
+        ):
+            raise WorkflowRunStateError("adaptive drafts require an adaptive planning workflow")
+        snapshot = await self.get_snapshot(actor, current.id, number) if current else None
+        if expected_binding is not None and (
+            snapshot is None
+            or snapshot.draft_id != expected_binding.draft_id
+            or snapshot.fingerprint != expected_binding.fingerprint
+        ):
+            raise ResourceVersionMismatchError(number)
+
+        job_ids = await self._session.scalars(
+            select(WorkflowJobModel.id).where(
+                WorkflowJobModel.organization_id == actor.organization_id,
+                WorkflowJobModel.workflow_run_id == run_id,
+                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
+                WorkflowJobModel.payload != {},
+                live_payload(WorkflowJobModel, "workflow_jobs"),
+            )
+        )
+        sources = {f"message:{job_id}" for job_id in job_ids}
+        if run.input_goal_text.strip():
+            sources.add(f"brief:{run_id}")
+        write = build(snapshot, PlanningValidationContext(permitted_source_refs=frozenset(sources)))
+        if write.no_op:
+            if expected_binding is None:
+                raise WorkflowRunStateError("missing binding for an unchanged draft")
+            binding = expected_binding
+        else:
+            binding = await self._persist_version(
+                actor, run, current, write.content, request_id, idempotency_key
+            )
+        receipt = AdaptiveDraftReceipt(
+            binding=binding,
+            id_mapping=write.id_mapping,
+            findings=write.findings,
+            diff=write.diff,
+            no_op=write.no_op,
+        )
+        self._save_replay(
+            actor,
+            run_id,
+            idempotency_key,
+            fingerprint,
+            {"receipt": receipt.model_dump(mode="json")},
+        )
+        return receipt
+
+    async def _lock_and_find_replay(
+        self,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        idempotency_key: str,
+        fingerprint: str,
+    ) -> dict[str, object] | None:
         await self.authorize(actor, run_id)
         await lock_planning_workflow(self._session, actor.organization_id, run_id)
         await self.authorize(actor, run_id)
@@ -174,10 +297,14 @@ class PostgreSQLPlanningDraftRepository:
             )
         )
         if replay is not None:
-            if replay.request_fingerprint != fingerprint:
+            if replay.request_fingerprint != fingerprint or replay.response_body is None:
                 raise IdempotencyKeyReusedError
-            body = replay.response_body or {}
-            return await self.get_snapshot(actor, UUID(str(body["draft_id"])), int(body["version"]))
+            return cast(dict[str, object], replay.response_body)
+        return None
+
+    async def _publish_state(
+        self, actor: AuthenticatedActor, run_id: UUID
+    ) -> tuple[WorkflowRunModel, PlanningDraftModel | None]:
         run = await self._session.scalar(
             select(WorkflowRunModel)
             .where(
@@ -205,9 +332,19 @@ class PostgreSQLPlanningDraftRepository:
         )
         if decided is not None:
             raise WorkflowRunStateError("decided plans cannot be changed")
+        return run, current
+
+    async def _persist_version(
+        self,
+        actor: AuthenticatedActor,
+        run: WorkflowRunModel,
+        current: PlanningDraftModel | None,
+        draft: DraftContent,
+        request_id: str,
+        idempotency_key: str,
+    ) -> DraftBinding:
+        run_id = run.id
         number = current.current_version_number if current else 0
-        if expected_version != (number or None):
-            raise ResourceVersionMismatchError(number)
         if current is None:
             current = PlanningDraftModel(
                 id=uuid4(),
@@ -274,7 +411,11 @@ class PostgreSQLPlanningDraftRepository:
             "summary": str(
                 cast(
                     dict[str, object],
-                    cast(dict[str, object], draft.content.get("brief", {})).get("objective", {}),
+                    draft.content.get("objective", {})
+                    if draft.content.get("schema_version") == "planning-draft.v2"
+                    else cast(dict[str, object], draft.content.get("brief", {})).get(
+                        "objective", {}
+                    ),
                 ).get("value", "Planning draft")
             ),
             "conflicts": [
@@ -325,20 +466,6 @@ class PostgreSQLPlanningDraftRepository:
                 reason_data={},
             )
         )
-        self._session.add(
-            IdempotencyRecordModel(
-                id=uuid4(),
-                organization_id=actor.organization_id,
-                actor_membership_id=actor.membership_id,
-                operation=operation,
-                idempotency_key=idempotency_key,
-                request_fingerprint=fingerprint,
-                state=IdempotencyState.COMPLETED,
-                response_status=200,
-                response_body={"draft_id": str(current.id), "version": number + 1},
-                expires_at=datetime.now(UTC) + timedelta(hours=24),
-            )
-        )
         if draft.versions.get("execution_id"):
             latest = await self._transaction.repository.get_latest_checkpoint(
                 actor=actor, run_id=run_id
@@ -366,7 +493,32 @@ class PostgreSQLPlanningDraftRepository:
                 )
             )
         await self._session.flush()
-        return await self.get_snapshot(actor, current.id, number + 1)
+        return DraftBinding(
+            draft_id=current.id, draft_version=number + 1, fingerprint=item.fingerprint
+        )
+
+    def _save_replay(
+        self,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        idempotency_key: str,
+        fingerprint: str,
+        response_body: dict[str, object],
+    ) -> None:
+        self._session.add(
+            IdempotencyRecordModel(
+                id=uuid4(),
+                organization_id=actor.organization_id,
+                actor_membership_id=actor.membership_id,
+                operation=f"planning.draft.publish:{run_id}",
+                idempotency_key=idempotency_key,
+                request_fingerprint=fingerprint,
+                state=IdempotencyState.COMPLETED,
+                response_status=200,
+                response_body=response_body,
+                expires_at=datetime.now(UTC) + timedelta(hours=24),
+            )
+        )
 
     async def prepare_action(
         self,
