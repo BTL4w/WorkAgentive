@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { planningReviewSchema } from "@/shared/api/planning-review";
+import { scheduleRepairReviewSchema } from "@/features/planning/contracts";
 
 export const workflowRunStatusSchema = z.enum([
   "QUEUED",
@@ -85,6 +86,11 @@ export const proposalContentSchema = z.object({
   assumptions: z.array(assumptionSchema),
 });
 
+const storedProposalContentSchema = z.union([
+  z.object({ live_schedule_repair: scheduleRepairReviewSchema }),
+  proposalContentSchema,
+]);
+
 export const validationItemSchema = z.object({
   path: z.string().optional().default(""),
   code: z.string(),
@@ -98,7 +104,7 @@ export const validationResultSchema = z.object({
 
 const previousProposalVersionSchema = z.object({
   version: z.number().int().positive(),
-  content: proposalContentSchema,
+  content: storedProposalContentSchema,
   field_provenance: z.record(z.string(), z.unknown()),
   creator_type: z.enum(["AI_SYSTEM", "HUMAN_MANAGER", "UNKNOWN"]),
 });
@@ -108,7 +114,7 @@ export const proposalSnapshotSchema = z.object({
   status: proposalStatusSchema,
   version: z.number().int().positive(),
   validation_result: validationResultSchema,
-  content: proposalContentSchema,
+  content: storedProposalContentSchema,
   change_summary: z.string().nullable(),
   field_provenance: z.record(z.string(), z.unknown()),
   creator_type: z.enum(["AI_SYSTEM", "HUMAN_MANAGER", "UNKNOWN"]),
@@ -154,7 +160,7 @@ export const proposalVersionSchema = z.object({
   workflow_run_id: z.uuid(),
   version: z.number().int().positive(),
   current_version: z.number().int().positive(),
-  content: proposalContentSchema,
+  content: storedProposalContentSchema,
   creator_type: z.enum(["AI_SYSTEM", "HUMAN_MANAGER", "UNKNOWN"]),
   planning_review: planningReviewSchema.nullable().optional(),
 });
@@ -174,6 +180,7 @@ export const approvalResultSchema = z.object({
     status: z.enum(["APPROVED", "REJECTED"]),
   }),
   created: createdBusinessIdsSchema,
+  schedule_repair: z.object({ project_id: z.uuid(), updated_task_ids: z.array(z.uuid()) }).optional(),
   workflow_run_id: z.uuid(),
   finalization_job_id: z.uuid(),
 });

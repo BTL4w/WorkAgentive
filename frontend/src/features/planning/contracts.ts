@@ -1,5 +1,54 @@
 import { z } from "zod";
 
+const scheduleValuesSchema = z.object({
+  project_week_id: z.uuid().nullable(),
+  due_date: z.iso.date().nullable(),
+  estimated_effort_hours: z.number().int().nullable(),
+});
+
+export const scheduleRepairPreparedSchema = z.object({
+  review: z.object({
+    schema_version: z.literal("live-schedule-repair.v1"),
+    project_id: z.uuid(),
+    write_set: z.object({ tasks: z.array(z.object({
+      task_id: z.uuid(), title: z.string(), expected_version: z.number().int(),
+      before: scheduleValuesSchema, after: scheduleValuesSchema,
+    })) }),
+    affected_task_ids: z.array(z.uuid()),
+    affected_deliverables: z.array(z.object({ deliverable_id: z.uuid(), title: z.string() })),
+    dependency_impact: z.array(z.object({ predecessor_id: z.uuid(), successor_id: z.uuid(), due_date_gap_days: z.number().int().nullable(), predecessor_status: z.enum(["TO_DO", "IN_PROGRESS", "DONE"]) })),
+    findings: z.array(z.object({ code: z.string(), status: z.enum(["BLOCKED", "INCONCLUSIVE"]), task_ids: z.array(z.uuid()) })),
+  }),
+  proposal_id: z.uuid().nullable(),
+  proposal_version: z.number().int().nullable(),
+  approval_id: z.uuid().nullable(),
+});
+
+const liveCriterionSchema = z.object({
+  criterion_id: z.uuid(), statement: z.string(),
+  status: z.enum(["ATTESTED", "MISSING_EVIDENCE"]),
+});
+
+export const deliverableProgressSchema = z.object({
+  project_id: z.uuid(),
+  outline_available: z.boolean(),
+  deliverables: z.array(z.object({
+    deliverable_id: z.uuid(), title: z.string(),
+    requiredness: z.enum(["REQUIRED", "OPTIONAL", "CONDITIONAL"]),
+    condition_met: z.boolean().nullable(),
+    remaining_plan_item_ids: z.array(z.uuid()),
+    criteria: z.array(liveCriterionSchema),
+    tasks: z.array(z.object({
+      task_id: z.uuid(), title: z.string(), status: z.enum(["TO_DO", "IN_PROGRESS", "DONE"]), criteria: z.array(liveCriterionSchema),
+      open_blocker_ids: z.array(z.uuid()),
+    })),
+  })),
+  success_criteria: z.array(liveCriterionSchema),
+});
+
+export type ScheduleRepairPrepared = z.infer<typeof scheduleRepairPreparedSchema>;
+export const scheduleRepairReviewSchema = scheduleRepairPreparedSchema.shape.review;
+
 const versionFields = {
   version: z.number().int().positive(),
   created_at: z.iso.datetime(),

@@ -7,6 +7,12 @@ from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.application.approval_ports import ApprovalDecisionResult
+from app.modules.planning_runs.domain.live_plan_change import (
+    DeliverableProgress,
+    ScheduleRepairPrepared,
+    ScheduleRepairScope,
+    ScheduleTaskChange,
+)
 from app.modules.planning_runs.domain.models import (
     Approval,
     ContextReference,
@@ -62,6 +68,25 @@ class PlanningRunRepository(Protocol):
         self,
         **values: object,
     ) -> ApprovalDecisionResult: ...
+
+    async def prepare_live_schedule_repair(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        scope: ScheduleRepairScope,
+        patch: tuple[ScheduleTaskChange, ...],
+        request_id: str,
+        idempotency_key: str,
+    ) -> ScheduleRepairPrepared: ...
+
+    async def read_deliverable_progress(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> DeliverableProgress: ...
+
+    async def list_pending_schedule_repairs(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> tuple[ScheduleRepairPrepared, ...]: ...
 
     async def mark_stale_decision_attempt(self, **values: object) -> None: ...
 

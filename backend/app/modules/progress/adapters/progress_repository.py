@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
@@ -59,6 +59,8 @@ async def capture_project_baselines(
     kind: str = "MANUAL",
     request_id: str = "weekly-plan-capture",
     idempotency_key: str | None = None,
+    *,
+    week_ids: frozenset[UUID] | None = None,
 ) -> None:
     """Called after graph validation, within its existing transaction/project lock."""
     await session.flush()
@@ -67,12 +69,14 @@ async def capture_project_baselines(
         .where(ProjectModel.organization_id == actor.organization_id, ProjectModel.id == project_id)
         .with_for_update()
     )
+    week_scope = ProjectWeekModel.id.in_(week_ids) if week_ids is not None else true()
     weeks = (
         await session.scalars(
             select(ProjectWeekModel)
             .where(
                 ProjectWeekModel.organization_id == actor.organization_id,
                 ProjectWeekModel.project_id == project_id,
+                week_scope,
             )
             .order_by(ProjectWeekModel.id)
         )

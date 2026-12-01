@@ -588,7 +588,31 @@
         "proposal": "ref:DecidedProposalResponse",
         "created": "ref:CreatedBusinessIdsResponse",
         "workflow_run_id": "string:uuid",
-        "finalization_job_id": "string:uuid"
+        "finalization_job_id": "string:uuid",
+        "schedule_repair": "null|ref:ApprovedRepairReceipt"
+      }
+    },
+    "ApprovedRepairReceipt": {
+      "required": ["project_id", "updated_task_ids"],
+      "properties": {
+        "project_id": "string:uuid",
+        "updated_task_ids": "array:string:uuid"
+      }
+    },
+    "ScheduleRepairPrepareRequest": {
+      "required": ["scope", "patch"],
+      "properties": {
+        "scope": "ref:ScheduleRepairScope",
+        "patch": "array:ref:ScheduleTaskChange"
+      }
+    },
+    "ScheduleRepairPrepared": {
+      "required": ["review"],
+      "properties": {
+        "review": "ref:ScheduleRepairPreview",
+        "proposal_id": "null|string:uuid",
+        "proposal_version": "integer|null",
+        "approval_id": "null|string:uuid"
       }
     },
     "FieldError": {

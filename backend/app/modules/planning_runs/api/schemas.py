@@ -12,6 +12,12 @@ from app.modules.planning_runs.application.approval_ports import (
 )
 from app.modules.planning_runs.application.ports import WorkflowRunSnapshot
 from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection
+from app.modules.planning_runs.domain.live_plan_change import (
+    LIVE_SCHEDULE_REPAIR,
+    ApprovedRepairReceipt,
+    ScheduleRepairScope,
+    ScheduleTaskChange,
+)
 from app.modules.planning_runs.domain.models import Proposal, ProposalVersion, WorkflowRun
 from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
 
@@ -85,6 +91,9 @@ class ApprovalDecisionResponse(BaseModel):
     created: CreatedBusinessIdsResponse
     workflow_run_id: UUID
     finalization_job_id: UUID
+    schedule_repair: ApprovedRepairReceipt | None = Field(
+        default=None, exclude_if=lambda receipt: receipt is None
+    )
 
     @classmethod
     def from_result(cls, result: ApprovalDecisionResult) -> Self:
@@ -108,7 +117,15 @@ class ApprovalDecisionResponse(BaseModel):
             ),
             workflow_run_id=result.workflow_run_id,
             finalization_job_id=result.finalization_job_id,
+            schedule_repair=result.schedule_repair,
         )
+
+
+class ScheduleRepairPrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: ScheduleRepairScope
+    patch: tuple[ScheduleTaskChange, ...] = Field(min_length=1, max_length=100)
 
 
 class WorkflowRunReferenceResponse(BaseModel):
@@ -225,7 +242,11 @@ class WorkflowRunResponse(BaseModel):
         actions: list[str] = []
         if snapshot.run.status.value == "NEEDS_INPUT":
             actions.append("MESSAGE")
-        if snapshot.proposal is not None and not snapshot.proposal.status.is_terminal:
+        if (
+            snapshot.proposal is not None
+            and not snapshot.proposal.status.is_terminal
+            and snapshot.run.workflow_version != LIVE_SCHEDULE_REPAIR
+        ):
             actions.append("EDIT_PROPOSAL")
         if (
             snapshot.proposal is not None

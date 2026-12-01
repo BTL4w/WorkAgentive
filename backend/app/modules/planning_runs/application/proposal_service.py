@@ -17,6 +17,13 @@ from app.modules.planning_runs.application.ports import (
     WorkflowRunMutationResult,
 )
 from app.modules.planning_runs.application.run_service import fingerprint
+from app.modules.planning_runs.domain.live_plan_change import (
+    LIVE_SCHEDULE_REPAIR,
+    DeliverableProgress,
+    ScheduleRepairPrepared,
+    ScheduleRepairScope,
+    ScheduleTaskChange,
+)
 from app.modules.planning_runs.domain.models import (
     ApprovalStatus,
     PlanningRunDomainError,
@@ -44,6 +51,42 @@ class ProposalService:
     ) -> None:
         self._transaction_factory = transaction_factory
         self._runtime = runtime
+
+    async def read_deliverable_progress(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> DeliverableProgress:
+        async with self._transaction_factory(actor) as transaction:
+            return await transaction.repository.read_deliverable_progress(
+                actor=actor, project_id=project_id
+            )
+
+    async def list_pending_schedule_repairs(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> tuple[ScheduleRepairPrepared, ...]:
+        async with self._transaction_factory(actor) as transaction:
+            return await transaction.repository.list_pending_schedule_repairs(
+                actor=actor, project_id=project_id
+            )
+
+    async def prepare_live_schedule_repair(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        scope: ScheduleRepairScope,
+        patch: tuple[ScheduleTaskChange, ...],
+        request_id: str,
+        idempotency_key: str,
+    ) -> ScheduleRepairPrepared:
+        async with self._transaction_factory(actor) as transaction:
+            return await transaction.repository.prepare_live_schedule_repair(
+                actor=actor,
+                project_id=project_id,
+                scope=scope,
+                patch=patch,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
+            )
 
     async def get_proposal_version(
         self,
@@ -154,6 +197,8 @@ class ProposalService:
                 )
                 if previous is None:
                     raise PlanningRunNotFoundError
+                if previous.workflow_version == LIVE_SCHEDULE_REPAIR:
+                    raise WorkflowRunStateError("prepare a new live schedule review")
                 if previous.planning_review is not None:
                     raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
                 if "risk_replan" in previous.content:

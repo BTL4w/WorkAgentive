@@ -906,18 +906,6 @@ class SqlAlchemyManualPlanningRepository:
         idempotency_key: str,
         request_fingerprint: str,
     ) -> PlanningMutationResult:
-        if patch.target_date_supplied and patch.target_date is not None:
-            invalid = await self._session.scalar(
-                select(TaskModel.id)
-                .where(
-                    TaskModel.organization_id == actor.organization_id,
-                    TaskModel.milestone_id == milestone_id,
-                    TaskModel.due_date > patch.target_date,
-                )
-                .limit(1)
-            )
-            if invalid is not None:
-                raise MilestoneDateInvariantError
         return await self._update_simple(
             actor,
             MilestoneModel,
@@ -1360,6 +1348,16 @@ class SqlAlchemyManualPlanningRepository:
         if replay is not None:
             assert isinstance(replay, PlanningMutationResult)
             return replay
+        if isinstance(patch, MilestonePatch) and patch.target_date_supplied:
+            project_id = await self._session.scalar(
+                select(MilestoneModel.project_id).where(
+                    MilestoneModel.organization_id == actor.organization_id,
+                    MilestoneModel.id == resource_id,
+                )
+            )
+            if project_id is None:
+                raise PlanningNotFoundError
+            await self._lock_project(actor, project_id)
         model = await self._session.scalar(
             select(model_type)
             .where(
@@ -1371,6 +1369,22 @@ class SqlAlchemyManualPlanningRepository:
             raise PlanningNotFoundError
         if model.version != expected_version:
             raise PlanningVersionMismatchError(model.version)
+        if (
+            isinstance(patch, MilestonePatch)
+            and patch.target_date_supplied
+            and patch.target_date is not None
+        ):
+            invalid = await self._session.scalar(
+                select(TaskModel.id)
+                .where(
+                    TaskModel.organization_id == actor.organization_id,
+                    TaskModel.milestone_id == resource_id,
+                    TaskModel.due_date > patch.target_date,
+                )
+                .limit(1)
+            )
+            if invalid is not None:
+                raise MilestoneDateInvariantError
         now = datetime.now(UTC)
         record = self._record(actor, operation, idempotency_key, request_fingerprint, now)
         before: dict[str, object] = {}

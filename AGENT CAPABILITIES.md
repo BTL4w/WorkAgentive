@@ -32,3 +32,9 @@ Khi người dùng hỏi một Specialist có thể làm gì, Orchestrator có t
 - Planning lấy hướng dẫn vai trò từ prompt và tra skill theo metadata đã đăng ký. Nội dung hướng dẫn của skill nằm trong `SKILL.md`. [Prompt Planning](ai/src/work_management_ai/agents/planning/prompts/system_v1.py) · [Manifest skill tạo kế hoạch](ai/src/work_management_ai/skills/create_project_plan/skill.yaml)
 
 Ở cột Capability Discovery, ID cấp agent được trả dưới tên `agent_id`. `side_effect` mô tả tác động của capability được tra cứu. Runtime quyết định quyền thực thi và yêu cầu phê duyệt nếu người dùng muốn thực hiện capability đó. [Agent registry](ai/src/work_management_ai/runtime/agent_registry.py)
+
+## Planning trên Project đang chạy
+
+Manager hoặc Admin có thể đọc tiến độ deliverable từ kế hoạch đã duyệt trong màn hình Project. Kết quả gồm liên kết tới Task đang theo dõi, trở ngại đang mở, xác nhận tiêu chí ở cấp Task và các mục vẫn nằm trong outline. Tiêu chí cấp deliverable thiếu bằng chứng xác nhận giữ trạng thái chưa xác minh.
+
+Màn hình Project nhận đích và phạm vi đã chọn để chuẩn bị đề xuất đổi hạn, số giờ ước tính hoặc tuần của Task hiện hữu. Kết quả gồm bản so sánh trước và sau, tác động theo dependency, deliverable liên quan và các điểm chưa đủ dữ liệu. Backend lưu review có phiên bản. Chỉ quyết định phê duyệt đúng phiên bản mới áp dụng thay đổi. Luồng này hiện đi qua thao tác có cấu trúc trên Project. Handoff tự do của Planning Specialist tiếp tục phục vụ mục tiêu tạo, sửa, tiếp tục và đọc draft hoặc proposal đã bind. [Contract đổi lịch](backend/app/modules/planning_runs/domain/live_plan_change.py) · [Màn hình Project](frontend/src/features/planning/live-project-planning.tsx)

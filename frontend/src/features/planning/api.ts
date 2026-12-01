@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import { z } from "zod";
 
 import {
   requestJson,
@@ -20,6 +21,8 @@ import {
   projectWeekPageSchema,
   projectWeekSchema,
   taskDependencySchema,
+  deliverableProgressSchema,
+  scheduleRepairPreparedSchema,
   type AcceptanceCriterion,
   type AcceptanceCriterionInput,
   type AcceptanceCriterionPatch,
@@ -94,6 +97,21 @@ export async function getApprovedPlanOutline(projectId: string) {
     schema: approvedPlanOutlineResponseSchema,
   });
   return result.outline;
+}
+
+export function readDeliverableProgress(projectId: string) {
+  return requestJson(`/api/v1/projects/${projectId}/deliverable-progress`, { schema: deliverableProgressSchema });
+}
+
+export function prepareScheduleRepair(projectId: string, input: {
+  scope: { task_ids: string[]; week_ids: string[] };
+  patch: { task_id: string; project_week_id?: string; due_date?: string | null; estimated_effort_hours?: number }[];
+}, key: string) {
+  return mutate(`/api/v1/projects/${projectId}/schedule-repairs/prepare`, "POST", input, scheduleRepairPreparedSchema, key);
+}
+
+export function listPendingScheduleRepairs(projectId: string) {
+  return requestJson(`/api/v1/projects/${projectId}/schedule-repairs/pending`, { schema: z.array(scheduleRepairPreparedSchema) });
 }
 
 export async function getProjectPlanBundle(projectId: string): Promise<ProjectPlanBundle> {

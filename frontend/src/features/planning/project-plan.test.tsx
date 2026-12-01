@@ -129,6 +129,52 @@ function renderPanel(options: { canManage?: boolean; taskId?: string; locale?: "
 describe("ProjectPlanPanel", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("shows the exact schedule diff before sending the existing approval request", async () => {
+    const approvalId = "77777777-7777-4777-8777-777777777777";
+    const scheduledTask = { ...task, project_week_id: projectWeek.id, due_date: "2026-08-12", estimated_effort_hours: 4 };
+    const before = { project_week_id: projectWeek.id, due_date: scheduledTask.due_date, estimated_effort_hours: 4 };
+    const prepared = { approval_id: approvalId, proposal_id: milestone.id, proposal_version: 1, review: {
+      schema_version: "live-schedule-repair.v1", project_id: projectId,
+      write_set: { tasks: [{ task_id: taskId, title: task.title, expected_version: 1, before, after: { ...before, due_date: "2026-08-14" } }] },
+      findings: [], affected_task_ids: [taskId], affected_deliverables: [], dependency_impact: [],
+    } };
+    let pending = false;
+    const fetchMock = planFetch({ weeks: [projectWeek], mutation(path, init) {
+      if (path.startsWith("/api/v1/tasks?")) return response(page([scheduledTask]));
+      if (path.endsWith("/schedule-repairs/prepare")) {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          scope: { task_ids: [taskId], week_ids: [projectWeek.id] },
+          patch: [{ task_id: taskId, due_date: "2026-08-14" }],
+        });
+        pending = true;
+        return response(prepared);
+      }
+      if (path.endsWith("/schedule-repairs/pending")) return response(pending ? [prepared] : []);
+      if (path === `/api/v1/approvals/${approvalId}/decision`) {
+        pending = false;
+        expect(new Headers(init?.headers).get("If-Match")).toBe('"1"');
+        return response({ approval: { id: approvalId, status: "APPROVED" },
+          proposal: { id: milestone.id, version: 1, status: "APPROVED" },
+          workflow_run_id: projectId, finalization_job_id: taskId,
+          created: { project_id: null, goal_id: null, milestone_ids: [], task_ids: [], dependency_ids: [], acceptance_criterion_ids: [] },
+        });
+      }
+    } });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel({ locale: "en" });
+    fireEvent.click(await screen.findByRole("button", { name: "Review a schedule change" }));
+    fireEvent.change(screen.getByLabelText("Task"), { target: { value: taskId } });
+    fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2026-08-14" } });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare review" }));
+    expect(await screen.findByText(/2026-08-12 → 2026-08-14/)).toBeVisible();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/decision"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Review a schedule change" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review a schedule change" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review pending change for Collect documents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve schedule change" }));
+    expect(await screen.findByText("Schedule change applied.")).toBeVisible();
+  });
+
   it("shows empty Manager CTAs and moves focus into the Goal dialog", async () => {
     vi.stubGlobal("fetch", planFetch());
     renderPanel();

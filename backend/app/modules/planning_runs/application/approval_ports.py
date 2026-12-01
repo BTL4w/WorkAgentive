@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import UUID
 
+from app.modules.planning_runs.domain.live_plan_change import ApprovedRepairReceipt
 from app.modules.planning_runs.domain.models import (
     ApprovalStatus,
     ProposalStatus,
@@ -36,3 +37,4 @@ class ApprovalDecisionResult:
     finalization_job_id: UUID
     created: CreatedBusinessIds = field(default_factory=CreatedBusinessIds)
     replayed: bool = False
+    schedule_repair: ApprovedRepairReceipt | None = None

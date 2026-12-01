@@ -27,9 +27,14 @@ from app.modules.planning_runs.api.schemas import (
     ProposalEditRequest,
     ProposalReferenceResponse,
     ProposalVersionResponse,
+    ScheduleRepairPrepareRequest,
     WorkflowRunListResponse,
     WorkflowRunReferenceResponse,
     WorkflowRunResponse,
+)
+from app.modules.planning_runs.domain.live_plan_change import (
+    DeliverableProgress,
+    ScheduleRepairPrepared,
 )
 from app.modules.planning_runs.domain.models import (
     ApprovalStateConflictError,
@@ -166,6 +171,64 @@ async def create_planning_run(
     if result.replayed:
         response.headers["Idempotency-Replayed"] = "true"
     return WorkflowRunReferenceResponse.from_domain(result.run)
+
+
+@router.post(
+    "/projects/{project_id}/schedule-repairs/prepare",
+    response_model=ScheduleRepairPrepared,
+    responses=_ERROR_RESPONSES,
+)
+async def prepare_live_schedule_repair(
+    project_id: UUID,
+    payload: ScheduleRepairPrepareRequest,
+    request: Request,
+    actor: ActorDependency,
+    service: ProposalServiceDependency,
+    idempotency_key: IdempotencyKeyHeader,
+) -> ScheduleRepairPrepared:
+    try:
+        return await service.prepare_live_schedule_repair(
+            actor=actor,
+            project_id=project_id,
+            scope=payload.scope,
+            patch=payload.patch,
+            request_id=str(request.state.request_id),
+            idempotency_key=idempotency_key,
+        )
+    except (PlanningRunDomainError, ValueError) as error:
+        _raise_planning_error(error)
+
+
+@router.get(
+    "/projects/{project_id}/deliverable-progress",
+    response_model=DeliverableProgress,
+    responses=_ERROR_RESPONSES,
+)
+async def read_deliverable_progress(
+    project_id: UUID,
+    actor: ActorDependency,
+    service: ProposalServiceDependency,
+) -> DeliverableProgress:
+    try:
+        return await service.read_deliverable_progress(actor=actor, project_id=project_id)
+    except PlanningRunDomainError as error:
+        _raise_planning_error(error)
+
+
+@router.get(
+    "/projects/{project_id}/schedule-repairs/pending",
+    response_model=tuple[ScheduleRepairPrepared, ...],
+    responses=_ERROR_RESPONSES,
+)
+async def list_pending_schedule_repairs(
+    project_id: UUID,
+    actor: ActorDependency,
+    service: ProposalServiceDependency,
+) -> tuple[ScheduleRepairPrepared, ...]:
+    try:
+        return await service.list_pending_schedule_repairs(actor=actor, project_id=project_id)
+    except PlanningRunDomainError as error:
+        _raise_planning_error(error)
 
 
 @router.get(

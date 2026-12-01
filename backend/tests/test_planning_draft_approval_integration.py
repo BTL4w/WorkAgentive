@@ -28,6 +28,10 @@ from app.modules.planning_runs.application.approval_service import ApprovalServi
 from app.modules.planning_runs.application.draft_ports import AdaptiveDraftReceipt
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.domain.drafts import DraftContent, PreparedPlanningAction
+from app.modules.planning_runs.domain.live_plan_change import (
+    ScheduleRepairScope,
+    ScheduleTaskChange,
+)
 from app.modules.planning_runs.domain.models import (
     IdempotencyKeyReusedError,
     PlanningRunDomainError,
@@ -937,12 +941,17 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
     from app.modules.identity.application.current_actor_service import CurrentActorService
     from app.modules.planning_runs.adapters import adaptive_mock
     from app.modules.planning_runs.adapters.ai_runtime import build_planning_job_handlers
+    from app.modules.planning_runs.adapters.live_plan_repair import LivePlanRepairRepository
     from app.modules.planning_runs.application.job_service import JobService
     from app.modules.planning_runs.application.run_service import PlanningRunService
     from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection, AdaptivePreparation
     from app.modules.planning_runs.domain.models import ApprovalStateConflictError
+    from app.modules.progress.domain.completion import CriterionAttestation
     from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
+    from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
     from app.modules.work.application.project_service import ProjectService
+    from app.modules.work.application.task_service import TaskService
+    from app.modules.work.domain.tasks import TaskStatus
     from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
     from work_management_ai.workflows.planning import adaptive_graph
     from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
@@ -1191,6 +1200,95 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
         assert outline.remaining_item_ids == (later.plan_item_id,)
         assert outline.outline.deliverables[1].requiredness == "REQUIRED"
         assert outline.completion_context()["completion_assessment"] == "UNVERIFIED"
+        live_task_id = applied.created.task_ids[0]
+        blocker_id = uuid4()
+        async with engine.begin() as connection:
+            week_id = await connection.scalar(
+                text("SELECT project_week_id FROM tasks WHERE id=:task"), {"task": live_task_id}
+            )
+            assert isinstance(week_id, UUID)
+            await connection.execute(
+                text(
+                    "INSERT INTO blockers (id, organization_id, task_id, created_by_membership_id,"
+                    "version, severity, status, archived, payload, created_at, updated_at) "
+                    "VALUES (:id,:org,:task,:member,1,'HIGH','OPEN',false,"
+                    "CAST(:payload AS JSONB),now(),now())"
+                ),
+                {
+                    "id": blocker_id,
+                    "org": actor.organization_id,
+                    "task": live_task_id,
+                    "member": actor.membership_id,
+                    "payload": json.dumps({"text": "Caption review delayed"}),
+                },
+            )
+        async with transactions(actor) as transaction:
+            progress = await LivePlanRepairRepository(
+                transaction.session
+            ).read_deliverable_progress(actor, project_id)
+        assert progress.outline_available
+        assert progress.deliverables[0].tasks[0].task_id == applied.created.task_ids[0]
+        assert progress.deliverables[0].tasks[0].open_blocker_ids == (blocker_id,)
+        assert progress.deliverables[1].remaining_plan_item_ids == (later.plan_item_id,)
+        assert progress.deliverables[1].criteria[0].status == "MISSING_EVIDENCE"
+        async with transactions(actor) as transaction:
+            repair = await transaction.repository.prepare_live_schedule_repair(
+                actor=actor,
+                project_id=project_id,
+                scope=ScheduleRepairScope(task_ids=(live_task_id,), week_ids=(week_id,)),
+                patch=(ScheduleTaskChange(task_id=live_task_id, estimated_effort_hours=5),),
+                request_id="live-repair",
+                idempotency_key="live-repair",
+            )
+        assert repair.approval_id is not None
+        assert repair.review.affected_deliverables[0].title == first_title
+        live_decision = await approvals.decide(
+            actor=actor,
+            approval_id=repair.approval_id,
+            decision=ApprovalDecision.APPROVE,
+            expected_proposal_version=1,
+            reason=None,
+            request_id="approve-repair",
+            idempotency_key="approve-repair",
+        )
+        assert live_decision.schedule_repair is not None
+        assert live_decision.schedule_repair.updated_task_ids == (live_task_id,)
+        assert (
+            await projects.get_approved_plan_outline(actor=actor, project_id=project_id) == outline
+        )
+        async with transactions(actor) as transaction:
+            after_repair = await transaction.repository.read_deliverable_progress(
+                actor=actor, project_id=project_id
+            )
+        assert after_repair.deliverables[0].tasks[0].estimated_effort_hours == 5
+        assert after_repair.deliverables[0].tasks[0].open_blocker_ids == (blocker_id,)
+        task_service = TaskService(SqlAlchemyTaskTransactionFactory(sessions))
+        started = await task_service.transition_task(
+            actor=actor,
+            task_id=live_task_id,
+            target=TaskStatus.IN_PROGRESS,
+            expected_version=2,
+            request_id="task-start",
+            idempotency_key="task-start",
+        )
+        await task_service.transition_task(
+            actor=actor,
+            task_id=live_task_id,
+            target=TaskStatus.DONE,
+            expected_version=started.task.version,
+            request_id="task-done",
+            idempotency_key="task-done",
+            attestations=tuple(
+                CriterionAttestation(criterion_id, 1, True)
+                for criterion_id in applied.created.acceptance_criterion_ids
+            ),
+        )
+        async with transactions(actor) as transaction:
+            completed_progress = await transaction.repository.read_deliverable_progress(
+                actor=actor, project_id=project_id
+            )
+        assert completed_progress.deliverables[0].tasks[0].criteria[0].status == "ATTESTED"
+        assert completed_progress.deliverables[0].criteria[0].status == "MISSING_EVIDENCE"
         remaining = outline.completion_context()["remaining_items"]
         assert isinstance(remaining, list) and later_title in remaining
     finally:

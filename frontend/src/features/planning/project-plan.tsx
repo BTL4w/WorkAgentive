@@ -36,6 +36,7 @@ import type {
   TaskDependency,
 } from "./contracts";
 import type { ProjectPlanBundle } from "./api";
+import { LiveProjectPlanning } from "./live-project-planning";
 
 type Editor =
   | { kind: "goal"; item: Goal | null }
@@ -106,6 +107,15 @@ export function ProjectPlanPanel({
     await queryClient.invalidateQueries({ queryKey: ["work", organizationId, actorMembershipId, "weekly-progress", projectId] });
   }
 
+  async function reloadLivePlan() {
+    const scope = ["work", organizationId, actorMembershipId];
+    await Promise.all([
+      reload(),
+      queryClient.invalidateQueries({ queryKey: [...scope, "tasks", projectId] }),
+      queryClient.invalidateQueries({ queryKey: [...scope, "myTasks"] }),
+    ]);
+  }
+
   if (plan.isPending) return <p className="mt-6 text-sm text-slate-600" role="status">{t("common.loading")}</p>;
   if (plan.error) return <div className="error-message mt-6" role="alert"><p>{t("error.load")}</p><button className="mt-3 font-semibold underline" type="button" onClick={() => void plan.refetch()}>{t("action.retry")}</button></div>;
   if (!plan.data) return null;
@@ -125,6 +135,7 @@ export function ProjectPlanPanel({
       </div>
 
       {!taskId && outline.data ? <ApprovedOutlineSection value={outline.data} /> : null}
+      {!taskId && canManage ? <LiveProjectPlanning key={`${actorMembershipId}:${projectId}`} queryScope={planKey} projectId={projectId} tasks={taskOptions} weeks={plan.data.project_weeks} onChange={reloadLivePlan} /> : null}
       {!taskId && outline.isError ? (
         <div className="mt-5 flex items-center gap-3 text-sm" role="status">
           {t("outline.unavailable")}
