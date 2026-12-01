@@ -4,6 +4,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from uuid import UUID
 
+from pydantic import Field
+
+from work_management_ai.schemas.adaptive_planning import DraftConstraint
+from work_management_ai.schemas.progressive_planning import DraftBinding, StrictPlanningModel
+from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
+
 
 @dataclass(frozen=True, slots=True)
 class DraftContent:
@@ -26,6 +32,15 @@ class PlanningDraftSnapshot:
     suggested_anchor_date: date | None = None
 
 
+class AdaptivePreparation(StrictPlanningModel):
+    """Application-bound Prepare input, including any independently confirmed evidence."""
+
+    binding: DraftBinding
+    scope: MaterializationScope
+    confirmed_constraints: tuple[DraftConstraint[UUID], ...] = ()
+    confirmed_conditions: dict[UUID, bool] = Field(default_factory=dict[UUID, bool])
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedPlanningAction:
     workflow_run_id: UUID
@@ -35,3 +50,4 @@ class PreparedPlanningAction:
     draft_id: UUID
     draft_version: int
     fingerprint: str
+    review_fingerprint: str | None = None

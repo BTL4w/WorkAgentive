@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.work.application.ports import ProjectPage
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 from app.modules.work.domain.projects import Project
 
 
@@ -74,6 +75,10 @@ class ProjectResponse(BaseModel):
             created_at=project.created_at,
             updated_at=project.updated_at,
         )
+
+
+class ProjectPlanningOutlineResponse(BaseModel):
+    outline: ApprovedPlanOutlineV1 | None
 
 
 class ProjectPageResponse(BaseModel):

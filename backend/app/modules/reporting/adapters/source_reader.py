@@ -10,6 +10,7 @@ from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.automations.adapters.database_models import ReportingWindowModel
 from app.modules.automations.domain.digests import SummarySource
 from app.modules.automations.domain.schedules import ReportingWindow
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.database_models import CapacityEntryModel, LeaveEntryModel
 from app.modules.progress.adapters.blocker_models import BlockerModel
@@ -19,7 +20,8 @@ from app.modules.progress.adapters.daily_update_models import (
 )
 from app.modules.progress.adapters.progress_models import WeeklyPlanBaselineModel
 from app.modules.risk.adapters.database_models import RiskAssessmentModel, RiskJobModel
-from app.modules.work.adapters.database_models import TaskModel
+from app.modules.work.adapters.database_models import ProjectModel, TaskModel
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 
 from ..domain.metrics import SourceRef
 from ..domain.snapshots import canonical_hash
@@ -92,6 +94,25 @@ async def source_freshness(
             if not await summary_source_available(session, org, summary.project_id, captured):
                 return "UNAVAILABLE"
         return "CURRENT"
+    if source.resource_type == "APPROVED_PLAN_OUTLINE":
+        raw_outline = await session.scalar(
+            select(ProjectModel.approved_plan_outline).where(
+                ProjectModel.organization_id == org,
+                ProjectModel.id == source.resource_id,
+                active_actor_scope(actor, manager=True),
+            )
+        )
+        if raw_outline is None:
+            return "UNAVAILABLE"
+        outline = ApprovedPlanOutlineV1.model_validate(raw_outline)
+        return (
+            "CURRENT"
+            if (
+                outline.proposal_version == source.version
+                and outline.review_fingerprint == source.fingerprint
+            )
+            else "UPDATED"
+        )
     if source.resource_type == "TASK":
         version = await session.scalar(
             select(TaskModel.version).where(

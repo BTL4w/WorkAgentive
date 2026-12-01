@@ -16,6 +16,7 @@ from app.modules.planning_runs.application.draft_ports import (
 )
 from app.modules.planning_runs.application.run_service import fingerprint
 from app.modules.planning_runs.domain.drafts import (
+    AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
     PreparedPlanningAction,
@@ -110,11 +111,12 @@ class PlanningDraftService:
         anchor_date: date,
         request_id: str,
         idempotency_key: str,
+        adaptive: AdaptivePreparation | None = None,
     ) -> PreparedPlanningAction:
         try:
             if actor.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
                 raise PlanningRunForbiddenError
-            if not idempotency_key or expected_draft_version < 1:
+            if not idempotency_key or len(idempotency_key) > 128 or expected_draft_version < 1:
                 raise ValueError("valid draft version and idempotency key are required")
             async with self._transaction_factory(actor) as repository:
                 return await repository.prepare_action(
@@ -124,6 +126,7 @@ class PlanningDraftService:
                     anchor_date=anchor_date,
                     request_id=request_id,
                     idempotency_key=idempotency_key,
+                    adaptive=adaptive,
                 )
         except (PlanningRunDomainError, ValueError) as error:
             async with self._transaction_factory(actor) as repository:

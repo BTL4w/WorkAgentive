@@ -28,6 +28,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowJob,
     WorkflowJobStatus,
     WorkflowRun,
+    WorkflowRunStateError,
 )
 from app.modules.planning_runs.domain.risk_replanning import RiskPlanBinding, base_content
 
@@ -153,6 +154,8 @@ class ProposalService:
                 )
                 if previous is None:
                     raise PlanningRunNotFoundError
+                if previous.planning_review is not None:
+                    raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
                 if "risk_replan" in previous.content:
                     if normalized.get("risk_replan") != previous.content["risk_replan"]:
                         raise ValueError("RISK_PLAN_BINDING_IMMUTABLE")

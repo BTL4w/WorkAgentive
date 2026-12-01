@@ -168,3 +168,37 @@ export type AcceptanceCriterionInput = z.input<typeof acceptanceCriterionCreateS
 export type AcceptanceCriterionPatch = z.input<typeof acceptanceCriterionUpdateSchema>;
 export type AcceptanceCriterion = z.infer<typeof acceptanceCriterionSchema>;
 export type ProjectPlan = z.infer<typeof projectPlanSchema>;
+
+
+const outlineRequiredness = z.enum(["REQUIRED", "OPTIONAL", "CONDITIONAL"]);
+const outlineCriterion = z.object({
+  id: z.uuid(),
+  statement: z.string(),
+  requiredness: outlineRequiredness,
+  condition: z.string().nullable(),
+  condition_met: z.boolean().nullable(),
+});
+
+export const approvedPlanOutlineResponseSchema = z.object({
+  outline: z.object({
+    schema_version: z.literal("approved-plan-outline.v1"),
+    remaining_item_ids: z.array(z.uuid()),
+    task_ids_by_plan_item: z.record(z.uuid(), z.uuid()),
+    outline: z.object({
+      objective: z.string(),
+      scope_in: z.array(z.string()),
+      scope_out: z.array(z.string()),
+      success_criteria: z.array(outlineCriterion),
+      deliverables: z.array(z.object({
+        id: z.uuid(),
+        title: z.string(),
+        requiredness: outlineRequiredness,
+        condition: z.string().nullable(),
+        condition_met: z.boolean().nullable(),
+        acceptance_criteria: z.array(outlineCriterion),
+      })),
+      work_items: z.array(z.object({ id: z.uuid(), title: z.string() })),
+    }),
+  }).nullable(),
+});
+export type ApprovedPlanOutline = NonNullable<z.infer<typeof approvedPlanOutlineResponseSchema>["outline"]>;

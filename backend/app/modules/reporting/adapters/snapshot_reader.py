@@ -14,7 +14,8 @@ from app.modules.progress.adapters.daily_update_models import (
     TaskProgressObservationModel,
     WorkLogModel,
 )
-from app.modules.work.adapters.database_models import TaskModel
+from app.modules.work.adapters.database_models import ProjectModel, TaskModel
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 
 from ..domain.catalog import ObservationInput, TaskInput, WorkLogInput, core_metrics
 from ..domain.commands import CaptureReportCommand
@@ -222,6 +223,27 @@ class SQLReportSnapshotReader:
             )
             for log, o, revision in logs
         )
+        raw_outline = await self.session.scalar(
+            select(ProjectModel.approved_plan_outline).where(
+                ProjectModel.organization_id == self.org,
+                ProjectModel.id == command.project_id,
+            )
+        )
+        limitations = ("CURRENT_STATE_AT_CAPTURE",)
+        if raw_outline is not None:
+            outline = ApprovedPlanOutlineV1.model_validate(raw_outline)
+            facts = outline.completion_context()
+            source_index += (
+                SourceRef(
+                    resource_type="APPROVED_PLAN_OUTLINE",
+                    resource_id=command.project_id,
+                    version=outline.proposal_version,
+                    fingerprint=outline.review_fingerprint,
+                    observed_at=command.captured_at,
+                    facts=facts,
+                ),
+            )
+            limitations += ("APPROVED_SCOPE_COMPLETION_UNVERIFIED",)
         deduplicated: dict[tuple[str, UUID], SourceRef] = {}
         for source in source_index:
             deduplicated.setdefault((source.resource_type, source.resource_id), source)
@@ -265,7 +287,7 @@ class SQLReportSnapshotReader:
             metrics=metrics,
             sources=source_index,
             receipts=(receipt,),
-            limitations=("CURRENT_STATE_AT_CAPTURE",),
+            limitations=limitations,
         )
         return snapshot.model_copy(
             update={

@@ -78,7 +78,9 @@ def _structural(code: str, resolution: str, *entities: UUID | str) -> PlanningFi
     return PlanningFinding(code, "ERROR", _ALL_GATES, tuple(map(str, entities)), (), resolution)
 
 
-def _graph_findings(draft: PlanningDraftV2) -> Iterable[PlanningFinding]:
+def _graph_findings(
+    draft: PlanningDraftV2, external_predecessor_ids: frozenset[UUID]
+) -> Iterable[PlanningFinding]:
     deliverables = {item.id for item in draft.deliverables}
     items = {item.plan_item_id: item for item in draft.work_items}
     refs = [
@@ -137,13 +139,13 @@ def _graph_findings(draft: PlanningDraftV2) -> Iterable[PlanningFinding]:
     task_refs = {ref for ref, item in items.items() if item.kind == "TASK"}
     graph: dict[UUID, set[UUID]] = {}
     edges: set[tuple[UUID, UUID]] = set()
-    known_ids = set(refs)
+    known_ids = set(refs) | external_predecessor_ids
     for dependency in draft.dependencies:
         predecessor, successor = dependency.predecessor_id, dependency.successor_id
         pair = (predecessor, successor)
         if predecessor not in known_ids or successor not in known_ids:
             yield _structural("DEPENDENCY_REF_UNKNOWN", "Choose existing tasks.", *pair)
-        elif predecessor not in task_refs or successor not in task_refs:
+        elif predecessor not in task_refs | external_predecessor_ids or successor not in task_refs:
             yield _structural(
                 "DEPENDENCY_TYPE_INVALID", "Finish-to-start links must connect tasks.", *pair
             )
@@ -279,15 +281,32 @@ def _feasibility_findings(
     draft: PlanningDraftV2,
     context: PlanningValidationContext,
     items: Mapping[UUID, DraftWorkItem[UUID]],
+    commitment_item_ids: frozenset[UUID] | None,
 ) -> Iterable[PlanningFinding]:
     children: dict[UUID, list[UUID]] = {}
     for item in items.values():
         children.setdefault(item.parent_id, []).append(item.plan_item_id)
     trusted_ids = frozenset(constraint.id for constraint in context.trusted_constraints)
     for constraint in draft.constraints:
-        if constraint.hardness != "HARD" or constraint.kind not in {"DEADLINE", "CAPACITY"}:
+        if constraint.hardness != "HARD":
             continue
         work = _scoped_work(constraint.affected_item_ids, children, items)
+        if commitment_item_ids is not None:
+            work = tuple(item for item in work if item.plan_item_id in commitment_item_ids)
+            if not work:
+                continue
+        if constraint.kind not in {"DEADLINE", "CAPACITY"}:
+            if commitment_item_ids is not None:
+                yield PlanningFinding(
+                    "HARD_CONSTRAINT_INCONCLUSIVE",
+                    "WARNING",
+                    _COMMITMENT_GATES,
+                    (str(constraint.id), *(str(item.plan_item_id) for item in work)),
+                    (),
+                    "Verify the hard constraint before committing this work.",
+                    "INCONCLUSIVE",
+                )
+            continue
         leaves = tuple(item for item in work if item.plan_item_id not in children)
         check = _deadline_finding if constraint.kind == "DEADLINE" else _capacity_finding
         if (finding := check(constraint, work, leaves, trusted_ids)) is not None:
@@ -297,8 +316,11 @@ def _feasibility_findings(
 def _schedule_findings(
     draft: PlanningDraftV2,
     items: Mapping[UUID, DraftWorkItem[UUID]],
+    commitment_item_ids: frozenset[UUID] | None,
 ) -> Iterable[PlanningFinding]:
     for item in items.values():
+        if commitment_item_ids is not None and item.plan_item_id not in commitment_item_ids:
+            continue
         schedule = item.schedule
         if (
             schedule is not None
@@ -315,8 +337,13 @@ def _schedule_findings(
                 "FAIL",
             )
     for dependency in draft.dependencies:
-        predecessor = items[dependency.predecessor_id]
+        predecessor = items.get(dependency.predecessor_id)
         successor = items[dependency.successor_id]
+        if predecessor is None or (
+            commitment_item_ids is not None
+            and not {predecessor.plan_item_id, successor.plan_item_id} <= commitment_item_ids
+        ):
+            continue
         if (
             predecessor.schedule is not None
             and successor.schedule is not None
@@ -336,13 +363,17 @@ def _schedule_findings(
 
 
 def validate_draft_integrity(
-    draft: PlanningDraftV2, context: PlanningValidationContext
+    draft: PlanningDraftV2,
+    context: PlanningValidationContext,
+    *,
+    commitment_item_ids: frozenset[UUID] | None = None,
+    external_predecessor_ids: frozenset[UUID] = frozenset(),
 ) -> tuple[PlanningFinding, ...]:
     """Validate a stored-shape draft using trusted evidence rather than model authority."""
 
     findings = [
         *evidence_findings(draft.model_dump(mode="json"), context.permitted_source_refs),
-        *_graph_findings(draft),
+        *_graph_findings(draft, external_predecessor_ids),
         *_constraint_findings(draft, context),
     ]
     objective = draft.objective
@@ -358,6 +389,6 @@ def validate_draft_integrity(
         return tuple(findings)
 
     items = {item.plan_item_id: item for item in draft.work_items}
-    findings.extend(_schedule_findings(draft, items))
-    findings.extend(_feasibility_findings(draft, context, items))
+    findings.extend(_schedule_findings(draft, items, commitment_item_ids))
+    findings.extend(_feasibility_findings(draft, context, items, commitment_item_ids))
     return tuple(findings)

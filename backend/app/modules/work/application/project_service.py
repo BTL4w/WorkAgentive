@@ -14,6 +14,7 @@ from app.modules.work.application.ports import (
     ProjectTransactionFactory,
 )
 from app.modules.work.application.shared_commands import build_project_draft
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
 from app.modules.work.domain.projects import (
     Project,
     ProjectError,
@@ -64,6 +65,12 @@ class ProjectService:
         if project is None:
             raise ProjectNotFoundError
         return project
+
+    async def get_approved_plan_outline(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> ApprovedPlanOutlineV1 | None:
+        async with self._transaction_factory() as repository:
+            return await repository.get_approved_plan_outline(actor=actor, project_id=project_id)
 
     async def _require_writer(
         self, *, actor: AuthenticatedActor, action: str, request_id: str

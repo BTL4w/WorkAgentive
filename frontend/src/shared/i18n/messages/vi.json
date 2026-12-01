@@ -479,6 +479,26 @@
     "error": { "title": "Không thể hoàn tất yêu cầu", "safe": "Không thể hoàn tất yêu cầu lúc này. Dữ liệu nội bộ không được hiển thị.", "manual": "Tiếp tục thủ công", "reference": "Mã tham chiếu: {requestId}" }
   },
   "planning": {
+    "outline": {
+      "title": "Kế hoạch đã duyệt",
+      "created": "Công việc đã tạo khi duyệt",
+      "remaining": "Phần còn trong đề cương",
+      "empty": "Không có",
+      "unavailable": "Không tải được kế hoạch đã duyệt.",
+      "retry": "Thử lại",
+      "included": "Trong phạm vi",
+      "excluded": "Ngoài phạm vi",
+      "successCriteria": "Tiêu chí hoàn thành",
+      "unknown": "Chưa xác nhận",
+      "met": "Áp dụng",
+      "unmet": "Không áp dụng",
+      "condition": "{condition} · {status}",
+      "requiredness": {
+        "REQUIRED": "Bắt buộc",
+        "OPTIONAL": "Tùy chọn",
+        "CONDITIONAL": "Có điều kiện"
+      }
+    },
     "title": "Kế hoạch project",
     "readOnly": "Chỉ đọc",
     "common": { "loading": "Đang tải kế hoạch…", "saving": "Đang lưu…", "targetDate": "Ngày mục tiêu", "noTargetDate": "Chưa có", "position": "Vị trí", "positionValue": "Vị trí: {position}", "selectTask": "Chọn task" },

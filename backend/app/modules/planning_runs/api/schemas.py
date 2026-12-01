@@ -12,6 +12,7 @@ from app.modules.planning_runs.application.approval_ports import (
 )
 from app.modules.planning_runs.application.ports import WorkflowRunSnapshot
 from app.modules.planning_runs.domain.models import Proposal, ProposalVersion, WorkflowRun
+from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
 
 
 class PlanningRunCreateRequest(BaseModel):
@@ -263,6 +264,9 @@ class ProposalVersionResponse(BaseModel):
     current_version: int
     content: dict[str, object]
     creator_type: str
+    planning_review: PlanningReviewV1 | None = Field(
+        default=None, exclude_if=lambda review: review is None
+    )
 
     @classmethod
     def from_domain(cls, proposal: Proposal, version: ProposalVersion) -> Self:
@@ -273,6 +277,7 @@ class ProposalVersionResponse(BaseModel):
             current_version=proposal.current_version_number,
             content=version.content,
             creator_type=version.creator_type,
+            planning_review=version.planning_review,
         )
 
 

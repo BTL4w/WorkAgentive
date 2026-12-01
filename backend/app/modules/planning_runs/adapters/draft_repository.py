@@ -36,6 +36,7 @@ from app.modules.planning_runs.application.draft_ports import (
 from app.modules.planning_runs.application.draft_service import DraftTransactionFactory
 from app.modules.planning_runs.application.ports import PlanningRuntimePort, PlanningRunTransaction
 from app.modules.planning_runs.domain.drafts import (
+    AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
     PreparedPlanningAction,
@@ -68,16 +69,9 @@ async def lock_planning_workflow(
     await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
-class PostgreSQLPlanningDraftRepository:
-    def __init__(
-        self,
-        transaction: PlanningRunTransaction,
-        runtime: PlanningRuntimePort | None = None,
-        timezone: str = "Asia/Ho_Chi_Minh",
-    ) -> None:
-        self._runtime, self._timezone = runtime, timezone
-        self._transaction = transaction
-        self._session = cast(AsyncSession, transaction.session)
+class PostgreSQLPlanningDraftReader:
+    def __init__(self, session: AsyncSession, timezone: str = "Asia/Ho_Chi_Minh") -> None:
+        self._session, self._timezone = session, timezone
 
     async def authorize(self, actor: AuthenticatedActor, run_id: UUID) -> None:
         membership = await self._session.scalar(
@@ -163,6 +157,39 @@ class PostgreSQLPlanningDraftRepository:
             datetime.now(ZoneInfo(self._timezone)).date() if can_prepare else None,
         )
 
+    async def require_live_context(self, actor: AuthenticatedActor, run_id: UUID) -> None:
+        await assert_context_live(self._session, actor.organization_id, "workflow_runs", run_id)
+
+    async def validation_context(
+        self, actor: AuthenticatedActor, run: WorkflowRunModel
+    ) -> PlanningValidationContext:
+        run_id = run.id
+        job_ids = await self._session.scalars(
+            select(WorkflowJobModel.id).where(
+                WorkflowJobModel.organization_id == actor.organization_id,
+                WorkflowJobModel.workflow_run_id == run_id,
+                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
+                WorkflowJobModel.payload != {},
+                live_payload(WorkflowJobModel, "workflow_jobs"),
+            )
+        )
+        sources = {f"message:{job_id}" for job_id in job_ids}
+        if run.input_goal_text.strip():
+            sources.add(f"brief:{run_id}")
+        return PlanningValidationContext(permitted_source_refs=frozenset(sources))
+
+
+class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):
+    def __init__(
+        self,
+        transaction: PlanningRunTransaction,
+        runtime: PlanningRuntimePort | None = None,
+        timezone: str = "Asia/Ho_Chi_Minh",
+    ) -> None:
+        super().__init__(cast(AsyncSession, transaction.session), timezone)
+        self._runtime = runtime
+        self._transaction = transaction
+
     async def publish(
         self,
         actor: AuthenticatedActor,
@@ -240,19 +267,7 @@ class PostgreSQLPlanningDraftRepository:
         ):
             raise ResourceVersionMismatchError(number)
 
-        job_ids = await self._session.scalars(
-            select(WorkflowJobModel.id).where(
-                WorkflowJobModel.organization_id == actor.organization_id,
-                WorkflowJobModel.workflow_run_id == run_id,
-                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
-                WorkflowJobModel.payload != {},
-                live_payload(WorkflowJobModel, "workflow_jobs"),
-            )
-        )
-        sources = {f"message:{job_id}" for job_id in job_ids}
-        if run.input_goal_text.strip():
-            sources.add(f"brief:{run_id}")
-        write = build(snapshot, PlanningValidationContext(permitted_source_refs=frozenset(sources)))
+        write = build(snapshot, await self.validation_context(actor, run))
         if write.no_op:
             if expected_binding is None:
                 raise WorkflowRunStateError("missing binding for an unchanged draft")
@@ -529,6 +544,7 @@ class PostgreSQLPlanningDraftRepository:
         anchor_date: date,
         request_id: str,
         idempotency_key: str,
+        adaptive: AdaptivePreparation | None = None,
     ) -> PreparedPlanningAction:
         if self._runtime is None:
             raise ValueError("draft preparation is unavailable")
@@ -544,6 +560,7 @@ class PostgreSQLPlanningDraftRepository:
             anchor_date=anchor_date,
             request_id=request_id,
             idempotency_key=idempotency_key,
+            adaptive=adaptive,
         )
 
     async def audit_rejection(self, actor: AuthenticatedActor, request_id: str, code: str) -> None:
