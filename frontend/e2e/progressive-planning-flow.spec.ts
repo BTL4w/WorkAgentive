@@ -1,5 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  adaptiveDraft,
+  adaptiveDraftBlock,
+  adaptiveProposal,
+  adaptiveProposalBlock,
+  selectedTaskId,
+} from "../src/features/assistant/blocks/adaptive-planning.test-fixtures";
+
 const password = "WorkDemo123!";
 type Snapshot = {
   messages: Array<{
@@ -245,3 +253,131 @@ for (const locale of ["vi", "en"] as const) {
     ).toBeVisible();
   });
 }
+
+
+test("adaptive planning cards submit and review the exact draft version", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("manager@example.test");
+  await page.getByLabel("Mật khẩu").fill(password);
+  await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Đăng xuất" })).toBeVisible();
+  await page.getByRole("button", { name: "en", exact: true }).click();
+
+  // These fixtures isolate the browser wire contract. The legacy cases above run against the worker.
+  const conversationId = "90111111-1111-4111-8111-111111111111";
+  const messageId = "90222222-2222-4222-8222-222222222222";
+  const otherDraftId = "90333333-3333-4333-8333-333333333333";
+  const otherRunId = "90444444-4444-4444-8444-444444444444";
+  const oldDraftBlock = { ...adaptiveDraftBlock, draft_version: 1 };
+  const otherDraftBlock = { ...adaptiveDraftBlock, draft_id: otherDraftId, workflow_run_id: otherRunId };
+  const timestamp = "2026-12-01T09:00:00Z";
+  const conversation = {
+    id: conversationId,
+    locale: "en",
+    title: "Planning card fixtures",
+    status: "ACTIVE",
+    last_message_sequence: 1,
+    last_event_sequence: 0,
+    created_at: timestamp,
+    updated_at: timestamp,
+  };
+  let prepared = false;
+  await page.route("**/api/v1/ai/conversations", (route) =>
+    route.fulfill({ json: { items: [conversation] } }),
+  );
+  const snapshotUrl = new RegExp(`/api/v1/ai/conversations/${conversationId}(?:[?].*)?$`);
+  await page.route(snapshotUrl, (route) =>
+    route.fulfill({ json: {
+      conversation,
+      messages: [{
+        id: messageId,
+        sequence: 1,
+        role: "ASSISTANT",
+        created_at: timestamp,
+        content_blocks: [oldDraftBlock, adaptiveDraftBlock, otherDraftBlock, ...(prepared ? [adaptiveProposalBlock] : [])],
+      }],
+    } }),
+  );
+  await page.route(`**/api/v1/planning-drafts/${adaptiveDraft.draft_id}/versions/1`, (route) =>
+    route.fulfill({ json: { ...adaptiveDraft, draft_version: 1, fingerprint: "c".repeat(64) } }),
+  );
+  await page.route(`**/api/v1/planning-drafts/${adaptiveDraft.draft_id}/versions/2`, (route) =>
+    route.fulfill({ json: adaptiveDraft }),
+  );
+  await page.route(`**/api/v1/planning-drafts/${otherDraftId}/versions/2`, (route) =>
+    route.fulfill({ json: {
+      ...adaptiveDraft,
+      draft_id: otherDraftId,
+      workflow_run_id: otherRunId,
+      fingerprint: "d".repeat(64),
+    } }),
+  );
+  await page.route(`**/api/v1/proposals/${adaptiveProposal.proposal_id}/versions/3`, (route) =>
+    route.fulfill({ json: adaptiveProposal }),
+  );
+  const messageUrl = `**/api/v1/ai/conversations/${conversationId}/messages`;
+  await page.route(messageUrl, (route) => {
+    if (route.request().postDataJSON().card_action.kind === "PLANNING_DRAFT_PREPARE") prepared = true;
+    return route.fulfill({ status: 202, json: {
+      conversation_id: conversationId,
+      message_id: messageId,
+      turn_id: "90555555-5555-4555-8555-555555555555",
+      orchestration_run_id: "90666666-6666-4666-8666-666666666666",
+      status: "QUEUED",
+    } });
+  });
+  await page.goto(`/?conversation=${conversationId}`);
+
+  const draft = page.locator(`.assistant-planning-draft[data-draft-id="${adaptiveDraft.draft_id}"][data-draft-version="2"]`);
+  const oldDraft = page.locator(`.assistant-planning-draft[data-draft-id="${adaptiveDraft.draft_id}"][data-draft-version="1"]`);
+  await expect(oldDraft.getByText(/Previous version/)).toBeVisible();
+  await expect(oldDraft.getByRole("button", { name: "Prepare project creation" })).toHaveCount(0);
+  await draft.getByLabel("Choose tasks explicitly").check();
+  await draft.getByRole("checkbox", { name: "Publish course" }).check();
+  const prepareRequest = page.waitForRequest(messageUrl);
+  await draft.getByRole("button", { name: "Prepare project creation" }).click();
+  const prepare = await prepareRequest;
+  const binding = {
+    schema_version: "2.0",
+    workflow_run_id: adaptiveDraft.workflow_run_id,
+    draft_id: adaptiveDraft.draft_id,
+    draft_version: adaptiveDraft.draft_version,
+    draft_fingerprint: adaptiveDraft.fingerprint,
+  };
+  expect(prepare.headers()["if-match"]).toBe('"2"');
+  expect(prepare.postDataJSON().card_action).toEqual({
+    ...binding,
+    kind: "PLANNING_DRAFT_PREPARE",
+    anchor_date: "2026-12-15",
+    adaptive_scope: { horizon_days: 21, selected_item_ids: [selectedTaskId] },
+  });
+
+  const review = page.getByRole("region", { name: "Prepared planning review" });
+  await expect(review.getByText("Publish course")).toBeVisible();
+  await expect(review.getByText("Outside the preparation horizon")).toBeVisible();
+  const proposal = page.locator(".assistant-planning-card");
+  await proposal.getByRole("button", { name: "Open source draft to revise" }).click();
+  const source = proposal.getByRole("region", { name: "Planning draft" });
+  await expect(source).toHaveAttribute("data-draft-id", adaptiveDraft.draft_id);
+  await expect(source).toHaveAttribute("data-draft-version", "2");
+  await source.getByText("Revise draft", { exact: true }).click();
+  await source.getByLabel("Item or criterion to revise").selectOption(selectedTaskId);
+  await source.getByLabel("Field to change").selectOption("title");
+  await source.getByLabel("Revision instruction").fill("Publish course with captions");
+  const updateRequest = page.waitForRequest(messageUrl);
+  await source.getByRole("button", { name: "Send revision" }).click();
+  const update = await updateRequest;
+  expect(update.headers()["if-match"]).toBe('"2"');
+  expect(update.postDataJSON()).toMatchObject({
+    message: "Publish course with captions",
+    card_action: {
+      ...binding,
+      kind: "PLANNING_DRAFT_UPDATE",
+      adaptive_edit: {
+        target_ids: [selectedTaskId],
+        operations: ["update_item"],
+        field_masks: { [selectedTaskId]: ["title"] },
+      },
+    },
+  });
+});

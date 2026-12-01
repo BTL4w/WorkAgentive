@@ -633,7 +633,9 @@ async def _run_worker_with_tracing(
         progressive_planning_enabled=settings.progressive_planning_enabled,
         assignment_context_resolver=assignment_contexts,
     )
+    from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
     from app.modules.assistant.adapters.candidate_specialists import CandidateSpecialists
+    from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         ToolLoopTurnExecutor,
@@ -654,6 +656,16 @@ async def _run_worker_with_tracing(
     from app.modules.progress.domain.daily_updates import DailyUpdateError
     from work_management_ai.runtime.tool_loop_contracts import RunScope
 
+    planning_references = PlanningReferences(
+        transactions=assistant_transaction_factory,
+        runs=planning_run_service,
+        drafts=planning_drafts,
+        proposals=proposal_service,
+    )
+    adaptive_planning_runs = PlanningRunService(
+        transaction_factory=planning_transaction_factory,
+        runtime=PlanningAIRuntime(adaptive_enabled=True),
+    )
     goal_backends = CandidateSpecialists(
         sessions=session_factory,
         registry=registry,
@@ -673,6 +685,8 @@ async def _run_worker_with_tracing(
         retrieval=retrieval_runtime,
         activation=retrieval_activation,
         timezone=settings.reporting_timezone,
+        planning_references=planning_references,
+        adaptive_planning_runs=adaptive_planning_runs,
     )
 
     async def verify_candidate_ref(actor: AuthenticatedActor, ref: ContextReference) -> bool:
@@ -745,6 +759,13 @@ async def _run_worker_with_tracing(
         active_context_seed=candidate_context,
         block_projector=retrieval_projector,
         answer_preview=redis_runtime.answer_preview,
+        planning_cards=PlanningCardActionHandler(
+            transactions=assistant_transaction_factory,
+            runs=planning_run_service,
+            drafts=planning_drafts,
+            proposals=proposal_service,
+        ),
+        planning_references=planning_references,
     )
     assistant_execution_service = AssistantExecutionService(
         actor_resolver=actor_resolver,

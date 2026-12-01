@@ -228,7 +228,8 @@ async def _finish_without_write(
         if latest and latest.state.get("completed_execution_id") == str(job.id):
             return
         if result.question is not None:
-            await repository.update_workflow_run(actor=actor, run=run.mark_needs_input())
+            waiting_run = run.mark_needs_input()
+            await repository.update_workflow_run(actor=actor, run=waiting_run)
             await repository.save_checkpoint(
                 checkpoint=WorkflowCheckpoint(
                     id=uuid4(),
@@ -256,6 +257,7 @@ async def _finish_without_write(
                 public_payload={
                     "question": result.question.text,
                     "question_id": result.question.id,
+                    "workflow_run_version": waiting_run.version,
                     "progressive": True,
                 },
             )

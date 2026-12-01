@@ -382,6 +382,7 @@ async def _draft_snapshot(
         draft_version=snapshot.draft_version,
         current_version=snapshot.current_version,
         can_prepare=snapshot.can_prepare,
+        can_edit=snapshot.can_edit,
         suggested_anchor_date=snapshot.suggested_anchor_date,
         fingerprint=snapshot.fingerprint,
         content=snapshot.content.content,

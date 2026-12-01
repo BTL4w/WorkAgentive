@@ -7,7 +7,9 @@ import { ProposalCard } from "@/features/ai-proposals/cards/proposal-card";
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
 import { ProposalEditor } from "@/features/ai-proposals/proposal-editor";
 
-import type { AssistantBlock } from "../contracts";
+import type { AssistantBlock, PlanningDraftActionHandler } from "../contracts";
+import { PlanningDraftBlock } from "./planning-draft-block";
+import { PlanningReviewView } from "./planning-review-view";
 import { RiskPlanCard } from "./risk-plan-card";
 
 type Block = Extract<AssistantBlock, { kind: "proposal" }>;
@@ -19,6 +21,7 @@ export function PlanningBlock({
   onRevise,
   onApprove,
   onReject,
+  onDraftAction,
 }: {
   block: Block;
   canManage: boolean;
@@ -26,8 +29,10 @@ export function PlanningBlock({
   onRevise: (block: Block, instruction: string) => void;
   onApprove: (block: Block) => void;
   onReject: (block: Block) => void;
+  onDraftAction?: PlanningDraftActionHandler;
 }) {
   const t = useTranslations("assistant");
+  const [openSource, setOpenSource] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [revising, setRevising] = useState(false);
@@ -56,8 +61,12 @@ export function PlanningBlock({
     block.error_codes.length > 0 || block.can_approve === false;
   if (proposalVersion.isPending)
     return <p role="status">{t("proposal.loading")}</p>;
-  if (!proposal) return <SafePlanningFallback block={block} />;
-  if (proposal.content.risk_replan)
+  if (!proposal || proposal.proposal_id !== block.proposal_id || proposal.version !== block.proposal_version ||
+      proposal.workflow_run_id !== block.workflow_run_id) {
+    return <SafePlanningFallback block={block} />;
+  }
+  const review = proposal.planning_review;
+  if (!review && proposal.content.risk_replan)
     return (
       <RiskPlanCard
         key={`${block.proposal_id}:${proposal.version}`}
@@ -88,7 +97,9 @@ export function PlanningBlock({
           })}
         </p>
       ) : null}
-      {editing ? (
+      {review ? (
+        <PlanningReviewView review={review} />
+      ) : editing ? (
         <ProposalEditor
           initial={proposal.content}
           saving={saving}
@@ -129,7 +140,7 @@ export function PlanningBlock({
       ) : null}
       {canManage && !stale && !editing ? (
         <footer className="assistant-proposal-footer">
-          <p>{t("proposal.approvalHint")}</p>
+          <p>{t(review ? "planningReview.approvalHint" : "proposal.approvalHint")}</p>
           <div className="assistant-proposal-actions">
             <button
               className="is-reject"
@@ -138,15 +149,19 @@ export function PlanningBlock({
             >
               {t("proposal.reject")}
             </button>
-            <button type="button" onClick={() => setEditing(true)}>
-              {t("proposal.edit")}
-            </button>
-            <button type="button" onClick={() => setRevising(true)}>
-              {t("proposal.askAi")}
-            </button>
+            {!review && (
+              <>
+                <button type="button" onClick={() => setEditing(true)}>
+                  {t("proposal.edit")}
+                </button>
+                <button type="button" onClick={() => setRevising(true)}>
+                  {t("proposal.askAi")}
+                </button>
+              </>
+            )}
             <button
               className="is-primary"
-              disabled={block.can_approve === false}
+              disabled={review ? validationBlocked : block.can_approve === false}
               type="button"
               onClick={() => onApprove(block)}
             >
@@ -155,7 +170,21 @@ export function PlanningBlock({
           </div>
         </footer>
       ) : null}
-      {revising ? (
+      {review && canManage && (
+        <div className="assistant-proposal-actions">
+          <button type="button" aria-expanded={openSource} onClick={() => setOpenSource((open) => !open)}>
+            {t(openSource ? "planningReview.closeSource" : stale ? "planningReview.viewSource" : "planningReview.reviseSource")}
+          </button>
+        </div>
+      )}
+      {review && openSource && (
+        <PlanningDraftBlock
+          block={{ ...review.binding, workflow_run_id: proposal.workflow_run_id }}
+          canManage={canManage}
+          onAction={onDraftAction}
+        />
+      )}
+      {!review && revising ? (
         <form
           onSubmit={(event) => {
             event.preventDefault();

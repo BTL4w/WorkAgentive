@@ -48,6 +48,15 @@ class DraftScopeSelection(StrictPlanningModel):
     node_grants: NodeGrants = Field(default_factory=dict[NodeOperation, frozenset[str]])
     edge_grants: EdgeGrants = Field(default_factory=dict[EdgeOperation, frozenset[tuple[str, str]]])
 
+    def canonical_selection(self) -> dict[str, object]:
+        return {
+            "target_ids": sorted(set(map(str, self.target_ids))),
+            "operations": sorted(set(self.operations)),
+            "field_masks": {str(item): sorted(fields) for item, fields in self.field_masks.items()},
+            "node_grants": {op: sorted(refs) for op, refs in self.node_grants.items()},
+            "edge_grants": {op: sorted(pairs) for op, pairs in self.edge_grants.items()},
+        }
+
 
 class RequestedChangeScope(DraftScopeSelection):
     evidence_refs: Annotated[tuple[NonBlank, ...], Field(min_length=1)]

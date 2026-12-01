@@ -374,7 +374,77 @@
       "conflict": "Requested {requested} days; the dependency chain needs at least {minimum} days.",
       "underEstimates": "This conflict applies under the current duration estimates.",
       "unavailable": "Planning content is unavailable. You can use the manual editor.",
-      "loading": "Loading planning draft…"
+      "loading": "Loading planning draft…",
+      "adaptive": {
+        "horizon": "Planning horizon",
+        "horizonInput": "Planning horizon in days",
+        "scopeIn": "In scope",
+        "scopeOut": "Out of scope",
+        "successCriteria": "Success criteria",
+        "deliverables": "Deliverables",
+        "workItems": "Work items",
+        "constraints": "Constraints",
+        "chooseTasks": "Choose tasks explicitly",
+        "selectedTasks": "Tasks to include",
+        "openCurrent": "Open version {version} of this draft",
+        "revise": "Revise draft",
+        "target": "Item or criterion to revise",
+        "chooseTarget": "Select an item or criterion",
+        "field": "Field to change",
+        "chooseField": "Select a field",
+        "acceptanceCriteria": "Acceptance criteria",
+        "instruction": "Revision instruction",
+        "sendRevision": "Send revision",
+        "requiredness": {
+          "REQUIRED": "Required",
+          "OPTIONAL": "Optional",
+          "CONDITIONAL": "Conditional"
+        },
+        "maturity": {
+          "CONCEPT": "Concept",
+          "OUTLINED": "Outlined",
+          "DETAILED": "Detailed"
+        },
+        "fields": {
+          "title": "Title",
+          "description": "Description",
+          "expected_outcome": "Expected outcome",
+          "maturity": "Maturity",
+          "priority": "Priority",
+          "schedule": "Schedule",
+          "duration_days": "Duration in days",
+          "estimated_effort_hours": "Estimated effort in hours",
+          "statement": "Criterion statement",
+          "verification": "Verification method"
+        }
+      }
+    },
+    "planningReview": {
+      "title": "Prepared planning review",
+      "sourceVersion": "Source draft v{version}",
+      "anchor": "Start date and timezone",
+      "appliesThrough": "Work scheduled through",
+      "selected": "Tasks to create on approval",
+      "remaining": "Items kept in the outline",
+      "noRemaining": "All items are included.",
+      "unselected": "Not selected for this proposal",
+      "dates": "{start} → {end}",
+      "outline": "View plan outline",
+      "milestones": "Milestones",
+      "dependencies": "Dependencies",
+      "checkpoints": "Review checkpoints",
+      "approvalHint": "Approval creates the listed tasks and preserves the outline.",
+      "reviseSource": "Open source draft to revise",
+      "viewSource": "View source draft",
+      "closeSource": "Close source draft",
+      "reasons": {
+        "WORK_PACKAGE_OUTLINE": "Work package stays in the outline",
+        "DETAIL_REQUIRED": "More detail is required",
+        "SCHEDULE_REQUIRED": "Schedule is required",
+        "OUTSIDE_HORIZON": "Outside the preparation horizon",
+        "EFFORT_REQUIRED": "Effort estimate is required",
+        "ACCEPTANCE_CRITERIA_REQUIRED": "Acceptance criteria are required"
+      }
     },
   "report": {
     "title": "Project report",

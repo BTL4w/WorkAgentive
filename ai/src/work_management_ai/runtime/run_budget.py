@@ -7,8 +7,8 @@ scope retain their existing behavior and v1 budgets.
 
 import asyncio
 import json
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol, Self
@@ -32,6 +32,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolModelResponse,
 )
 from work_management_ai.runtime.contracts import (
+    ActorReference,
     DelegationBrief,
     ToolExecutionRequest,
     ToolExecutionResult,
@@ -211,6 +212,35 @@ def current_candidate_budget() -> CandidateBudget | None:
     return _CANDIDATE.get()
 
 
+@asynccontextmanager
+async def specialist_tool_budget(actor: ActorReference) -> AsyncGenerator[None]:
+    """Charge a Specialist application call against the candidate child allocation."""
+    binding = current_candidate_budget()
+    if binding is None:
+        yield
+        return
+    if (
+        binding.allocation_id is None
+        or actor.organization_id != binding.scope.organization_id
+        or actor.membership_id != binding.scope.membership_id
+    ):
+        raise BudgetError("BUDGET_SCOPE_MISMATCH")
+    receipt = await binding.store.reserve(
+        binding.scope,
+        UsageReservation(
+            kind="TOOL",
+            allocation_id=binding.allocation_id,
+            interval_id=binding.interval_id,
+        ),
+        lease=binding.lease,
+    )
+    try:
+        async with asyncio.timeout(receipt.seconds_remaining):
+            yield
+    finally:
+        await binding.store.settle(binding.scope, receipt, None)
+
+
 class BudgetedSpecialistTools:
     """Charge each legacy Specialist tool call against the candidate child allocation."""
 
@@ -218,29 +248,8 @@ class BudgetedSpecialistTools:
         self._executor = executor
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
-        binding = current_candidate_budget()
-        if binding is None:
+        async with specialist_tool_budget(request.actor):
             return await self._executor.execute(request)
-        if (
-            binding.allocation_id is None
-            or request.actor.organization_id != binding.scope.organization_id
-            or request.actor.membership_id != binding.scope.membership_id
-        ):
-            raise BudgetError("BUDGET_SCOPE_MISMATCH")
-        receipt = await binding.store.reserve(
-            binding.scope,
-            UsageReservation(
-                kind="TOOL",
-                allocation_id=binding.allocation_id,
-                interval_id=binding.interval_id,
-            ),
-            lease=binding.lease,
-        )
-        try:
-            async with asyncio.timeout(receipt.seconds_remaining):
-                return await self._executor.execute(request)
-        finally:
-            await binding.store.settle(binding.scope, receipt, None)
 
 
 class BudgetedToolLoopGateway:

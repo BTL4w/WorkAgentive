@@ -23,7 +23,7 @@ import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
 import { useStickyTranscriptScroll } from "./use-sticky-transcript-scroll";
-import type { AssistantBlock, AssistantMessage } from "./contracts";
+import type { AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
 import {
   computeDurationMs,
   formatFullTimestamp,
@@ -45,7 +45,7 @@ type TranscriptEntry =
     endedAt: string;
   };
 
-export function Transcript({ messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onPrepareDraft, onSelectPrompt }: {
+export function Transcript({ messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
   messages: AssistantMessage[];
   latestCanonicalMessageId?: string;
   draft?: AnswerPreviewDraft | null;
@@ -59,7 +59,7 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
   onTeamManualRevise?: (recommendation: RecommendationVersion, overrides: CandidateOverrideInput[]) => Promise<RecommendationVersion | null>;
   onTeamDecide?: (recommendation: RecommendationVersion, action: "approve" | "reject", reason: string | null) => Promise<RecommendationVersion | null>;
   onContinueManually?: () => void;
-  onPrepareDraft?: (block:Extract<AssistantBlock,{kind:"planning_draft"}>,anchorDate:string)=>void;
+  onDraftAction?: PlanningDraftActionHandler;
   onSelectPrompt?: (prompt: string) => void;
 }) {
   const t = useTranslations("assistant");
@@ -166,7 +166,7 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
               onTeamDecide={onTeamDecide}
               latestTeamVersions={latestTeamVersions}
               onContinueManually={onContinueManually}
-              onPrepareDraft={onPrepareDraft}
+              onDraftAction={onDraftAction}
             />}
           />
         </div>
@@ -383,7 +383,7 @@ function sharedWorkflowRunId(blocks: ActivityBlockData[]): string | null {
     : null;
 }
 
-function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onPrepareDraft }: {
+function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onDraftAction }: {
   block: AssistantBlock;
   role: AssistantMessage["role"];
   canManage: boolean;
@@ -396,7 +396,7 @@ function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReje
   onTeamDecide?: (recommendation: RecommendationVersion, action: "approve" | "reject", reason: string | null) => Promise<RecommendationVersion | null>;
   latestTeamVersions: Map<string, number>;
   onContinueManually?: () => void;
-  onPrepareDraft?: (block:Extract<AssistantBlock,{kind:"planning_draft"}>,anchorDate:string)=>void;
+  onDraftAction?: PlanningDraftActionHandler;
 }) {
   const t = useTranslations("assistant");
   switch (block.kind) {
@@ -409,9 +409,9 @@ function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReje
     case "work_evidence": return <WorkEvidenceBlock block={block} markdown={role === "ASSISTANT"} />;
     case "question": return role === "ASSISTANT" ? <MarkdownContent text={block.question} /> : <p>{block.question}</p>;
     case "capability_unavailable": return <UnavailableBlock block={block} />;
-    case "planning_draft": return <PlanningDraftBlock block={block} canManage={canManage} onPrepare={onPrepareDraft}/>;
+    case "planning_draft": return <PlanningDraftBlock block={block} canManage={canManage} onAction={onDraftAction}/>;
     case "planning_run": return <section className="assistant-block assistant-activity"><p>{t("planning.status", { status: block.status })}</p></section>;
-    case "proposal": return <PlanningBlock block={block} canManage={canManage} onEdit={onEdit} onRevise={onRevise} onApprove={onApprove} onReject={onReject} />;
+    case "proposal": return <PlanningBlock block={block} canManage={canManage} onEdit={onEdit} onRevise={onRevise} onApprove={onApprove} onReject={onReject} onDraftAction={onDraftAction} />;
     case "decision_result": return <section className="assistant-block assistant-decision" role="status"><h3>{t("decision.title")}</h3><p>{t(`decision.${block.decision}`)} · v{block.proposal_version}</p></section>;
     case "team_recommendation": return <TeamRecommendationBlock
       block={block}

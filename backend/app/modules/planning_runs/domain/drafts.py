@@ -33,6 +33,7 @@ class PlanningDraftSnapshot:
     content: DraftContent
     can_prepare: bool = True
     suggested_anchor_date: date | None = None
+    can_edit: bool | None = None
 
 
 class AdaptivePreparation(StrictPlanningModel):
@@ -72,13 +73,5 @@ class AdaptiveEditSelection(StrictPlanningModel):
     def canonical_payload(self) -> dict[str, object]:
         return {
             "binding": self.binding.model_dump(mode="json"),
-            "scope": {
-                "target_ids": sorted(set(map(str, self.scope.target_ids))),
-                "operations": sorted(set(self.scope.operations)),
-                "field_masks": {
-                    str(item): sorted(fields) for item, fields in self.scope.field_masks.items()
-                },
-                "node_grants": {op: sorted(refs) for op, refs in self.scope.node_grants.items()},
-                "edge_grants": {op: sorted(pairs) for op, pairs in self.scope.edge_grants.items()},
-            },
+            "scope": self.scope.canonical_selection(),
         }

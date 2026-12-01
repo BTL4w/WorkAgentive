@@ -7,6 +7,10 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.modules.assistant.adapters.adaptive_planning_goals import (
+    AssistantAdaptivePlanning,
+    PlanningReferences,
+)
 from app.modules.assistant.adapters.agent_runtime import (
     CurrentActorResolverPort,
     CurrentAgentActorResolver,
@@ -34,6 +38,7 @@ from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.planning_runs.application.run_service import PlanningRunService
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
 from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
 from work_management_ai.agents.daily_update.harness import DailyUpdateHarness
@@ -215,6 +220,8 @@ class CandidateSpecialists:
     retrieval: RetrievalRuntime | None
     activation: ActivationContext | None
     timezone: str
+    planning_references: PlanningReferences | None = None
+    adaptive_planning_runs: PlanningRunService | None = None
 
     async def build(
         self,
@@ -255,6 +262,17 @@ class CandidateSpecialists:
             )
             return value
 
+        pins = access.specialist_pins or self.registry.specialist_pins(
+            goal_directed=True, versions={AgentId.PLANNING: "1.1.0"}
+        )
+        adaptive_planning = None
+        if any(pin.reference == AgentId.PLANNING.value and pin.version == "2.0.0" for pin in pins):
+            if self.planning_references is None or self.adaptive_planning_runs is None:
+                raise ToolPolicyError("PLANNING_CONTEXT_UNAVAILABLE", stop_segment=True)
+            adaptive_planning = AssistantAdaptivePlanning(
+                actor, self.planning_references, self.adaptive_planning_runs
+            )
+
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
                 model_gateway=gateway,
@@ -267,6 +285,8 @@ class CandidateSpecialists:
                 tool_executor=BudgetedSpecialistTools(self.planning),
                 actor_resolver=actors,
                 goal_access=refs,
+                adaptive_planning=adaptive_planning,
+                source_turns=source,
             ),
             AgentId.ASSIGNMENT: AssignmentAgentHarness(
                 model_gateway=gateway,
@@ -304,7 +324,6 @@ class CandidateSpecialists:
             harnesses[AgentId.RETRIEVE] = _Retrieve(
                 gateway, self.retrieval, actors, source, self.activation
             )
-        pins = self.registry.specialist_pins(goal_directed=True)
         runners = {
             agent_id: PostgreSQLGoalSpecialistRunner(
                 recorder=recorder,

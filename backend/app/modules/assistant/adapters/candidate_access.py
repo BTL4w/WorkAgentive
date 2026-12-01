@@ -18,6 +18,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     PayloadReference,
     RunScope,
     ToolInvocationContext,
+    VersionPin,
 )
 from work_management_ai.runtime.tool_pipeline import PreparedTool, ToolPolicyError
 
@@ -34,10 +35,12 @@ class CandidateAccess:
         model_ref: str,
         reference_check: Callable[[AuthenticatedActor, ContextReference], Awaitable[bool]]
         | None = None,
+        specialist_pins: tuple[VersionPin, ...] = (),
     ) -> None:
         self._facts, self.actor, self.job = facts, actor, job
         self._transactions, self.contexts, self._model_ref = transactions, contexts, model_ref
         self._reference_check = reference_check
+        self.specialist_pins = specialist_pins
 
     def current(self, scope: RunScope) -> CatalogAccess:
         if scope != self._facts.scope:

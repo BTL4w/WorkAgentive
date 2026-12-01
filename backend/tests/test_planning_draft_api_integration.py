@@ -264,6 +264,7 @@ async def test_snapshot_endpoint_current_history_and_foreign_scope() -> None:
             assert response.status_code == 200
             assert response.json()["draft_version"] == 1
             assert response.json()["content"] == {"objective": "Course"}
+            assert "can_edit" not in response.json()
             response = await client.get(f"/api/v1/planning-drafts/{snapshot.draft_id}/versions/1")
             assert response.status_code == 200
             app.dependency_overrides[get_authenticated_actor] = lambda: replace(

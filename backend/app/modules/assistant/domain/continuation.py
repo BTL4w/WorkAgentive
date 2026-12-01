@@ -5,6 +5,10 @@ from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from work_management_ai.runtime.contracts import (
+        PlanningDraftResponseBlock,
+        QuestionResponseBlock,
+    )
     from work_management_ai.runtime.tool_loop_contracts import RunLease, WaitReference
 
 
@@ -39,6 +43,7 @@ class WakeReceipt:
     wait: WaitRecord
     outcome: str
     proposal: "PendingProposalReceipt | None" = None
+    planning_block: "PlanningDraftResponseBlock | QuestionResponseBlock | None" = None
 
 
 @dataclass(frozen=True, slots=True)

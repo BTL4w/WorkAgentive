@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,6 +19,7 @@ from app.modules.assistant.adapters.candidate_access import CandidateAccess
 from app.modules.assistant.adapters.child_job_receipts import PostgreSQLChildJobReceipts
 from app.modules.assistant.adapters.delegation_tools import (
     BackendDelegationTool,
+    PostgreSQLGoalSourceTurnReader,
     PostgreSQLGoalSpecialistRunner,
     PostgreSQLWorkflowWaitVerifier,
 )
@@ -212,9 +213,35 @@ async def test_candidate_worker_executes_the_saved_pin_after_rollback(planning: 
     await run_candidate_turn(planning=planning)
 
 
+async def test_adaptive_candidate_publishes_exact_draft_after_worker_wake() -> None:
+    await run_candidate_turn(planning=True, adaptive=True)
+
+
+async def test_adaptive_candidate_binds_question_after_worker_wake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.planning_runs.adapters import adaptive_mock
+
+    def ask_manager(_: object) -> dict[str, object]:
+        return {
+            "question": {
+                "id": "audience",
+                "purpose": "DECISIVE",
+                "text": "Who is the first audience?",
+                "decision_impact": "Choose initial launch scope.",
+                "blocking": True,
+            }
+        }
+
+    monkeypatch.setattr(adaptive_mock, "adaptive_fixture", ask_manager)
+    await run_candidate_turn(planning=True, adaptive=True, clarification=True)
+
+
 async def run_candidate_turn(
     *,
     planning: bool,
+    adaptive: bool = False,
+    clarification: bool = False,
     interrupt: Callable[
         [AsyncEngine, AssistantJob, AssistantJobService, list[Exception]], Awaitable[None]
     ]
@@ -223,6 +250,11 @@ async def run_candidate_turn(
     | None = None,
     lost_model_response: bool = False,
 ) -> None:
+    from app.modules.assistant.adapters.adaptive_planning_goals import (
+        AssistantAdaptivePlanning,
+        PlanningReferences,
+    )
+    from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
     from app.modules.assistant.adapters.tool_loop_runtime import (
         CandidateBackends,
         DriverAdmission,
@@ -230,6 +262,8 @@ async def run_candidate_turn(
         build_candidate_artifacts,
         register_candidate_specialists,
     )
+    from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
+    from app.modules.planning_runs.application.draft_service import PlanningDraftService
 
     organization_id, membership_id = uuid4(), uuid4()
     settings = Settings(
@@ -237,6 +271,7 @@ async def run_candidate_turn(
         ai_provider="mock",
         ai_model="native-test",
         progressive_planning_enabled=True,
+        adaptive_planning_enabled=adaptive,
         orchestrator_driver="tool_loop",
         orchestrator_tool_loop_organizations=(organization_id,),
     )
@@ -323,38 +358,54 @@ async def run_candidate_turn(
             if lost_model_response:
                 steps = (steps[0], *steps)
         gateway = MockModelGateway(
-            fixtures={"planning_agent.en.goal_intake": {"operation": "CREATE"}},
+            fixtures={
+                (
+                    "planning_agent.en.adaptive_goal_intake"
+                    if adaptive
+                    else "planning_agent.en.goal_intake"
+                ): {"operation": "CREATE"}
+            },
             usage_fixtures={
                 key: ModelUsage(input_tokens=10, output_tokens=7),
                 "planning_agent.en.goal_intake": ModelUsage(input_tokens=8, output_tokens=4),
             },
-            tool_sequence_fixtures={key: steps},
+            tool_sequence_fixtures={key: steps[:1] if adaptive else steps},
         )
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
         planning_pin = next(
             pin
-            for pin in registry.specialist_pins(goal_directed=True)
+            for pin in registry.specialist_pins(
+                goal_directed=True,
+                versions={
+                    AgentId.PLANNING: "2.0.0"
+                    if adaptive
+                    else next(
+                        item.version
+                        for item in artifacts.specialist_pins
+                        if item.reference == "planning"
+                    )
+                },
+            )
             if pin.reference == "planning"
         )
         planning_transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
-        planning_runtime = PlanningAIRuntime(progressive_enabled=True)
+        planning_runtime = PlanningAIRuntime(progressive_enabled=True, adaptive_enabled=adaptive)
         planning_runs = PlanningRunService(
             transaction_factory=planning_transactions, runtime=planning_runtime
         )
-        harness = PlanningAgentHarness(
-            model_gateway=BudgetedToolLoopGateway(gateway),
-            tool_executor=BudgetedSpecialistTools(
-                AssistantPlanningToolAdapter(
-                    actor_resolver=actors,
-                    assistant_transaction_factory=transactions,
-                    planning_run_service=planning_runs,
-                    proposal_service=ProposalService(
-                        transaction_factory=planning_transactions, runtime=planning_runtime
-                    ),
+        proposals = ProposalService(
+            transaction_factory=planning_transactions, runtime=planning_runtime
+        )
+        references = PlanningReferences(
+            transactions=transactions,
+            runs=planning_runs,
+            drafts=PlanningDraftService(
+                transaction_factory=build_draft_transaction_factory(
+                    planning_transactions, runtime=planning_runtime
                 )
             ),
-            actor_resolver=CurrentAgentActorResolver(actors),
+            proposals=proposals,
         )
 
         async def backends(
@@ -367,6 +418,24 @@ async def run_candidate_turn(
             projector: ExplorationProjector,
             locale: Literal["vi", "en"],
         ) -> CandidateBackends:
+            harness = PlanningAgentHarness(
+                model_gateway=BudgetedToolLoopGateway(gateway),
+                tool_executor=BudgetedSpecialistTools(
+                    AssistantPlanningToolAdapter(
+                        actor_resolver=actors,
+                        assistant_transaction_factory=transactions,
+                        planning_run_service=planning_runs,
+                        proposal_service=ProposalService(
+                            transaction_factory=planning_transactions, runtime=planning_runtime
+                        ),
+                    )
+                ),
+                actor_resolver=CurrentAgentActorResolver(actors),
+                source_turns=PostgreSQLGoalSourceTurnReader(
+                    session_factory=sessions, actor=candidate_actor, scope=scope
+                ),
+                adaptive_planning=AssistantAdaptivePlanning(actor, references, planning_runs),
+            )
             delegate = DelegationAdapterV2(
                 scope=scope,
                 parent_agent_run_id=root_id,
@@ -405,12 +474,21 @@ async def run_candidate_turn(
             transactions=transactions,
             actors=actors,
             admission=DriverAdmission(
-                settings.model_copy(update={"orchestrator_driver": "legacy"}), artifacts
+                settings.model_copy(
+                    update={"orchestrator_driver": "legacy", "adaptive_planning_enabled": False}
+                ),
+                artifacts,
             ),
             artifacts=artifacts,
             gateway=gateway,
             backend_factory=backends,
             specialist_registry=registry,
+            planning_cards=PlanningCardActionHandler(
+                transactions=transactions,
+                runs=planning_runs,
+                drafts=references.drafts,
+                proposals=proposals,
+            ),
         )
         execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
         unexpected: list[Exception] = []
@@ -482,7 +560,55 @@ async def run_candidate_turn(
             )
             if unexpected:
                 raise unexpected[0]
-            assert len(gateway.step_requests) == 2 + lost_model_response
+            assert len(gateway.step_requests) == (1 if adaptive else 2) + lost_model_response
+        if clarification:
+            snapshot = await service.get_conversation(
+                actor=actor, conversation_id=conversation.conversation.id
+            )
+            (question,) = (
+                block
+                for message in snapshot.messages
+                for block in message.content_blocks
+                if block.get("kind") == "question"
+            )
+            assert question["question"] == "Who is the first audience?"
+            context = question["response_context"]
+            assert isinstance(context, dict)
+            context = cast(dict[str, object], context)
+            question_version = context["workflow_run_version"]
+            assert type(question_version) is int
+            resume = await service.post_message(
+                actor=actor,
+                conversation_id=conversation.conversation.id,
+                message="The first audience is new customers.",
+                locale="en",
+                card_action={
+                    "kind": "PLANNING_INPUT",
+                    "schema_version": "2.0",
+                    "workflow_run_id": context["workflow_run_id"],
+                },
+                if_match_version=question_version,
+                request_id="answer",
+                idempotency_key="answer",
+            )
+            assert await worker.run_once(worker_id="answer-test", organization_id=organization_id)
+            if unexpected:
+                raise unexpected[0]
+            async with engine.connect() as connection:
+                workflow_job = await connection.scalar(
+                    text(
+                        "SELECT payload FROM workflow_jobs "
+                        "WHERE organization_id=:org AND job_type='planning.resume'"
+                    ),
+                    {"org": organization_id},
+                )
+                assert workflow_job is not None
+                assert workflow_job["manager_message"] == "The first audience is new customers."
+                status = await connection.scalar(
+                    text("SELECT status FROM orchestration_runs WHERE id=:id"),
+                    {"id": resume.run.id},
+                )
+                assert status == "AWAITING_HUMAN"
         gateway.assert_complete()
         async with engine.connect() as connection:
             result = await connection.scalar(
@@ -496,9 +622,31 @@ async def run_candidate_turn(
                 ),
                 {"id": submitted.run.id},
             )
+            if adaptive and not clarification:
+                card = await connection.scalar(
+                    text(
+                        "SELECT block FROM assistant_messages m "
+                        "CROSS JOIN LATERAL jsonb_array_elements(m.content_blocks) AS block "
+                        "WHERE m.turn_id=:turn AND block->>'kind'='planning_draft'"
+                    ),
+                    {"turn": submitted.turn.id},
+                )
+                persisted = (
+                    await connection.execute(
+                        text(
+                            "SELECT id, workflow_run_id, current_version_number "
+                            "FROM planning_drafts WHERE organization_id=:org"
+                        ),
+                        {"org": organization_id},
+                    )
+                ).one()
+                assert card is not None
+                assert card["draft_id"] == str(persisted.id)
+                assert card["workflow_run_id"] == str(persisted.workflow_run_id)
+                assert card["draft_version"] == persisted.current_version_number == 1
             if planning:
                 closed = await connection.scalar(
-                    text("SELECT closed FROM orchestration_waits WHERE owner_run_id=:id"),
+                    text("SELECT bool_and(closed) FROM orchestration_waits WHERE owner_run_id=:id"),
                     {"id": submitted.run.id},
                 )
                 assert closed is True
@@ -772,4 +920,271 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
                 assert provider.attempts == 1
     finally:
         await redis.aclose()
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("driver", ["legacy", "tool_loop"])
+async def test_same_card_action_routes_precisely_in_both_drivers(
+    driver: Literal["legacy", "tool_loop"],
+) -> None:
+    from datetime import UTC, date, datetime, timedelta
+
+    from app.modules.assistant.adapters.planning_card_actions import (
+        BoundPlanningCardAction,
+        PlanningCardActionHandler,
+    )
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+    )
+    from app.modules.assistant.domain.models import AgentRun, AssistantTurn
+    from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
+    from app.modules.planning_runs.application.draft_service import PlanningDraftService
+    from tests.test_planning_draft_api_integration import seed
+    from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
+
+    base = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=True)
+    engine = create_database_engine(base)
+    try:
+        actor, workflow_id = await seed(engine, workflow_version="4.0.0")
+        settings = Settings(
+            environment="test",
+            ai_provider="mock",
+            adaptive_planning_enabled=True,
+            orchestrator_driver=driver,
+            orchestrator_tool_loop_organizations=(actor.organization_id,),
+        )
+        sessions = create_session_factory(engine)
+        assistant = PostgreSQLAssistantTransactionFactory(sessions)
+        planning = PostgreSQLPlanningRunTransactionFactory(sessions)
+        runtime = PlanningAIRuntime()
+        drafts = PlanningDraftService(
+            transaction_factory=build_draft_transaction_factory(planning, runtime=runtime)
+        )
+        runs = PlanningRunService(transaction_factory=planning, runtime=runtime)
+        proposals = ProposalService(transaction_factory=planning, runtime=runtime)
+        receipt = await drafts.save_adaptive_candidate(
+            actor=actor,
+            run_id=workflow_id,
+            candidate=PlanningDraftCandidate.model_validate(
+                {
+                    "schema_version": "planning-draft-candidate.v1",
+                    "horizon_days": 7,
+                    "objective": {
+                        "value": "Course launch",
+                        "status": "USER_STATED",
+                        "source_refs": [f"brief:{workflow_id}"],
+                    },
+                    "deliverables": [
+                        {
+                            "id": "D",
+                            "title": "Course",
+                            "requiredness": "REQUIRED",
+                            "acceptance_criteria": [
+                                {"id": "C", "statement": "Course opens", "requiredness": "REQUIRED"}
+                            ],
+                        }
+                    ],
+                    "milestones": [
+                        {
+                            "id": "M",
+                            "title": "Course opens",
+                            "deliverable_ids": ["D"],
+                            "target_day": 2,
+                        }
+                    ],
+                    "work_items": [
+                        {
+                            "plan_item_id": "T",
+                            "parent_id": "D",
+                            "title": "Publish",
+                            "kind": "TASK",
+                            "maturity": "DETAILED",
+                            "schedule": {"start_day": 0, "end_day": 2},
+                            "estimated_effort_hours": 4,
+                            "acceptance_criteria": [
+                                {"id": "TC", "statement": "URL works", "requiredness": "REQUIRED"}
+                            ],
+                        }
+                    ],
+                }
+            ),
+            request_id="fixture",
+            idempotency_key="fixture",
+        )
+        artifacts = build_candidate_artifacts()
+        admission = DriverAdmission(settings, artifacts)
+        service = AssistantService(
+            transaction_factory=assistant,
+            planning_snapshot=PlanningSnapshot(),
+            planning_drafts=drafts,
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=admission,
+        )
+        conversation = await service.create_conversation(
+            actor=actor, locale="en", title="Planning", request_id="conv", idempotency_key="conv"
+        )
+        conversation_id = conversation.conversation.id
+        origin = await service.post_message(
+            actor=actor,
+            conversation_id=conversation_id,
+            message="Plan course launch",
+            locale="en",
+            card_action=None,
+            if_match_version=None,
+            request_id="origin",
+            idempotency_key="origin",
+        )
+        async with assistant(actor) as tx:
+            await tx.repository.begin_orchestration(job=origin.job)
+            await tx.repository.append_agent_run(
+                run=AgentRun.create(
+                    organization_id=actor.organization_id,
+                    orchestration_run_id=origin.run.id,
+                    agent_id="planning",
+                    agent_version="2.0.0",
+                    manifest_fingerprint="fixture",
+                    capability="planning.create",
+                    typed_input={},
+                    budget={},
+                    workflow_run_id=workflow_id,
+                ).mark_running()
+            )
+            await tx.repository.append_assistant_blocks(
+                job=origin.job,
+                dedupe_key="draft",
+                blocks=(
+                    {
+                        "kind": "planning_draft",
+                        "workflow_run_id": str(workflow_id),
+                        "draft_id": str(receipt.binding.draft_id),
+                        "draft_version": 1,
+                        "summary": "Course launch",
+                        "state": "DRAFT_AVAILABLE",
+                    },
+                ),
+            )
+            await tx.repository.finish_orchestration(
+                job=origin.job,
+                status="COMPLETED",
+                stop_reason="FIXTURE",
+                safe_error_code=None,
+            )
+            await tx.commit()
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE assistant_jobs SET status='COMPLETED' WHERE id=:id"),
+                {"id": origin.job.id},
+            )
+        anchor = date.today() + timedelta(days=7)
+        action = {
+            "kind": "PLANNING_DRAFT_PREPARE",
+            "schema_version": "2.0",
+            "workflow_run_id": str(workflow_id),
+            "draft_id": str(receipt.binding.draft_id),
+            "draft_version": 1,
+            "draft_fingerprint": receipt.binding.fingerprint,
+            "anchor_date": anchor.isoformat(),
+            "adaptive_scope": {
+                "horizon_days": 7,
+                "selected_item_ids": [str(receipt.id_mapping["T"])],
+            },
+        }
+        submitted = await service.post_message(
+            actor=actor,
+            conversation_id=conversation_id,
+            message="Prepare this draft",
+            locale="en",
+            card_action=action,
+            if_match_version=1,
+            request_id="prepare",
+            idempotency_key="prepare",
+        )
+        assert ("driver_pin" in submitted.run.execution_plan) == (driver == "tool_loop")
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+
+        class NoModel:
+            async def execute_job(self, **_: object) -> None:
+                pytest.fail("verified Planning card must bypass model classification")
+
+        gateway = MockModelGateway(fixtures={})
+
+        class LoseFirstReceipt(PlanningCardActionHandler):
+            lost = False
+
+            async def _perform(
+                self,
+                actor: AuthenticatedActor,
+                turn: AssistantTurn,
+                job: AssistantJob,
+                bound: BoundPlanningCardAction,
+            ) -> tuple[dict[str, object], dict[str, object]]:
+                result = await super()._perform(actor, turn, job, bound)
+                if not self.lost:
+                    self.lost = True
+                    raise RuntimeError("lost response after committed prepare")
+                return result
+
+        worker_admission = DriverAdmission(
+            settings.model_copy(
+                update={
+                    "orchestrator_driver": "legacy",
+                    "adaptive_planning_enabled": False,
+                }
+            ),
+            artifacts,
+        )
+        executor = ToolLoopTurnExecutor(
+            sessions=sessions,
+            transactions=assistant,
+            actors=actors,
+            admission=worker_admission,
+            artifacts=artifacts,
+            gateway=gateway,
+            legacy=NoModel(),
+            planning_cards=LoseFirstReceipt(
+                transactions=assistant,
+                runs=runs,
+                drafts=drafts,
+                proposals=proposals,
+            ),
+        )
+        now = datetime.now(UTC)
+        async with assistant(actor) as tx:
+            claimed = await tx.repository.claim_job(
+                organization_id=actor.organization_id,
+                worker_id="card-test",
+                now=now,
+                lease_until=now + timedelta(seconds=60),
+            )
+            await tx.commit()
+        assert claimed is not None and claimed.id == submitted.job.id
+        with pytest.raises(RuntimeError, match="lost response"):
+            await executor.execute_job(job=claimed, actor=actor)
+        await executor.execute_job(job=claimed, actor=actor)
+        await executor.execute_job(job=claimed, actor=actor)
+        snapshot = await runs.get_workflow_run_snapshot(actor=actor, run_id=workflow_id)
+        assert snapshot.proposal_version is not None
+        review = snapshot.proposal_version.planning_review
+        assert review is not None
+        assert (review.binding, review.calendar_anchor, review.selected_item_ids) == (
+            receipt.binding,
+            anchor,
+            (receipt.id_mapping["T"],),
+        )
+        assert sum(event.event_type == "proposal.ready" for event in snapshot.events) == 1
+        transcript = await service.get_conversation(actor=actor, conversation_id=conversation_id)
+        assert (
+            sum(
+                block.get("kind") == "planning_run"
+                for message in transcript.messages
+                if message.turn_id == submitted.turn.id
+                for block in message.content_blocks
+            )
+            == 1
+        )
+        gateway.assert_complete()
+    finally:
         await engine.dispose()

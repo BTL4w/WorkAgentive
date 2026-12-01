@@ -397,3 +397,80 @@ async def test_chat_revise_returns_structured_idempotency_conflict() -> None:
 
     assert result.status == "REJECTED"
     assert result.safe_error_code == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.asyncio
+async def test_stale_card_in_two_draft_conversation_never_prepares_other_draft() -> None:
+    from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
+    from app.modules.assistant.domain.models import AssistantJob, AssistantTurn
+    from app.modules.planning_runs.domain.drafts import DraftContent, PlanningDraftSnapshot
+
+    actor = _actor()
+    runs = _PlanningRuns(actor)
+    runs.run = replace(runs.run, workflow_version="4.0.0")
+    conversation, draft_id, other = uuid4(), uuid4(), uuid4()
+    turn = AssistantTurn.create(
+        organization_id=actor.organization_id,
+        conversation_id=conversation,
+        user_message_id=uuid4(),
+        actor_membership_id=actor.membership_id,
+        objective="Prepare this version",
+        locale="en",
+    )
+    agent = _agent_run(actor)
+    job = AssistantJob.create(
+        organization_id=actor.organization_id,
+        conversation_id=conversation,
+        turn_id=turn.id,
+        orchestration_run_id=agent.orchestration_run_id,
+        requester_membership_id=actor.membership_id,
+        payload={},
+    )
+
+    class Cards(_AssistantRepository):
+        async def assert_job_claim(self, **_):
+            return None
+
+        async def has_planning_conversation_link(self, **_):
+            return True
+
+    class Drafts:
+        async def get_snapshot(self, *, draft_id: UUID, version: int, **_):
+            assert draft_id != other
+            return PlanningDraftSnapshot(
+                draft_id,
+                runs.run.id,
+                version,
+                2,
+                "f" * 64,
+                DraftContent(content={"schema_version": "planning-draft.v2"}),
+                True,
+                None,
+            )
+
+    cards = Cards(
+        agent,
+        turn.id,
+        {
+            "kind": "PLANNING_DRAFT_PREPARE",
+            "schema_version": "2.0",
+            "workflow_run_id": str(runs.run.id),
+            "draft_id": str(draft_id),
+            "draft_version": 1,
+            "expected_version": 1,
+            "draft_fingerprint": "f" * 64,
+            "anchor_date": "2027-01-01",
+            "adaptive_scope": {"horizon_days": 7},
+        },
+    )
+    handler = PlanningCardActionHandler(
+        transactions=lambda _: _Transaction(cards),
+        runs=runs,
+        drafts=Drafts(),
+        proposals=_Proposals(),
+    )
+    bound = await handler.resolve(actor=actor, turn=turn, job=job)
+    assert bound is not None and bound.binding is not None
+    assert bound.binding.draft_id == draft_id
+    assert bound.binding.draft_version == 1
+    assert bound.preparation is not None and bound.preparation.scope.horizon_days == 7

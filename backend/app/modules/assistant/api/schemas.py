@@ -16,6 +16,8 @@ from work_management_ai.runtime.contracts import (
     ReportResponseBlock,
     RetrievalAnswerResponseBlock,
 )
+from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
+from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
 
 # ---------------------------------------------------------------------------
 # Request schemas
@@ -51,7 +53,7 @@ class CardAction(BaseModel):
         "PLANNING_DRAFT_UPDATE",
         "PLANNING_DRAFT_PREPARE",
     ]
-    schema_version: Literal["1.0"] | None = None
+    schema_version: Literal["1.0", "2.0"] | None = None
     draft_id: UUID | None = None
     draft_version: int | None = Field(default=None, ge=1)
     anchor_date: date | None = None
@@ -59,12 +61,35 @@ class CardAction(BaseModel):
     proposal_id: UUID | None = None
     recommendation_id: UUID | None = None
     recommendation_version: int | None = Field(default=None, ge=1)
+    draft_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    adaptive_edit: DraftScopeSelection | None = None
+    adaptive_scope: MaterializationScope | None = None
 
     @classmethod
     def _missing_exact_reference(cls) -> ValueError:
         return ValueError("CARD_ACTION_REFERENCE_MISSING")
 
     def model_post_init(self, __context: Any) -> None:
+        if self.schema_version == "2.0":
+            if self.kind == "PLANNING_DRAFT_PREPARE":
+                if self.draft_fingerprint is None or self.adaptive_scope is None:
+                    raise self._missing_exact_reference()
+            elif self.kind in {"PLANNING_DRAFT_UPDATE", "PLANNING_REVISE"}:
+                if self.adaptive_edit is None or (
+                    self.kind == "PLANNING_DRAFT_UPDATE" and self.draft_fingerprint is None
+                ):
+                    raise self._missing_exact_reference()
+            elif self.kind != "PLANNING_INPUT":
+                raise ValueError("CARD_ACTION_VERSION_INVALID")
+        elif any(
+            value is not None
+            for value in (
+                self.draft_fingerprint,
+                self.adaptive_edit,
+                self.adaptive_scope,
+            )
+        ):
+            raise ValueError("CARD_ACTION_VERSION_INVALID")
         if self.kind in {"PLANNING_DRAFT_UPDATE", "PLANNING_DRAFT_PREPARE"}:
             if self.workflow_run_id is None or self.draft_id is None or self.draft_version is None:
                 raise self._missing_exact_reference()

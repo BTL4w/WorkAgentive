@@ -23,6 +23,7 @@ from app.modules.planning_runs.domain.models import (
     PlanningRunDomainError,
     PlanningRunForbiddenError,
     PlanningRunNotFoundError,
+    ResourceVersionMismatchError,
     WorkflowJob,
     WorkflowJobStatus,
     WorkflowRun,
@@ -224,7 +225,9 @@ class PlanningRunService:
         idempotency_key: str,
         draft_id: UUID | None = None,
         expected_draft_version: int | None = None,
+        expected_workflow_version: int | None = None,
         adaptive_edit: AdaptiveEditSelection | None = None,
+        source_proposal: tuple[UUID, int] | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor,
@@ -243,6 +246,8 @@ class PlanningRunService:
             normalized = message.strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("manager message is invalid")
+            if source_proposal is not None and adaptive_edit is None:
+                raise ValueError("a source proposal requires a bound adaptive draft")
             request_fingerprint = fingerprint(
                 "planning_run.message",
                 {
@@ -256,6 +261,12 @@ class PlanningRunService:
                     **(
                         {"adaptive_edit": adaptive_edit.canonical_payload()}
                         if adaptive_edit
+                        else {}
+                    ),
+                    **({"source_proposal": source_proposal} if source_proposal else {}),
+                    **(
+                        {"workflow_version": expected_workflow_version}
+                        if expected_workflow_version is not None
                         else {}
                     ),
                 },
@@ -282,6 +293,13 @@ class PlanningRunService:
                         if adaptive_edit
                         else None,
                     )
+                if source_proposal is not None:
+                    proposal_id, version = source_proposal
+                    proposal = await repository.get_proposal(actor=actor, proposal_id=proposal_id)
+                    if proposal is None or proposal.workflow_run_id != run_id:
+                        raise PlanningRunNotFoundError
+                    if proposal.current_version_number != version:
+                        raise ResourceVersionMismatchError(proposal.current_version_number)
                 run = await repository.get_workflow_run(actor=actor, run_id=run_id)
                 if run is None:
                     raise PlanningRunNotFoundError
@@ -290,6 +308,11 @@ class PlanningRunService:
                     and run.requested_by_membership_id != actor.membership_id
                 ):
                     raise PlanningRunNotFoundError
+                if (
+                    expected_workflow_version is not None
+                    and run.version != expected_workflow_version
+                ):
+                    raise ResourceVersionMismatchError(run.version)
                 if adaptive_edit is not None and run.workflow_version != ADAPTIVE_WORKFLOW_VERSION:
                     raise WorkflowRunStateError("typed edit selection requires an adaptive draft")
                 progressive_update = (

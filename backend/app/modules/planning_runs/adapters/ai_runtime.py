@@ -519,6 +519,15 @@ class _Phase2MockModelGateway:
                 "tool_input": {},
                 "requested_handoff": None,
             }
+        if key.startswith("planning_agent.") and key.endswith(".adaptive_goal_intake"):
+            source = str(payload.get("source_turn", "")).casefold()
+            if any(token in source for token in ("explain", "giải thích", "evaluate", "đánh giá")):
+                return {"operation": "EXPLAIN"}
+            if any(token in source for token in ("revise", "update", "sửa", "điều chỉnh")):
+                return {"operation": "UPDATE_DRAFT"}
+            if len(source.split()) >= 4:
+                return {"operation": "CREATE"}
+            return {"operation": None}
         raise ModelUnavailableError("model fixture unavailable")
 
     @staticmethod

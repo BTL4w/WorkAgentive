@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
 from app.modules.assistant.adapters.repository import AssistantDomainLookupError
@@ -372,11 +372,39 @@ class AssistantService:
                 raise ResourceNotFoundError()
             if draft.current_version != if_match_version:
                 raise AssistantServiceError("RESOURCE_VERSION_MISMATCH")
+            adaptive = draft.content.content.get("schema_version") == "planning-draft.v2"
+            if adaptive != (card_action.get("schema_version") == "2.0"):
+                raise AssistantServiceError("RESOURCE_VERSION_MISMATCH")
+            if adaptive and draft.fingerprint != card_action.get("draft_fingerprint"):
+                raise AssistantServiceError("RESOURCE_VERSION_MISMATCH")
             snapshot = await self.get_conversation(actor=actor, conversation_id=conversation_id)
             if not any(
                 block.get("kind") == "planning_draft"
                 and str(block.get("draft_id")) == str(draft.draft_id)
+                and str(block.get("workflow_run_id")) == str(draft.workflow_run_id)
+                and block.get("draft_version") == if_match_version
                 for msg in snapshot.messages
+                if msg.role is MessageRole.ASSISTANT
+                for block in msg.content_blocks
+            ):
+                raise ResourceNotFoundError()
+
+        if (
+            card_kind == "PLANNING_INPUT"
+            and card_action
+            and card_action.get("schema_version") == "2.0"
+        ):
+            if if_match_version is None:
+                raise AssistantServiceError("IF_MATCH_REQUIRED")
+            snapshot = await self.get_conversation(actor=actor, conversation_id=conversation_id)
+            if not any(
+                block.get("kind") == "question"
+                and isinstance(context := block.get("response_context"), dict)
+                and cast(dict[str, object], context).get("workflow_run_id")
+                == str(card_action["workflow_run_id"])
+                and cast(dict[str, object], context).get("workflow_run_version") == if_match_version
+                for msg in snapshot.messages
+                if msg.role is MessageRole.ASSISTANT
                 for block in msg.content_blocks
             ):
                 raise ResourceNotFoundError()
@@ -396,6 +424,18 @@ class AssistantService:
                 raise ResourceNotFoundError()
             if current_version != if_match_version:
                 raise AssistantServiceError("RESOURCE_VERSION_MISMATCH")
+            if card_action.get("schema_version") == "2.0":
+                snapshot = await self.get_conversation(actor=actor, conversation_id=conversation_id)
+                if not any(
+                    block.get("kind") == "proposal"
+                    and block.get("workflow_run_id") == str(card_action.get("workflow_run_id"))
+                    and block.get("proposal_id") == str(proposal_id)
+                    and block.get("proposal_version") == if_match_version
+                    for msg in snapshot.messages
+                    if msg.role is MessageRole.ASSISTANT
+                    for block in msg.content_blocks
+                ):
+                    raise ResourceNotFoundError()
 
         if card_kind == "TEAM_REVISE":
             if not card_action or not card_action.get("recommendation_id"):
@@ -552,8 +592,16 @@ class AssistantService:
             async with self._transactions(actor) as txn:
                 selected_run = run
                 continuation = None
-                if self._driver_admission is not None and card_kind is None:
-                    access = self._continuation_access
+                planning_card = card_validated and (
+                    card_kind in {"PLANNING_DRAFT_UPDATE", "PLANNING_DRAFT_PREPARE"}
+                    or (
+                        card_kind in {"PLANNING_REVISE", "PLANNING_INPUT"}
+                        and card_action is not None
+                        and card_action.get("schema_version") == "2.0"
+                    )
+                )
+                if self._driver_admission is not None and (card_kind is None or planning_card):
+                    access = self._continuation_access if card_kind is None else None
                     if access is not None:
                         continuation = await txn.repository.select_user_followup(
                             actor=actor,
@@ -568,7 +616,8 @@ class AssistantService:
                         continuation_source=continuation.pin
                         if continuation is not None
                         else "legacy"
-                        if await txn.repository.has_legacy_followup(
+                        if card_kind is None
+                        and await txn.repository.has_legacy_followup(
                             actor=actor,
                             conversation_id=conversation_id,
                         )

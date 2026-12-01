@@ -1,9 +1,12 @@
 """Transaction boundary implementation for AI planning runs."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Self
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction, async_sessionmaker
 
 from app.core.config import get_settings
@@ -12,6 +15,8 @@ from app.core.execution_fence import (
     assert_execution_fence,
     child_job_actor,
 )
+from app.modules.assistant.domain.models import AssistantJob, AssistantJobClaimLost
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.optimization.adapters.event_hints import EventHints
 from app.modules.optimization.application.wakeup import WakeupPort
@@ -20,6 +25,39 @@ from app.modules.planning_runs.application.ports import (
     PlanningRunRepository,
     PlanningRunTransaction,
 )
+
+_CARD_CLAIM: ContextVar[tuple[AuthenticatedActor, AssistantJob] | None] = ContextVar(
+    "planning_card_claim", default=None
+)
+
+
+@contextmanager
+def planning_card_claim(actor: AuthenticatedActor, job: AssistantJob) -> Generator[None]:
+    token = _CARD_CLAIM.set((actor, job))
+    try:
+        yield
+    finally:
+        _CARD_CLAIM.reset(token)
+
+
+async def _assert_planning_card_claim(session: AsyncSession) -> None:
+    claim = _CARD_CLAIM.get()
+    if claim is None:
+        return
+    from app.modules.assistant.adapters.repository import PostgreSQLAssistantRepository
+
+    actor, job = claim
+    if (actor.organization_id, actor.membership_id) != (
+        job.organization_id,
+        job.requester_membership_id,
+    ):
+        raise AssistantJobClaimLost("ASSISTANT_JOB_CLAIM_LOST")
+    active = await session.scalar(
+        select(func.lock_active_membership(actor.organization_id, actor.membership_id))
+    )
+    if not active or not await session.scalar(select(active_actor_scope(actor, manager=True))):
+        raise AssistantJobClaimLost("ACTOR_CONTEXT_UNAVAILABLE")
+    await PostgreSQLAssistantRepository(session).assert_job_claim(job=job)
 
 
 class PostgreSQLPlanningRunTransaction(PlanningRunTransaction):
@@ -56,6 +94,7 @@ class PostgreSQLPlanningRunTransaction(PlanningRunTransaction):
         if self._transaction is None:
             raise RuntimeError("Planning run transaction is not active.")
         await assert_execution_fence(self._session)
+        await _assert_planning_card_claim(self._session)
         await self._transaction.commit()
         await self._hints.committed()
 
@@ -104,6 +143,7 @@ class PostgreSQLPlanningRunTransaction(PlanningRunTransaction):
             if exc_type is None and transaction.is_active:
                 try:
                     await assert_execution_fence(self._session)
+                    await _assert_planning_card_claim(self._session)
                 except BaseException:
                     await transaction.rollback()
                     self._hints.discard()

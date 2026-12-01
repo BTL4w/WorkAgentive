@@ -56,7 +56,11 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStatus,
 )
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
+from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.workflows.planning.adaptive_materialization import (
+    has_task_with_preparation_fields,
+)
 from work_management_ai.workflows.planning.adaptive_validation import PlanningValidationContext
 
 
@@ -168,15 +172,22 @@ class PostgreSQLPlanningDraftReader:
                 ProposalModel.workflow_run_id == draft.workflow_run_id,
             )
         )
-        can_prepare = (
+        can_edit = (
             item.version_number == draft.current_version_number
             and run is not None
             and run.status in {"DRAFT_AVAILABLE", "WAITING_FOR_DECISION"}
             and (proposal is None or proposal.status not in {"APPROVED", "REJECTED"})
-            and content.content.get("schema_version") != "planning-draft.v2"
+        )
+        can_prepare = (
+            can_edit
             and not content.validation.get("errors")
             and not content.validation.get("conflicts")
         )
+        adaptive = content.content.get("schema_version") == "planning-draft.v2"
+        if can_prepare and adaptive:
+            can_prepare = has_task_with_preparation_fields(
+                PlanningDraftV2.model_validate(content.content)
+            )
         return PlanningDraftSnapshot(
             draft.id,
             draft.workflow_run_id,
@@ -186,6 +197,7 @@ class PostgreSQLPlanningDraftReader:
             content,
             can_prepare,
             datetime.now(ZoneInfo(self._timezone)).date() if can_prepare else None,
+            can_edit=can_edit if adaptive else None,
         )
 
     async def require_live_context(self, actor: AuthenticatedActor, run_id: UUID) -> None:

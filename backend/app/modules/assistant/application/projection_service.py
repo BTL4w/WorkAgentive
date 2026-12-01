@@ -74,7 +74,7 @@ class AssistantProjectionService:
             )
             projected = 0
             for item in items:
-                blocks, status, safe_error = self._map(item)
+                blocks, status, safe_error = self.map_workflow_event(item)
                 if await transaction.repository.project_workflow_event(
                     item=item,
                     blocks=blocks,
@@ -90,7 +90,7 @@ class AssistantProjectionService:
             return projected
 
     @staticmethod
-    def _map(
+    def map_workflow_event(
         item: LinkedWorkflowEvent,
     ) -> tuple[tuple[dict[str, Any], ...], str | None, str | None]:
         event = item.event
@@ -125,6 +125,11 @@ class AssistantProjectionService:
                         "response_context": {
                             "workflow_run_id": str(event.workflow_run_id),
                             **({"progressive": True} if payload.get("progressive") else {}),
+                            **(
+                                {"workflow_run_version": payload["workflow_run_version"]}
+                                if "workflow_run_version" in payload
+                                else {}
+                            ),
                         },
                     },
                 ),

@@ -289,6 +289,7 @@ class PlanningDraftResponse(BaseModel):
     draft_version: int
     current_version: int
     can_prepare: bool
+    can_edit: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     suggested_anchor_date: date | None
     fingerprint: str
     content: dict[str, object]
