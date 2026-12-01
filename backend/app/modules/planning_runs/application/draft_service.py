@@ -16,6 +16,7 @@ from app.modules.planning_runs.application.draft_ports import (
 )
 from app.modules.planning_runs.application.run_service import fingerprint
 from app.modules.planning_runs.domain.drafts import (
+    AdaptiveExecution,
     AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
@@ -67,6 +68,12 @@ def _scope_fingerprint_fields(
     }
 
 
+class AdaptiveDraftIntegrityError(ValueError):
+    def __init__(self, codes: tuple[str, ...]) -> None:
+        super().__init__("draft integrity failed: " + ", ".join(codes))
+        self.codes = codes
+
+
 def _validated_write(
     draft: PlanningDraftV2,
     ids: dict[str, UUID],
@@ -79,7 +86,7 @@ def _validated_write(
     findings = validate_draft_integrity(draft, context)
     blockers = sorted({finding.code for finding in findings if "SAVE" in finding.blocking_gates})
     if blockers:
-        raise ValueError("draft integrity failed: " + ", ".join(blockers))
+        raise AdaptiveDraftIntegrityError(tuple(blockers))
     validation: dict[str, object] = {"findings": [asdict(finding) for finding in findings]}
     if diff:
         validation["revision"] = {
@@ -189,6 +196,7 @@ class PlanningDraftService:
         candidate: PlanningDraftCandidate,
         request_id: str,
         idempotency_key: str,
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt:
         def build(
             _: PlanningDraftSnapshot | None, context: PlanningValidationContext
@@ -203,6 +211,7 @@ class PlanningDraftService:
             build=build,
             request_id=request_id,
             idempotency_key=idempotency_key,
+            execution=execution,
             payload={"candidate": candidate.model_dump(mode="json")},
         )
 
@@ -216,6 +225,7 @@ class PlanningDraftService:
         verified_scope: ValidatedDraftScope,
         request_id: str,
         idempotency_key: str,
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt:
         def build(
             snapshot: PlanningDraftSnapshot | None, context: PlanningValidationContext
@@ -245,6 +255,7 @@ class PlanningDraftService:
             build=build,
             request_id=request_id,
             idempotency_key=idempotency_key,
+            execution=execution,
             payload={
                 "patch": patch.model_dump(mode="json", exclude_unset=True),
                 "requested_scope": _scope_fingerprint_fields(requested_scope),
@@ -265,6 +276,7 @@ class PlanningDraftService:
         request_id: str,
         idempotency_key: str,
         payload: dict[str, object],
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt:
         try:
             if actor.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
@@ -280,6 +292,7 @@ class PlanningDraftService:
                     build=build,
                     request_id=request_id,
                     idempotency_key=idempotency_key,
+                    execution=execution,
                     fingerprint=digest,
                 )
         except (PlanningRunDomainError, ValueError) as error:

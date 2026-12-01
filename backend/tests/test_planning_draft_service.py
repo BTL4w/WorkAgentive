@@ -16,6 +16,7 @@ from app.modules.planning_runs.application.draft_ports import (
 )
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.domain.drafts import (
+    AdaptiveExecution,
     AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
@@ -130,6 +131,7 @@ class DraftStore:
         request_id: str,
         idempotency_key: str,
         fingerprint: str,
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt:
         raise AssertionError("this test store only exercises legacy writes")
 

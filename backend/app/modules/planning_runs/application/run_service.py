@@ -11,12 +11,14 @@ from uuid import UUID, uuid4
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.optimization.application.admission import AdmissionError, AIAdmissionService
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.ports import (
     PlanningRuntimePort,
     PlanningRunTransaction,
     WorkflowRunMutationResult,
     WorkflowRunSnapshot,
 )
+from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection
 from app.modules.planning_runs.domain.models import (
     PlanningRunDomainError,
     PlanningRunForbiddenError,
@@ -222,6 +224,7 @@ class PlanningRunService:
         idempotency_key: str,
         draft_id: UUID | None = None,
         expected_draft_version: int | None = None,
+        adaptive_edit: AdaptiveEditSelection | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor,
@@ -229,6 +232,14 @@ class PlanningRunService:
             request_id=request_id,
         )
         try:
+            if adaptive_edit is not None:
+                if draft_id is not None and (
+                    draft_id != adaptive_edit.binding.draft_id
+                    or expected_draft_version != adaptive_edit.binding.draft_version
+                ):
+                    raise ValueError("conflicting draft binding")
+                draft_id = adaptive_edit.binding.draft_id
+                expected_draft_version = adaptive_edit.binding.draft_version
             normalized = message.strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("manager message is invalid")
@@ -240,6 +251,11 @@ class PlanningRunService:
                     **(
                         {"draft_id": str(draft_id), "draft_version": expected_draft_version}
                         if draft_id
+                        else {}
+                    ),
+                    **(
+                        {"adaptive_edit": adaptive_edit.canonical_payload()}
+                        if adaptive_edit
                         else {}
                     ),
                 },
@@ -262,12 +278,22 @@ class PlanningRunService:
                         run_id=run_id,
                         draft_id=draft_id,
                         expected_version=expected_draft_version,
+                        expected_fingerprint=adaptive_edit.binding.fingerprint
+                        if adaptive_edit
+                        else None,
                     )
                 run = await repository.get_workflow_run(actor=actor, run_id=run_id)
                 if run is None:
                     raise PlanningRunNotFoundError
+                if (
+                    run.workflow_version == ADAPTIVE_WORKFLOW_VERSION
+                    and run.requested_by_membership_id != actor.membership_id
+                ):
+                    raise PlanningRunNotFoundError
+                if adaptive_edit is not None and run.workflow_version != ADAPTIVE_WORKFLOW_VERSION:
+                    raise WorkflowRunStateError("typed edit selection requires an adaptive draft")
                 progressive_update = (
-                    run.workflow_version == "3.0.0"
+                    run.workflow_version in {"3.0.0", ADAPTIVE_WORKFLOW_VERSION}
                     and draft_id is not None
                     and run.status
                     in {WorkflowRunStatus.DRAFT_AVAILABLE, WorkflowRunStatus.WAITING_FOR_DECISION}
@@ -292,6 +318,16 @@ class PlanningRunService:
                         "manager_message": normalized,
                         "draft_id": str(draft_id) if draft_id else None,
                         "expected_draft_version": expected_draft_version,
+                        **(
+                            {"adaptive_edit": adaptive_edit.model_dump(mode="json")}
+                            if adaptive_edit
+                            else {}
+                        ),
+                        **(
+                            {"locale": checkpoint.state.get("locale", "en")}
+                            if run.workflow_version == ADAPTIVE_WORKFLOW_VERSION
+                            else {}
+                        ),
                     },
                 )
                 admission = self._admission

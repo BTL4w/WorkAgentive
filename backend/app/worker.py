@@ -442,6 +442,8 @@ async def _run_worker_with_tracing(
         tools=tool_registry,
         transactions=assistant_transaction_factory,
     )
+    # Existing Assistant drivers admit their current contract. The job handler
+    # reads the persisted workflow pin for jobs admitted through the Planning API.
     planning_runtime = PlanningAIRuntime(progressive_enabled=settings.progressive_planning_enabled)
     from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
     from app.modules.planning_runs.application.draft_service import PlanningDraftService

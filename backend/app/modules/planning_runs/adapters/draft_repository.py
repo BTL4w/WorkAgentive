@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import cast
 from uuid import UUID, uuid4
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
 from app.modules.feedback.adapters.payload_repository import assert_context_live, live_payload
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
@@ -24,6 +25,7 @@ from app.modules.planning_runs.adapters.database_models import (
     PlanningDraftModel,
     PlanningDraftVersionModel,
     ProposalModel,
+    WorkflowCheckpointModel,
     WorkflowJobModel,
     WorkflowRunModel,
 )
@@ -36,6 +38,7 @@ from app.modules.planning_runs.application.draft_ports import (
 from app.modules.planning_runs.application.draft_service import DraftTransactionFactory
 from app.modules.planning_runs.application.ports import PlanningRuntimePort, PlanningRunTransaction
 from app.modules.planning_runs.domain.drafts import (
+    AdaptiveExecution,
     AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
@@ -50,6 +53,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowCheckpoint,
     WorkflowEvent,
     WorkflowRunStateError,
+    WorkflowRunStatus,
 )
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
 from work_management_ai.schemas.progressive_planning import DraftBinding
@@ -67,6 +71,33 @@ async def lock_planning_workflow(
 ) -> None:
     key = f"planning-workflow:{organization_id}:{run_id}"
     await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+
+
+async def require_adaptive_job(
+    session: AsyncSession, actor: AuthenticatedActor, run_id: UUID, execution: AdaptiveExecution
+) -> None:
+    """Fence all durable worker effects to the claim that owns this job."""
+
+    job = execution.job
+    locked = await session.scalar(
+        select(WorkflowJobModel.id)
+        .where(
+            WorkflowJobModel.organization_id == actor.organization_id,
+            WorkflowJobModel.workflow_run_id == run_id,
+            WorkflowJobModel.id == job.id,
+            WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
+            WorkflowJobModel.status == "RUNNING",
+            WorkflowJobModel.locked_by_worker_id == execution.worker_id,
+            WorkflowJobModel.attempt_count == job.attempt_count,
+            WorkflowJobModel.lease_until == job.lease_until,
+            WorkflowJobModel.lease_until > func.clock_timestamp(),
+            WorkflowJobModel.payload != {},
+            live_payload(WorkflowJobModel, "workflow_jobs"),
+        )
+        .with_for_update()
+    )
+    if locked is None:
+        raise WorkflowRunStateError("PLANNING_JOB_LEASE_LOST")
 
 
 class PostgreSQLPlanningDraftReader:
@@ -190,6 +221,16 @@ class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):
         self._runtime = runtime
         self._transaction = transaction
 
+    async def lock_adaptive_actor(self, actor: AuthenticatedActor, run_id: UUID) -> None:
+        active = await self._session.scalar(
+            select(func.lock_active_membership(actor.organization_id, actor.membership_id))
+        )
+        if not active or not await self._session.scalar(
+            select(active_actor_scope(actor, manager=True))
+        ):
+            raise PlanningRunForbiddenError
+        await self.authorize(actor, run_id)
+
     async def publish(
         self,
         actor: AuthenticatedActor,
@@ -245,9 +286,13 @@ class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):
         request_id: str,
         idempotency_key: str,
         fingerprint: str,
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt:
         replay = await self._lock_and_find_replay(actor, run_id, idempotency_key, fingerprint)
         await assert_context_live(self._session, actor.organization_id, "workflow_runs", run_id)
+        if execution is not None:
+            await require_adaptive_job(self._session, actor, run_id, execution)
+            await self.lock_adaptive_actor(actor, run_id)
         if replay is not None:
             return AdaptiveDraftReceipt.model_validate(replay["receipt"])
         run, current = await self._publish_state(actor, run_id)
@@ -268,6 +313,19 @@ class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):
             raise ResourceVersionMismatchError(number)
 
         write = build(snapshot, await self.validation_context(actor, run))
+        if execution is not None:
+            write = replace(
+                write,
+                content=replace(
+                    write.content,
+                    versions={
+                        "workflow": ADAPTIVE_WORKFLOW_VERSION,
+                        "schema": "planning-draft.v2",
+                        "prompt": "adaptive-planning.v1",
+                        "locale": execution.locale,
+                    },
+                ),
+            )
         if write.no_op:
             if expected_binding is None:
                 raise WorkflowRunStateError("missing binding for an unchanged draft")
@@ -290,7 +348,83 @@ class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):
             fingerprint,
             {"receipt": receipt.model_dump(mode="json")},
         )
+        if execution is not None:
+            await self.complete_adaptive_draft_job(actor, run, execution, binding)
+            if write.no_op:
+                await self._transaction.repository.append_event(
+                    actor=actor,
+                    run_id=run_id,
+                    event_type="planning.draft.unchanged",
+                    public_payload={
+                        "draft_id": str(binding.draft_id),
+                        "draft_version": binding.draft_version,
+                        "fingerprint": binding.fingerprint,
+                    },
+                )
         return receipt
+
+    async def complete_adaptive_draft_job(
+        self,
+        actor: AuthenticatedActor,
+        run: WorkflowRunModel,
+        execution: AdaptiveExecution,
+        binding: DraftBinding,
+    ) -> None:
+        """Finish the job in the same transaction as its draft receipt."""
+
+        repository = self._transaction.repository
+        latest = await repository.get_latest_checkpoint(actor=actor, run_id=run.id)
+        pending = await self._session.scalar(
+            select(ProposalModel.approval_id).where(
+                ProposalModel.organization_id == actor.organization_id,
+                ProposalModel.workflow_run_id == run.id,
+                ProposalModel.status == "READY_FOR_DECISION",
+            )
+        )
+        node = "adaptive_draft_available"
+        state: dict[str, object] = {}
+        if pending is not None:
+            previous = await self._session.scalar(
+                select(WorkflowCheckpointModel)
+                .where(
+                    WorkflowCheckpointModel.organization_id == actor.organization_id,
+                    WorkflowCheckpointModel.workflow_run_id == run.id,
+                    WorkflowCheckpointModel.node == "await_manager_decision",
+                    WorkflowCheckpointModel.state["approval_id"].astext == str(pending),
+                )
+                .order_by(WorkflowCheckpointModel.sequence.desc())
+                .limit(1)
+            )
+            if previous is None:
+                raise WorkflowRunStateError("pending review checkpoint is unavailable")
+            node = previous.node
+            state = dict(previous.state)
+        status = (
+            WorkflowRunStatus.WAITING_FOR_DECISION
+            if pending is not None
+            else WorkflowRunStatus.DRAFT_AVAILABLE
+        )
+        if run.status != status.value:
+            run.status = status.value
+            run.version += 1
+            run.updated_at = datetime.now(UTC)
+        await repository.save_checkpoint(
+            checkpoint=WorkflowCheckpoint(
+                id=uuid4(),
+                organization_id=actor.organization_id,
+                workflow_run_id=run.id,
+                node=node,
+                sequence=latest.sequence + 1 if latest else 1,
+                state={
+                    **state,
+                    "workflow_version": ADAPTIVE_WORKFLOW_VERSION,
+                    "schema_version": "planning-draft.v2",
+                    "completed_execution_id": str(execution.job.id),
+                    "locale": execution.locale,
+                    "binding": binding.model_dump(mode="json"),
+                },
+            )
+        )
 
     async def _lock_and_find_replay(
         self,

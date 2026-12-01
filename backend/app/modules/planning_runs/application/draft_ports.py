@@ -8,6 +8,7 @@ from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.domain.drafts import (
+    AdaptiveExecution,
     AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
@@ -82,6 +83,7 @@ class PlanningDraftRepository(Protocol):
         request_id: str,
         idempotency_key: str,
         fingerprint: str,
+        execution: AdaptiveExecution | None = None,
     ) -> AdaptiveDraftReceipt: ...
     async def audit_rejection(
         self, actor: AuthenticatedActor, request_id: str, code: str

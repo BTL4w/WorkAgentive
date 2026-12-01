@@ -224,6 +224,7 @@ async def post_manager_message(
             actor=actor,
             run_id=run_id,
             message=payload.message,
+            adaptive_edit=payload.adaptive_edit,
             request_id=str(request.state.request_id),
             idempotency_key=idempotency_key,
         )

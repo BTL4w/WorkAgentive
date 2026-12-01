@@ -224,7 +224,10 @@ def create_app(
             SqlAlchemyEvidenceTransactionFactory(create_session_factory(database_engine)),
             FilesystemEvidenceStorage(resolved_settings.evidence_storage_root),
         )
-    runtime = PlanningAIRuntime(progressive_enabled=resolved_settings.progressive_planning_enabled)
+    runtime = PlanningAIRuntime(
+        progressive_enabled=resolved_settings.progressive_planning_enabled,
+        adaptive_enabled=resolved_settings.adaptive_planning_enabled,
+    )
     resolved_planning_run_service = planning_run_service
     resolved_planning_draft_service = planning_draft_service
     resolved_proposal_service = proposal_service

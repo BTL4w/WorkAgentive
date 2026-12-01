@@ -2245,9 +2245,18 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             await lock_planning_workflow(self._session, organization_id, run_id)
 
     async def validate_draft_binding(
-        self, *, actor: AuthenticatedActor, run_id: UUID, draft_id: UUID, expected_version: int
+        self,
+        *,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        draft_id: UUID,
+        expected_version: int,
+        expected_fingerprint: str | None = None,
     ) -> None:
-        from app.modules.planning_runs.adapters.database_models import PlanningDraftModel
+        from app.modules.planning_runs.adapters.database_models import (
+            PlanningDraftModel,
+            PlanningDraftVersionModel,
+        )
         from app.modules.planning_runs.adapters.draft_repository import lock_planning_workflow
 
         await lock_planning_workflow(self._session, actor.organization_id, run_id)
@@ -2272,6 +2281,17 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             raise WorkflowRunStateError("decided plans cannot be changed")
         if draft.current_version_number != expected_version:
             raise ResourceVersionMismatchError(draft.current_version_number)
+
+        if expected_fingerprint is not None:
+            stored_fingerprint = await self._session.scalar(
+                select(PlanningDraftVersionModel.fingerprint).where(
+                    PlanningDraftVersionModel.organization_id == actor.organization_id,
+                    PlanningDraftVersionModel.draft_id == draft_id,
+                    PlanningDraftVersionModel.version_number == expected_version,
+                )
+            )
+            if stored_fingerprint != expected_fingerprint:
+                raise ResourceVersionMismatchError(draft.current_version_number)
 
     async def create_proposal(
         self,
@@ -3155,9 +3175,20 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         now: datetime,
         lease_until: datetime,
     ) -> WorkflowJob | None:
+        adaptive_workflow = (
+            select(WorkflowRunModel.id)
+            .where(
+                WorkflowRunModel.organization_id == WorkflowJobModel.organization_id,
+                WorkflowRunModel.id == WorkflowJobModel.workflow_run_id,
+                WorkflowRunModel.workflow_version == ADAPTIVE_WORKFLOW_VERSION,
+            )
+            .exists()
+        )
         expired_conditions = [
-            WorkflowJobModel.job_type.in_(
-                ("proposal.risk_replan", "proposal.risk_replan_revision")
+            WorkflowJobModel.job_type.in_(("proposal.risk_replan", "proposal.risk_replan_revision"))
+            | (
+                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume"))
+                & adaptive_workflow
             ),
             WorkflowJobModel.status == WorkflowJobStatus.RUNNING.value,
             WorkflowJobModel.lease_until < now,
@@ -3175,10 +3206,13 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             )
         ).all()
         for abandoned in expired:
-            abandoned.status = WorkflowJobStatus.FAILED.value
-            abandoned.last_error = "RISK_REPLAN_LEASE_EXPIRED"
             abandoned.locked_by_worker_id = None
             abandoned.lease_until = None
+            if abandoned.job_type in {"planning.start", "planning.resume"}:
+                await self._settle_adaptive_job(abandoned, "PLANNING_JOB_LEASE_EXPIRED", now)
+                continue
+            abandoned.status = WorkflowJobStatus.FAILED.value
+            abandoned.last_error = "RISK_REPLAN_LEASE_EXPIRED"
             abandoned.updated_at = now
             failed = await self.fail_risk_revision_run(
                 organization_id=abandoned.organization_id,
@@ -3315,4 +3349,55 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         model.locked_by_worker_id = None
         model.lease_until = None
         model.updated_at = datetime.now(UTC)
+        if model.attempt_count >= model.max_attempts:
+            await self._settle_adaptive_job(model, error_message, model.updated_at)
         await self._session.flush()
+
+    async def _settle_adaptive_job(
+        self, job: WorkflowJobModel, safe_code: str, now: datetime
+    ) -> None:
+        if job.job_type not in {"planning.start", "planning.resume"}:
+            return
+        run = await self._session.scalar(
+            select(WorkflowRunModel)
+            .where(
+                WorkflowRunModel.organization_id == job.organization_id,
+                WorkflowRunModel.id == job.workflow_run_id,
+                WorkflowRunModel.workflow_version == ADAPTIVE_WORKFLOW_VERSION,
+            )
+            .with_for_update()
+        )
+        if run is None:
+            return
+        completed = await self._session.scalar(
+            select(WorkflowCheckpointModel.id)
+            .where(
+                WorkflowCheckpointModel.organization_id == job.organization_id,
+                WorkflowCheckpointModel.workflow_run_id == run.id,
+                WorkflowCheckpointModel.state["completed_execution_id"].astext == str(job.id),
+            )
+            .limit(1)
+        )
+        job.status = (
+            WorkflowJobStatus.COMPLETED.value if completed else WorkflowJobStatus.FAILED.value
+        )
+        job.last_error = None if completed else safe_code
+        job.updated_at = now
+        if completed is None and run.status in {
+            WorkflowRunStatus.QUEUED.value,
+            WorkflowRunStatus.RUNNING.value,
+        }:
+            run.status = WorkflowRunStatus.FAILED.value
+            run.error_message = safe_code
+            run.version += 1
+            run.updated_at = now
+            await self.append_event(
+                event=WorkflowEvent(
+                    id=uuid4(),
+                    organization_id=job.organization_id,
+                    workflow_run_id=run.id,
+                    sequence=0,
+                    event_type="workflow.failed",
+                    public_payload={"safe_error_code": safe_code},
+                )
+            )

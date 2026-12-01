@@ -517,9 +517,15 @@ async def seed_pending_adaptive_approval(
 async def test_prepare_and_apply_adaptive_review_atomically(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
+    from app.modules.identity.adapters.current_actor import CurrentActorResolver
+    from app.modules.identity.application.current_actor_service import CurrentActorService
+    from app.modules.planning_runs.adapters.ai_runtime import build_planning_job_handlers
     from app.modules.planning_runs.api.schemas import ProposalVersionResponse
+    from app.modules.planning_runs.application.job_service import JobService
     from app.modules.planning_runs.application.proposal_service import ProposalService
-    from app.modules.planning_runs.domain.drafts import AdaptivePreparation
+    from app.modules.planning_runs.application.run_service import PlanningRunService
+    from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection, AdaptivePreparation
     from app.modules.planning_runs.domain.models import (
         PlanningRunForbiddenError,
         ProposalValidationError,
@@ -531,9 +537,11 @@ async def test_prepare_and_apply_adaptive_review_atomically(
     from app.modules.work.application.project_service import ProjectService
     from app.modules.work.domain.projects import ProjectNotFoundError
     from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
+    from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
 
     engine = create_database_engine(Settings(environment="test"))
-    transactions = PostgreSQLPlanningRunTransactionFactory(create_session_factory(engine))
+    sessions = create_session_factory(engine)
+    transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
     runtime = PlanningAIRuntime()
     service = PlanningDraftService(
         transaction_factory=build_draft_transaction_factory(transactions, runtime=runtime),
@@ -833,6 +841,35 @@ async def test_prepare_and_apply_adaptive_review_atomically(
             )
         applied = await approve()
         assert (await approve()).created == applied.created
+        target = saved.id_mapping["T"]
+        runs = PlanningRunService(transaction_factory=transactions, runtime=runtime)
+        with pytest.raises(WorkflowRunStateError, match="decided plans"):
+            await runs.post_manager_message(
+                actor=actor,
+                run_id=run_id,
+                message="Rename the task",
+                adaptive_edit=AdaptiveEditSelection(
+                    binding=binding,
+                    scope=DraftScopeSelection(
+                        target_ids=(target,),
+                        operations=("update_item",),
+                        field_masks={target: frozenset({"title"})},
+                    ),
+                ),
+                request_id="edit-after-approval",
+                idempotency_key="edit-after-approval",
+            )
+        actors = CurrentActorResolver(
+            CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        )
+        rolled_back = Settings(environment="test", adaptive_planning_enabled=False)
+        worker = JobService(
+            transaction_factory=transactions,
+            handlers=build_planning_job_handlers(rolled_back, transactions, actors),
+            organization_scopes={actor.organization_id},
+        )
+        assert await worker.run_once("adaptive-finalizer", actor.organization_id)
+        assert (await runs.get_workflow_run(actor=actor, run_id=run_id)).status.value == "COMPLETED"
         project_id = applied.created.project_id
         assert project_id is not None and len(applied.created.task_ids) == 1
         projects = ProjectService(

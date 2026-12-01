@@ -273,3 +273,387 @@ async def test_snapshot_endpoint_current_history_and_foreign_scope() -> None:
             assert response.status_code == 404
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import BaseModel
+
+    from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
+    from app.modules.identity.adapters.current_actor import CurrentActorResolver
+    from app.modules.identity.application.current_actor_service import CurrentActorService
+    from app.modules.planning_runs.adapters import adaptive_runtime, ai_runtime
+    from app.modules.planning_runs.application.job_service import JobService
+    from app.modules.planning_runs.application.run_service import PlanningRunService
+    from work_management_ai.model_gateway.contracts import (
+        StructuredModelRequest,
+        StructuredModelResponse,
+    )
+    from work_management_ai.workflows.planning.adaptive_graph import (
+        AdaptiveCreateDecision,
+        AdaptiveRevisionDecision,
+    )
+
+    enabled = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=True)
+    rolled_back = Settings(
+        environment="test", ai_provider="mock", progressive_planning_enabled=True
+    )
+    gateway = ai_runtime.build_model_gateway(rolled_back)
+
+    class RepairOnce:
+        def __init__(self) -> None:
+            self.rejected = False
+            self.repaired = False
+            self.asked = False
+
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            response = await gateway.generate_structured(request)
+            if isinstance(response.parsed, AdaptiveRevisionDecision) and not self.asked:
+                self.asked = True
+                return replace(
+                    response,
+                    parsed=request.output_schema.model_validate(
+                        {
+                            "question": {
+                                "id": "keep-format",
+                                "text": "Should the rest of the title format stay unchanged?",
+                                "purpose": "DECISIVE",
+                                "blocking": True,
+                                "decision_impact": "Confirm the limited edit.",
+                            },
+                        }
+                    ),
+                )
+            if isinstance(response.parsed, AdaptiveCreateDecision) and not self.rejected:
+                self.rejected = True
+                content = response.parsed.model_dump(mode="json")
+                content["draft"]["objective"]["source_refs"] = ["unverified"]
+                return replace(response, parsed=request.output_schema.model_validate(content))
+            if isinstance(response.parsed, AdaptiveCreateDecision) and not self.repaired:
+                assert "SOURCE_NOT_PERMITTED" in request.messages[-1].content
+                self.repaired = True
+            return response
+
+    repair_once = RepairOnce()
+
+    def build_repair_gateway(_: Settings) -> RepairOnce:
+        return repair_once
+
+    class StopAfterRepairCheckpoint(adaptive_runtime.AdaptivePersistence):
+        async def record_repair(self, codes: tuple[str, ...], candidate_digest: str | None) -> None:
+            await super().record_repair(codes, candidate_digest)
+            raise RuntimeError("simulated worker interruption after recording feedback")
+
+    monkeypatch.setattr(ai_runtime, "build_model_gateway", build_repair_gateway)
+    monkeypatch.setattr(adaptive_runtime, "AdaptivePersistence", StopAfterRepairCheckpoint)
+    engine = create_database_engine(enabled)
+    sessions = create_session_factory(engine)
+    transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
+    drafts = PlanningDraftService(transaction_factory=build_draft_transaction_factory(transactions))
+    try:
+        actor, _ = await seed(engine)
+        resolver = CurrentActorResolver(
+            CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        )
+        worker = JobService(
+            transaction_factory=transactions,
+            handlers=ai_runtime.build_planning_job_handlers(rolled_back, transactions, resolver),
+            organization_scopes={actor.organization_id},
+        )
+        adaptive_app = create_app(enabled)
+        legacy_app = create_app(rolled_back)
+        for app in (adaptive_app, legacy_app):
+            app.dependency_overrides[get_authenticated_actor] = lambda: actor
+
+        async def start(app: FastAPI, key: str) -> UUID:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                response = await http.post(
+                    "/api/v1/ai/planning-runs",
+                    json={"message": "Plan a two-week course launch", "locale": "en"},
+                    headers={"Idempotency-Key": key},
+                )
+                assert response.status_code == 202, response.text
+                return UUID(response.json()["run_id"])
+
+        async def draft_id(run_id: UUID) -> UUID:
+            async with engine.connect() as connection:
+                result = await connection.scalar(
+                    text("SELECT id FROM planning_drafts WHERE workflow_run_id=:run"),
+                    {"run": run_id},
+                )
+            assert isinstance(result, UUID)
+            return result
+
+        adaptive = await start(adaptive_app, "adaptive-start-test")
+        legacy = await start(legacy_app, "progressive-start-test")
+        historical_runtime = ai_runtime.PlanningAIRuntime()
+        historical_runtime.workflow_version = "1.0.0"
+        historical_runs = PlanningRunService(
+            transaction_factory=transactions, runtime=historical_runtime
+        )
+        historical = (
+            await historical_runs.create_planning_run(
+                actor=actor,
+                message="Plan a two-week course launch",
+                locale="en",
+                request_id="historical-start-test",
+                idempotency_key="historical-start-test",
+            )
+        ).run.id
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE workflow_jobs SET available_at=clock_timestamp() "
+                    "WHERE workflow_run_id=:run AND status='QUEUED'"
+                ),
+                {"run": adaptive},
+            )
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        version_one = await drafts.get_snapshot(actor=actor, draft_id=await draft_id(adaptive))
+        old_workflow = await drafts.get_snapshot(actor=actor, draft_id=await draft_id(legacy))
+        assert version_one.content.content["schema_version"] == "planning-draft.v2"
+        assert old_workflow.content.content["schema_version"] == "planning-draft.v1"
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM workflow_jobs WHERE workflow_run_id=:run"),
+                    {"run": historical},
+                )
+                == "COMPLETED"
+            )
+        async with engine.connect() as connection:
+            reservations = (
+                await connection.scalars(
+                    text(
+                        "SELECT (state->>'input_tokens_reserved')::int FROM workflow_checkpoints "
+                        "WHERE workflow_run_id=:run AND node='adaptive_model_call' "
+                        "ORDER BY sequence"
+                    ),
+                    {"run": adaptive},
+                )
+            ).all()
+        assert len(reservations) == 2
+        assert 0 < reservations[0] < reservations[1] <= 24_000
+
+        from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+
+        plan = PlanningDraftV2.model_validate(version_one.content.content)
+        target = str(plan.work_items[0].plan_item_id)
+        edit_selection = {
+            "binding": {
+                "draft_id": str(version_one.draft_id),
+                "draft_version": 1,
+                "fingerprint": version_one.fingerprint,
+            },
+            "scope": {
+                "target_ids": [target],
+                "operations": ["update_item"],
+                "field_masks": {target: ["title"]},
+            },
+        }
+        edit = {"message": "Publish course landing page", "adaptive_edit": edit_selection}
+        async with AsyncClient(
+            transport=ASGITransport(app=legacy_app), base_url="http://test"
+        ) as http:
+            response = await http.post(
+                f"/api/v1/workflow-runs/{adaptive}/messages",
+                json=edit,
+                headers={"Idempotency-Key": "adaptive-revision-test"},
+            )
+            assert response.status_code == 202, response.text
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        async with AsyncClient(
+            transport=ASGITransport(app=legacy_app), base_url="http://test"
+        ) as http:
+            answer = await http.post(
+                f"/api/v1/workflow-runs/{adaptive}/messages",
+                json={"message": "Yes, keep the rest unchanged."},
+                headers={"Idempotency-Key": "adaptive-answer-test"},
+            )
+            assert answer.status_code == 202, answer.text
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        latest = await drafts.get_snapshot(actor=actor, draft_id=version_one.draft_id)
+        assert latest.draft_version == 2
+        changed = PlanningDraftV2.model_validate(latest.content.content)
+        assert changed.work_items[0].title == "Publish course landing page"
+        assert changed.work_items[0].plan_item_id == plan.work_items[0].plan_item_id
+        unchanged_edit = {
+            **edit,
+            "adaptive_edit": {
+                **edit_selection,
+                "binding": {
+                    "draft_id": str(latest.draft_id),
+                    "draft_version": latest.draft_version,
+                    "fingerprint": latest.fingerprint,
+                },
+            },
+        }
+        async with AsyncClient(
+            transport=ASGITransport(app=legacy_app), base_url="http://test"
+        ) as http:
+            response = await http.post(
+                f"/api/v1/workflow-runs/{adaptive}/messages",
+                json=unchanged_edit,
+                headers={"Idempotency-Key": "adaptive-unchanged-test"},
+            )
+            assert response.status_code == 202, response.text
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT public_payload->>'fingerprint' FROM workflow_events "
+                        "WHERE workflow_run_id=:run AND event_type='planning.draft.unchanged'"
+                    ),
+                    {"run": adaptive},
+                )
+                == latest.fingerprint
+            )
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE workflow_jobs SET status='QUEUED',available_at=clock_timestamp() "
+                    "WHERE workflow_run_id=:run AND job_type='planning.start'"
+                ),
+                {"run": adaptive},
+            )
+        assert await worker.run_once("pinned-planning-worker", actor.organization_id)
+        after_replay = await drafts.get_snapshot(actor=actor, draft_id=version_one.draft_id)
+        assert after_replay.fingerprint == latest.fingerprint
+        abandoned = await start(adaptive_app, "adaptive-abandoned-test")
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE workflow_jobs SET status='RUNNING',locked_by_worker_id='lost-worker', "
+                    "attempt_count=max_attempts,lease_until=clock_timestamp()-interval '1 second' "
+                    "WHERE workflow_run_id IN (:finished,:abandoned) AND job_type='planning.start'"
+                ),
+                {"finished": adaptive, "abandoned": abandoned},
+            )
+        assert not await worker.run_once("pinned-planning-worker", actor.organization_id)
+        async with engine.connect() as connection:
+            statuses = (
+                await connection.execute(
+                    text(
+                        "SELECT workflow_run_id,status FROM workflow_jobs "
+                        "WHERE workflow_run_id IN (:finished,:abandoned) "
+                        "AND job_type='planning.start'"
+                    ),
+                    {"finished": adaptive, "abandoned": abandoned},
+                )
+            ).tuples()
+            assert dict(statuses.all()) == {adaptive: "COMPLETED", abandoned: "FAILED"}
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM workflow_runs WHERE id=:run"), {"run": abandoned}
+                )
+                == "FAILED"
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM model_invocations WHERE workflow_run_id=:run"),
+                    {"run": adaptive},
+                )
+                == 5
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_adaptive_worker_rechecks_owner_after_model_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import BaseModel
+
+    from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
+    from app.modules.identity.adapters.current_actor import CurrentActorResolver
+    from app.modules.identity.application.current_actor_service import CurrentActorService
+    from app.modules.planning_runs.adapters import ai_runtime
+    from app.modules.planning_runs.application.job_service import JobService
+    from work_management_ai.model_gateway.contracts import (
+        StructuredModelRequest,
+        StructuredModelResponse,
+    )
+
+    settings = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=True)
+    engine = create_database_engine(settings)
+    try:
+        actor, _ = await seed(engine)
+        gateway = ai_runtime.build_model_gateway(settings)
+
+        class RevokeAfterResponse:
+            async def generate_structured[T: BaseModel](
+                self, request: StructuredModelRequest[T]
+            ) -> StructuredModelResponse[T]:
+                response = await gateway.generate_structured(request)
+                async with engine.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE memberships SET is_active=false WHERE id=:id"),
+                        {"id": actor.membership_id},
+                    )
+                return response
+
+        def build_revoking_gateway(_: Settings) -> RevokeAfterResponse:
+            return RevokeAfterResponse()
+
+        monkeypatch.setattr(ai_runtime, "build_model_gateway", build_revoking_gateway)
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
+        actors = CurrentActorResolver(
+            CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        )
+        worker = JobService(
+            transaction_factory=transactions,
+            handlers=ai_runtime.build_planning_job_handlers(settings, transactions, actors),
+            organization_scopes={actor.organization_id},
+        )
+        app = create_app(settings)
+        app.dependency_overrides[get_authenticated_actor] = lambda: actor
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            response = await http.post(
+                "/api/v1/ai/planning-runs",
+                json={"message": "Plan onboarding", "locale": "en"},
+                headers={"Idempotency-Key": "adaptive-owner-revoked"},
+            )
+        assert response.status_code == 202, response.text
+        run_id = UUID(response.json()["run_id"])
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE workflow_jobs SET max_attempts=1 WHERE workflow_run_id=:run"),
+                {"run": run_id},
+            )
+        assert await worker.run_once("adaptive-revocation-worker", actor.organization_id)
+        async with engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text("SELECT status FROM workflow_runs WHERE id=:run"),
+                    {"run": run_id},
+                )
+                == "FAILED"
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM planning_drafts WHERE workflow_run_id=:run"),
+                    {"run": run_id},
+                )
+                == 0
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM model_invocations WHERE workflow_run_id=:run"),
+                    {"run": run_id},
+                )
+                == 1
+            )
+    finally:
+        await engine.dispose()
