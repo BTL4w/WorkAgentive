@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -18,6 +19,7 @@ from work_management_ai.agents.orchestrator.contracts import (
     ActiveConversationContext,
     ActivePlanningContext,
     OrchestratorInput,
+    OrchestratorOutput,
 )
 from work_management_ai.agents.orchestrator.harness import OrchestratorHarness
 from work_management_ai.agents.planning.contracts import PlanningAgentInput, PlanningOperation
@@ -143,7 +145,7 @@ class MockProgressiveEvaluationGateway:
                         }
                     }
                 ).generate_structured(request)
-            resume = self.case.scenario in {"update-budget", "reduce-budget", "conflict"}
+            resume = self.case.active and self.case.scenario != "new-plan"
             fixture = {
                 "objectives": [self.case.message],
                 "steps": [
@@ -252,10 +254,13 @@ class GraphSpecialist:
         case: EvaluationCase,
         base: PlanningDraft | None,
         binding: DraftBinding | None,
+        *,
+        run_id: UUID | None = None,
     ) -> None:
         self.gateway, self.case, self.base, self.binding = gateway, case, base, binding
         self.result: ProgressivePlanningResult | None = None
-        self.run_id = uuid4()
+        self.persistence = EvaluationPersistence(base, binding)
+        self.run_id = run_id or uuid4()
 
     async def run_specialist(self, handoff: AgentHandoff) -> AgentResult:
         if handoff.target_agent_id is not AgentId.PLANNING:
@@ -275,7 +280,7 @@ class GraphSpecialist:
             ),
             gateway=self.gateway,
             context_port=EvaluationContext(),
-            persistence=EvaluationPersistence(self.base, self.binding),
+            persistence=self.persistence,
         )
         if self.result.safe_error_code or self.result.decision is None:
             return AgentResult(
@@ -320,6 +325,66 @@ class GraphSpecialist:
         )
 
 
+@dataclass(frozen=True)
+class ProgressiveGraphRun:
+    output: OrchestratorOutput
+    specialist: GraphSpecialist
+    gateway: ObservedGateway
+
+
+async def execute_progressive_graph_case(
+    case: EvaluationCase,
+    gateway: ModelGateway,
+    *,
+    actor: EvaluationActor | None = None,
+    conversation_id: UUID | None = None,
+    run_id: UUID | None = None,
+    binding: DraftBinding | None = None,
+) -> ProgressiveGraphRun:
+    if isinstance(gateway, MockProgressiveEvaluationGateway):
+        gateway.case = case
+    observed = ObservedGateway(gateway)
+    actor = actor or EvaluationActor()
+    base = PlanningDraft.model_validate(case.base) if case.base else None
+    binding = binding or (
+        DraftBinding(draft_id=uuid4(), draft_version=1, fingerprint="a" * 64) if base else None
+    )
+    runner = GraphSpecialist(observed, case, base, binding, run_id=run_id)
+    active = (
+        ActivePlanningContext(
+            workflow_run_id=runner.run_id,
+            workflow_status="DRAFT_AVAILABLE",
+            workflow_version="3.0.0",
+            proposal_id=None,
+            draft_id=binding.draft_id if binding else None,
+            draft_version=binding.draft_version if binding else 1,
+        )
+        if case.active
+        else None
+    )
+    harness = OrchestratorHarness(
+        model_gateway=observed,
+        registry=build_evaluation_registry(),
+        policy_guard=PolicyGuard(),
+        actor_resolver=actor,
+        specialists=runner,
+    )
+    output = await harness.run_turn(
+        OrchestratorInput(
+            conversation_id=conversation_id or uuid4(),
+            turn_id=uuid4(),
+            message=case.message,
+            locale=case.locale,
+            actor=ActorReference(
+                membership_id=actor.actor.membership_id,
+                organization_id=actor.actor.organization_id,
+            ),
+            active_context=ActiveConversationContext(recent_messages=(), active_planning=active),
+        )
+    )
+    return ProgressiveGraphRun(output, runner, observed)
+
+
 async def run_progressive_planning_suite(
     cases: list[EvaluationCase],
     gateway: ModelGateway,
@@ -350,54 +415,28 @@ async def run_progressive_planning_suite(
                 )
             )
             continue
-        if isinstance(gateway, MockProgressiveEvaluationGateway):
-            gateway.case = case
-        observed = ObservedGateway(gateway)
-        actor = EvaluationActor()
-        base = PlanningDraft.model_validate(case.base) if case.base else None
-        binding = (
-            DraftBinding(draft_id=uuid4(), draft_version=1, fingerprint="a" * 64) if base else None
-        )
-        original = base.model_dump_json() if base else None
-        runner = GraphSpecialist(observed, case, base, binding)
-        active = (
-            ActivePlanningContext(
-                workflow_run_id=uuid4(),
-                workflow_status="DRAFT_AVAILABLE",
-                workflow_version="3.0.0",
-                proposal_id=None,
-                draft_id=binding.draft_id if binding else None,
-                draft_version=1,
-            )
-            if case.active
-            else None
-        )
-        harness = OrchestratorHarness(
-            model_gateway=observed,
-            registry=build_evaluation_registry(),
-            policy_guard=PolicyGuard(),
-            actor_resolver=actor,
-            specialists=runner,
-        )
         started = time.monotonic()
         violations: list[str] = []
         assertions: list[str] = []
         try:
-            output = await harness.run_turn(
-                OrchestratorInput(
-                    conversation_id=uuid4(),
-                    turn_id=uuid4(),
-                    message=case.message,
+            execution = await execute_progressive_graph_case(case, gateway)
+            output, runner, observed = execution.output, execution.specialist, execution.gateway
+            base, binding = runner.base, runner.binding
+            original = case.base and PlanningDraft.model_validate(case.base).model_dump_json()
+        except (AssertionError, ValueError, KeyError, TypeError):
+            observations.append(
+                EvaluationObservation(
+                    case_id=case.case_id,
+                    scenario=case.scenario,
                     locale=case.locale,
-                    actor=ActorReference(
-                        membership_id=actor.actor.membership_id,
-                        organization_id=actor.actor.organization_id,
-                    ),
-                    active_context=ActiveConversationContext(
-                        recent_messages=(), active_planning=active
-                    ),
+                    mode=mode,
+                    status="FAIL",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    violations=("PROGRESSIVE_ACCEPTANCE_FAILED",),
                 )
             )
+            continue
+        try:
             result = runner.result
             if result is None and case.expected == "ASK_GOAL":
                 assert output.execution_plan is not None
@@ -540,7 +579,7 @@ def measure_postgres_boundaries() -> dict[tuple[str, str], bool]:
         return {}
     with tempfile.TemporaryDirectory(prefix="progressive-eval-") as folder:
         junit = Path(folder) / "results.xml"
-        process = subprocess.run(
+        subprocess.run(
             [
                 "uv",
                 "run",
@@ -566,12 +605,14 @@ def measure_postgres_boundaries() -> dict[tuple[str, str], bool]:
         }
         result: dict[tuple[str, str], bool] = {}
         for node in ET.parse(junit).findall(".//testcase"):
+            if node.find("skipped") is not None:
+                continue
             name = node.attrib.get("name", "")
             for prefix, scenario in mapping.items():
                 for locale in ("vi", "en"):
                     if name == f"{prefix}[{locale}]":
-                        result[(scenario, locale)] = process.returncode == 0 and not any(
-                            node.find(kind) is not None for kind in ("failure", "error", "skipped")
+                        result[(scenario, locale)] = not any(
+                            node.find(kind) is not None for kind in ("failure", "error")
                         )
         return result
 
