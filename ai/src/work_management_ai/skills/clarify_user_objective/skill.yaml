@@ -1,0 +1,32 @@
+schema_version: "2.0"
+name: clarify_user_objective
+version: "1.0.0"
+owner: ai-runtime
+# Compatibility mirror of clarify-user-objective/SKILL.md frontmatter.
+description: "Use when a work request has multiple plausible objectives and choosing between them would change the deliverable, scope, or effects, such as discussing an idea, drafting a plan, or starting an action."
+runnable_by_agents: [orchestrator]
+allowed_tools: []
+risk_level: READ_ONLY
+input_contract: work_management_ai.agents.orchestrator.contracts.OrchestratorInput
+output_contract: work_management_ai.agents.orchestrator.tool_loop_contracts.OrchestratorOutputV2
+evaluators: [orchestrator_tool_loop@1]
+evaluation_cases:
+  - clarify_ambiguous_vi@1
+  - clarify_draft_vi@1
+  - clarify_reply_vi@1
+  - clarify_read_vi@1
+  - clarify_ambiguous_en@1
+  - clarify_draft_en@1
+  - clarify_reply_en@1
+  - clarify_read_en@1
+triggers: ["material ambiguity about the requested deliverable, scope, or effects"]
+required_context: [current_objective]
+approval: NONE
+stop_conditions: [deliverable_identified, focused_question_asked]
+instructions:
+  id: instructions
+  path: clarify-user-objective/SKILL.md
+  sha256: 46756b69e754325f2325dbc63cad07eb47c44737b7a414963a54e0b78c4c88b1
+  size_bytes: 2073
+  media_type: text/markdown
+resources: []
