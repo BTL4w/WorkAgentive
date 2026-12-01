@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import logging
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
@@ -141,12 +142,25 @@ class OpenAIModelGateway:
                 use_responses_api=self._provider == "openai",
                 **generation_options,
             )
-            structured_model = chat_model.with_structured_output(
-                request.output_schema,
-                method="json_schema" if self._provider == "openrouter" else "function_calling",
-                include_raw=True,
-            )
+            method = "function_calling"
             messages: list[tuple[str, str | list[dict[str, object]]]] = []
+            if self._provider == "openrouter":
+                method = "json_mode" if request.prefer_json_object else "json_schema"
+                if request.prefer_json_object:
+                    schema = json.dumps(
+                        request.output_schema.model_json_schema(), separators=(",", ":")
+                    )
+                    messages.append(
+                        (
+                            "system",
+                            "Return one JSON object conforming to this schema. "
+                            "Omit optional fields that are empty or unknown. "
+                            "Use concise values and no surrounding prose. JSON schema: " + schema,
+                        )
+                    )
+            structured_model = chat_model.with_structured_output(
+                request.output_schema, method=method, include_raw=True
+            )
             for message in request.messages:
                 if not message.images:
                     messages.append((message.role, message.content))

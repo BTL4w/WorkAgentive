@@ -473,8 +473,13 @@ class _AdaptiveMockStore:
         return self.binding
 
     async def save_candidate(self, candidate: PlanningDraftCandidate) -> DraftBinding:
-        draft, self.ids = allocate_candidate_ids(candidate)
-        return self._save(draft)
+        try:
+            draft, ids = allocate_candidate_ids(candidate)
+        except ValueError as error:
+            raise AdaptivePlanningRejection(("DRAFT_REFERENCES_INVALID",)) from error
+        binding = self._save(draft)
+        self.ids = ids
+        return binding
 
     async def patch_draft(
         self, patch: DraftPatch, requested_scope: RequestedChangeScope

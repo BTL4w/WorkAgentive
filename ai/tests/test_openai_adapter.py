@@ -203,3 +203,30 @@ async def test_openai_adapter_exposes_truncated_output_as_invalid_with_reported_
     assert captured.value.usage is not None
     assert captured.value.usage.input_tokens == 45
     assert captured.value.usage.output_tokens == 80
+
+
+@pytest.mark.asyncio
+async def test_openrouter_json_object_mode_validates_against_original_contract() -> None:
+    model = FakeChatModel({"project": {}})
+
+    def factory(**_: object) -> FakeChatModel:
+        return model
+
+    gateway = OpenAIModelGateway(
+        model_name="test-planning",
+        api_key=SecretStr("test-key"),
+        provider="openrouter",
+        chat_model_factory=factory,
+    )
+    request = replace(planning_request(), prefer_json_object=True)
+
+    with pytest.raises(ModelInvalidOutputError):
+        await gateway.generate_structured(request)
+
+    assert model.schema is PlanningModelOutput
+    assert model.method == "json_mode"
+    messages = model.structured.messages
+    assert isinstance(messages, list)
+    assert messages[0][0] == "system"
+    assert '"properties"' in messages[0][1]
+    assert messages[-1] == ("user", "Plan a product launch")

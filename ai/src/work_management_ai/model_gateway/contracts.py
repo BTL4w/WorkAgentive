@@ -105,6 +105,7 @@ class StructuredModelRequest[StructuredOutputT: BaseModel]:
     timeout_seconds: float
     max_output_tokens: int | None = None
     limits: ModelRequestLimits | None = None
+    prefer_json_object: bool = False
 
 
 @dataclass(frozen=True, slots=True)

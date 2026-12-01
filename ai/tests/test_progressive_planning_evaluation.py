@@ -13,6 +13,39 @@ from work_management_ai.evaluation.progressive_planning import (
 
 
 @pytest.mark.asyncio
+async def test_adaptive_evaluation_store_allows_repair_of_unresolved_draft_references() -> None:
+    from work_management_ai.evaluation.adaptive_planning import (
+        _AdaptiveMockStore,  # pyright: ignore[reportPrivateUsage]
+    )
+    from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
+    from work_management_ai.workflows.planning.adaptive_graph import AdaptivePlanningRejection
+
+    store = _AdaptiveMockStore(frozenset())
+    candidate = PlanningDraftCandidate.model_validate(
+        {
+            "schema_version": "planning-draft-candidate.v1",
+            "objective": {},
+            "work_items": [
+                {
+                    "plan_item_id": "task-1",
+                    "parent_id": "missing-deliverable",
+                    "kind": "TASK",
+                    "title": "Draft the guide",
+                    "maturity": "DETAILED",
+                }
+            ],
+        }
+    )
+
+    with pytest.raises(AdaptivePlanningRejection) as captured:
+        await store.save_candidate(candidate)
+
+    assert captured.value.repairable
+    assert captured.value.codes == ("DRAFT_REFERENCES_INVALID",)
+    assert store.draft is None
+
+
+@pytest.mark.asyncio
 async def test_matrix_requires_twenty_measured_observations() -> None:
     cases = load_cases()
     report = await run_progressive_planning_suite(cases, MockProgressiveEvaluationGateway())

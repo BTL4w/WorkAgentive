@@ -190,6 +190,8 @@ async def test_adaptive_skills_activate_for_matching_goals_and_skip_unneeded_ski
         async def generate_structured[T: BaseModel](
             self, request: StructuredModelRequest[T]
         ) -> StructuredModelResponse[T]:
+            assert request.max_output_tokens is None
+            assert request.limits is None
             self.prompts.append("\n".join(message.content for message in request.messages))
             return await super().generate_structured(request)
 

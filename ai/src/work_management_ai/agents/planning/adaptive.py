@@ -22,7 +22,6 @@ from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
-    ModelRequestLimits,
     StructuredModelRequest,
 )
 from work_management_ai.model_gateway.errors import ModelGatewayError
@@ -84,12 +83,7 @@ class AdaptivePlanningHarness:
                     raise AdaptivePlanningError("TOOL_BUDGET_EXHAUSTED")
                 goal = await app.bound_goal(handoff)
                 if goal is None:
-                    budget = handoff.budget
-                    if not (
-                        budget.max_model_attempts
-                        and budget.max_input_tokens
-                        and budget.max_output_tokens
-                    ):
+                    if handoff.budget.max_model_attempts == 0:
                         raise AdaptivePlanningError("MODEL_BUDGET_EXHAUSTED")
                     source = await self._source_turns.read(handoff)
                     if not source.strip():
@@ -187,11 +181,6 @@ class AdaptivePlanningHarness:
                 if evaluate
                 else AdaptivePlanningIntent,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
-                max_output_tokens=min(handoff.budget.max_output_tokens, 300),
-                limits=ModelRequestLimits(
-                    max_text_bytes=handoff.budget.max_input_tokens,
-                    max_output_tokens=handoff.budget.max_output_tokens,
-                ),
                 messages=(
                     ModelMessage(
                         role="system",
@@ -265,7 +254,6 @@ class AdaptivePlanningHarness:
         outline = receipt.assessment_outline
         if instructions is None or outline is None or receipt.output is None:
             raise AdaptivePlanningError("PLANNING_ASSESSMENT_UNAVAILABLE")
-        reservation = min(handoff.budget.max_output_tokens, 800)
         review = receipt.prepared_review
         prepared_checks = (
             review.model_dump(mode="json", include={"eligibility", "findings", "selected_dates"})
@@ -277,11 +265,6 @@ class AdaptivePlanningHarness:
                 invocation_key=f"planning_agent.{handoff.locale}.assess_plan",
                 output_schema=AdaptivePlanningAssessment,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
-                max_output_tokens=reservation,
-                limits=ModelRequestLimits(
-                    max_text_bytes=handoff.budget.max_input_tokens,
-                    max_output_tokens=reservation,
-                ),
                 messages=(
                     ModelMessage(
                         "system",

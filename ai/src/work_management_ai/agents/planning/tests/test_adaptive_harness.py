@@ -195,6 +195,13 @@ async def test_adaptive_ambiguous_draft_selection_asks_once_without_mutating() -
 async def test_adaptive_create_passes_original_turn_to_worker() -> None:
     actor = _actor()
     handoff = _adaptive_handoff(actor)
+    handoff = handoff.model_copy(
+        update={
+            "budget": handoff.budget.model_copy(
+                update={"max_input_tokens": 0, "max_output_tokens": 0}
+            )
+        }
+    )
     app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
 
     result = await _adaptive_harness(actor, app, intent="CREATE").run(handoff)

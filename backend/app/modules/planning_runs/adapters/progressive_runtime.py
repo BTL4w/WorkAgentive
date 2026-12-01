@@ -160,8 +160,6 @@ class ProgressiveBudgetGateway:
                 data = {
                     "execution_id": str(self.job_id),
                     "model_calls_used": 0,
-                    "input_tokens_reserved": 0,
-                    "output_tokens_reserved": 0,
                     "started_at": datetime.now(UTC).isoformat(),
                     **(
                         {
@@ -175,20 +173,25 @@ class ProgressiveBudgetGateway:
             used = int(data.get("model_calls_used", 0))
             started = datetime.fromisoformat(str(data["started_at"]))
             elapsed = (datetime.now(UTC) - started).total_seconds()
-            inputs = (
-                sum(len(message.content.encode()) for message in request.messages)
-                + len(
-                    json.dumps(
-                        request.output_schema.model_json_schema(), separators=(",", ":")
-                    ).encode()
+            inputs = outputs = None
+            # Legacy Progressive Planning keeps its token reservations.
+            if self.execution is None:
+                inputs = (
+                    sum(len(message.content.encode()) for message in request.messages)
+                    + len(
+                        json.dumps(
+                            request.output_schema.model_json_schema(), separators=(",", ":")
+                        ).encode()
+                    )
+                    + 1024
                 )
-                + 1024
-            )
-            outputs = request.max_output_tokens or 2800
-            input_used = int(data.get("input_tokens_reserved", 0))
-            output_used = int(data.get("output_tokens_reserved", 0))
-            if input_used + inputs > 24000 or output_used + outputs > 4000:
-                raise ModelInvalidInputError("planning token budget exhausted")
+                outputs = request.max_output_tokens or 2800
+                input_used = int(data.get("input_tokens_reserved", 0))
+                output_used = int(data.get("output_tokens_reserved", 0))
+                if input_used + inputs > 24000 or output_used + outputs > 4000:
+                    raise ModelInvalidInputError("planning token budget exhausted")
+                data["input_tokens_reserved"] = input_used + inputs
+                data["output_tokens_reserved"] = output_used + outputs
             remaining = 120 - elapsed
             if self.execution is not None and self.execution.job.lease_until is not None:
                 remaining = min(
@@ -197,8 +200,6 @@ class ProgressiveBudgetGateway:
             if used >= 3 or remaining <= 0:
                 raise ModelInvalidInputError("planning execution budget exhausted")
             data["model_calls_used"] = used + 1
-            data["input_tokens_reserved"] = input_used + inputs
-            data["output_tokens_reserved"] = output_used + outputs
             await repository.save_checkpoint(
                 checkpoint=WorkflowCheckpoint(
                     id=uuid4(),
@@ -220,8 +221,11 @@ class ProgressiveBudgetGateway:
                 max_output_tokens=outputs,
             )
         )
-        if response.usage is not None and (
-            response.usage.input_tokens > inputs or response.usage.output_tokens > outputs
+        if (
+            inputs is not None
+            and outputs is not None
+            and response.usage is not None
+            and (response.usage.input_tokens > inputs or response.usage.output_tokens > outputs)
         ):
             raise ModelInvalidInputError("provider usage exceeds planning reservation")
         return response

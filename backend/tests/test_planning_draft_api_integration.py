@@ -289,6 +289,7 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
     from app.modules.planning_runs.application.job_service import JobService
     from app.modules.planning_runs.application.run_service import PlanningRunService
     from work_management_ai.model_gateway.contracts import (
+        ModelUsage,
         StructuredModelRequest,
         StructuredModelResponse,
     )
@@ -313,6 +314,10 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
             self, request: StructuredModelRequest[T]
         ) -> StructuredModelResponse[T]:
             response = await gateway.generate_structured(request)
+            if isinstance(response.parsed, (AdaptiveCreateDecision, AdaptiveRevisionDecision)):
+                assert request.max_output_tokens is None
+                assert request.limits is None
+                response = replace(response, usage=ModelUsage(32_000, 5_000))
             if isinstance(response.parsed, AdaptiveRevisionDecision) and not self.asked:
                 self.asked = True
                 return replace(
@@ -435,15 +440,18 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
             reservations = (
                 await connection.scalars(
                     text(
-                        "SELECT (state->>'input_tokens_reserved')::int FROM workflow_checkpoints "
+                        "SELECT state FROM workflow_checkpoints "
                         "WHERE workflow_run_id=:run AND node='adaptive_model_call' "
                         "ORDER BY sequence"
                     ),
                     {"run": adaptive},
                 )
             ).all()
-        assert len(reservations) == 2
-        assert 0 < reservations[0] < reservations[1] <= 24_000
+        assert [reservation["model_calls_used"] for reservation in reservations] == [1, 2]
+        assert all(
+            {"input_tokens_reserved", "output_tokens_reserved"}.isdisjoint(reservation)
+            for reservation in reservations
+        )
 
         from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 
