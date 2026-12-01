@@ -72,8 +72,11 @@ class PlanningBlockProjector:
                 if snapshot.workflow_run_id != card.workflow_run_id:
                     raise ValueError("draft workflow mismatch")
                 # Preserve historical versions; the client fetches latest to decide editability.
-                brief = cast(dict[str, Any], snapshot.content.content.get("brief", {}))
-                objective = cast(dict[str, Any], brief.get("objective", {}))
+                content = snapshot.content.content
+                brief = cast(dict[str, Any], content.get("brief", {}))
+                objective = cast(
+                    dict[str, Any], content.get("objective", brief.get("objective", {}))
+                )
                 return card.model_copy(
                     update={"summary": str(objective.get("value", "Planning draft"))}
                 ).model_dump(mode="json")

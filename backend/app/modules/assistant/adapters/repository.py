@@ -1600,11 +1600,16 @@ class PostgreSQLAssistantRepository:
         )
         if model is None or model.workflow_run_id not in {None, workflow_run_id}:
             raise AssistantDomainLookupError("AGENT_WORKFLOW_LINK_CONFLICT")
-        if model.workflow_run_id is None and model.typed_input.get("operation") in {
-            "RESUME_INPUT",
-            "UPDATE_DRAFT",
-            "PREPARE_ACTION",
-        }:
+        if (
+            model.workflow_run_id is None
+            and model.projected_workflow_sequence is None
+            and model.typed_input.get("operation")
+            in {
+                "RESUME_INPUT",
+                "UPDATE_DRAFT",
+                "PREPARE_ACTION",
+            }
+        ):
             model.projected_workflow_sequence = (
                 await self._session.scalar(
                     select(func.max(WorkflowEventModel.sequence)).where(

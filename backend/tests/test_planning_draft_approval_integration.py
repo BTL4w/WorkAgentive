@@ -345,9 +345,9 @@ async def test_adaptive_save_patch_replay_stale_and_pending_approval() -> None:
         first, concurrent_replay = await asyncio.gather(save("save"), save("duplicate"))
         assert first == concurrent_replay == await save("lost-response")
         assert first.binding.draft_version == 1
-        assert not (
-            await service.get_snapshot(actor=actor, draft_id=first.binding.draft_id)
-        ).can_prepare
+        outline = await service.get_snapshot(actor=actor, draft_id=first.binding.draft_id)
+        assert not outline.can_prepare
+        assert outline.can_edit
         foreign_actor, _ = await seed(engine)
         with pytest.raises(PlanningRunNotFoundError):
             await service.save_adaptive_candidate(

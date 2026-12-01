@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  materializationScopeSchema,
+  planningFingerprintSchema,
+  planningVersionSchema,
+} from "@/shared/api/planning-review";
 
 const uuid = z.uuid();
 const strict = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict();
@@ -261,10 +266,66 @@ export const assistantTurnAcceptedSchema = strict({
   status: z.literal("QUEUED"),
 });
 
-const cardActionSchema = z.discriminatedUnion("kind", [
-  strict({kind:z.literal("PLANNING_DRAFT_UPDATE"),schema_version:z.literal("1.0").optional(),workflow_run_id:uuid,draft_id:uuid,draft_version:z.number().int().positive()}),
-  strict({kind:z.literal("PLANNING_DRAFT_PREPARE"),schema_version:z.literal("1.0").optional(),workflow_run_id:uuid,draft_id:uuid,draft_version:z.number().int().positive(),anchor_date:z.iso.date()}),
-  strict({ kind: z.literal("PLANNING_INPUT"), workflow_run_id: uuid }),
+const draftCardBinding = {
+  workflow_run_id: uuid,
+  draft_id: uuid,
+  draft_version: planningVersionSchema,
+};
+const adaptiveDraftCardBinding = {
+  ...draftCardBinding,
+  schema_version: z.literal("2.0"),
+  draft_fingerprint: planningFingerprintSchema,
+};
+const adaptiveEditSchema = strict({
+  target_ids: z.array(uuid),
+  operations: z.array(z.enum([
+    "update_item", "update_acceptance", "add_child", "add_dependency",
+    "remove_dependency", "remove_item",
+  ])),
+  field_masks: z.record(uuid, z.array(z.string())),
+  node_grants: strict({
+    add_child: z.array(z.string()).optional(),
+    remove_item: z.array(z.string()).optional(),
+  }).optional(),
+  edge_grants: strict({
+    add_dependency: z.array(z.tuple([z.string(), z.string()])).optional(),
+    remove_dependency: z.array(z.tuple([z.string(), z.string()])).optional(),
+  }).optional(),
+});
+const draftUpdateActionSchema = z.union([
+  strict({
+    kind: z.literal("PLANNING_DRAFT_UPDATE"),
+    ...draftCardBinding,
+    schema_version: z.literal("1.0").optional(),
+  }),
+  strict({
+    kind: z.literal("PLANNING_DRAFT_UPDATE"),
+    ...adaptiveDraftCardBinding,
+    adaptive_edit: adaptiveEditSchema,
+  }),
+]);
+const draftPrepareActionSchema = z.union([
+  strict({
+    kind: z.literal("PLANNING_DRAFT_PREPARE"),
+    ...draftCardBinding,
+    schema_version: z.literal("1.0").optional(),
+    anchor_date: z.iso.date(),
+  }),
+  strict({
+    kind: z.literal("PLANNING_DRAFT_PREPARE"),
+    ...adaptiveDraftCardBinding,
+    anchor_date: z.iso.date(),
+    adaptive_scope: materializationScopeSchema,
+  }),
+]);
+const cardActionSchema = z.union([
+  draftUpdateActionSchema,
+  draftPrepareActionSchema,
+  strict({
+    kind: z.literal("PLANNING_INPUT"),
+    workflow_run_id: uuid,
+    schema_version: z.literal("2.0").optional(),
+  }),
   strict({ kind: z.literal("PLANNING_REVISE"), workflow_run_id: uuid, proposal_id: uuid }),
   strict({
     kind: z.literal("TEAM_REVISE"),
@@ -284,3 +345,6 @@ export type AssistantMessage = z.infer<typeof assistantMessageSchema>;
 export type ConversationSnapshot = z.infer<typeof conversationSnapshotSchema>;
 export type AssistantTurnAccepted = z.infer<typeof assistantTurnAcceptedSchema>;
 export type PostMessageInput = z.infer<typeof postMessageInputSchema>;
+
+export type PlanningDraftAction = z.infer<typeof draftUpdateActionSchema> | z.infer<typeof draftPrepareActionSchema>;
+export type PlanningDraftActionHandler = (action: PlanningDraftAction, instruction?: string) => void;

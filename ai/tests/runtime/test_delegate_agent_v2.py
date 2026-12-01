@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -25,6 +26,7 @@ from work_management_ai.runtime.delegation import (
     CanonicalWorkflowState,
     DelegationAdapterV2,
     VerifiedDelegationReferences,
+    _normalize_to_parts,  # pyright: ignore[reportPrivateUsage]
     filtered_delegate_v2_tool_schema,
 )
 from work_management_ai.runtime.manifests import load_tool_manifest_resource
@@ -366,3 +368,154 @@ def test_reference_overlap_requires_same_provenance():
                 completed_specialists=(ref.model_copy(update=mismatch),),
                 recheck=recheck,
             )
+
+
+def test_adaptive_planning_admission_selects_new_pin_and_resolves_previous_pin() -> None:
+    registry = _agent_registry()
+    package = "work_management_ai.agents.planning"
+    legacy = registry.register_resource(package, "agent.v2.yaml")
+    before = registry.specialist_pins(goal_directed=True)
+    adaptive = registry.register_resource(package, "agent.adaptive.yaml")
+
+    (pin,) = registry.specialist_pins(
+        goal_directed=True, versions={AgentId.PLANNING: adaptive.manifest.agent.version}
+    )
+
+    assert (pin.reference, pin.version, pin.fingerprint) == (
+        "planning",
+        "2.0.0",
+        adaptive.fingerprint,
+    )
+    assert adaptive.manifest.capabilities == legacy.manifest.capabilities
+    assert registry.resolve(AgentId.PLANNING, before[0].version, 5) == legacy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clarify", [False, True], ids=["historical-read", "clarification"])
+async def test_adaptive_non_mutating_results_are_replayable_observations(
+    clarify: bool,
+) -> None:
+    scope = _scope()
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.planning", "agent.adaptive.yaml")
+    workflow_id = uuid4()
+    proposal_id = uuid4()
+
+    saved: list[tuple[UUID, GoalDirectedAgentResult]] = []
+    question = "Which proposal version should I use?"
+
+    class Runner:
+        async def run(self, handoff: AgentHandoffV2):
+            result = GoalDirectedAgentResult(
+                agent_id=handoff.target_agent_id,
+                agent_version=handoff.target_agent_version,
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                typed_output={
+                    "workflow_run_id": str(workflow_id),
+                    "proposal_id": str(proposal_id),
+                    "proposal_version": 2,
+                    "public_summary": "Historical proposal version 2.",
+                },
+                resolved_action="planning.explain",
+                stop_reason="COMPLETED",
+            )
+            if clarify:
+                result = result.model_copy(
+                    update={
+                        "status": AgentRunStatus.AWAITING_INPUT,
+                        "interaction_outcome": InteractionOutcome.NEEDS_INPUT,
+                        "typed_output": {"question": question},
+                        "resolved_action": None,
+                        "stop_reason": "PLANNING_GOAL_NEEDS_INPUT",
+                    }
+                )
+            saved.append((uuid4(), result))
+            return saved[0]
+
+        async def reconcile(self, handoff: AgentHandoffV2):
+            return saved[0] if saved else None
+
+    class Workflows:
+        async def verify_workflow(self, scope: RunScope, workflow_run_id: UUID):
+            return CanonicalWorkflowState(workflow_run_id=workflow_run_id, status="RUNNING")
+
+        async def find_committed_planning_create(
+            self, scope: RunScope, *, child_run_id: UUID, receipt_id: UUID, call_id: str
+        ):
+            return None
+
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        active_phase=5,
+        locale="en",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        runners={AgentId.PLANNING: Runner()},
+        workflow_verifier=Workflows(),
+    )
+    args = DelegateAgentInputV2(
+        agent_id=AgentId.PLANNING,
+        objective="Explain the historical proposal",
+        expected_result="A read-only answer",
+    )
+    context = _context(scope, args).model_copy(
+        update={"tool_reference": "delegate_agent@2", "tool_version": "2.0.0"}
+    )
+    context = context.model_copy(
+        update={"limits": context.limits.model_copy(update={"segment_seconds": 90})}
+    )
+    budget = _FakeBudget()
+    binding = CandidateBudget(scope=scope, lease=context.lease, store=budget, interval_id=uuid4())
+    with candidate_budget(binding):
+        result = await adapter.execute(context, args)
+        await adapter.revalidate_result(context, result)
+        assert await adapter.reconcile(context, args) == result
+
+    assert result.wait_ref is None
+    assert result.output is not None
+    payload = result.output.model_dump()
+    if clarify:
+        assert payload["interaction_outcome"] is InteractionOutcome.NEEDS_INPUT
+        assert payload["typed_output"] == {"question": question}
+    else:
+        assert payload["proposal_version"] == 2
+
+
+@pytest.mark.parametrize("status", ["NEEDS_INPUT", "DRAFT_AVAILABLE"])
+def test_already_finished_adaptive_job_waits_for_its_committed_card_event(
+    status: Literal["NEEDS_INPUT", "DRAFT_AVAILABLE"],
+) -> None:
+    workflow_id = uuid4()
+    result = GoalDirectedAgentResult(
+        agent_id=AgentId.PLANNING,
+        agent_version="2.0.0",
+        status=AgentRunStatus.QUEUED,
+        typed_output={"workflow_run_id": str(workflow_id)},
+        resolved_action="planning.create",
+        model_attempts_used=1,
+        iterations_used=1,
+        tool_calls_used=1,
+        stop_reason="QUEUED",
+    )
+    output, wait, failure = _normalize_to_parts(
+        _scope(),
+        result,
+        invocation_id=uuid4(),
+        capability="planning.create",
+        child_run_id=uuid4(),
+        workflow_state=CanonicalWorkflowState(
+            workflow_run_id=workflow_id,
+            status=status,
+            version=3,
+            draft_id=uuid4() if status == "DRAFT_AVAILABLE" else None,
+            draft_version=1 if status == "DRAFT_AVAILABLE" else None,
+        ),
+    )
+
+    assert output is None and failure is None
+    assert wait is not None and wait.kind == "WORKFLOW_RESULT"
+    assert wait.resource_id == workflow_id and wait.resource_version == 3

@@ -7,7 +7,10 @@ from uuid import NAMESPACE_URL, uuid5
 from pydantic import ValidationError
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
+from work_management_ai.agents.planning.adaptive import AdaptivePlanningHarness
 from work_management_ai.agents.planning.contracts import (
+    ADAPTIVE_PLANNING_AGENT_VERSION,
+    AdaptivePlanningPort,
     PlanningAgentInput,
     PlanningAgentOutput,
     PlanningGoalChoice,
@@ -45,6 +48,7 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     ProposedAction,
     RiskLevel,
+    SourceTurnTextPort,
     ToolExecutionRequest,
     ToolExecutorPort,
     VerifierResult,
@@ -78,6 +82,8 @@ class PlanningAgentHarness:
         tool_executor: ToolExecutorPort,
         actor_resolver: ActorContextResolverPort,
         goal_access: GoalActionAccessPort | None = None,
+        source_turns: SourceTurnTextPort | None = None,
+        adaptive_planning: AdaptivePlanningPort | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -89,9 +95,18 @@ class PlanningAgentHarness:
         )
         self._skill_loader = PlanningSkillLoader()
         self._graph = PlanningAgentGraph(self)
+        self._adaptive = AdaptivePlanningHarness(
+            model_gateway=model_gateway,
+            actor_resolver=actor_resolver,
+            access=goal_access,
+            source_turns=source_turns,
+            application=adaptive_planning,
+        )
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
         if isinstance(handoff, AgentHandoffV2):
+            if handoff.target_agent_version == ADAPTIVE_PLANNING_AGENT_VERSION:
+                return await self._adaptive.run(handoff)
             return await self._run_goal(handoff)
         return await self._graph.run(
             PlanningAgentState(

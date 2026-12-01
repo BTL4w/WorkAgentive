@@ -33,6 +33,7 @@ from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransa
 from app.modules.assistant.application.continuation_service import ContinuationService
 from app.modules.assistant.application.driver_admission import ContinuationAdmission, PinnedDriver
 from app.modules.assistant.application.ports import LinkedWorkflowEvent
+from app.modules.assistant.application.projection_service import AssistantProjectionService
 from app.modules.assistant.application.session_service import SessionService
 from app.modules.assistant.domain.continuation import (
     PendingProposalReceipt,
@@ -57,8 +58,10 @@ from app.modules.planning_runs.adapters.database_models import (
 )
 from app.modules.planning_runs.domain.models import WorkflowEvent
 from app.modules.reporting.adapters.usage_models import ReportGenerationJobModel
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_AGENT_VERSION
 from work_management_ai.runtime.context_exploration import ContextUseAccessPort
 from work_management_ai.runtime.continuation import ResolvedContextBinding
+from work_management_ai.runtime.contracts import PlanningDraftResponseBlock, QuestionResponseBlock
 from work_management_ai.runtime.tool_loop_contracts import (
     RunScope,
     ToolLoopCheckpoint,
@@ -629,6 +632,35 @@ class PostgreSQLContinuations:
         await self._activity(row, "assistant.run.transferred.v1", source_turn.id, source.id)
         return TransferReceipt(_record(row), source.id)
 
+    async def complete_planning_question(
+        self, actor: AuthenticatedActor, job: AssistantJob, workflow_id: UUID, version: int
+    ) -> None:
+        wait = OrchestrationWaitModel
+        rows = await self._session.scalars(
+            select(wait)
+            .where(
+                wait.organization_id == actor.organization_id,
+                wait.membership_id == actor.membership_id,
+                wait.conversation_id == job.conversation_id,
+                wait.kind == "USER_INPUT",
+                wait.resource_id == workflow_id,
+                wait.resource_version == version,
+                wait.closed.is_(False),
+            )
+            .order_by(wait.wait_id)
+            .with_for_update()
+        )
+        for row in rows:
+            run, turn = await self._run(actor, row.owner_run_id, row.conversation_id)
+            now = await self._journal.now()
+            complete = orchestration_domain(run).mark_continuation_transferred(row.kind, now)
+            run.status = complete.status.value
+            run.stop_reason = complete.stop_reason
+            run.completed_at = complete.completed_at
+            run.updated_at = turn.updated_at = now
+            turn.status = "COMPLETED"
+            row.closed = True
+
     async def _assert_later_user_turn(
         self, source: AssistantTurnModel, target: AssistantTurnModel
     ) -> AssistantMessageModel:
@@ -831,6 +863,7 @@ class PostgreSQLContinuations:
         await self._journal.retention_deadline(source)
         outcome: str | None = None
         proposal: PendingProposalReceipt | None = None
+        planning_block: PlanningDraftResponseBlock | QuestionResponseBlock | None = None
         if row.workflow_event_id is not None:
             event = await self._session.get(WorkflowEventModel, row.workflow_event_id)
             if event is not None and event.organization_id == row.organization_id:
@@ -861,6 +894,18 @@ class PostgreSQLContinuations:
                         ),
                     )
                     outcome = await self._workflow_outcome(actor, row, linked)
+                    if (
+                        row.kind == "WORKFLOW_RESULT"
+                        and agent.agent_version == ADAPTIVE_PLANNING_AGENT_VERSION
+                        and outcome in {"DRAFT_AVAILABLE", "NEEDS_INPUT"}
+                    ):
+                        blocks, _, _ = AssistantProjectionService.map_workflow_event(linked)
+                        block_type = (
+                            PlanningDraftResponseBlock
+                            if outcome == "DRAFT_AVAILABLE"
+                            else QuestionResponseBlock
+                        )
+                        planning_block = block_type.model_validate(blocks[0])
                     if outcome == "WAITING_FOR_DECISION" and row.kind == "WORKFLOW_RESULT":
                         current_actor = await SqlAlchemyAuthRepository(
                             self._session
@@ -897,7 +942,7 @@ class PostgreSQLContinuations:
             )
         if outcome is None or outcome != job.payload.get("outcome"):
             raise SessionError("CONTINUATION_OUTCOME_STALE")
-        return WakeReceipt(wait, outcome, proposal)
+        return WakeReceipt(wait, outcome, proposal, planning_block)
 
     async def _pending_proposal(self, event: WorkflowEventModel) -> PendingProposalReceipt | None:
         payload = event.public_payload

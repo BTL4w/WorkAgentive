@@ -14,10 +14,12 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
 from app.modules.assistant.adapters.candidate_access import CandidateAccess
 from app.modules.assistant.adapters.context_tools import ContextToolBackend
 from app.modules.assistant.adapters.database_models import AssistantJobModel
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
+from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
 from app.modules.assistant.adapters.report_chat_usage import report_chat_job_scope
 from app.modules.assistant.adapters.retrieval_runtime import retrieval_job_scope
 from app.modules.assistant.adapters.session_continuations import PostgreSQLContinuations
@@ -199,6 +201,7 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
         if identifier == AgentId.RETRIEVE and not retrieval_enabled:
             continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", "agent.v2.yaml")
+    registry.register_resource("work_management_ai.agents.planning", "agent.adaptive.yaml")
 
 
 def build_native_gateway(settings: Settings) -> NativeToolGateway:
@@ -219,7 +222,7 @@ class DriverAdmission:
         self._settings = settings
         self._artifacts = artifacts
 
-    def _pin(self) -> PinnedDriver:
+    def _pin(self, *, adaptive: bool = False) -> PinnedDriver:
         provider = self._settings.ai_provider
         if provider == "disabled":
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
@@ -228,6 +231,21 @@ class DriverAdmission:
         ):
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
         agent = self._artifacts.agent
+        specialist_pins = self._artifacts.specialist_pins
+        if adaptive:
+            manifest = load_agent_manifest_resource(
+                "work_management_ai.agents.planning", "agent.adaptive.yaml"
+            )
+            specialist_pins = tuple(
+                VersionPin(
+                    reference=pin.reference,
+                    version=manifest.agent.version,
+                    fingerprint=canonical_manifest_fingerprint(manifest),
+                )
+                if pin.reference == AgentId.PLANNING.value
+                else pin
+                for pin in specialist_pins
+            )
         return PinnedDriver(
             driver_version=_DRIVER_VERSION,
             agent_version=agent.manifest.agent.version,
@@ -239,11 +257,11 @@ class DriverAdmission:
             tool_versions=agent.tool_pins,
             skill_versions=agent.skill_pins,
             skill_bundle_fingerprints=self._artifacts.skill_bundles,
-            specialist_versions=self._artifacts.specialist_pins,
+            specialist_versions=specialist_pins,
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
-        if pin != self._pin():
+        if pin != self._pin() and pin != self._pin(adaptive=True):
             raise SessionError("DRIVER_PIN_MISMATCH")
         return pin
 
@@ -266,7 +284,7 @@ class DriverAdmission:
             or settings.ai_provider == "disabled"
         ):
             return None
-        return self._pin()
+        return self._pin(adaptive=settings.adaptive_planning_enabled)
 
 
 class _CanonicalExploration:
@@ -346,6 +364,8 @@ class ToolLoopTurnExecutor:
         block_projector: ResponseBlockProjector | None = None,
         active_context_seed: ActiveContextSeed | None = None,
         answer_preview: AnswerPreviewPort | None = None,
+        planning_cards: PlanningCardActionHandler | None = None,
+        planning_references: PlanningReferences | None = None,
     ) -> None:
         self._sessions, self._transactions, self._actors = sessions, transactions, actors
         self._admission, self._artifacts, self._gateway = admission, artifacts, gateway
@@ -359,6 +379,8 @@ class ToolLoopTurnExecutor:
         self._reference_check, self._block_projector = reference_check, block_projector
         self._active_context_seed = active_context_seed
         self._answer_preview = answer_preview
+        self._planning_cards = planning_cards
+        self._planning_references = planning_references
         self._contexts = ContextReadService(
             actors=actors,
             projects=ProjectService(SqlAlchemyProjectTransactionFactory(sessions)),
@@ -385,6 +407,10 @@ class ToolLoopTurnExecutor:
                 or run.orchestrator_version.startswith("2.")
             ):
                 raise SessionError("DRIVER_PIN_REQUIRED")
+            if self._planning_cards and await self._planning_cards.execute_job(
+                actor=actor, turn=turn, job=job
+            ):
+                return
             await self._legacy.execute_job(job=job, actor=actor)
             return
         if run.status.is_terminal:
@@ -395,6 +421,10 @@ class ToolLoopTurnExecutor:
             pin.manifest_fingerprint,
         ):
             raise SessionError("DRIVER_PIN_MISMATCH")
+        if self._planning_cards and await self._planning_cards.execute_job(
+            actor=actor, turn=turn, job=job
+        ):
+            return
         await self._execute_candidate(job, actor, turn, pin)
 
     async def _execute_candidate(
@@ -447,6 +477,15 @@ class ToolLoopTurnExecutor:
             service=SessionService(PostgreSQLSessionTransactionFactory(self._sessions)), actor=actor
         )
         capabilities = frozenset(p.reference for p in pin.tool_versions)
+
+        async def verify_reference(actor: AuthenticatedActor, ref: ContextReference) -> bool:
+            if ref.resource_type in PlanningReferences.RESOURCE_TYPES:
+                return (
+                    self._planning_references is not None
+                    and await self._planning_references.verify(actor, turn.id, ref)
+                )
+            return self._reference_check is not None and await self._reference_check(actor, ref)
+
         access = CandidateAccess(
             facts=CatalogAccess(
                 scope=scope,
@@ -464,7 +503,8 @@ class ToolLoopTurnExecutor:
             transactions=self._transactions,
             contexts=self._contexts,
             model_ref=pin.model_ref,
-            reference_check=self._reference_check,
+            reference_check=verify_reference,
+            specialist_pins=pin.specialist_versions,
         )
         catalog = ToolCatalog(
             agent=self._artifacts.agent,
@@ -523,8 +563,17 @@ class ToolLoopTurnExecutor:
             imported = await self._import_choice(scope, log, lease, inbound, access, pin)
             if specialized.observe is not None:
                 specialized.observe((imported,))
-        elif self._active_context_seed is not None:
-            seeded = await self._active_context_seed(actor, turn, scope)
+        else:
+            seeded = (
+                await self._active_context_seed(actor, turn, scope)
+                if self._active_context_seed is not None
+                else ()
+            )
+            if self._planning_references is not None and any(
+                verify.reference == AgentId.PLANNING.value and verify.version == "2.0.0"
+                for verify in pin.specialist_versions
+            ):
+                seeded = (*seeded, *await self._planning_references.from_conversation(actor, turn))
             if seeded:
                 imported_refs = await self._persist_active_refs(scope, log, lease, access, seeded)
                 if specialized.observe is not None:
@@ -569,7 +618,44 @@ class ToolLoopTurnExecutor:
         proposal = (
             wake.proposal if wake is not None and wake.wait.reference.scope == scope else None
         )
-        if recovered is not None:
+        planning_block = (
+            wake.planning_block if wake is not None and wake.wait.reference.scope == scope else None
+        )
+        if planning_block is not None:
+            assert wake is not None
+            await access.ensure_authorized(scope)
+            input_wait = None
+            if planning_block.kind == "question":
+                source = wake.wait.reference
+                version = planning_block.response_context.get("workflow_run_version")
+                if source.resource_id is None or type(version) is not int or version < 1:
+                    raise SessionError("CONTINUATION_OUTCOME_STALE")
+                input_wait = WaitReference(
+                    wait_id=uuid5(source.source_invocation_id, f"planning-input:{version}"),
+                    scope=scope,
+                    kind="USER_INPUT",
+                    source_invocation_id=source.source_invocation_id,
+                    resource_id=source.resource_id,
+                    resource_version=version,
+                )
+                await self._replace_workflow_wait(scope, log, lease, checkpoint, source, input_wait)
+            result = PublishedResponse(
+                output=OrchestratorOutputV2(
+                    status=(
+                        OrchestratorStatus.AWAITING_INPUT
+                        if planning_block.kind == "question"
+                        else OrchestratorStatus.COMPLETED
+                    ),
+                    blocks=(planning_block,),
+                    stop_reason=(
+                        "PLANNING_GOAL_NEEDS_INPUT"
+                        if planning_block.kind == "question"
+                        else "DRAFT_AVAILABLE"
+                    ),
+                ),
+                wait_ref=input_wait,
+            )
+        elif recovered is not None:
             result = recovered
         elif wake is not None and proposal is not None:
             await access.ensure_authorized(scope)
@@ -625,17 +711,22 @@ class ToolLoopTurnExecutor:
                         heartbeat.cancel()
         if isinstance(result, PublishedResponse):
             blocks = await self._public_blocks(actor, result)
-            if proposal is None:
+            if proposal is None and planning_block is None:
                 await recorder.finish_orchestrator_run(root_id, result.output)
         else:
             blocks = ()
         async with self._transactions(actor) as transaction:
-            if proposal is not None:
+            if wake is not None and (proposal is not None or planning_block is not None):
+                workflow_id = proposal.workflow_id if proposal else wake.wait.reference.resource_id
+                if workflow_id is None:
+                    raise SessionError("CONTINUATION_OUTCOME_STALE")
                 await lock_planning_workflow(
-                    transaction.session, actor.organization_id, proposal.workflow_id
+                    transaction.session, actor.organization_id, workflow_id
                 )
             await transaction.repository.assert_job_claim(job=job)
-            if proposal is not None and isinstance(result, PublishedResponse):
+            if (proposal is not None or planning_block is not None) and isinstance(
+                result, PublishedResponse
+            ):
                 current = await PostgreSQLContinuations(transaction.session).load_wake(actor, job)
                 if current != wake:
                     raise SessionError("CONTINUATION_OUTCOME_STALE")
@@ -693,25 +784,7 @@ class ToolLoopTurnExecutor:
             resource_id=proposal.proposal_id,
             resource_version=proposal.proposal_version,
         )
-        receipt = await log.get_invocation(scope, source.source_invocation_id)
-        if (
-            receipt is None
-            or receipt.settlement is None
-            or receipt.settlement.wait_ref not in (source, wait)
-        ):
-            raise SessionError("CONTINUATION_WAIT_MISMATCH")
-        if receipt.settlement.wait_ref == source:
-            await log.settle_invocation(
-                scope, receipt, SettledInvocation(status="DEFERRED", wait_ref=wait), lease=lease
-            )
-        records = await log.read(scope, after_sequence=checkpoint.sequence)
-        if records:
-            checkpoint = checkpoint.model_copy(
-                update={"sequence": records[-1].sequence, "pending_wait": wait}
-            )
-            await log.checkpoint(scope, checkpoint, lease=lease)
-        elif checkpoint.pending_wait != wait:
-            raise SessionError("CONTINUATION_WAIT_MISMATCH")
+        await self._replace_workflow_wait(scope, log, lease, checkpoint, source, wait)
         message = (
             "Đề xuất đã sẵn sàng và đang chờ phê duyệt của Manager."
             if locale == "vi"
@@ -733,6 +806,35 @@ class ToolLoopTurnExecutor:
             ),
             wait_ref=wait,
         )
+
+    @staticmethod
+    async def _replace_workflow_wait(
+        scope: RunScope,
+        log: PostgreSQLToolLoopRecorder,
+        lease: RunLease,
+        checkpoint: ToolLoopCheckpoint,
+        source: WaitReference,
+        wait: WaitReference,
+    ) -> None:
+        receipt = await log.get_invocation(scope, source.source_invocation_id)
+        if (
+            receipt is None
+            or receipt.settlement is None
+            or receipt.settlement.wait_ref not in (source, wait)
+        ):
+            raise SessionError("CONTINUATION_WAIT_MISMATCH")
+        if receipt.settlement.wait_ref == source:
+            await log.settle_invocation(
+                scope, receipt, SettledInvocation(status="DEFERRED", wait_ref=wait), lease=lease
+            )
+        records = await log.read(scope, after_sequence=checkpoint.sequence)
+        if records:
+            checkpoint = checkpoint.model_copy(
+                update={"sequence": records[-1].sequence, "pending_wait": wait}
+            )
+            await log.checkpoint(scope, checkpoint, lease=lease)
+        elif checkpoint.pending_wait != wait:
+            raise SessionError("CONTINUATION_WAIT_MISMATCH")
 
     async def _recover_publication(
         self,

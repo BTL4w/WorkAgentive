@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Self
@@ -14,6 +15,7 @@ import pytest
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.proposal_service import ProposalService
 from app.modules.planning_runs.application.run_service import PlanningRunService
 from app.modules.planning_runs.domain.models import (
@@ -414,6 +416,57 @@ async def test_manager_message_resumes_only_matching_needs_input_checkpoint() ->
         "planning_run.message_submitted",
         "WorkflowRunStateError",
     ) in repository.audit
+
+
+@pytest.mark.asyncio
+async def test_adaptive_answer_replay_preserves_question_version() -> None:
+    repository = FakeRepository()
+    current_actor = actor(MembershipRole.MANAGER)
+    run = (
+        WorkflowRun.create(
+            organization_id=current_actor.organization_id,
+            project_id=None,
+            requested_by_membership_id=current_actor.membership_id,
+            workflow_name="project_planning",
+            workflow_version=ADAPTIVE_WORKFLOW_VERSION,
+            verifier_version="1.0.0",
+            input_goal_text="Plan a conference",
+        )
+        .mark_running()
+        .mark_needs_input()
+    )
+    repository.runs[run.id] = run
+    checkpoint = WorkflowCheckpoint(
+        id=uuid4(),
+        organization_id=current_actor.organization_id,
+        workflow_run_id=run.id,
+        node="await_manager_input",
+        sequence=3,
+        state={"locale": "en"},
+    )
+    repository.checkpoints[run.id] = checkpoint
+    service = run_service(repository)
+
+    async def answer(key: str):
+        return await service.post_manager_message(
+            actor=current_actor,
+            run_id=run.id,
+            message="The conference is for 50 people",
+            request_id=key,
+            idempotency_key=key,
+            expected_workflow_version=run.version,
+        )
+
+    first = await answer("first-question")
+    later_question = first.run.mark_needs_input()
+    repository.runs[run.id] = later_question
+    repository.checkpoints[run.id] = replace(checkpoint, id=uuid4(), sequence=4)
+
+    assert (await answer("first-question")).replayed
+    with pytest.raises(ResourceVersionMismatchError):
+        await answer("stale-question")
+    assert len(repository.jobs) == 1
+    assert repository.runs[run.id] == later_question
 
 
 @pytest.mark.asyncio

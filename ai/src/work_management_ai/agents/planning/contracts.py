@@ -1,15 +1,21 @@
 """Typed Planning Specialist Agent contracts."""
 
+import re
 from datetime import date
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from work_management_ai.agents.retrieve.contracts import SourceBinding
 from work_management_ai.agents.risk.contracts import RiskReplanRequest
-from work_management_ai.runtime.contracts import JsonValue, RequestedHandoff
+from work_management_ai.runtime.contracts import (
+    AgentHandoffV2,
+    ContextReference,
+    JsonValue,
+    RequestedHandoff,
+)
 
 
 class _StrictFrozenModel(BaseModel):
@@ -115,3 +121,107 @@ class PlanningStepPlan(_StrictFrozenModel):
         if (self.tool_id is None) == (self.requested_handoff is None):
             raise ValueError("exactly one tool or requested handoff is required")
         return self
+
+
+ADAPTIVE_PLANNING_AGENT_VERSION = "2.0.0"
+
+type AdaptivePlanningOperation = Literal[
+    PlanningOperation.CREATE,
+    PlanningOperation.RESUME_INPUT,
+    PlanningOperation.UPDATE_DRAFT,
+    PlanningOperation.REVISE,
+    PlanningOperation.EXPLAIN,
+]
+
+_PLANNING_TARGET_TYPES = {
+    "draft": "draft",
+    "planning_draft": "draft",
+    "proposal": "proposal",
+    "planning_proposal": "proposal",
+    "workflow_run": "workflow_run",
+    "planning_workflow_run": "workflow_run",
+}
+ADAPTIVE_PLANNING_TARGET_KINDS: dict[AdaptivePlanningOperation, frozenset[str]] = {
+    PlanningOperation.CREATE: frozenset(),
+    PlanningOperation.RESUME_INPUT: frozenset({"draft", "workflow_run"}),
+    PlanningOperation.UPDATE_DRAFT: frozenset({"draft"}),
+    PlanningOperation.REVISE: frozenset({"proposal"}),
+    PlanningOperation.EXPLAIN: frozenset({"draft", "proposal"}),
+}
+
+
+def planning_target_kind(reference: ContextReference) -> str | None:
+    return _PLANNING_TARGET_TYPES.get(reference.resource_type.casefold())
+
+
+class AdaptivePlanningIntent(_StrictFrozenModel):
+    """Model interpretation of the verified turn with no authority fields."""
+
+    operation: AdaptivePlanningOperation | None
+    target_version: int | None = Field(default=None, ge=1, strict=True)
+
+
+class AdaptivePlanningGoal(_StrictFrozenModel):
+    """Planning intent with source text and an exact runtime-bound target."""
+
+    operation: AdaptivePlanningOperation
+    source_text: str = Field(min_length=1, max_length=8_000)
+    target: ContextReference | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "AdaptivePlanningGoal":
+        if not self.source_text.strip():
+            raise ValueError("PLANNING_SOURCE_TURN_EMPTY")
+        if self.operation is PlanningOperation.CREATE:
+            if self.target is not None:
+                raise ValueError("PLANNING_TARGET_UNEXPECTED")
+        elif (
+            self.target is None
+            or self.target.version is None
+            or planning_target_kind(self.target)
+            not in ADAPTIVE_PLANNING_TARGET_KINDS[self.operation]
+        ):
+            raise ValueError("PLANNING_TARGET_INVALID")
+        return self
+
+
+class AdaptivePlanningReceipt(_StrictFrozenModel):
+    output: PlanningAgentOutput | None = None
+    evidence: tuple[ContextReference, ...] = Field(default=(), max_length=16)
+    question: str | None = Field(default=None, min_length=1, max_length=4_000)
+
+    @model_validator(mode="after")
+    def output_or_question(self) -> "AdaptivePlanningReceipt":
+        if (self.output is None) == (self.question is None):
+            raise ValueError("PLANNING_RECEIPT_OUTPUT_OR_QUESTION_REQUIRED")
+        if self.question is not None and (not self.question.strip() or self.evidence):
+            raise ValueError("PLANNING_QUESTION_INVALID")
+        return self
+
+
+class AdaptivePlanningError(ValueError):
+    """Application rejection with a public safe code."""
+
+    def __init__(self, code: str) -> None:
+        self.code = (
+            code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", code) else "PLANNING_GOAL_UNAVAILABLE"
+        )
+        super().__init__(self.code)
+
+
+class AdaptivePlanningPort(Protocol):
+    """Resolve accepted card intent, read exact snapshots, and enqueue draft work.
+
+    Each call uses the handoff's actor and source turn. The application rechecks
+    permissions and bindings at the point of use and owns write idempotency.
+    """
+
+    async def bound_goal(self, handoff: AgentHandoffV2) -> AdaptivePlanningGoal | None: ...
+
+    async def explain(
+        self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+    ) -> AdaptivePlanningReceipt: ...
+
+    async def execute(
+        self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+    ) -> AdaptivePlanningReceipt: ...

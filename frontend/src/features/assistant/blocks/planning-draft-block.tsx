@@ -3,22 +3,29 @@ import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { useAuth } from "@/features/auth/auth-provider";
 import { getPlanningDraft } from "../draft-api";
-import type { AssistantBlock } from "../contracts";
-import type { PlanningDraftSnapshot } from "../draft-contracts";
+import type { PlanningDraftActionHandler } from "../contracts";
+import { isAdaptiveDraft, type LegacyPlanningDraft } from "../draft-contracts";
+import { AdaptiveDraftView } from "./adaptive-draft-view";
 
-type Block = Extract<AssistantBlock, { kind: "planning_draft" }>;
+type DraftReference = {
+  workflow_run_id: string;
+  draft_id: string;
+  draft_version: number;
+  fingerprint?: string;
+};
 export function PlanningDraftBlock({
   block,
   canManage,
-  onPrepare,
+  onAction,
 }: {
-  block: Block;
+  block: DraftReference;
   canManage: boolean;
-  onPrepare?: (block: Block, anchorDate: string) => void;
+  onAction?: PlanningDraftActionHandler;
 }) {
   const t = useTranslations("assistant.draft");
   const { actor } = useAuth();
-  const [anchor, setAnchor] = useState("");
+  const [openedVersion, setOpenedVersion] = useState<number>();
+  const version = openedVersion ?? block.draft_version;
   const snapshot = useQuery({
     queryKey: [
       "work",
@@ -26,40 +33,50 @@ export function PlanningDraftBlock({
       actor?.membership.id,
       "planning-draft",
       block.draft_id,
-      block.draft_version,
+      version,
     ],
-    queryFn: () => getPlanningDraft(block.draft_id, block.draft_version),
+    queryFn: () => getPlanningDraft(block.draft_id, version),
     enabled: canManage,
   });
   if (!canManage) return null;
   if (snapshot.isError) return <p role="alert">{t("unavailable")}</p>;
   if (!snapshot.data) return <p role="status">{t("loading")}</p>;
-  return (
-    <DraftView
-      snapshot={snapshot.data}
-      block={block}
-      anchor={anchor || snapshot.data.suggested_anchor_date || ""}
-      setAnchor={setAnchor}
-      onPrepare={onPrepare}
-    />
-  );
+  const data = snapshot.data;
+  const adaptive = isAdaptiveDraft(data);
+  if (
+    data.draft_id !== block.draft_id ||
+    data.workflow_run_id !== block.workflow_run_id ||
+    data.draft_version !== version ||
+    (block.fingerprint && !adaptive) ||
+    (block.fingerprint && openedVersion === undefined && block.fingerprint !== data.fingerprint)
+  ) {
+    return <p role="alert">{t("unavailable")}</p>;
+  }
+  if (adaptive) {
+    return (
+      <AdaptiveDraftView
+        key={data.fingerprint}
+        snapshot={data}
+        onAction={onAction}
+        onOpenVersion={setOpenedVersion}
+      />
+    );
+  }
+  return <LegacyDraftView snapshot={data} onAction={onAction} />;
 }
-function DraftView({
+
+function LegacyDraftView({
   snapshot,
-  block,
-  anchor,
-  setAnchor,
-  onPrepare,
+  onAction,
 }: {
-  snapshot: PlanningDraftSnapshot;
-  block: Block;
-  anchor: string;
-  setAnchor: (value: string) => void;
-  onPrepare?: (block: Block, anchorDate: string) => void;
+  snapshot: LegacyPlanningDraft;
+  onAction?: PlanningDraftActionHandler;
 }) {
   const t = useTranslations("assistant.draft");
+  const [enteredAnchor, setAnchor] = useState("");
+  const anchor = enteredAnchor || snapshot.suggested_anchor_date || "";
   const data = snapshot.content;
-  const current = snapshot.current_version === block.draft_version;
+  const current = snapshot.current_version === snapshot.draft_version;
   const ready =
     snapshot.can_prepare &&
     !snapshot.validation.errors.length &&
@@ -149,7 +166,7 @@ function DraftView({
         </ul>
       </details>
       {snapshot.question ? <p>{snapshot.question.text}</p> : null}
-      {current && ready && onPrepare ? (
+      {current && ready && onAction ? (
         <div>
           <label>
             {t("anchor")}
@@ -166,7 +183,14 @@ function DraftView({
           <button
             type="button"
             disabled={!anchor}
-            onClick={() => onPrepare(block, anchor)}
+            onClick={() => onAction({
+              kind: "PLANNING_DRAFT_PREPARE",
+              schema_version: "1.0",
+              workflow_run_id: snapshot.workflow_run_id,
+              draft_id: snapshot.draft_id,
+              draft_version: snapshot.draft_version,
+              anchor_date: anchor,
+            })}
           >
             {t("prepare")}
           </button>

@@ -16,7 +16,7 @@ import { ThemeToggle } from "@/shared/theme/theme-toggle";
 import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { Composer } from "./composer";
 import { ConversationList, type AssistantNavigationSection } from "./conversation-list";
-import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PostMessageInput } from "./contracts";
+import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PlanningDraftAction, PostMessageInput } from "./contracts";
 import { connectAssistantEvents } from "./event-source";
 import { Transcript } from "./transcript";
 import { answerPreviewKey, useAnswerPreview, type AnswerPreviewDraft } from "./use-answer-preview";
@@ -199,7 +199,13 @@ export function AssistantShell({
     } catch (caught) {
       setError(caught);
       if (isDefinitiveMutationRejection(caught)) messageAttempt.reset();
-      if (caught instanceof ApiError && caught.code === "RESOURCE_VERSION_MISMATCH") await snapshot.refetch();
+      if (caught instanceof ApiError && caught.code === "RESOURCE_VERSION_MISMATCH") {
+        const action = input.card_action;
+        if (action && "draft_id" in action) {
+          await queryClient.invalidateQueries({ queryKey: ["work", organizationId, membershipId, "planning-draft", action.draft_id] });
+        }
+        await snapshot.refetch();
+      }
       return false;
     } finally { setSubmitting(false); }
   }
@@ -217,6 +223,15 @@ export function AssistantShell({
       return;
     }
     const workflowRunId = latestQuestion?.response_context.workflow_run_id;
+    const workflowRunVersion = latestQuestion?.response_context.workflow_run_version;
+    if (typeof workflowRunId === "string" && typeof workflowRunVersion === "number") {
+      void send({
+        message: normalized,
+        locale,
+        card_action: { kind: "PLANNING_INPUT", schema_version: "2.0", workflow_run_id: workflowRunId },
+      }, workflowRunVersion);
+      return;
+    }
     const cardAction = typeof workflowRunId === "string" && latestQuestion?.response_context.progressive !== true ? { kind: "PLANNING_INPUT" as const, workflow_run_id: workflowRunId } : undefined;
     void send({ message: normalized, locale, ...(cardAction ? { card_action: cardAction } : {}) });
   }
@@ -235,8 +250,11 @@ export function AssistantShell({
       return false;
     } finally { setSubmitting(false); }
   }
-  function prepareDraft(block: Extract<AssistantBlock,{kind:"planning_draft"}>, anchorDate:string) {
-    void send({message:t("draft.prepareMessage",{date:anchorDate}),locale,card_action:{kind:"PLANNING_DRAFT_PREPARE",schema_version:"1.0",workflow_run_id:block.workflow_run_id,draft_id:block.draft_id,draft_version:block.draft_version,anchor_date:anchorDate}},block.draft_version);
+  function actOnDraft(action: PlanningDraftAction, instruction?: string) {
+    const message = action.kind === "PLANNING_DRAFT_PREPARE"
+      ? t("draft.prepareMessage", { date: action.anchor_date })
+      : instruction?.trim();
+    if (message) void send({ message, locale, card_action: action }, action.draft_version);
   }
 
   function revise(block: ProposalBlock, instruction: string) {
@@ -371,7 +389,7 @@ export function AssistantShell({
           clearPreview={clearPreview}
           fresh={snapshot.isSuccess && snapshot.isFetchedAfterMount && snapshot.fetchStatus === "idle"}
           canManage={canManage}
-          onPrepareDraft={prepareDraft}
+          onDraftAction={actOnDraft}
           onEdit={saveEdit}
           onRevise={revise}
           onApprove={(block) => void decide(block, "APPROVE")}

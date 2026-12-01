@@ -374,7 +374,77 @@
       "conflict": "Yêu cầu {requested} ngày; chuỗi dependency cần ít nhất {minimum} ngày.",
       "underEstimates": "Xung đột này dựa trên thời lượng ước tính hiện tại.",
       "unavailable": "Không thể tải nội dung kế hoạch. Bạn có thể dùng trình chỉnh sửa thủ công.",
-      "loading": "Đang tải bản nháp kế hoạch…"
+      "loading": "Đang tải bản nháp kế hoạch…",
+      "adaptive": {
+        "horizon": "Phạm vi thời gian",
+        "horizonInput": "Phạm vi thời gian theo ngày",
+        "scopeIn": "Trong phạm vi",
+        "scopeOut": "Ngoài phạm vi",
+        "successCriteria": "Tiêu chí thành công",
+        "deliverables": "Kết quả cần bàn giao",
+        "workItems": "Hạng mục công việc",
+        "constraints": "Ràng buộc",
+        "chooseTasks": "Tự chọn công việc",
+        "selectedTasks": "Công việc cần đưa vào",
+        "openCurrent": "Mở bản v{version} của bản nháp này",
+        "revise": "Chỉnh bản nháp",
+        "target": "Hạng mục hoặc tiêu chí cần chỉnh",
+        "chooseTarget": "Chọn hạng mục hoặc tiêu chí",
+        "field": "Trường cần thay đổi",
+        "chooseField": "Chọn một trường",
+        "acceptanceCriteria": "Tiêu chí nghiệm thu",
+        "instruction": "Yêu cầu chỉnh sửa",
+        "sendRevision": "Gửi yêu cầu chỉnh",
+        "requiredness": {
+          "REQUIRED": "Bắt buộc",
+          "OPTIONAL": "Tùy chọn",
+          "CONDITIONAL": "Có điều kiện"
+        },
+        "maturity": {
+          "CONCEPT": "Ý tưởng",
+          "OUTLINED": "Đã phác thảo",
+          "DETAILED": "Đã chi tiết"
+        },
+        "fields": {
+          "title": "Tiêu đề",
+          "description": "Mô tả",
+          "expected_outcome": "Kết quả mong đợi",
+          "maturity": "Mức độ chi tiết",
+          "priority": "Mức ưu tiên",
+          "schedule": "Lịch",
+          "duration_days": "Thời lượng theo ngày",
+          "estimated_effort_hours": "Số giờ công ước tính",
+          "statement": "Nội dung tiêu chí",
+          "verification": "Cách xác minh"
+        }
+      }
+    },
+    "planningReview": {
+      "title": "Rà soát kế hoạch đã chuẩn bị",
+      "sourceVersion": "Bản nháp nguồn v{version}",
+      "anchor": "Ngày bắt đầu và múi giờ",
+      "appliesThrough": "Lịch công việc đến ngày",
+      "selected": "Công việc sẽ tạo khi phê duyệt",
+      "remaining": "Hạng mục giữ trong đề cương",
+      "noRemaining": "Tất cả hạng mục đều đã được đưa vào.",
+      "unselected": "Chưa được chọn cho đề xuất này",
+      "dates": "{start} → {end}",
+      "outline": "Xem đề cương kế hoạch",
+      "milestones": "Mốc tiến độ",
+      "dependencies": "Quan hệ phụ thuộc",
+      "checkpoints": "Điểm rà soát",
+      "approvalHint": "Khi phê duyệt, hệ thống sẽ tạo những công việc đã liệt kê và lưu đề cương.",
+      "reviseSource": "Mở bản nháp nguồn để chỉnh",
+      "viewSource": "Xem bản nháp nguồn",
+      "closeSource": "Đóng bản nháp nguồn",
+      "reasons": {
+        "WORK_PACKAGE_OUTLINE": "Gói công việc được giữ trong đề cương",
+        "DETAIL_REQUIRED": "Cần bổ sung chi tiết",
+        "SCHEDULE_REQUIRED": "Cần có lịch thực hiện",
+        "OUTSIDE_HORIZON": "Nằm ngoài phạm vi thời gian đã chọn",
+        "EFFORT_REQUIRED": "Cần ước tính giờ công",
+        "ACCEPTANCE_CRITERIA_REQUIRED": "Cần có tiêu chí nghiệm thu"
+      }
     },
   "report": {
     "title": "Báo cáo dự án",

@@ -28,8 +28,8 @@ capabilities:
     name: Continue a Planning Run
     description: >-
       Continue the identified planning run using the user's answer or draft
-      instructions. In a supported draft workflow, prepare the selected draft
-      for Manager review when the required scheduling information is supplied.
+      instructions. Adaptive draft actions use the exact version and scope
+      selected on the card. Preparation creates a review for the Manager.
     when_to_use:
       - Supplying information requested by a paused planning run.
       - Continuing work on a specific, still-editable planning draft.
@@ -47,6 +47,7 @@ capabilities:
     name: Revise a Plan Proposal
     description: >-
       Request changes to an identified proposal version for Manager review.
+      An adaptive proposal returns edits to its source draft for a new review.
       The legacy risk-to-planning flow can also prepare a weekly replanning
       proposal for the affected weeks when the risk handoff is verified.
     when_to_use:
@@ -63,13 +64,13 @@ capabilities:
     tags: [planning, revision, weekly-replanning]
 
   - id: planning.explain
-    name: Explain a Plan Proposal
+    name: Explain a Plan
     description: >-
-      Retrieve the identified plan proposal and its current workflow state.
-      Explain available proposal details or what decision the workflow awaits.
+      Read details for an identified proposal. Adaptive Planning can explain an
+      exact authorized draft or proposal version, including a historical version.
     when_to_use:
       - Understanding which proposal version is under review.
-      - Asking what approval or next step is pending for a specific proposal.
+      - Understanding a specific version of an adaptive draft or proposal.
     when_not_to_use:
       - Requesting edits to the proposal.
       - Asking for live task progress outside the proposal.

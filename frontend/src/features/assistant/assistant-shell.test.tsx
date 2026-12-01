@@ -435,14 +435,17 @@ describe("AssistantShell", () => {
     expect(keys[1]).toBe(keys[0]);
   });
 
-  it("shows a manager question as plain chat text and sends a linked answer", async () => {
+  it.each([undefined, 4])("binds the composer answer to the manager question (version %s)", async (version) => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/v1/ai/conversations") return response({ items: [conversation] });
       if (!init?.method) return response({ conversation, messages: [{
         id: messageId,
         sequence: 1,
         role: "ASSISTANT",
-        content_blocks: [{ kind: "question", question: "Ngày ra mắt là khi nào?", response_context: { workflow_run_id: workflowRunId } }],
+        content_blocks: [{ kind: "question", question: "Ngày ra mắt là khi nào?", response_context: {
+          workflow_run_id: workflowRunId,
+          ...(version === undefined ? {} : { workflow_run_version: version, progressive: true }),
+        } }],
         created_at: "2026-08-13T10:01:00Z",
       }] });
       return response({
@@ -466,10 +469,16 @@ describe("AssistantShell", () => {
       expect.objectContaining({ method: "POST" }),
     ));
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       message: "Ngày 30/9",
-      card_action: { kind: "PLANNING_INPUT", workflow_run_id: workflowRunId },
+      locale: "vi",
+      card_action: {
+        kind: "PLANNING_INPUT",
+        workflow_run_id: workflowRunId,
+        ...(version === undefined ? {} : { schema_version: "2.0" }),
+      },
     });
+    expect(new Headers(post?.[1]?.headers).get("If-Match")).toBe(version === undefined ? null : `"${version}"`);
   });
 
   it("does not reuse an answered planning question for a later chat message", async () => {

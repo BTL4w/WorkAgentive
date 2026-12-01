@@ -17,6 +17,7 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRecommendationSnapshot,
 )
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_AGENT_VERSION
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -370,6 +371,36 @@ def _build_output(
     )
 
 
+def _is_adaptive_planning(agent_id: AgentId, version: str) -> bool:
+    return agent_id is AgentId.PLANNING and version == ADAPTIVE_PLANNING_AGENT_VERSION
+
+
+def _planning_clarification(
+    result: GoalDirectedAgentResult | DelegateAgentOutputV2,
+) -> bool:
+    question = result.typed_output.get("question")
+    return (
+        _is_adaptive_planning(result.agent_id, result.agent_version)
+        and result.resolved_action is None
+        and result.stop_reason == "PLANNING_GOAL_NEEDS_INPUT"
+        and result.status is AgentRunStatus.AWAITING_INPUT
+        and result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+        and isinstance(question, str)
+        and bool(question.strip())
+        and "workflow_run_id" not in result.typed_output
+    )
+
+
+def _wait_workflow_id(result: AgentResult) -> UUID | None:
+    if (
+        isinstance(result, GoalDirectedAgentResult)
+        and _is_adaptive_planning(result.agent_id, result.agent_version)
+        and result.resolved_action == "planning.explain"
+    ):
+        return None
+    return _uuid_field(result.typed_output, "workflow_run_id")
+
+
 def _normalize_to_parts(
     scope: RunScope,
     result: AgentResult,
@@ -388,21 +419,25 @@ def _normalize_to_parts(
         return None, None, result.safe_error_code or "DELEGATION_CHILD_FAILED"
 
     # 1) Verified queued/running async workflow -> WORKFLOW_RESULT wait
-    wf_id = _uuid_field(result.typed_output, "workflow_run_id")
+    wf_id = _wait_workflow_id(result)
     if wf_id is not None:
         if workflow_state is None or workflow_state.workflow_run_id != wf_id:
             return None, None, "DELEGATION_WAIT_UNVERIFIED"
         status = workflow_state.status
         if status == "FAILED":
             return None, None, "DELEGATION_WORKFLOW_FAILED"
-        if status in {"QUEUED", "RUNNING", "NEEDS_INPUT"}:
+        adaptive = _is_adaptive_planning(result.agent_id, result.agent_version)
+        needs_legacy_input = status == "NEEDS_INPUT" and not adaptive
+        if status in {"QUEUED", "RUNNING", "NEEDS_INPUT"} or (
+            adaptive and status in {"DRAFT_AVAILABLE", "WAITING_FOR_DECISION"}
+        ):
             wait = WaitReference(
                 wait_id=uuid5(
                     NAMESPACE_URL,
-                    f"wait:workflow:{invocation_id}:{wf_id}:{status == 'NEEDS_INPUT'}",
+                    f"wait:workflow:{invocation_id}:{wf_id}:{needs_legacy_input}",
                 ),
                 scope=scope,
-                kind="USER_INPUT" if status == "NEEDS_INPUT" else "WORKFLOW_RESULT",
+                kind="USER_INPUT" if needs_legacy_input else "WORKFLOW_RESULT",
                 source_invocation_id=invocation_id,
                 resource_id=wf_id,
                 resource_version=workflow_state.version,
@@ -446,11 +481,11 @@ def _normalize_to_parts(
     elif workflow_state is not None:
         return None, None, "DELEGATION_WORKFLOW_MISMATCH"
 
-    # 2) Draft available or Result ready -> Completed observation (not a wait)
+    # 2) Completed observations, including a clarification with no workflow to wait for.
     if result.interaction_outcome in {
         InteractionOutcome.DRAFT_READY,
         InteractionOutcome.RESULT_READY,
-    }:
+    } or (isinstance(result, GoalDirectedAgentResult) and _planning_clarification(result)):
         return (
             _build_output(capability=capability, child_run_id=child_run_id, result=result),
             None,
@@ -1219,7 +1254,10 @@ class DelegationAdapterV2:
             if self._references is None:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
             # A successful effect may advance the very version that authorized dispatch.
-            if receipt_read and args.agent_id in {AgentId.ASSIGNMENT, AgentId.DAILY_UPDATE}:
+            if receipt_read and (
+                args.agent_id in {AgentId.ASSIGNMENT, AgentId.DAILY_UPDATE}
+                or _is_adaptive_planning(args.agent_id, manifest.agent.version)
+            ):
                 refs = self._references.recorded(context.scope, args.context_ref_ids)
             else:
                 refs = await self._references.resolve(context.scope, args.context_ref_ids)
@@ -1335,6 +1373,13 @@ class DelegationAdapterV2:
                 handoff.target_agent_id is AgentId.DAILY_UPDATE
                 and record[1].status is not AgentRunStatus.AWAITING_HUMAN
             )
+            or (
+                _is_adaptive_planning(handoff.target_agent_id, handoff.target_agent_version)
+                and (
+                    record[1].resolved_action == "planning.explain"
+                    or _planning_clarification(record[1])
+                )
+            )
         ):
             await self._references.revalidate(context.scope, handoff.context_references)
         return await self._normalize(context, manifest, record, committed=committed)
@@ -1422,7 +1467,10 @@ class DelegationAdapterV2:
             value = result.output
             if not isinstance(value, DelegateAgentOutputV2) or (
                 (value.agent_id, value.agent_version) != (manifest.agent.id, manifest.agent.version)
-                or value.resolved_action not in manifest.capabilities
+                or (
+                    value.resolved_action not in manifest.capabilities
+                    and not _planning_clarification(value)
+                )
             ):
                 raise DelegationError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
             if value.agent_id in {AgentId.RISK, AgentId.ASSIGNMENT}:
@@ -1431,10 +1479,16 @@ class DelegationAdapterV2:
                     raise DelegationError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
                 if value.agent_id is AgentId.RISK or value.resolved_action in _ASSIGNMENT_EFFECTS:
                     return
-            if self._references is not None and value.agent_id in {
-                AgentId.ASSIGNMENT,
-                AgentId.DAILY_UPDATE,
-            }:
+            if self._references is not None and (
+                value.agent_id in {AgentId.ASSIGNMENT, AgentId.DAILY_UPDATE}
+                or (
+                    _is_adaptive_planning(value.agent_id, value.agent_version)
+                    and (
+                        value.resolved_action == "planning.explain"
+                        or _planning_clarification(value)
+                    )
+                )
+            ):
                 await self._references.revalidate(context.scope, handoff.context_references)
             refs = tuple(dict.fromkeys((*refs, *value.evidence, *value.artifact_refs)))
         if refs:
@@ -1461,7 +1515,7 @@ class DelegationAdapterV2:
             raise DelegationError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
         if action is not None and action not in manifest.capabilities:
             raise DelegationError("DELEGATION_CAPABILITY_MISMATCH", stop_segment=True)
-        workflow_id = _uuid_field(result.typed_output, "workflow_run_id")
+        workflow_id = _wait_workflow_id(result)
         generation_id = _uuid_field(result.typed_output, "generation_id")
         workflow = None
         if manifest.agent.id is AgentId.REPORTING and generation_id is not None:
@@ -1501,7 +1555,7 @@ class DelegationAdapterV2:
             raise DelegationError(failure, stop_segment=False)
         if wait is not None:
             return BackendToolResult(wait_ref=wait, evidence=result.evidence)
-        if output is None or action is None:
+        if output is None or (action is None and not _planning_clarification(result)):
             raise DelegationError("DELEGATION_UNVERIFIED_RESULT", stop_segment=True)
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}

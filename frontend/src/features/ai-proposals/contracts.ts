@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { planningReviewSchema } from "@/shared/api/planning-review";
 
 export const workflowRunStatusSchema = z.enum([
   "QUEUED",
@@ -155,6 +156,7 @@ export const proposalVersionSchema = z.object({
   current_version: z.number().int().positive(),
   content: proposalContentSchema,
   creator_type: z.enum(["AI_SYSTEM", "HUMAN_MANAGER", "UNKNOWN"]),
+  planning_review: planningReviewSchema.nullable().optional(),
 });
 const createdBusinessIdsSchema = z.object({
   project_id: z.uuid().nullable(),

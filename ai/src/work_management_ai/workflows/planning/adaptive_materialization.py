@@ -36,12 +36,13 @@ from work_management_ai.workflows.planning.verifier import (
     verify_plan,
 )
 
+MAX_MATERIALIZATION_HORIZON_DAYS = 3650
 _UNVERIFIED_CONTEXT = PlanningValidationContext()
 
 
 class MaterializationScope(StrictPlanningModel):
     # Same maximum calendar range as the progressive draft schema.
-    horizon_days: Annotated[int, Field(strict=True, ge=1, le=3650)]
+    horizon_days: Annotated[int, Field(strict=True, ge=1, le=MAX_MATERIALIZATION_HORIZON_DAYS)]
     selected_item_ids: tuple[UUID, ...] | None = None
     project_id: UUID | None = None
 
@@ -291,6 +292,15 @@ def _task_reasons(item: DraftWorkItem[UUID], scope: MaterializationScope) -> tup
     if not item.acceptance_criteria:
         reasons.append("ACCEPTANCE_CRITERIA_REQUIRED")
     return tuple(reasons)
+
+
+def has_task_with_preparation_fields(draft: PlanningDraftV2) -> bool:
+    """Check the fields needed to offer Prepare before the scope and anchor are chosen."""
+    horizon = draft.horizon_days or MAX_MATERIALIZATION_HORIZON_DAYS
+    if horizon > MAX_MATERIALIZATION_HORIZON_DAYS:
+        return False
+    scope = MaterializationScope(horizon_days=horizon)
+    return any(not _task_reasons(item, scope) for item in draft.work_items)
 
 
 def _deliverable_id(
