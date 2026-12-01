@@ -1,0 +1,40 @@
+schema_version: "2.0"
+name: coordinate_specialists
+version: "1.0.0"
+owner: ai-runtime
+description: "Use when a request needs several Specialist capabilities or a Specialist action depends on an earlier result, such as a plan adjustment conditional on verified overload. Covers findings, drafts, and proposals for review."
+runnable_by_agents: [orchestrator]
+allowed_tools: [get_agent_capabilities@1, delegate_agent@2]
+risk_level: PROPOSAL_ONLY
+input_contract: work_management_ai.agents.orchestrator.contracts.OrchestratorInput
+output_contract: work_management_ai.agents.orchestrator.tool_loop_contracts.OrchestratorOutputV2
+evaluators: [orchestrator_tool_loop@1]
+evaluation_cases:
+  - coordinate_payment_plan_en@1
+  - coordinate_payment_plan_vi@1
+  - coordinate_workload_32_en@1
+  - coordinate_workload_32_vi@1
+  - coordinate_workload_48_en@1
+  - coordinate_workload_48_vi@1
+  - coordinate_single_specialist_en@1
+  - coordinate_single_specialist_vi@1
+  - coordinate_wrong_project_en@1
+  - coordinate_stale_revision_vi@1
+  - coordinate_conflicting_en@1
+  - coordinate_partial_vi@1
+  - coordinate_timeout_en@1
+  - coordinate_budget_vi@1
+  - coordinate_hidden_en@1
+  - coordinate_revoked_vi@1
+  - coordinate_repeat_wait_en@1
+triggers: ["multiple Specialist capabilities", "dependent Specialist actions"]
+required_context: [authenticated_actor, activated_tool_catalog, current_objective, remaining_budget]
+approval: ALWAYS
+stop_conditions: [objective_covered, verified_wait, blocking_decision, partial_result, budget_exhausted]
+instructions:
+  id: instructions
+  path: coordinate-specialists/SKILL.md
+  sha256: 81ba360417af5485c675c77283cf51f37340e7c8e6c08419453add8c7c7b641a
+  size_bytes: 2342
+  media_type: text/markdown
+resources: []
