@@ -18,6 +18,7 @@ from app.modules.assistant.adapters.child_job_runtime import execute_child_job
 from app.modules.assistant.adapters.retrieval_planning import PlanningRetrievalContext
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.job_service import JobHandler
 from app.modules.planning_runs.application.ports import (
     PlanningRuntimePort,
@@ -98,8 +99,16 @@ class PlanningAIRuntime:
     verifier_version = PLANNING_VERIFIER_VERSION
     schema_version = PLANNING_SCHEMA_VERSION
 
-    def __init__(self, *, progressive_enabled: bool = False) -> None:
-        self.workflow_version = "3.0.0" if progressive_enabled else PLANNING_WORKFLOW_VERSION
+    def __init__(
+        self, *, progressive_enabled: bool = False, adaptive_enabled: bool = False
+    ) -> None:
+        self.workflow_version = (
+            ADAPTIVE_WORKFLOW_VERSION
+            if adaptive_enabled
+            else "3.0.0"
+            if progressive_enabled
+            else PLANNING_WORKFLOW_VERSION
+        )
 
     def validate_proposal_content(self, content: dict[str, object]) -> dict[str, object]:
         if "risk_replan" in content:
@@ -258,6 +267,13 @@ class _Phase2MockModelGateway:
             }
             return await MockModelGateway(
                 fixtures={request.invocation_key: fixture}
+            ).generate_structured(request)
+        if request.invocation_key.startswith("planning.adaptive."):
+            from app.modules.planning_runs.adapters.adaptive_mock import adaptive_fixture
+
+            return await MockModelGateway(
+                fixtures={request.invocation_key: adaptive_fixture(self._payload(request))},
+                model_ref="mock:adaptive-planning-v1",
             ).generate_structured(request)
         if request.invocation_key.startswith("planning.progressive."):
             from app.modules.planning_runs.adapters.progressive_mock import progressive_fixture
@@ -909,6 +925,8 @@ class WorkflowRecordingModelGateway:
                         schema_version=(
                             "planning-draft.v1"
                             if request.invocation_key.startswith("planning.progressive.")
+                            else "planning-draft.v2"
+                            if request.invocation_key.startswith("planning.adaptive.")
                             else PLANNING_SCHEMA_VERSION
                         ),
                         invocation_key=request.invocation_key,
@@ -1115,7 +1133,6 @@ class PlanningJobHandler:
         self._trace_adapter = trace_adapter
 
     async def __call__(self, *, job: WorkflowJob, worker_id: str) -> None:
-        del worker_id
         async with self._transactions(job.organization_id) as transaction:
             run = await transaction.repository.get_workflow_run_by_scope(
                 organization_id=job.organization_id,
@@ -1130,6 +1147,18 @@ class PlanningJobHandler:
         )
         if actor is None or actor.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
             raise RuntimeError("ACTOR_CONTEXT_UNAVAILABLE")
+        if run.workflow_version == ADAPTIVE_WORKFLOW_VERSION:
+            from app.modules.planning_runs.adapters.adaptive_runtime import execute_adaptive_job
+
+            await execute_adaptive_job(
+                settings=self._settings,
+                transactions=self._transactions,
+                actor=actor,
+                run=run,
+                job=job,
+                worker_id=worker_id,
+            )
+            return
         if run.workflow_version == "3.0.0":
             from app.modules.planning_runs.adapters.progressive_runtime import (
                 execute_progressive_job,
@@ -1144,6 +1173,9 @@ class PlanningJobHandler:
                 job=job,
             )
             return
+
+        if run.workflow_version not in {"1.0.0", PLANNING_WORKFLOW_VERSION}:
+            raise RuntimeError("UNSUPPORTED_PLANNING_WORKFLOW_VERSION")
 
         guard_run_id = run.id
 

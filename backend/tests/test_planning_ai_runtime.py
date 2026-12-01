@@ -26,3 +26,14 @@ def test_progressive_entry_is_versioned_and_opt_in_for_legacy_compatibility() ->
     assert Settings(environment="test").progressive_planning_enabled is False
     assert PlanningAIRuntime(progressive_enabled=True).workflow_version == "3.0.0"
     assert PlanningAIRuntime().workflow_version == "2.0.0"
+
+
+def test_adaptive_admission_is_opt_in_and_uses_v4() -> None:
+    from app.core.config import Settings
+
+    assert not Settings(environment="test").adaptive_planning_enabled
+    assert PlanningAIRuntime(progressive_enabled=True).workflow_version == "3.0.0"
+    assert (
+        PlanningAIRuntime(adaptive_enabled=True, progressive_enabled=True).workflow_version
+        == "4.0.0"
+    )

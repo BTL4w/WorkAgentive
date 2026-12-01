@@ -24,7 +24,13 @@ from app.modules.planning_runs.domain.risk_replanning import RiskPlanBinding, Ri
 
 class PlanningRunRepository(Protocol):
     async def validate_draft_binding(
-        self, *, actor: AuthenticatedActor, run_id: UUID, draft_id: UUID, expected_version: int
+        self,
+        *,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        draft_id: UUID,
+        expected_version: int,
+        expected_fingerprint: str | None = None,
     ) -> None: ...
 
     """Repository port for AI planning run entities and workflow state."""

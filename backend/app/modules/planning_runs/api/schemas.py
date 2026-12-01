@@ -11,6 +11,7 @@ from app.modules.planning_runs.application.approval_ports import (
     ApprovalDecisionResult,
 )
 from app.modules.planning_runs.application.ports import WorkflowRunSnapshot
+from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection
 from app.modules.planning_runs.domain.models import Proposal, ProposalVersion, WorkflowRun
 from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
 
@@ -34,6 +35,7 @@ class ManagerMessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(min_length=1, max_length=8000)
+    adaptive_edit: AdaptiveEditSelection | None = None
 
     @field_validator("message")
     @classmethod

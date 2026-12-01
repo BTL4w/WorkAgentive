@@ -41,13 +41,16 @@ type NodeGrants = dict[NodeOperation, frozenset[TemporaryRef]]
 type EdgeGrants = dict[EdgeOperation, frozenset[tuple[str, str]]]
 
 
-class RequestedChangeScope(StrictPlanningModel):
+class DraftScopeSelection(StrictPlanningModel):
     target_ids: tuple[UUID, ...]
     operations: tuple[DraftOperation, ...]
-    evidence_refs: Annotated[tuple[NonBlank, ...], Field(min_length=1)]
     field_masks: dict[UUID, frozenset[str]] = Field(default_factory=dict[UUID, frozenset[str]])
     node_grants: NodeGrants = Field(default_factory=dict[NodeOperation, frozenset[str]])
     edge_grants: EdgeGrants = Field(default_factory=dict[EdgeOperation, frozenset[tuple[str, str]]])
+
+
+class RequestedChangeScope(DraftScopeSelection):
+    evidence_refs: Annotated[tuple[NonBlank, ...], Field(min_length=1)]
 
 
 @dataclass(frozen=True, slots=True)

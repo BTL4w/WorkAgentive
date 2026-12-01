@@ -19,10 +19,11 @@ from app.modules.planning_runs.adapters.draft_repository import (
     PostgreSQLPlanningDraftRepository,
     build_draft_transaction_factory,
     lock_planning_workflow,
+    require_adaptive_job,
 )
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.application.ports import PlanningRunTransaction
-from app.modules.planning_runs.domain.drafts import DraftContent
+from app.modules.planning_runs.domain.drafts import AdaptiveExecution, DraftContent
 from app.modules.planning_runs.domain.models import (
     WorkflowCheckpoint,
     WorkflowJob,
@@ -126,7 +127,10 @@ class ProgressiveBudgetGateway:
         actor: AuthenticatedActor,
         run_id: UUID,
         job_id: UUID,
+        *,
+        execution: AdaptiveExecution | None = None,
     ) -> None:
+        self.execution = execution
         self.gateway, self.transactions, self.actor, self.run_id, self.job_id = (
             gateway,
             transactions,
@@ -144,6 +148,10 @@ class ProgressiveBudgetGateway:
             await lock_planning_workflow(
                 transaction.session, self.actor.organization_id, self.run_id
             )
+            if self.execution is not None:
+                await require_adaptive_job(
+                    transaction.session, self.actor, self.run_id, self.execution
+                )
             checkpoint = await repository.get_latest_checkpoint(
                 actor=self.actor, run_id=self.run_id
             )
@@ -155,6 +163,14 @@ class ProgressiveBudgetGateway:
                     "input_tokens_reserved": 0,
                     "output_tokens_reserved": 0,
                     "started_at": datetime.now(UTC).isoformat(),
+                    **(
+                        {
+                            "question": data["question"],
+                            "clarification_jobs": data.get("clarification_jobs", []),
+                        }
+                        if self.execution and "question" in data
+                        else {}
+                    ),
                 }
             used = int(data.get("model_calls_used", 0))
             started = datetime.fromisoformat(str(data["started_at"]))
@@ -173,7 +189,12 @@ class ProgressiveBudgetGateway:
             output_used = int(data.get("output_tokens_reserved", 0))
             if input_used + inputs > 24000 or output_used + outputs > 4000:
                 raise ModelInvalidInputError("planning token budget exhausted")
-            if used >= 3 or elapsed >= 120:
+            remaining = 120 - elapsed
+            if self.execution is not None and self.execution.job.lease_until is not None:
+                remaining = min(
+                    remaining, (self.execution.job.lease_until - datetime.now(UTC)).total_seconds()
+                )
+            if used >= 3 or remaining <= 0:
                 raise ModelInvalidInputError("planning execution budget exhausted")
             data["model_calls_used"] = used + 1
             data["input_tokens_reserved"] = input_used + inputs
@@ -183,7 +204,9 @@ class ProgressiveBudgetGateway:
                     id=uuid4(),
                     organization_id=self.actor.organization_id,
                     workflow_run_id=self.run_id,
-                    node="progressive_model_call",
+                    node="adaptive_model_call"
+                    if self.execution is not None
+                    else "progressive_model_call",
                     sequence=checkpoint.sequence + 1 if checkpoint else 1,
                     state=data,
                 )
@@ -193,7 +216,7 @@ class ProgressiveBudgetGateway:
         response = await self.gateway.generate_structured(
             replace(
                 request,
-                timeout_seconds=min(request.timeout_seconds, 120 - elapsed),
+                timeout_seconds=min(request.timeout_seconds, remaining),
                 max_output_tokens=outputs,
             )
         )

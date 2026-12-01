@@ -70,6 +70,7 @@ _WORKFLOW_OUTCOMES = {
     "workflow.needs_input": "NEEDS_INPUT",
     "planning.draft.created": "DRAFT_AVAILABLE",
     "planning.draft.updated": "DRAFT_AVAILABLE",
+    "planning.draft.unchanged": "DRAFT_AVAILABLE",
     "planning.draft.conflicted": "DRAFT_AVAILABLE",
     "proposal.ready": "WAITING_FOR_DECISION",
     "workflow.completed": "COMPLETED",
