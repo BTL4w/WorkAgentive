@@ -6,6 +6,9 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
+from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
+from work_management_ai.workflows.planning.adaptive_validation import PlanningFinding
+
 
 class PlanningRunDomainError(Exception):
     """Base domain exception for planning runs."""
@@ -52,7 +55,11 @@ class ProposalStaleError(PlanningRunDomainError):
 
 
 class ProposalValidationError(PlanningRunDomainError):
-    """Deterministic proposal validation blocks approval application."""
+    """Deterministic proposal validation blocks preparation or application."""
+
+    def __init__(self, message: str = "", *, findings: tuple[PlanningFinding, ...] = ()) -> None:
+        super().__init__(message)
+        self.findings = findings
 
 
 class WorkflowRunStatus(StrEnum):
@@ -304,6 +311,7 @@ class ProposalVersion:
     source_draft_version: int | None = None
     creator_type: str = "UNKNOWN"
     created_at: datetime = field(default_factory=_now_utc)
+    planning_review: PlanningReviewV1 | None = None
 
     def __post_init__(self) -> None:
         if self.creator_type not in (

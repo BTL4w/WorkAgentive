@@ -16,6 +16,7 @@ from app.modules.planning_runs.application.draft_ports import (
 )
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.domain.drafts import (
+    AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
     PreparedPlanningAction,
@@ -61,6 +62,7 @@ class DraftStore:
         anchor_date: date,
         request_id: str,
         idempotency_key: str,
+        adaptive: AdaptivePreparation | None = None,
     ) -> PreparedPlanningAction:
         raise ValueError("mock store does not materialize actions")
 

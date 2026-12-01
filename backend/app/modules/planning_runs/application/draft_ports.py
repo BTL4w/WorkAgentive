@@ -8,6 +8,7 @@ from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.domain.drafts import (
+    AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
     PreparedPlanningAction,
@@ -54,6 +55,7 @@ class PlanningDraftRepository(Protocol):
         anchor_date: date,
         request_id: str,
         idempotency_key: str,
+        adaptive: AdaptivePreparation | None = None,
     ) -> PreparedPlanningAction: ...
 
     async def authorize(self, actor: AuthenticatedActor, run_id: UUID) -> None: ...

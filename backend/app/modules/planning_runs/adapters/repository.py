@@ -41,6 +41,7 @@ from app.modules.planning_runs.application.approval_ports import (
     ApprovalDecisionResult,
     CreatedBusinessIds,
 )
+from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.ports import (
     PlanningRunRepository,
     PlanningRuntimePort,
@@ -60,6 +61,7 @@ from app.modules.planning_runs.domain.models import (
     OutboxEvent,
     OutboxStatus,
     PlanningRunDomainError,
+    PlanningRunForbiddenError,
     PlanningRunNotFoundError,
     Proposal,
     ProposalStaleError,
@@ -67,6 +69,7 @@ from app.modules.planning_runs.domain.models import (
     ProposalValidationError,
     ProposalVersion,
     ResourceVersionMismatchError,
+    UnsupportedPlanningCapabilityError,
     WorkflowCheckpoint,
     WorkflowEvent,
     WorkflowJob,
@@ -105,6 +108,7 @@ from app.modules.work.planning.domain.project_weeks import (
     ProjectWeekError,
     ProjectWeekStatus,
 )
+from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
 
 _IDEMPOTENCY_TTL = timedelta(hours=24)
 
@@ -408,6 +412,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             raise PlanningRunNotFoundError
         if run_model.status != WorkflowRunStatus.WAITING_FOR_DECISION.value:
             raise ApprovalStateConflictError
+        if decision is ApprovalDecision.APPROVE and (
+            run_model.workflow_version == ADAPTIVE_WORKFLOW_VERSION
+            or version_model.planning_review is not None
+        ):
+            raise UnsupportedPlanningCapabilityError("adaptive plan application is unavailable")
         checkpoint = await self._session.scalar(
             select(WorkflowCheckpointModel)
             .where(
@@ -1575,6 +1584,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         assert isinstance(proposal, Proposal)
         await self._lock_proposal_workflow(actor.organization_id, proposal.id)
         assert isinstance(version, ProposalVersion)
+        if (
+            version.workflow_version == ADAPTIVE_WORKFLOW_VERSION
+            or version.planning_review is not None
+        ):
+            raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
         assert approval is None or isinstance(approval, Approval)
         assert isinstance(job, WorkflowJob)
         request_id = str(values["request_id"])
@@ -1791,6 +1805,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         )
         if approval is None or version is None:
             raise ApprovalStateConflictError
+        if version.planning_review is not None:
+            raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
         now = datetime.now(UTC)
         record = self._new_idempotency(
             actor=actor,
@@ -1870,6 +1886,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         run = await self.get_workflow_run(actor=actor, run_id=proposal.workflow_run_id)
         if (
             version is None
+            or version.planning_review is not None
             or approval is None
             or run is None
             or approval.status is not ApprovalStatus.PENDING
@@ -1942,7 +1959,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             )
             .with_for_update()
         )
-        if base is None or approval is None:
+        if base is None or base.planning_review is not None or approval is None:
             return None
         try:
             await self._verify_source_freshness(
@@ -2210,6 +2227,9 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             field_provenance=initial_version.field_provenance,
             validation_result=initial_version.validation_result,
             source_reference_snapshot=initial_version.source_reference_snapshot,
+            planning_review=initial_version.planning_review.model_dump(mode="json")
+            if initial_version.planning_review
+            else None,
             source_draft_id=initial_version.source_draft_id,
             source_draft_version=initial_version.source_draft_version,
             workflow_version=initial_version.workflow_version,
@@ -2316,6 +2336,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         version: ProposalVersion,
         superseded_approval: Approval,
     ) -> Proposal:
+        if (
+            version.workflow_version == ADAPTIVE_WORKFLOW_VERSION
+            or version.planning_review is not None
+        ):
+            raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
         if actor.role != MembershipRole.MANAGER:
             raise PermissionError("Proposal edits require the Manager role.")
         if version.created_by_membership_id != actor.membership_id:
@@ -2436,6 +2461,9 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             field_provenance=version.field_provenance,
             validation_result=version.validation_result,
             source_reference_snapshot=version.source_reference_snapshot,
+            planning_review=version.planning_review.model_dump(mode="json")
+            if version.planning_review
+            else None,
             source_draft_id=version.source_draft_id,
             source_draft_version=version.source_draft_version,
             workflow_version=version.workflow_version,
@@ -2466,6 +2494,10 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         model = result.scalar_one_or_none()
         if model is None:
             return None
+        if model.planning_review is not None and not await self._session.scalar(
+            select(active_actor_scope(actor, manager=True))
+        ):
+            raise PlanningRunForbiddenError
         return ProposalVersion(
             id=model.id,
             organization_id=model.organization_id,
@@ -2478,6 +2510,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             field_provenance=model.field_provenance,
             validation_result=model.validation_result,
             source_reference_snapshot=model.source_reference_snapshot,
+            planning_review=(
+                PlanningReviewV1.model_validate(model.planning_review)
+                if model.planning_review is not None
+                else None
+            ),
             source_draft_id=model.source_draft_id,
             source_draft_version=model.source_draft_version,
             workflow_version=model.workflow_version,
@@ -2611,6 +2648,15 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                 "Approval update failed: proposal is not READY_FOR_DECISION, "
                 "version mismatched, or approval superseded."
             )
+
+        if approval.status is ApprovalStatus.APPROVED:
+            version = await self.get_proposal_version(
+                actor=actor,
+                proposal_id=proposal.id,
+                version_number=approval.proposal_version_number,
+            )
+            if version is not None and version.planning_review is not None:
+                raise UnsupportedPlanningCapabilityError("adaptive plan application is unavailable")
 
         stmt = (
             update(ApprovalModel)

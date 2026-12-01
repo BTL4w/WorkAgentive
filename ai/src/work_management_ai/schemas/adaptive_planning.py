@@ -166,6 +166,7 @@ class DraftReviewCheckpoint[RefT: (str, UUID)](StrictPlanningModel):
 
 class _DraftContent[RefT: (str, UUID)](StrictPlanningModel):
     objective: PlanningField
+    horizon_days: PositiveInt | None = None
     scope_in: tuple[PlanningField, ...] = ()
     scope_out: tuple[PlanningField, ...] = ()
     success_criteria: tuple[DraftSuccessCriterion[RefT], ...] = ()

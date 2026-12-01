@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
@@ -22,7 +23,7 @@ from app.modules.planning_runs.application.approval_ports import ApprovalDecisio
 from app.modules.planning_runs.application.approval_service import ApprovalService
 from app.modules.planning_runs.application.draft_ports import AdaptiveDraftReceipt
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
-from app.modules.planning_runs.domain.drafts import DraftContent
+from app.modules.planning_runs.domain.drafts import DraftContent, PreparedPlanningAction
 from app.modules.planning_runs.domain.models import (
     IdempotencyKeyReusedError,
     PlanningRunDomainError,
@@ -507,3 +508,221 @@ async def seed_pending_adaptive_approval(
         ):
             await connection.execute(text(statement), args)
     return proposal_id, approval_id
+
+
+@pytest.mark.asyncio
+async def test_prepare_adaptive_review_binds_draft_and_does_not_apply() -> None:
+    from app.modules.planning_runs.api.schemas import ProposalVersionResponse
+    from app.modules.planning_runs.application.proposal_service import ProposalService
+    from app.modules.planning_runs.domain.drafts import AdaptivePreparation
+    from app.modules.planning_runs.domain.models import (
+        PlanningRunForbiddenError,
+        ProposalValidationError,
+        UnsupportedPlanningCapabilityError,
+    )
+    from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
+
+    engine = create_database_engine(Settings(environment="test"))
+    transactions = PostgreSQLPlanningRunTransactionFactory(create_session_factory(engine))
+    runtime = PlanningAIRuntime()
+    service = PlanningDraftService(
+        transaction_factory=build_draft_transaction_factory(transactions, runtime=runtime),
+    )
+    proposals = ProposalService(transaction_factory=transactions, runtime=runtime)
+    approval = ApprovalService(transaction_factory=transactions, runtime=runtime)
+    try:
+        actor, run_id = await seed(engine, workflow_version="4.0.0")
+        candidate = PlanningDraftCandidate.model_validate(
+            {
+                "schema_version": "planning-draft-candidate.v1",
+                "horizon_days": 7,
+                "objective": {
+                    "value": "Course launch",
+                    "status": "USER_STATED",
+                    "source_refs": [f"brief:{run_id}"],
+                },
+                "deliverables": [
+                    {
+                        "id": "D",
+                        "title": "Course",
+                        "requiredness": "REQUIRED",
+                        "acceptance_criteria": [
+                            {"id": "DC", "statement": "Available", "requiredness": "REQUIRED"}
+                        ],
+                    }
+                ],
+                "work_items": [
+                    {
+                        "plan_item_id": "T",
+                        "parent_id": "D",
+                        "title": "Publish",
+                        "kind": "TASK",
+                        "maturity": "DETAILED",
+                        "schedule": {"start_day": 0, "end_day": 2},
+                        "estimated_effort_hours": 4,
+                        "acceptance_criteria": [
+                            {"id": "TC", "statement": "URL works", "requiredness": "REQUIRED"}
+                        ],
+                    },
+                    {
+                        "plan_item_id": "F",
+                        "parent_id": "D",
+                        "title": "Future edits",
+                        "kind": "TASK",
+                        "maturity": "OUTLINED",
+                    },
+                ],
+                "assumptions": [
+                    {
+                        "id": "A",
+                        "statement": "Private note",
+                        "reason": "Private",
+                        "verification": "Confirm",
+                    }
+                ],
+            }
+        )
+        saved = await service.save_adaptive_candidate(
+            actor=actor,
+            run_id=run_id,
+            candidate=candidate,
+            request_id="draft",
+            idempotency_key="draft",
+        )
+        anchor = date.today() + timedelta(days=7)
+        binding = saved.binding
+
+        async def prepare(
+            ids: tuple[UUID, ...],
+            key: str,
+            *,
+            fingerprint: str | None = None,
+        ) -> PreparedPlanningAction:
+            return await service.prepare_action(
+                actor=actor,
+                draft_id=binding.draft_id,
+                expected_draft_version=1,
+                anchor_date=anchor,
+                request_id=key,
+                idempotency_key=key,
+                adaptive=AdaptivePreparation(
+                    binding=binding
+                    if fingerprint is None
+                    else binding.model_copy(update={"fingerprint": fingerprint}),
+                    scope=MaterializationScope(horizon_days=7, selected_item_ids=ids),
+                ),
+            )
+
+        invalid_actor, invalid_run = await seed(engine, workflow_version="4.0.0")
+        long_objective = candidate.objective.model_copy(
+            update={
+                "value": "x" * 161,
+                "source_refs": (f"brief:{invalid_run}",),
+            }
+        )
+        invalid_saved = await service.save_adaptive_candidate(
+            actor=invalid_actor,
+            run_id=invalid_run,
+            candidate=candidate.model_copy(update={"objective": long_objective}),
+            request_id="long-name-draft",
+            idempotency_key="long-name-draft",
+        )
+        with pytest.raises(ProposalValidationError) as invalid_title:
+            await service.prepare_action(
+                actor=invalid_actor,
+                draft_id=invalid_saved.binding.draft_id,
+                expected_draft_version=1,
+                anchor_date=anchor,
+                request_id="long-name",
+                idempotency_key="long-name",
+                adaptive=AdaptivePreparation(
+                    binding=invalid_saved.binding,
+                    scope=MaterializationScope(horizon_days=7),
+                ),
+            )
+        assert "BUSINESS_FIELDS_INVALID" in {f.code for f in invalid_title.value.findings}
+        with pytest.raises(ResourceVersionMismatchError):
+            await prepare((saved.id_mapping["T"],), "wrong-fingerprint", fingerprint="0" * 64)
+        with pytest.raises(ProposalValidationError) as invalid:
+            await prepare((saved.id_mapping["F"],), "ineligible")
+        assert "SCHEDULE_REQUIRED" in {f.code for f in invalid.value.findings}
+        result, replay = await asyncio.gather(
+            prepare((saved.id_mapping["T"],), "prepare"),
+            prepare((saved.id_mapping["T"],), "prepare"),
+        )
+        assert result == replay
+        with pytest.raises(IdempotencyKeyReusedError):
+            await prepare((saved.id_mapping["F"],), "prepare")
+        proposal, version = await proposals.get_proposal_version(
+            actor=actor,
+            proposal_id=result.proposal_id,
+            version_number=1,
+        )
+        wire = ProposalVersionResponse.from_domain(proposal, version).model_dump_json()
+        review = version.planning_review
+        assert review is not None and result.review_fingerprint == review.fingerprint
+        assert review.binding == binding and review.calendar_anchor == anchor
+        with pytest.raises(DBAPIError, match="adaptive planning reviews are immutable"):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("UPDATE proposal_versions SET content='{}' WHERE proposal_id=:pid"),
+                    {"pid": result.proposal_id},
+                )
+        assert review.selected_item_ids == (saved.id_mapping["T"],)
+        assert review.remaining_item_ids == (saved.id_mapping["F"],)
+        assert (
+            "planning-review.v1" in wire
+            and "Private note" not in wire
+            and f"brief:{run_id}" not in wire
+        )
+        outsider, _ = await seed(engine)
+        with pytest.raises((PlanningRunNotFoundError, PlanningRunForbiddenError)):
+            await proposals.get_proposal_version(
+                actor=outsider, proposal_id=result.proposal_id, version_number=1
+            )
+        with pytest.raises(WorkflowRunStateError):
+            await proposals.edit_proposal(
+                actor=actor,
+                proposal_id=result.proposal_id,
+                expected_version=1,
+                content=version.content,
+                request_id="edit",
+                idempotency_key="edit",
+            )
+        with pytest.raises(UnsupportedPlanningCapabilityError):
+            await approval.decide(
+                actor=actor,
+                approval_id=result.approval_id,
+                decision=ApprovalDecision.APPROVE,
+                expected_proposal_version=1,
+                reason=None,
+                request_id="approve",
+                idempotency_key="approve",
+            )
+        async with engine.connect() as connection:
+            org = {"org": actor.organization_id}
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM approvals WHERE organization_id=:org "
+                        "AND status='PENDING'"
+                    ),
+                    org,
+                )
+                == 1
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT count(*) FROM proposal_versions WHERE organization_id=:org"), org
+                )
+                == 1
+            )
+            for table in ("projects", "tasks"):
+                assert (
+                    await connection.scalar(
+                        text(f"SELECT count(*) FROM {table} WHERE organization_id=:org"), org
+                    )
+                    == 0
+                )
+    finally:
+        await engine.dispose()

@@ -36,6 +36,7 @@ from app.modules.planning_runs.application.draft_ports import (
 from app.modules.planning_runs.application.draft_service import DraftTransactionFactory
 from app.modules.planning_runs.application.ports import PlanningRuntimePort, PlanningRunTransaction
 from app.modules.planning_runs.domain.drafts import (
+    AdaptivePreparation,
     DraftContent,
     PlanningDraftSnapshot,
     PreparedPlanningAction,
@@ -240,19 +241,7 @@ class PostgreSQLPlanningDraftRepository:
         ):
             raise ResourceVersionMismatchError(number)
 
-        job_ids = await self._session.scalars(
-            select(WorkflowJobModel.id).where(
-                WorkflowJobModel.organization_id == actor.organization_id,
-                WorkflowJobModel.workflow_run_id == run_id,
-                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
-                WorkflowJobModel.payload != {},
-                live_payload(WorkflowJobModel, "workflow_jobs"),
-            )
-        )
-        sources = {f"message:{job_id}" for job_id in job_ids}
-        if run.input_goal_text.strip():
-            sources.add(f"brief:{run_id}")
-        write = build(snapshot, PlanningValidationContext(permitted_source_refs=frozenset(sources)))
+        write = build(snapshot, await self.validation_context(actor, run))
         if write.no_op:
             if expected_binding is None:
                 raise WorkflowRunStateError("missing binding for an unchanged draft")
@@ -276,6 +265,24 @@ class PostgreSQLPlanningDraftRepository:
             {"receipt": receipt.model_dump(mode="json")},
         )
         return receipt
+
+    async def validation_context(
+        self, actor: AuthenticatedActor, run: WorkflowRunModel
+    ) -> PlanningValidationContext:
+        run_id = run.id
+        job_ids = await self._session.scalars(
+            select(WorkflowJobModel.id).where(
+                WorkflowJobModel.organization_id == actor.organization_id,
+                WorkflowJobModel.workflow_run_id == run_id,
+                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
+                WorkflowJobModel.payload != {},
+                live_payload(WorkflowJobModel, "workflow_jobs"),
+            )
+        )
+        sources = {f"message:{job_id}" for job_id in job_ids}
+        if run.input_goal_text.strip():
+            sources.add(f"brief:{run_id}")
+        return PlanningValidationContext(permitted_source_refs=frozenset(sources))
 
     async def _lock_and_find_replay(
         self,
@@ -529,6 +536,7 @@ class PostgreSQLPlanningDraftRepository:
         anchor_date: date,
         request_id: str,
         idempotency_key: str,
+        adaptive: AdaptivePreparation | None = None,
     ) -> PreparedPlanningAction:
         if self._runtime is None:
             raise ValueError("draft preparation is unavailable")
@@ -544,6 +552,7 @@ class PostgreSQLPlanningDraftRepository:
             anchor_date=anchor_date,
             request_id=request_id,
             idempotency_key=idempotency_key,
+            adaptive=adaptive,
         )
 
     async def audit_rejection(self, actor: AuthenticatedActor, request_id: str, code: str) -> None:

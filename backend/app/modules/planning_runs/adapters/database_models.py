@@ -174,6 +174,16 @@ class ProposalVersionModel(Base):
             ["memberships.organization_id", "memberships.id"],
             ondelete="RESTRICT",
         ),
+        CheckConstraint(
+            "(workflow_version = '4.0.0') = (planning_review IS NOT NULL) AND "
+            "(planning_review IS NULL OR ("
+            "jsonb_typeof(planning_review) = 'object' AND "
+            "planning_review->>'schema_version' = 'planning-review.v1' AND "
+            "planning_review->'binding'->>'draft_id' = source_draft_id::text AND "
+            "planning_review->'binding'->>'draft_version' = source_draft_version::text"
+            ") IS TRUE)",
+            name="adaptive_review_binding",
+        ),
         UniqueConstraint("organization_id", "id"),
         UniqueConstraint("organization_id", "proposal_id", "version_number"),
         CheckConstraint(
@@ -183,6 +193,9 @@ class ProposalVersionModel(Base):
         Index("ix_proposal_versions_proposal", "organization_id", "proposal_id", "version_number"),
     )
 
+    planning_review: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     source_draft_id: Mapped[UUID | None] = mapped_column(nullable=True)
     source_draft_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     id: Mapped[UUID] = mapped_column(primary_key=True)
