@@ -40,7 +40,7 @@ class LoadSkillInput(_Contract):
 class SkillResourceInfo(_Contract):
     id: str
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    size_bytes: int = Field(ge=1, le=16384)
+    size_bytes: int = Field(ge=1)
     media_type: Literal["text/plain", "text/markdown", "application/json"]
 
 
@@ -69,9 +69,7 @@ class LoadedSkill(_Contract):
 
     @field_validator("content")
     @classmethod
-    def bounded_text(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 16384:
-            raise ValueError("SKILL_RESOURCE_TOO_LARGE")
+    def valid_text(cls, value: str) -> str:
         if any(ord(c) < 32 and c not in "\n\r\t" for c in value):
             raise ValueError("SKILL_RESOURCE_ENCODING")
         return value

@@ -644,8 +644,6 @@ async def _inline_child_budget(
             ),
             total_tool_calls=min(child_budget.max_tool_calls, rem.available.total_tool_calls),
             handoffs=0,
-            input_tokens=min(child_budget.max_input_tokens, rem.available.input_tokens),
-            output_tokens=min(child_budget.max_output_tokens, rem.available.output_tokens),
             segments=2 if allow_job else 1,
             active_seconds=float(context.limits.segment_seconds * (2 if allow_job else 1)),
         )
@@ -677,7 +675,6 @@ async def _inline_child_budget(
                 interval_id=child_interval.reservation.operation_id,
                 allocation_id=allocation_id,
                 delegation_brief=brief,
-                model_output_cap=allowance.output_tokens // max(1, allowance.total_model_requests),
             )
             with candidate_budget(child_binding):
                 yield

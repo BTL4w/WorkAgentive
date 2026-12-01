@@ -303,8 +303,6 @@ class InMemoryBudget:
                 total_model_requests=max(0, self.limits.total_model_requests - self.total_calls),
                 total_tool_calls=max(0, self.limits.total_tool_calls - self.tool_calls),
                 handoffs=max(0, self.limits.handoffs - self.handoffs),
-                input_tokens=self.limits.input_tokens,
-                output_tokens=self.limits.output_tokens,
                 segments=max(0, self.limits.segments - self.segments),
                 active_seconds=float(self.limits.segment_seconds),
             ),

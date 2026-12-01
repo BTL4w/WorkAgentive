@@ -232,8 +232,10 @@ def test_arbitrary_resource_selector_rejected(selector: str):
         LoadSkillInput(skill_ref="fixture_context@1", resource_id=selector)
 
 
-@pytest.mark.parametrize("body", [b"a" * 16384, "Việt".encode() * 2048])
-def test_complete_utf8_body_up_to_16k(tmp_path: Path, monkeypatch: MonkeyPatch, body: bytes):
+@pytest.mark.parametrize("body", [b"a" * 16384, "Việt".encode() * 4096], ids=["ascii", "multibyte"])
+def test_complete_utf8_body_matches_declared_size(
+    tmp_path: Path, monkeypatch: MonkeyPatch, body: bytes
+):
     f = SkillFixture(tmp_path, monkeypatch, body=body)
     assert (
         f.loader.load(f.scope, LoadSkillInput(skill_ref="fixture_context@1")).content.encode()
@@ -244,7 +246,7 @@ def test_complete_utf8_body_up_to_16k(tmp_path: Path, monkeypatch: MonkeyPatch, 
 @pytest.mark.parametrize(
     "body,code",
     [
-        (b"a" * 16385, "SKILL_RESOURCE_TOO_LARGE"),
+        pytest.param(b"a" * 16385, "SKILL_RESOURCE_MISMATCH", id="trailing-data"),
         (b"wrong digest", "SKILL_RESOURCE_MISMATCH"),
         (b"\xff", "SKILL_RESOURCE_MISMATCH"),
     ],
@@ -282,7 +284,7 @@ def test_catalog_unavailable_resource_fails_preparation_not_empty_catalog(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("length", "selector"), [(12, "fixture_context@1"), (16384, "fixture_context")]
+    ("length", "selector"), [(12, "fixture_context@1"), (51200, "fixture_context")]
 )
 async def test_actual_loader_uses_pipeline_and_records_history_pin(
     tmp_path: Path, monkeypatch: MonkeyPatch, length: int, selector: str
@@ -578,7 +580,7 @@ def test_approved_manifest_itself_rejects_arbitrary_resource_paths(path: str):
         )
 
 
-def test_manifest_index_duplicate_ids_and_oversized_declaration_fail(
+def test_manifest_index_duplicate_ids_and_empty_declaration_fail(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ):
     f = SkillFixture(tmp_path, monkeypatch)
@@ -587,7 +589,7 @@ def test_manifest_index_duplicate_ids_and_oversized_declaration_fail(
     with pytest.raises(ValidationError):
         SkillManifestV2.model_validate(data)
     data = f.manifest.model_dump(mode="json")
-    data["instructions"]["size_bytes"] = 16385
+    data["instructions"]["size_bytes"] = 0
     with pytest.raises(ValidationError):
         SkillManifestV2.model_validate(data)
 

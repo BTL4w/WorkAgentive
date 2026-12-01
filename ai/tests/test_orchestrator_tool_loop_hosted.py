@@ -58,7 +58,7 @@ class BoundedNativeGateway(RecordingGateway):
         self, request: ToolModelRequest[OutputT]
     ) -> ToolModelResponse[OutputT]:
         bounded = request.model_copy(
-            update={"max_output_tokens": min(request.max_output_tokens, 1200)}
+            update={"max_output_tokens": min(request.max_output_tokens or 1200, 1200)}
         )
         return await super().generate_step(bounded)
 

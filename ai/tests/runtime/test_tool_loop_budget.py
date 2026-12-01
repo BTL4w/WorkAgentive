@@ -43,6 +43,7 @@ class Answer(BaseModel):
 @dataclass(frozen=True)
 class CapturedCall:
     timeout_seconds: float
+    max_output_tokens: int | None
 
 
 class Provider:
@@ -53,7 +54,7 @@ class Provider:
     async def generate_structured[T: BaseModel](
         self, request: StructuredModelRequest[T]
     ) -> StructuredModelResponse[T]:
-        self.calls.append(CapturedCall(request.timeout_seconds))
+        self.calls.append(CapturedCall(request.timeout_seconds, request.max_output_tokens))
         return StructuredModelResponse(
             parsed=request.output_schema.model_validate({"text": "ok"}),
             model_ref="fixture",
@@ -63,7 +64,7 @@ class Provider:
     async def generate_step[T: BaseModel](
         self, request: ToolModelRequest[T]
     ) -> ToolModelResponse[T]:
-        self.calls.append(CapturedCall(request.timeout_seconds))
+        self.calls.append(CapturedCall(request.timeout_seconds, request.max_output_tokens))
         return ToolModelResponse(
             final=request.response_schema.model_validate({"text": "ok"}),
             model_ref="fixture",
@@ -149,15 +150,17 @@ async def test_legacy_is_noop_outside_candidate():
     gateway = BudgetedToolLoopGateway(provider, native=provider)
     await gateway.generate_structured(request())
     assert len(provider.calls) == 1
+    assert provider.calls[0].max_output_tokens == 100
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("native", [False, True])
-async def test_native_and_legacy_reserve_schema_framing_then_settle(
+async def test_candidate_reserves_calls_and_records_actual_tokens(
     binding: tuple[CandidateBudget, Budget], native: bool
 ):
     context, store = binding
     provider = Provider()
+    provider.usage = ModelUsage(input_tokens=96000, output_tokens=12000)
     gateway = BudgetedToolLoopGateway(provider, native=provider)
     with candidate_budget(context):
         if native:
@@ -167,16 +170,16 @@ async def test_native_and_legacy_reserve_schema_framing_then_settle(
                     items=(ToolItem(kind="message", role="user", content="hello"),),
                     tools=(),
                     response_schema=Answer,
-                    max_output_tokens=100,
+                    max_output_tokens=None,
                 )
             )
         else:
             await gateway.generate_structured(request())
     assert len(store.reservations) == len(provider.calls) == 1
-    assert store.reservations[0].input_tokens > 1024
-    assert store.reservations[0].output_tokens == 100
+    assert store.reservations[0].input_tokens == store.reservations[0].output_tokens == 0
+    assert provider.calls[0].max_output_tokens is None
     assert provider.calls[0].timeout_seconds <= 30
-    assert store.settlements == [ModelUsage(input_tokens=20, output_tokens=4)]
+    assert store.settlements == [provider.usage]
 
 
 @pytest.mark.asyncio
@@ -223,20 +226,9 @@ def test_limits_still_match_approved_caps():
 
 
 @pytest.mark.asyncio
-async def test_overreported_usage_does_not_refund(binding: tuple[CandidateBudget, Budget]):
-    context, store = binding
-    provider = Provider()
-    provider.usage = ModelUsage(input_tokens=99999, output_tokens=4)
-    with (
-        candidate_budget(context),
-        pytest.raises(ValueError, match="PROVIDER_USAGE_EXCEEDS_RESERVATION"),
-    ):
-        await BudgetedToolLoopGateway(provider).generate_structured(request())
-    assert store.settlements == [None]
-
-
-@pytest.mark.asyncio
-async def test_media_without_bound_never_enters_provider(binding: tuple[CandidateBudget, Budget]):
+async def test_media_can_enter_provider_without_token_estimate(
+    binding: tuple[CandidateBudget, Budget],
+):
     from dataclasses import replace
 
     from work_management_ai.model_gateway.contracts import ModelImagePart
@@ -259,12 +251,9 @@ async def test_media_without_bound_never_enters_provider(binding: tuple[Candidat
             ),
         ),
     )
-    with (
-        candidate_budget(context),
-        pytest.raises(ValueError, match="MEDIA_TOKEN_BOUND_UNAVAILABLE"),
-    ):
+    with candidate_budget(context):
         await BudgetedToolLoopGateway(provider).generate_structured(media)
-    assert provider.calls == store.reservations == []
+    assert len(provider.calls) == len(store.reservations) == 1
 
 
 @pytest.mark.asyncio

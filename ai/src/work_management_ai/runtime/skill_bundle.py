@@ -13,6 +13,7 @@ import re
 from collections.abc import Hashable
 from importlib.resources import files
 from importlib.resources.abc import Traversable
+from os import fstat
 from pathlib import Path
 from typing import Any, Final, Self, cast
 
@@ -21,7 +22,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from work_management_ai.model_gateway.model_context import model_skill_instructions
 from work_management_ai.runtime.manifests import (
-    SKILL_RESOURCE_MAX_BYTES,
     SkillManifestV2,
     SkillResourceManifest,
     load_skill_manifest_resource,
@@ -252,18 +252,22 @@ def _approved_file(root: Traversable, relative: str) -> Traversable:
         raise SkillBundleError("SKILL_RESOURCE_UNAVAILABLE") from None
 
 
-def _read_verified_text(root: Traversable, resource: SkillResourceManifest) -> str:
-    path = _approved_file(root, resource.path)
+def read_pinned_skill_resource(path: Traversable, resource: SkillResourceManifest) -> bytes:
+    """Read an approved file using its pinned size and digest."""
     try:
         with path.open("rb") as handle:
-            body = handle.read(SKILL_RESOURCE_MAX_BYTES + 1)
+            if fstat(handle.fileno()).st_size != resource.size_bytes:
+                raise SkillBundleError("SKILL_RESOURCE_MISMATCH")
+            body = handle.read(resource.size_bytes + 1)
     except OSError:
         raise SkillBundleError("SKILL_RESOURCE_UNAVAILABLE") from None
-    # Never accept a truncated prefix: the whole resource must fit the limit.
-    if len(body) > SKILL_RESOURCE_MAX_BYTES:
-        raise SkillBundleError("SKILL_RESOURCE_TOO_LARGE")
     if len(body) != resource.size_bytes or hashlib.sha256(body).hexdigest() != resource.sha256:
         raise SkillBundleError("SKILL_RESOURCE_MISMATCH")
+    return body
+
+
+def _read_verified_text(root: Traversable, resource: SkillResourceManifest) -> str:
+    body = read_pinned_skill_resource(_approved_file(root, resource.path), resource)
     try:
         text = body.decode("utf-8", errors="strict")
     except UnicodeDecodeError:

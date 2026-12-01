@@ -285,7 +285,7 @@ async def test_segment_five_denied_and_waits_stop_clock(journal: Journal):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_reservation_tokens_and_replay(journal: Journal):
+async def test_concurrent_model_reservations_and_token_settlement_replay(journal: Journal):
     _, sessions, actor, _, scope, lease, _, _ = journal
     store = PostgreSQLRunBudget(sessions, actor)
     active = await interval(store, scope, lease)
@@ -293,8 +293,6 @@ async def test_concurrent_reservation_tokens_and_replay(journal: Journal):
         UsageReservation(
             kind="MODEL",
             interval_id=active.reservation.operation_id,
-            input_tokens=24000,
-            output_tokens=4000,
         )
         for _ in range(4)
     ]
@@ -302,16 +300,18 @@ async def test_concurrent_reservation_tokens_and_replay(journal: Journal):
         *(store.reserve(scope, r, lease=lease) for r in requests), return_exceptions=True
     )
     receipts = [r for r in results if not isinstance(r, BaseException)]
-    assert len(receipts) == 2
+    assert len(receipts) == 4
     persisted = (await store.remaining(scope)).usage
-    assert (persisted.input_tokens, persisted.output_tokens) == (48000, 8000)
+    assert (persisted.input_tokens, persisted.output_tokens) == (0, 0)
     receipt = receipts[0]
     replay = await store.reserve(scope, receipt.reservation, lease=lease)
     assert replay.replayed
     assert (await store.remaining(scope)).usage == persisted
-    await store.settle(scope, receipt, ModelUsage(input_tokens=100, output_tokens=20))
-    await store.settle(scope, receipt, ModelUsage(input_tokens=100, output_tokens=20))
-    assert (await store.remaining(scope)).usage.input_tokens == 24100
+    actual = ModelUsage(input_tokens=60000, output_tokens=9000)
+    await store.settle(scope, receipt, actual)
+    await store.settle(scope, receipt, actual)
+    usage = (await store.remaining(scope)).usage
+    assert (usage.input_tokens, usage.output_tokens) == (60000, 9000)
     with pytest.raises(SessionError, match="SETTLEMENT_CONFLICT"):
         await store.settle(scope, receipt, ModelUsage(input_tokens=1, output_tokens=1))
 
@@ -351,7 +351,7 @@ async def test_child_pool_conservation_and_aggregate_request_25(journal: Journal
             ),
             lease=lease,
         )
-        await store.settle(scope, receipt, None)
+        await store.settle(scope, receipt, ModelUsage(input_tokens=60000, output_tokens=9000))
     with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
         await store.reserve(
             scope,
@@ -368,7 +368,7 @@ async def test_child_pool_conservation_and_aggregate_request_25(journal: Journal
     await store.close_child(scope, allocation.allocation_id, lease=lease)
     remaining = await store.remaining(scope)
     assert remaining.usage.total_model_requests == 24
-    assert remaining.available.input_tokens == 48000 - 24
+    assert (remaining.usage.input_tokens, remaining.usage.output_tokens) == (1440000, 216000)
     assert await store.allocate_child(scope, allocation, lease=lease) == allocation
     with pytest.raises(SessionError, match="ALLOCATION_CLOSED"):
         await interval(store, scope, lease, allocation.allocation_id)

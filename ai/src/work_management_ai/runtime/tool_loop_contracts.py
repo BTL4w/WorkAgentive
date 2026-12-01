@@ -39,6 +39,7 @@ class ToolLoopLimits(_Contract):
     total_model_requests: int = Field(default=24, ge=1, le=24, strict=True)
     total_tool_calls: int = Field(default=12, ge=0, le=12, strict=True)
     handoffs: int = Field(default=6, ge=0, le=6, strict=True)
+    # Preserve the wire values for pinned v2 manifests and historical checkpoints.
     input_tokens: int = Field(default=48000, ge=1, le=48000, strict=True)
     output_tokens: int = Field(default=8000, ge=1, le=8000, strict=True)
     segments: int = Field(default=4, ge=1, le=4, strict=True)
@@ -133,7 +134,7 @@ class ToolLoopState(_Contract):
             raise ValueError("CHECKPOINT_PAYLOAD_SCOPE_MISMATCH")
         if self.pending_wait is not None and self.pending_wait.scope != self.scope:
             raise ValueError("CHECKPOINT_WAIT_SCOPE_MISMATCH")
-        for name in ToolLoopUsage.model_fields:
+        for name in ToolLoopUsage.model_fields.keys() - {"input_tokens", "output_tokens"}:
             if getattr(self.usage, name) > getattr(self.limits, name):
                 raise ValueError("CHECKPOINT_USAGE_EXCEEDS_LIMIT")
         return self

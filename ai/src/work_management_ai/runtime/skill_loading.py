@@ -18,6 +18,7 @@ from work_management_ai.runtime.skill_bundle import (
     SkillBundleError,
     bundle_name_for,
     parse_skill_markdown,
+    read_pinned_skill_resource,
 )
 from work_management_ai.runtime.skill_registry import (
     RegisteredSkill,
@@ -88,15 +89,9 @@ class ApprovedPackageResources:
     def read(self, manifest: SkillManifestV2, resource: SkillResourceManifest) -> bytes:
         path = self._path(manifest, resource)
         try:
-            with path.open("rb") as handle:
-                body = handle.read(16385)
-        except OSError:
-            raise SkillLoadingError("SKILL_RESOURCE_UNAVAILABLE") from None
-        if len(body) > 16384:
-            raise SkillLoadingError("SKILL_RESOURCE_TOO_LARGE")
-        if len(body) != resource.size_bytes or hashlib.sha256(body).hexdigest() != resource.sha256:
-            raise SkillLoadingError("SKILL_RESOURCE_MISMATCH")
-        return body
+            return read_pinned_skill_resource(path, resource)
+        except SkillBundleError as exc:
+            raise SkillLoadingError(exc.code) from None
 
 
 def _pin(skill: RegisteredSkill, manifest: SkillManifestV2) -> VersionPin:

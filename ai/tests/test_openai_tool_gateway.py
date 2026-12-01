@@ -351,8 +351,9 @@ async def test_unbounded_schema_fails_before_provider_creation() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_call", [False, True])
+@pytest.mark.parametrize("max_output_tokens", [120, None])
 async def test_installed_sdk_sends_strict_stateless_payload_offline(
-    with_call: bool, monkeypatch: pytest.MonkeyPatch
+    with_call: bool, max_output_tokens: int | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: list[dict[str, object]] = []
 
@@ -422,7 +423,7 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
                 use_responses_api=False,
                 store=False,
                 max_retries=0,
-                max_completion_tokens=120,
+                max_completion_tokens=cast(int | None, kwargs["max_output_tokens"]),
             )
 
         adapter = OpenAINativeToolGateway(
@@ -436,6 +437,7 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
         req = request().model_copy(
             update={
                 "tools": (*request().tools, *schemas),
+                "max_output_tokens": max_output_tokens,
                 "items": (
                     *request().items,
                     ToolItem(kind="tool_call", call=previous),
@@ -459,7 +461,10 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
     assert payload["store"] is False
     assert "previous_response_id" not in payload
     assert "reasoning" not in payload
-    assert payload["max_completion_tokens"] == 120
+    if max_output_tokens is None:
+        assert "max_completion_tokens" not in payload
+    else:
+        assert payload["max_completion_tokens"] == max_output_tokens
     functions = {
         function["name"]: function
         for row in cast(list[dict[str, object]], payload["tools"])

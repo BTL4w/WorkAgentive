@@ -44,7 +44,7 @@ class ModelRequestLimits:
     max_images: int = 5
     max_image_bytes: int = 20 * 1024 * 1024
     max_total_image_bytes: int = 100 * 1024 * 1024
-    max_output_tokens: int = 4000
+    max_output_tokens: int | None = 4000
 
     def __post_init__(self) -> None:
         values = (
@@ -54,7 +54,8 @@ class ModelRequestLimits:
             self.max_total_image_bytes,
         )
         if any(type(value) is not int or value < 0 for value in values) or (
-            type(self.max_output_tokens) is not int or self.max_output_tokens <= 0
+            self.max_output_tokens is not None
+            and (type(self.max_output_tokens) is not int or self.max_output_tokens <= 0)
         ):
             raise ValueError("model limits must be non-negative; output limit must be positive")
 
@@ -136,7 +137,11 @@ def validate_request[StructuredOutputT: BaseModel](
         or len(images) > limits.max_images
         or any(len(image.data) > limits.max_image_bytes for image in images)
         or sum(len(image.data) for image in images) > limits.max_total_image_bytes
-        or (cap is not None and cap > limits.max_output_tokens)
+        or (
+            cap is not None
+            and limits.max_output_tokens is not None
+            and cap > limits.max_output_tokens
+        )
     ):
         raise ModelInvalidInputError("model request exceeds configured limits")
     return cap if cap is not None else limits.max_output_tokens

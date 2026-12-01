@@ -547,16 +547,12 @@ class ToolPipeline:
                 value.output.model_dump_json(), strict=True
             )
             _visible(output.model_dump(mode="json"), arguments=False)
-            output_limit = 16384
             if tool.reference == "load_skill@1" and isinstance(output, LoadedSkill):
                 if value.loaded_skill != output.pin:
                     raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
-                # Complete 16-KiB content also needs room for its index and JSON escaping.
-                # LoadedSkill independently validates the content byte limit.
-                output_limit = 49152
             elif value.loaded_skill is not None:
                 raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
-            if len(output.model_dump_json().encode()) > output_limit:
+            elif len(output.model_dump_json().encode()) > 16384:
                 raise ToolPolicyError("TOOL_OUTPUT_LIMIT", stop_segment=True)
             value = value.model_copy(update={"output": output})
         return value

@@ -18,7 +18,14 @@ DIMENSIONS = (
     "segments",
     "active_milliseconds",
 )
-CAPS = dict(zip(DIMENSIONS, (8, 24, 12, 6, 48000, 8000, 4, 720000), strict=True))
+BUDGET_CAPS = {
+    "root_model_requests": 8,
+    "total_model_requests": 24,
+    "total_tool_calls": 12,
+    "handoffs": 6,
+    "segments": 4,
+    "active_milliseconds": 720000,
+}
 POOL_ID = UUID(int=0)
 
 type ChildJobKind = Literal["PLANNING", "REPORTING"]
@@ -54,8 +61,9 @@ def add(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
     return {key: left[key] + right[key] for key in DIMENSIONS}
 
 
-def subtract(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
-    value = {key: left[key] - right[key] for key in DIMENSIONS}
+def subtract_budget(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
+    # Tokens are telemetry. Only capacity dimensions participate in admission.
+    value = vector(**{key: left[key] - right[key] for key in BUDGET_CAPS})
     if any(v < 0 for v in value.values()):
         raise SessionError("BUDGET_EXHAUSTED")
     return value
@@ -74,8 +82,8 @@ def limits_from_checkpoint(body: object) -> dict[str, int]:
     ):
         raise SessionError("BUDGET_INITIAL_USAGE_INVALID")
     limits = cast(dict[str, object], limits)
-    result: dict[str, int] = {}
-    for key, maximum in CAPS.items():
+    result = vector()
+    for key, maximum in BUDGET_CAPS.items():
         raw = limits.get("active_seconds" if key == "active_milliseconds" else key)
         if type(raw) is not int:
             raise SessionError("BUDGET_LIMITS_INVALID")
@@ -137,6 +145,6 @@ def balances(entries: tuple[UsageEntry, ...]) -> tuple[dict[str, int], dict[str,
             for entry in entries:
                 if entry.allocation_id == allocation.operation_id:
                     spent = add(spent, entry.charge)
-            held = add(held, subtract(allocation.amount, spent))
-    available = subtract({key: pool.amount[key] for key in DIMENSIONS}, add(consumed, held))
+            held = add(held, subtract_budget(allocation.amount, spent))
+    available = subtract_budget(pool.amount, add(consumed, held))
     return consumed, available

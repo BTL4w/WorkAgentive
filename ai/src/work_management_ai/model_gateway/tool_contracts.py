@@ -111,7 +111,7 @@ class ToolModelRequest[OutputT: BaseModel](_Contract):
     # When supplied, adapt plain provider text to the internal response type.
     text_to_final: Callable[[str], OutputT] | None = Field(default=None, exclude=True)
     timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
-    max_output_tokens: int = Field(default=4000, gt=0, le=8000, strict=True)
+    max_output_tokens: int | None = Field(default=4000, gt=0, le=8000, strict=True)
 
     @model_validator(mode="after")
     def validate_request(self) -> Self:

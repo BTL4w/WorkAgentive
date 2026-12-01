@@ -73,7 +73,7 @@ def _create_chat_model(
     model_name: str,
     api_key: SecretStr,
     timeout_seconds: float,
-    max_output_tokens: int,
+    max_output_tokens: int | None,
     use_responses_api: bool,
 ) -> object:
     return ChatOpenAI(

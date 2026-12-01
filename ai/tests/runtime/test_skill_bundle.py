@@ -12,7 +12,6 @@ from _pytest.monkeypatch import MonkeyPatch
 from pydantic import ValidationError
 
 from work_management_ai.runtime.manifests import (
-    SKILL_RESOURCE_MAX_BYTES,
     SkillManifest,
     SkillManifestV2,
     SkillResourceManifest,
@@ -57,7 +56,7 @@ def _resource(
             "id": resource_id,
             "path": path,
             "sha256": sha256 or hashlib.sha256(body).hexdigest(),
-            "size_bytes": size if size is not None else max(1, min(len(body), 16384)),
+            "size_bytes": size if size is not None else max(1, len(body)),
             "media_type": media_type,
         }
     )
@@ -360,42 +359,31 @@ def test_control_characters_are_rejected(tmp_path: Path, monkeypatch: MonkeyPatc
     assert _code(exc) == "SKILL_RESOURCE_ENCODING"
 
 
-def test_whole_resource_up_to_16384_bytes_is_accepted(
+def test_approved_multibyte_resource_larger_than_16_kib_is_accepted(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    padding = SKILL_RESOURCE_MAX_BYTES - len(VALID)
-    body = VALID + b"x" * padding
-    assert len(body) == 16384
-    f = BundleFixture(tmp_path, monkeypatch, body=body)
-    assert f.read().instructions.size_bytes == 16384
-
-
-def test_multibyte_resource_limit_counts_utf8_bytes(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    # 16 KiB of characters but more than 16 KiB of UTF-8 bytes must not pass.
-    body = VALID + "ệ".encode() * ((SKILL_RESOURCE_MAX_BYTES - len(VALID)) // 3 + 1)
+    body = VALID + "ệ".encode() * 6000
     assert len(body) > 16384
     f = BundleFixture(tmp_path, monkeypatch, body=body)
+    assert f.read().instructions.size_bytes == len(body)
+
+
+def test_approved_size_counts_utf8_bytes(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    body = VALID + "ệ".encode() * 6000
+    BundleFixture(tmp_path, monkeypatch, body=body)
     with pytest.raises(SkillBundleError) as exc:
-        read_skill_bundle(
-            package=PACKAGE, instructions=_resource(body, size=16384, sha256="a" * 64)
-        )
-    assert _code(exc) == "SKILL_RESOURCE_TOO_LARGE"
-    del f
+        read_skill_bundle(package=PACKAGE, instructions=_resource(body, size=len(body.decode())))
+    assert _code(exc) == "SKILL_RESOURCE_MISMATCH"
 
 
-def test_oversized_resource_never_partially_succeeds(
+def test_pinned_prefix_is_rejected_when_file_has_trailing_bytes(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    body = VALID + b"x" * (SKILL_RESOURCE_MAX_BYTES - len(VALID) + 1)
-    f = BundleFixture(tmp_path, monkeypatch, body=body)
-    # The approval claims the 16 KiB prefix; the parser must not accept a truncated read.
-    prefix = body[:16384]
+    prefix = VALID + b"x" * 51200
+    BundleFixture(tmp_path, monkeypatch, body=prefix + b"x")
     with pytest.raises(SkillBundleError) as exc:
         read_skill_bundle(package=PACKAGE, instructions=_resource(prefix))
-    assert _code(exc) == "SKILL_RESOURCE_TOO_LARGE"
-    del f
+    assert _code(exc) == "SKILL_RESOURCE_MISMATCH"
 
 
 def test_symlinked_skill_file_is_rejected(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -661,8 +649,8 @@ _LEGACY_FINGERPRINTS = {
 }
 _SCHEMA_DIGESTS = {
     SkillManifest: "84530b2c1573b06e8748a36e98f096bc70fc8cd5210a112e701b2bdae0c2d10e",
-    SkillManifestV2: "411a9b1943b99572abbd345ccfbc99e5bb6b540129a7f926ee68ed5a81053ad9",
-    SkillResourceManifest: "50c1cc012ec927f124ba8c06c08a07de5545fd34266a6d587e1eb5ead7a266e7",
+    SkillManifestV2: "f7bf36de356c4d7c6313ed279b3b4febba2b5481d218e240c1f377251e755d46",
+    SkillResourceManifest: "6432395c9fc3cab622bb86179639f4bab8a361a0344451029a93b2d2d6cd5845",
 }
 
 
@@ -684,6 +672,6 @@ def test_legacy_manifest_fingerprints_are_unchanged(
 
 
 @pytest.mark.parametrize(("model", "expected"), list(_SCHEMA_DIGESTS.items()))
-def test_manifest_serialization_schemas_are_unchanged(model: type[Any], expected: str) -> None:
+def test_manifest_serialization_schema_fingerprints(model: type[Any], expected: str) -> None:
     schema = json.dumps(model.model_json_schema(), sort_keys=True).encode()
     assert hashlib.sha256(schema).hexdigest() == expected

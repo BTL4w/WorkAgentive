@@ -860,7 +860,7 @@ class _GraphHandlers:
             response_schema=ModelFinalResponse,
             text_to_final=ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
-            max_output_tokens=min(4000, self._orch.limits.output_tokens),
+            max_output_tokens=None,
         )
         manual_receipt = None
         if not isinstance(self._orch.gateway, BudgetedToolLoopGateway):
@@ -870,8 +870,6 @@ class _GraphHandlers:
                     UsageReservation(
                         kind="MODEL",
                         interval_id=self._run.interval_id,
-                        input_tokens=1,
-                        output_tokens=req.max_output_tokens,
                     ),
                     lease=self._run.lease,
                 )

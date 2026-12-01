@@ -19,6 +19,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     ModelMessage,
+    ModelRequestLimits,
     ModelUsage,
     StructuredModelRequest,
     StructuredModelResponse,
@@ -61,10 +62,9 @@ class UsageReservation(_Contract):
 
     @model_validator(mode="after")
     def shape(self) -> Self:
-        if self.kind == "MODEL":
-            valid = self.input_tokens > 0 and self.output_tokens > 0
-        else:
-            valid = self.input_tokens == self.output_tokens == 0
+        valid = self.input_tokens == self.output_tokens == 0 or (
+            self.kind == "MODEL" and self.input_tokens > 0 and self.output_tokens > 0
+        )
         valid = valid and ((self.kind == "INTERVAL") == (self.interval_id is None))
         valid = valid and not (self.retry_of and self.repair_of)
         valid = valid and (self.kind == "MODEL" or not (self.retry_of or self.repair_of))
@@ -159,7 +159,6 @@ class ChildJobBudget:
     claim: ChildJobClaim
     store: ChildJobBudgetPort
     interval_id: UUID
-    model_output_cap: int | None = None
     operation_id: UUID | None = None
     retry_of: UUID | None = None
     repair_of: UUID | None = None
@@ -188,7 +187,6 @@ class CandidateBudget:
     operation_id: UUID | None = None
     retry_of: UUID | None = None
     repair_of: UUID | None = None
-    model_output_cap: int | None = None
     delegation_brief: DelegationBrief | None = None
 
 
@@ -245,35 +243,24 @@ class BudgetedSpecialistTools:
             await binding.store.settle(binding.scope, receipt, None)
 
 
-def _bytes(value: object) -> int:
-    # ASCII JSON also bounds escaped text; include schemas, aliases and framing.
-    return len(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode())
-
-
 class BudgetedToolLoopGateway:
     def __init__(
         self,
         gateway: ModelGateway,
         *,
         native: NativeToolGateway | None = None,
-        image_token_bound: int | None = None,
     ):
         self.gateway, self.native = gateway, native
-        self.image_token_bound = image_token_bound
 
     async def _reserve(
         self,
         context: CandidateBudget | ChildJobBudget,
-        inputs: int,
-        outputs: int,
     ) -> BudgetReceipt | JobBudgetReceipt:
         reservation = UsageReservation(
             operation_id=context.operation_id or uuid4(),
             kind="MODEL",
             allocation_id=context.allocation_id,
             interval_id=context.interval_id,
-            input_tokens=inputs,
-            output_tokens=outputs,
             retry_of=context.retry_of,
             repair_of=context.repair_of,
         )
@@ -296,19 +283,12 @@ class BudgetedToolLoopGateway:
         receipt: BudgetReceipt | JobBudgetReceipt,
         usage: ModelUsage | None,
     ) -> None:
-        exceeds = usage is not None and (
-            usage.input_tokens > receipt.reservation.input_tokens
-            or usage.output_tokens > receipt.reservation.output_tokens
-        )
-        measured = None if exceeds else usage
         if isinstance(context, ChildJobBudget) and isinstance(receipt, JobBudgetReceipt):
-            await context.store.settle_for_job(context.scope, receipt, measured)
+            await context.store.settle_for_job(context.scope, receipt, usage)
         elif isinstance(context, CandidateBudget) and isinstance(receipt, BudgetReceipt):
-            await context.store.settle(context.scope, receipt, measured)
+            await context.store.settle(context.scope, receipt, usage)
         else:
             raise BudgetError("BUDGET_SCOPE_MISMATCH")
-        if exceeds:
-            raise BudgetError("PROVIDER_USAGE_EXCEEDS_RESERVATION")
 
     async def generate_structured[OutputT: BaseModel](
         self, request: StructuredModelRequest[OutputT]
@@ -325,23 +305,16 @@ class BudgetedToolLoopGateway:
                 ),
             )
             request = replace(request, messages=(*request.messages, message))
-        cap = validate_request(request)
-        images = sum(len(m.images) for m in request.messages)
-        if images and (self.image_token_bound is None or self.image_token_bound <= 0):
-            raise BudgetError("MEDIA_TOKEN_BOUND_UNAVAILABLE")
-        inputs = _bytes([{"role": m.role, "content": m.content} for m in request.messages])
-        inputs += (
-            _bytes(request.output_schema.model_json_schema()) + 1024 + 64 * len(request.messages)
-        )
-        inputs += images * (self.image_token_bound or 0)
-        outputs = cap or 4000
-        if context.model_output_cap is not None:
-            if context.model_output_cap < 1:
-                raise BudgetError("BUDGET_EXHAUSTED")
-            outputs = min(outputs, context.model_output_cap)
-        receipt = await self._reserve(context, inputs, outputs)
+        limits = request.limits
+        if limits is None and any(message.images for message in request.messages):
+            limits = ModelRequestLimits()
+        if limits is not None:
+            limits = replace(limits, max_output_tokens=None)
+        request = replace(request, max_output_tokens=None, limits=limits)
+        validate_request(request)
+        receipt = await self._reserve(context)
         seconds = min(request.timeout_seconds, receipt.seconds_remaining, 60)
-        bounded = replace(request, timeout_seconds=seconds, max_output_tokens=outputs)
+        bounded = replace(request, timeout_seconds=seconds)
         try:
             async with asyncio.timeout(seconds):
                 result = await self.gateway.generate_structured(bounded)
@@ -366,14 +339,7 @@ class BudgetedToolLoopGateway:
         if context is None:
             return await self.native.generate_step(request)
         request = type(request).model_validate(request)
-        inputs = _bytes([item.model_dump(mode="json") for item in request.items])
-        inputs += _bytes([tool.model_dump(mode="json") for tool in request.tools]) + 64 * len(
-            request.tools
-        )
-        inputs += 1024 + 64 * len(request.items)
-        if request.text_to_final is None:
-            inputs += _bytes(request.response_schema.model_json_schema())
-        receipt = await self._reserve(context, inputs, request.max_output_tokens)
+        receipt = await self._reserve(context)
         seconds = min(request.timeout_seconds, receipt.seconds_remaining, 60)
         bounded = request.model_copy(update={"timeout_seconds": seconds})
         try:

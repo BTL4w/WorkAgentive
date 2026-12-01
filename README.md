@@ -39,6 +39,16 @@ The runtime filters this set by permissions and backend readiness, and only
 offers delegation when a Specialist is eligible. Skill loading and schedule
 preview are disabled in this manifest.
 
+Approved Skill resources are verified against their declared UTF-8 byte size
+and SHA-256 digest. Skill results use the same 64 KiB persisted session payload
+envelope as other session data.
+
+Orchestrator v2 records provider-reported input and output tokens without
+using them to admit model calls. The provider's context and generation limits
+still apply. The runtime continues to enforce model, tool and handoff counts,
+segment deadlines and time budgets. Apply the token-usage migration before
+starting updated workers.
+
 ## Current implementation
 
 Status as of **2026-10-06**, after Phase 5 Task 9 (`6487ca1`):

@@ -17,13 +17,14 @@ from app.modules.assistant.application.session_usage_ports import (
 )
 from app.modules.assistant.domain.session import SessionError, SessionLease, SessionScope
 from app.modules.assistant.domain.session_usage import (
+    BUDGET_CAPS,
     ChildJobKind,
     JobClaim,
     UsageEntry,
     add,
     assistant_job_interval,
     balances,
-    subtract,
+    subtract_budget,
     validate_vector,
     vector,
 )
@@ -186,8 +187,7 @@ class RunUsageService:
                 kind == "MODEL"
                 and type(inputs) is int
                 and type(outputs) is int
-                and inputs > 0
-                and outputs > 0
+                and (inputs == outputs == 0 or (inputs > 0 and outputs > 0))
             ):
                 amount.update(
                     root_model_requests=int(allocation_id is None),
@@ -235,8 +235,8 @@ class RunUsageService:
                 for entry in entries:
                     if entry.allocation_id == allocation_id:
                         spent = add(spent, entry.charge)
-                available = subtract(allocation.amount, spent)
-            subtract(available, amount)
+                available = subtract_budget(allocation.amount, spent)
+            subtract_budget(available, amount)
             await repo.insert_usage(
                 scope,
                 UsageEntry(
@@ -273,7 +273,7 @@ class RunUsageService:
         allowance: dict[str, int],
     ) -> None:
         validate_vector(allowance)
-        if allowance["root_model_requests"] or not any(allowance.values()):
+        if allowance["root_model_requests"] or not any(allowance[key] for key in BUDGET_CAPS):
             raise SessionError("CHILD_ALLOWANCE_INVALID")
         identity = fingerprint(allowance)
         async with self.transaction(scope, lease) as repo:
@@ -284,7 +284,7 @@ class RunUsageService:
                     raise SessionError("RESERVATION_CONFLICT")
                 return
             _, available = balances(entries)
-            subtract(available, allowance)
+            subtract_budget(available, allowance)
             await repo.insert_usage(
                 scope,
                 UsageEntry(
@@ -395,15 +395,8 @@ class RunUsageService:
             charged = dict(entry.amount)
             if entry.kind == "MODEL" and usage is not None:
                 inputs, outputs = usage
-                if (
-                    type(inputs) is not int
-                    or type(outputs) is not int
-                    or not (
-                        0 <= inputs <= charged["input_tokens"]
-                        and 0 <= outputs <= charged["output_tokens"]
-                    )
-                ):
-                    raise SessionError("PROVIDER_USAGE_EXCEEDS_RESERVATION")
+                if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
+                    raise SessionError("BUDGET_SETTLEMENT_INVALID")
                 charged.update(input_tokens=inputs, output_tokens=outputs)
             elif entry.kind == "INTERVAL" and entry.fence == lease.fencing_token:
                 elapsed = math.ceil(((await repo.now()) - entry.started_at).total_seconds() * 1000)

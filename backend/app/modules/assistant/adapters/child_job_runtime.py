@@ -32,7 +32,6 @@ async def execute_child_job(
         return
     scope, allocation_id = binding
     try:
-        output_cap = await store.child_job_output_cap(scope, allocation_id, claim)
         interval = await store.reserve_for_job(
             scope,
             allocation_id,
@@ -76,7 +75,6 @@ async def execute_child_job(
                             claim,
                             store,
                             interval_id,
-                            model_output_cap=output_cap,
                         )
                     ),
                 ):

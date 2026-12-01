@@ -13,7 +13,7 @@ from app.modules.assistant.adapters.tool_loop_recorder import session_lease, ses
 from app.modules.assistant.application.session_service import fingerprint
 from app.modules.assistant.application.session_usage_service import RunUsageService
 from app.modules.assistant.domain.session import SessionError, SessionLease
-from app.modules.assistant.domain.session_usage import DIMENSIONS, JobClaim, subtract, vector
+from app.modules.assistant.domain.session_usage import DIMENSIONS, JobClaim
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.run_budget import (
@@ -79,28 +79,6 @@ class PostgreSQLRunBudget:
         claim: ChildJobClaim,
     ) -> None:
         await self.service.close_job(session_scope(scope), allocation_id, _claim(claim))
-
-    async def child_job_output_cap(
-        self, scope: RunScope, allocation_id: UUID, claim: ChildJobClaim
-    ) -> int:
-        owner = session_scope(scope)
-        async with self.service.transaction(owner, job=(allocation_id, _claim(claim))) as repo:
-            entries = await repo.usage_entries(owner)
-            allocation = self.service.entry(entries, allocation_id)
-            used = vector(
-                output_tokens=sum(
-                    entry.charge["output_tokens"]
-                    for entry in entries
-                    if entry.allocation_id == allocation_id
-                ),
-                total_model_requests=sum(
-                    entry.charge["total_model_requests"]
-                    for entry in entries
-                    if entry.allocation_id == allocation_id
-                ),
-            )
-            remaining = subtract(allocation.amount, used)
-            return remaining["output_tokens"] // max(1, remaining["total_model_requests"])
 
     async def recover_tool(
         self,
