@@ -11,6 +11,7 @@ from typing import Literal, Protocol, cast, override
 
 from langchain_openai import ChatOpenAI
 from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableType]
+from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.model_gateway.contracts import (
@@ -170,6 +171,14 @@ class OpenAIModelGateway:
             ):
                 async with asyncio.timeout(request.timeout_seconds):
                     raw_output = await structured_model.ainvoke(messages)
+        except LengthFinishReasonError as error:
+            reported = error.completion.usage
+            raise ModelInvalidOutputError(
+                "model output reached the output token limit",
+                usage=ModelUsage(reported.prompt_tokens, reported.completion_tokens)
+                if reported is not None
+                else None,
+            ) from (None if private_request else error)
         except ValidationError as error:
             raise ModelInvalidOutputError("model output failed schema validation") from (
                 None if private_request else error

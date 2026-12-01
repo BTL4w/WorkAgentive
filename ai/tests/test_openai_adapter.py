@@ -170,3 +170,36 @@ async def test_openai_adapter_normalizes_langchain_schema_validation_failure() -
 
     with pytest.raises(ModelInvalidOutputError):
         await gateway.generate_structured(planning_request())
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_exposes_truncated_output_as_invalid_with_reported_usage() -> None:
+    from openai import LengthFinishReasonError
+    from openai.types.chat import ChatCompletion
+
+    provider_error = LengthFinishReasonError(
+        completion=ChatCompletion.model_validate(
+            {
+                "id": "synthetic-response",
+                "created": 0,
+                "model": "gpt-planning",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": '{"project":'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 45, "completion_tokens": 80, "total_tokens": 125},
+            }
+        )
+    )
+    gateway, _, _ = gateway_with_outcome(provider_error)
+
+    with pytest.raises(ModelInvalidOutputError, match="output token limit") as captured:
+        await gateway.generate_structured(replace(planning_request(), max_output_tokens=80))
+
+    assert captured.value.usage is not None
+    assert captured.value.usage.input_tokens == 45
+    assert captured.value.usage.output_tokens == 80
