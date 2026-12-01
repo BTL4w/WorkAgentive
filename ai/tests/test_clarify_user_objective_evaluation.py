@@ -1,7 +1,6 @@
 """Offline comparisons of scripted clarification paths through the real Orchestrator."""
 
 from importlib.resources import files
-from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -25,8 +24,7 @@ from work_management_ai.tools.context.contracts import (
 
 CLARIFY_REF = "clarify_user_objective@1"
 CLARIFY_PACKAGE = "work_management_ai.skills.clarify_user_objective"
-CORPUS = Path(__file__).resolve().parents[1] / "evaluations" / "orchestrator_skills_clarify.jsonl"
-CASES = load_skill_cases(CLARIFY_REF, path=CORPUS)
+CASES = load_skill_cases(CLARIFY_REF)
 BODY_MARKER = "Identify the decision that changes the deliverable."
 LOAD_CLARIFY = {
     "tool_call": {
