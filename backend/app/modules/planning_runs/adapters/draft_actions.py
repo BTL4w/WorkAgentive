@@ -104,6 +104,8 @@ async def prepare_draft_action(
     if anchor_date < datetime.now(ZoneInfo(timezone)).date():
         raise ValueError("a new plan requires a current or future calendar anchor")
     snapshot = await drafts.get_snapshot(actor, draft_id, expected_draft_version)
+    if snapshot.content.content.get("schema_version") == "planning-draft.v2":
+        raise WorkflowRunStateError("adaptive draft preparation is not enabled")
     run = await session.scalar(
         select(WorkflowRunModel)
         .where(

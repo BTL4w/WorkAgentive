@@ -1,7 +1,7 @@
 """Draft integrity and feasibility findings without approval or persistence."""
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from typing import Literal, cast
@@ -49,9 +49,10 @@ def _has_cycle(graph: Mapping[UUID, Iterable[UUID]]) -> bool:
     return False
 
 
-def _evidence_findings(
+def evidence_findings(
     value: object, permitted: frozenset[str], path: str = ""
-) -> Iterable[PlanningFinding]:
+) -> Iterator[PlanningFinding]:
+    """Return findings for source references missing from the supplied allowlist."""
     if isinstance(value, dict):
         for name, child in cast(dict[str, object], value).items():
             field_path = f"{path}.{name}" if path else name
@@ -67,10 +68,10 @@ def _evidence_findings(
                         "Use only source references authorized for this draft.",
                     )
             else:
-                yield from _evidence_findings(child, permitted, field_path)
+                yield from evidence_findings(child, permitted, field_path)
     elif isinstance(value, list):
         for index, child in enumerate(cast(list[object], value)):
-            yield from _evidence_findings(child, permitted, f"{path}[{index}]")
+            yield from evidence_findings(child, permitted, f"{path}[{index}]")
 
 
 def _structural(code: str, resolution: str, *entities: UUID | str) -> PlanningFinding:
@@ -340,7 +341,7 @@ def validate_draft_integrity(
     """Validate a stored-shape draft using trusted evidence rather than model authority."""
 
     findings = [
-        *_evidence_findings(draft.model_dump(mode="json"), context.permitted_source_refs),
+        *evidence_findings(draft.model_dump(mode="json"), context.permitted_source_refs),
         *_graph_findings(draft),
         *_constraint_findings(draft, context),
     ]

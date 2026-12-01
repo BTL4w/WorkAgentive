@@ -1,5 +1,7 @@
 """Application-owned ports for permission-scoped operational drafts."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 from uuid import UUID
@@ -10,6 +12,36 @@ from app.modules.planning_runs.domain.drafts import (
     PlanningDraftSnapshot,
     PreparedPlanningAction,
 )
+from work_management_ai.schemas.progressive_planning import DraftBinding, StrictPlanningModel
+from work_management_ai.workflows.planning.adaptive_patch import DraftChange
+from work_management_ai.workflows.planning.adaptive_validation import (
+    PlanningFinding,
+    PlanningValidationContext,
+)
+
+ADAPTIVE_WORKFLOW_VERSION = "4.0.0"
+
+
+class AdaptiveDraftReceipt(StrictPlanningModel):
+    binding: DraftBinding
+    id_mapping: dict[str, UUID]
+    findings: tuple[PlanningFinding, ...]
+    diff: tuple[DraftChange, ...]
+    no_op: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveDraftWrite:
+    content: DraftContent
+    id_mapping: dict[str, UUID]
+    findings: tuple[PlanningFinding, ...]
+    diff: tuple[DraftChange, ...] = ()
+    no_op: bool = False
+
+
+type BuildAdaptiveDraft = Callable[
+    [PlanningDraftSnapshot | None, PlanningValidationContext], AdaptiveDraftWrite
+]
 
 
 class PlanningDraftRepository(Protocol):
@@ -38,6 +70,17 @@ class PlanningDraftRepository(Protocol):
         idempotency_key: str,
         fingerprint: str,
     ) -> PlanningDraftSnapshot: ...
+    async def write_adaptive(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        expected_binding: DraftBinding | None,
+        build: BuildAdaptiveDraft,
+        request_id: str,
+        idempotency_key: str,
+        fingerprint: str,
+    ) -> AdaptiveDraftReceipt: ...
     async def audit_rejection(
         self, actor: AuthenticatedActor, request_id: str, code: str
     ) -> None: ...

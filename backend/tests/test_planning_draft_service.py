@@ -10,6 +10,10 @@ import pytest
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.application.draft_ports import (
+    AdaptiveDraftReceipt,
+    BuildAdaptiveDraft,
+)
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.domain.drafts import (
     DraftContent,
@@ -22,6 +26,8 @@ from app.modules.planning_runs.domain.models import (
     PlanningRunNotFoundError,
     ResourceVersionMismatchError,
 )
+from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
+from work_management_ai.schemas.progressive_planning import DraftBinding, PlanningField
 
 
 def manager() -> AuthenticatedActor:
@@ -112,6 +118,19 @@ class DraftStore:
         self.events.append(current + 1)
         return snapshot
 
+    async def write_adaptive(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        run_id: UUID,
+        expected_binding: DraftBinding | None,
+        build: BuildAdaptiveDraft,
+        request_id: str,
+        idempotency_key: str,
+        fingerprint: str,
+    ) -> AdaptiveDraftReceipt:
+        raise AssertionError("this test store only exercises legacy writes")
+
     async def audit_rejection(self, actor: AuthenticatedActor, request_id: str, code: str) -> None:
         self.rejections.append(code)
 
@@ -199,3 +218,22 @@ async def test_foreign_owner_employee_and_revoked_membership_cannot_read(
     store.active = False
     with pytest.raises(PlanningRunForbiddenError):
         await service.get_snapshot(actor=actor, draft_id=first.draft_id)
+
+
+@pytest.mark.asyncio
+async def test_adaptive_save_rejects_employee_before_repository_write(
+    setup: tuple[PlanningDraftService, DraftStore, AuthenticatedActor],
+) -> None:
+    service, store, actor = setup
+    candidate = PlanningDraftCandidate(
+        schema_version="planning-draft-candidate.v1", objective=PlanningField()
+    )
+    with pytest.raises(PlanningRunForbiddenError):
+        await service.save_adaptive_candidate(
+            actor=replace(actor, role=MembershipRole.EMPLOYEE),
+            run_id=store.run_id,
+            candidate=candidate,
+            request_id="forbidden",
+            idempotency_key="forbidden",
+        )
+    assert store.events == []
