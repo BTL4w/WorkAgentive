@@ -1,7 +1,6 @@
 """Offline paired Coordinate evaluation through the Orchestrator's admitted tool loop."""
 
 from collections import Counter
-from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 import pytest
@@ -41,11 +40,11 @@ SKILL_REF = "coordinate_specialists@1"
 SKILL_PACKAGE = "work_management_ai.skills.coordinate_specialists"
 
 
-PRIOR_SKILLS = {"explore_work_context@1": "work_management_ai.skills.explore_work_context"}
-CASES = load_skill_cases(
-    SKILL_REF,
-    Path(__file__).resolve().parents[1] / "evaluations/orchestrator_skills_coordinate.jsonl",
-)
+PRIOR_SKILLS = {
+    "explore_work_context@1": "work_management_ai.skills.explore_work_context",
+    "clarify_user_objective@1": "work_management_ai.skills.clarify_user_objective",
+}
+CASES = load_skill_cases(SKILL_REF)
 SPECIALISTS = (
     (AgentId.ASSIGNMENT, "Analyzes workload and recommends staffing."),
     (AgentId.PLANNING, "Prepares plans and revisions for review."),
