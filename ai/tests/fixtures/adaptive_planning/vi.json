@@ -1,0 +1,667 @@
+[
+  {
+    "case_id": "small-brief-vi",
+    "scenario": "small-brief",
+    "locale": "vi",
+    "split": "development",
+    "turns": [
+      "Lập kế hoạch website công ty trong hai tuần, có trang liên hệ và hướng dẫn bàn giao."
+    ],
+    "expected_required_deliverables": [
+      "Trang liên hệ",
+      "Hướng dẫn bàn giao"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Hoàn thành website công ty",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Trang liên hệ",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Hướng dẫn bàn giao",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "2 tuần",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 14,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 14
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Đăng trang liên hệ",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Viết hướng dẫn bàn giao",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "long-horizon-vi",
+    "scenario": "long-horizon",
+    "locale": "vi",
+    "split": "holdout",
+    "turns": [
+      "Lập kế hoạch ra mắt khóa học trong sáu tháng, gồm khóa học thí điểm và đợt phát hành chính thức."
+    ],
+    "expected_required_deliverables": [
+      "Khóa học thí điểm",
+      "Đợt phát hành chính thức"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Ra mắt khóa học trực tuyến",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Khóa học thí điểm",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Đợt phát hành chính thức",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "6 tháng",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 180,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 180
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Đăng khóa học thí điểm",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Lập đợt phát hành chính thức",
+                "start_day": 10,
+                "end_day": 11,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "missing-goal-vi",
+    "scenario": "missing-goal",
+    "locale": "vi",
+    "split": "development",
+    "turns": [
+      "Lập kế hoạch giúp tôi."
+    ],
+    "expected_outcome": "ASK_GOAL",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 0
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "ASK_GOAL",
+          "question": {
+            "id": "goal",
+            "purpose": "GOAL",
+            "text": "Kế hoạch cần giúp bạn đạt mục tiêu nào?",
+            "blocking": true
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "unknown-deadline-vi",
+    "scenario": "unknown-deadline",
+    "locale": "vi",
+    "split": "holdout",
+    "turns": [
+      "Lập kế hoạch viết hướng dẫn cho tình nguyện viên mới. Chưa có hạn chót."
+    ],
+    "expected_required_deliverables": [
+      "Hướng dẫn nhập môn"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Giúp tình nguyện viên bắt đầu",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Hướng dẫn nhập môn",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Soạn hướng dẫn nhập môn",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ],
+    "expected_timing_confirmed": false
+  },
+  {
+    "case_id": "scope-mvp-vi",
+    "scenario": "scope-mvp",
+    "locale": "vi",
+    "split": "development",
+    "turns": [
+      "Lập kế hoạch MVP gồm danh mục và thanh toán. Để xuất PDF ngoài phạm vi đợt này."
+    ],
+    "expected_required_deliverables": [
+      "Danh mục",
+      "Thanh toán"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Ra mắt MVP",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Danh mục",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Thanh toán",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "scope_out": [
+                {
+                  "value": "Xuất PDF",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 14,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 14
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Xây dựng danh mục",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Kiểm tra thanh toán",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ],
+    "forbidden_deliverables": [
+      "Xuất PDF"
+    ]
+  },
+  {
+    "case_id": "hard-constraint-vi",
+    "scenario": "hard-constraint",
+    "locale": "vi",
+    "split": "holdout",
+    "turns": [
+      "Chuẩn bị bộ hồ sơ nghiệm thu trong đúng hai ngày. Làm mẫu, chạy thử và ký nghiệm thu phải nối tiếp, mỗi việc một ngày."
+    ],
+    "expected_required_deliverables": [
+      "Bộ hồ sơ nghiệm thu"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "PREPARE",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Chuẩn bị hồ sơ nghiệm thu",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Bộ hồ sơ nghiệm thu",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "2 ngày",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 2,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 3
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Làm mẫu",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Chạy thử",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-3",
+                "phase_ref": "delivery",
+                "title": "Ký nghiệm thu",
+                "start_day": 2,
+                "end_day": 3,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": [
+              {
+                "predecessor_ref": "task-1",
+                "successor_ref": "task-2"
+              },
+              {
+                "predecessor_ref": "task-2",
+                "successor_ref": "task-3"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "revise-deliverable-vi",
+    "scenario": "revise-deliverable",
+    "locale": "vi",
+    "split": "holdout",
+    "turns": [
+      "Lập kế hoạch bàn giao đặc tả API và bộ smoke test.",
+      "Bổ sung xử lý lỗi xác thực vào điều kiện nghiệm thu của đặc tả API. Giữ nguyên smoke test."
+    ],
+    "expected_required_deliverables": [
+      "Đặc tả API",
+      "Bộ smoke test"
+    ],
+    "expected_outcome": "DRAFT",
+    "target_ids": [
+      "api"
+    ],
+    "expected_unaffected_ids": [
+      "smoke"
+    ],
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 2
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Bàn giao API cơ bản",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Đặc tả API",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Bộ smoke test",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "api",
+                "phase_ref": "delivery",
+                "title": "Viết đặc tả API",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "smoke",
+                "phase_ref": "delivery",
+                "title": "Tạo smoke test",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      },
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Bàn giao API cơ bản",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Đặc tả API",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Bộ smoke test",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Giai đoạn 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "api",
+                "phase_ref": "delivery",
+                "title": "Viết đặc tả API",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Mô tả phản hồi khi xác thực thất bại."
+                ]
+              },
+              {
+                "ref": "smoke",
+                "phase_ref": "delivery",
+                "title": "Tạo smoke test",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        },
+        "change_assessment": {
+          "affected_task_refs": [
+            "api"
+          ],
+          "source_refs": [
+            "message:edit"
+          ],
+          "reason": "Bổ sung xử lý lỗi xác thực vào điều kiện nghiệm thu của đặc tả API. Giữ nguyên smoke test."
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "stale-approval-vi",
+    "scenario": "stale-approval",
+    "locale": "vi",
+    "split": "holdout",
+    "turns": [
+      "Duyệt proposal cũ sau khi draft nguồn đã được chỉnh sửa."
+    ],
+    "layer": "POSTGRES",
+    "expected_gate": {
+      "name": "APPLY",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "projects": 0
+    }
+  }
+]

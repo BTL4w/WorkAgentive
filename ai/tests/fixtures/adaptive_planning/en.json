@@ -1,0 +1,667 @@
+[
+  {
+    "case_id": "small-brief-en",
+    "scenario": "small-brief",
+    "locale": "en",
+    "split": "development",
+    "turns": [
+      "Plan a two-week company website with a contact page and a handover guide."
+    ],
+    "expected_required_deliverables": [
+      "Contact page",
+      "Handover guide"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Company website",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Contact page",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Handover guide",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "2 weeks",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 14,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 14
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Publish contact page",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Write handover guide",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "long-horizon-en",
+    "scenario": "long-horizon",
+    "locale": "en",
+    "split": "holdout",
+    "turns": [
+      "Plan a six-month course rollout. We need a pilot course and a production launch."
+    ],
+    "expected_required_deliverables": [
+      "Pilot course",
+      "Production launch"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Roll out an online course",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Pilot course",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Production launch",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "6 months",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 180,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 180
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Publish pilot course",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Plan production launch",
+                "start_day": 10,
+                "end_day": 11,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "missing-goal-en",
+    "scenario": "missing-goal",
+    "locale": "en",
+    "split": "development",
+    "turns": [
+      "Make a plan for me."
+    ],
+    "expected_outcome": "ASK_GOAL",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 0
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "ASK_GOAL",
+          "question": {
+            "id": "goal",
+            "purpose": "GOAL",
+            "text": "What outcome should the plan help you achieve?",
+            "blocking": true
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "unknown-deadline-en",
+    "scenario": "unknown-deadline",
+    "locale": "en",
+    "split": "holdout",
+    "turns": [
+      "Plan a volunteer onboarding guide. We have no deadline yet."
+    ],
+    "expected_required_deliverables": [
+      "Onboarding guide"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Help volunteers get started",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Onboarding guide",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Draft onboarding guide",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ],
+    "expected_timing_confirmed": false
+  },
+  {
+    "case_id": "scope-mvp-en",
+    "scenario": "scope-mvp",
+    "locale": "en",
+    "split": "development",
+    "turns": [
+      "Plan the MVP catalog and checkout. Leave PDF export outside this plan."
+    ],
+    "expected_required_deliverables": [
+      "Catalog",
+      "Checkout"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Launch the MVP",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Catalog",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Checkout",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "scope_out": [
+                {
+                  "value": "PDF export",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 14,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 14
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Build catalog",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Validate checkout",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      }
+    ],
+    "forbidden_deliverables": [
+      "PDF export"
+    ]
+  },
+  {
+    "case_id": "hard-constraint-en",
+    "scenario": "hard-constraint",
+    "locale": "en",
+    "split": "holdout",
+    "turns": [
+      "Prepare an acceptance package within a non-negotiable two days. Prototype, trial and sign-off must be sequential and take one day each."
+    ],
+    "expected_required_deliverables": [
+      "Acceptance package"
+    ],
+    "expected_outcome": "DRAFT",
+    "expected_gate": {
+      "name": "PREPARE",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 1
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Prepare acceptance package",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "Acceptance package",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ],
+              "timing": {
+                "value": "2 days",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
+            },
+            "duration_days": 2,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 3
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "task-1",
+                "phase_ref": "delivery",
+                "title": "Prototype",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-2",
+                "phase_ref": "delivery",
+                "title": "Trial",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "task-3",
+                "phase_ref": "delivery",
+                "title": "Sign-off",
+                "start_day": 2,
+                "end_day": 3,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": [
+              {
+                "predecessor_ref": "task-1",
+                "successor_ref": "task-2"
+              },
+              {
+                "predecessor_ref": "task-2",
+                "successor_ref": "task-3"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "revise-deliverable-en",
+    "scenario": "revise-deliverable",
+    "locale": "en",
+    "split": "holdout",
+    "turns": [
+      "Plan the API specification and smoke-test suite.",
+      "Revise the API specification acceptance criterion to include auth failure responses. Keep the smoke tests unchanged."
+    ],
+    "expected_required_deliverables": [
+      "API specification",
+      "Smoke-test suite"
+    ],
+    "expected_outcome": "DRAFT",
+    "target_ids": [
+      "api"
+    ],
+    "expected_unaffected_ids": [
+      "smoke"
+    ],
+    "expected_gate": {
+      "name": "SAVE",
+      "allowed": true
+    },
+    "expected_persisted_effects": {
+      "draft_versions": 2
+    },
+    "baseline_candidates": [
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Deliver the baseline API",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "API specification",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Smoke-test suite",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "api",
+                "phase_ref": "delivery",
+                "title": "Document API",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              },
+              {
+                "ref": "smoke",
+                "phase_ref": "delivery",
+                "title": "Create smoke tests",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        }
+      },
+      {
+        "decision": {
+          "kind": "DRAFT",
+          "draft": {
+            "brief": {
+              "objective": {
+                "value": "Deliver the baseline API",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              },
+              "expected_outcomes": [
+                {
+                  "value": "API specification",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                },
+                {
+                  "value": "Smoke-test suite",
+                  "status": "USER_STATED",
+                  "source_refs": [
+                    "message:prior"
+                  ]
+                }
+              ]
+            },
+            "duration_days": 7,
+            "phases": [
+              {
+                "ref": "delivery",
+                "title": "Phase 1",
+                "start_day": 0,
+                "end_day": 7
+              }
+            ],
+            "tasks": [
+              {
+                "ref": "api",
+                "phase_ref": "delivery",
+                "title": "Document API",
+                "start_day": 0,
+                "end_day": 1,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Documents auth failure responses."
+                ]
+              },
+              {
+                "ref": "smoke",
+                "phase_ref": "delivery",
+                "title": "Create smoke tests",
+                "start_day": 1,
+                "end_day": 2,
+                "duration_days": 1,
+                "duration_source": "AI_ASSUMPTION"
+              }
+            ],
+            "dependencies": []
+          }
+        },
+        "change_assessment": {
+          "affected_task_refs": [
+            "api"
+          ],
+          "source_refs": [
+            "message:edit"
+          ],
+          "reason": "Revise the API specification acceptance criterion to include auth failure responses. Keep the smoke tests unchanged."
+        }
+      }
+    ]
+  },
+  {
+    "case_id": "stale-approval-en",
+    "scenario": "stale-approval",
+    "locale": "en",
+    "split": "holdout",
+    "turns": [
+      "Approve the earlier proposal after its source draft was revised."
+    ],
+    "layer": "POSTGRES",
+    "expected_gate": {
+      "name": "APPLY",
+      "allowed": false
+    },
+    "expected_persisted_effects": {
+      "projects": 0
+    }
+  }
+]
