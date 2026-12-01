@@ -37,6 +37,14 @@ Lệnh evaluator xuất JSON per case và trả mã 1 nếu còn ca `FAIL` hoặ
 
 Độ trễ theo ca trong JSON chỉ phản ánh quá trình chạy tại máy với mock và in-memory persistence.
 
+## Trạng thái T6 khi bắt đầu T7
+
+**T6 chưa hoàn thành.** Mock và PostgreSQL đạt. Sau khi bỏ trần token ở commit `4b26b36`, pilot hosted development của Adaptive Planning đạt 7/18 lượt và lưu được 7/12 draft. Sáu lượt hết số lần gọi và năm lượt đã lưu draft trượt quy tắc khớp tên deliverable.
+
+Phần còn mở gồm phản hồi validation chi tiết cho vòng sửa, đối chiếu draft với yêu cầu gốc và nguồn của các giả định, chốt rubric và ngưỡng semantic, chi phí, độ trễ, chạy hosted holdout và đưa kết quả vào báo cáo promotion. Hosted holdout và promotion vẫn là `NOT_RUN`. P0 tiếp tục tắt.
+
+T7 được bắt đầu sớm theo quyết định của người dùng. Điều kiện nghiệm thu T6 và điều kiện bật P0 vẫn áp dụng.
+
 ## Chốt ngưỡng trước benchmark cuối
 
 Hard gate theo spec yêu cầu không có vi phạm quyền, stale write hoặc tác động trùng trong fixture bắt buộc. Scoped repair phải đạt UWPR 1.0 và các ca chuẩn phải bao phủ toàn bộ deliverable bắt buộc. Dùng tập development để hiệu chỉnh rubric về mức đủ dùng, khả năng bắt đầu, công việc dư và giả định. Khi có pilot hosted, dùng ít nhất ba lần lặp trên mỗi cấu hình, đối chiếu với người review và ghi model, config, p50/p95, token và chi phí đo được. Chốt ngưỡng semantic, độ trễ và chi phí trên kết quả đó trước khi chạy tập holdout. Các ngưỡng cần số đo hosted hiện ở trạng thái `NOT_RUN`.
