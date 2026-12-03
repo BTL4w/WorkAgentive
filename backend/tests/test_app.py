@@ -83,6 +83,9 @@ async def test_openapi_document_is_available() -> None:
         "/api/v1/projects",
         "/api/v1/projects/{project_id}",
         "/api/v1/projects/{project_id}/planning-outline",
+        "/api/v1/projects/{project_id}/deliverable-progress",
+        "/api/v1/projects/{project_id}/schedule-repairs/prepare",
+        "/api/v1/projects/{project_id}/schedule-repairs/pending",
         "/api/v1/projects/{project_id}/weeks",
         "/api/v1/projects/{project_id}/weeks/{week_id}/progress",
         "/api/v1/projects/{project_id}/team-requirements",
@@ -151,6 +154,25 @@ async def test_openapi_document_is_available() -> None:
     assert project_collection["post"]["responses"]["201"]["content"]["application/json"][
         "schema"
     ] == {"$ref": "#/components/schemas/ProjectResponse"}
+    paths = response.json()["paths"]
+    project_path = "/api/v1/projects/{project_id}"
+    progress = paths[f"{project_path}/deliverable-progress"]
+    prepare = paths[f"{project_path}/schedule-repairs/prepare"]
+    pending = paths[f"{project_path}/schedule-repairs/pending"]
+    assert set(progress) == {"get"}
+    assert set(prepare) == {"post"}
+    assert set(pending) == {"get"}
+    parameters = {parameter["name"]: parameter for parameter in prepare["post"]["parameters"]}
+    assert parameters["Idempotency-Key"]["required"] is True
+    assert progress["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/DeliverableProgress"
+    }
+    assert prepare["post"]["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ScheduleRepairPrepared"
+    }
+    assert pending["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"] == {
+        "$ref": "#/components/schemas/ScheduleRepairPrepared"
+    }
     people_mutations = (
         response.json()["paths"]["/api/v1/skills"]["post"],
         response.json()["paths"]["/api/v1/skills/{skill_id}"]["patch"],

@@ -140,11 +140,15 @@ async def test_unrelated_description_change_does_not_stale_review(project: LiveP
             idempotency_key="prepare",
         )
     assert prepared.approval_id is not None
+    unrelated_task_query = text("SELECT to_jsonb(tasks) FROM tasks WHERE id=:task")
+    unrelated_task = {"task": project.unrelated}
     async with project.engine.begin() as connection:
         await connection.execute(
             text("UPDATE tasks SET description='New notes', version=version+1 WHERE id=:task"),
-            {"task": project.unrelated},
+            unrelated_task,
         )
+        unrelated_before_apply = await connection.scalar(unrelated_task_query, unrelated_task)
+    assert unrelated_before_apply is not None
     results = await asyncio.gather(
         project.approve(prepared.approval_id), project.approve(prepared.approval_id)
     )
@@ -161,6 +165,9 @@ async def test_unrelated_description_change_does_not_stale_review(project: LiveP
             {"project": project.project},
         )
         assert rows.all() == [("T2", date(2026, 12, 11), 2), ("T9", date(2026, 12, 10), 2)]
+        assert (
+            await connection.scalar(unrelated_task_query, unrelated_task) == unrelated_before_apply
+        )
 
 
 @pytest.mark.asyncio
