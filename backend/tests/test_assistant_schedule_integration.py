@@ -39,7 +39,6 @@ async def test_chat_previews_schedule_without_creating_business_schedule(
     harness: Harness,
     locale: Literal["vi", "en"],
     failure: str | None,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     _, actor, command, schedules, _ = await prepared(harness)
 
@@ -62,11 +61,7 @@ async def test_chat_previews_schedule_without_creating_business_schedule(
         async def run_specialist(self, handoff: AgentHandoff) -> AgentResult:
             raise AssertionError("No schedule Specialist should be created")
 
-    def allow_schedule(_orchestrator: OrchestratorHarness) -> bool:
-        return True
-
     tools = AutomationToolAdapter(actors=CurrentActors(), schedules=schedules)
-    monkeypatch.setattr(OrchestratorHarness, "_schedule_allowed", allow_schedule)
     schedule_intent = {
         "project_reference": str(uuid4()) if failure == "rejected" else str(command.project_id),
         "operation": "CONFIGURE",
