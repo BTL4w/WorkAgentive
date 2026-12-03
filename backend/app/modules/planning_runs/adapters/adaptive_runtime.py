@@ -51,10 +51,12 @@ from work_management_ai.workflows.planning.adaptive_graph import (
     AdaptivePlanningRejection,
     AdaptivePlanningResult,
     AdaptivePlanningState,
+    PlanningRepairFeedback,
     run_adaptive_planning,
 )
 from work_management_ai.workflows.planning.adaptive_patch import (
     DraftPatch,
+    DraftReferenceError,
     RequestedChangeScope,
     ValidatedDraftScope,
 )
@@ -129,7 +131,13 @@ class AdaptivePersistence:
         key = f"adaptive:{self.execution.job.id}"
         return {"request_id": key, "idempotency_key": key}
 
-    async def record_repair(self, codes: tuple[str, ...], candidate_digest: str | None) -> None:
+    async def record_repair(
+        self,
+        codes: tuple[str, ...],
+        candidate_digest: str | None,
+        *,
+        feedback: tuple[PlanningRepairFeedback, ...] = (),
+    ) -> None:
         job = self.execution.job
         async with self.transactions(self.actor) as tx:
             session = cast(AsyncSession, tx.session)
@@ -144,7 +152,11 @@ class AdaptivePersistence:
             )
             if latest is None or latest.state.get("execution_id") != str(job.id):
                 raise WorkflowRunStateError("adaptive repair has no reserved model attempt")
-            state = {**latest.state, "repair_codes": list(codes)}
+            state = {
+                **latest.state,
+                "repair_codes": list(codes),
+                "repair_feedback": [item.model_dump(mode="json") for item in feedback],
+            }
             if candidate_digest is not None:
                 state["rejected_candidate_digests"] = [
                     *latest.state.get("rejected_candidate_digests", []),
@@ -172,7 +184,11 @@ class AdaptivePersistence:
                 **self._args(),
             )
         except AdaptiveDraftIntegrityError as error:
-            raise AdaptivePlanningRejection(error.codes) from error
+            raise AdaptivePlanningRejection.from_save_findings(
+                error.blockers, error.local_ids
+            ) from error
+        except DraftReferenceError as error:
+            raise AdaptivePlanningRejection.from_reference(error) from error
         except (PlanningRunForbiddenError, PlanningRunNotFoundError) as error:
             raise AdaptivePlanningRejection(
                 ("PLANNING_ROLE_FORBIDDEN",), repairable=False
@@ -197,7 +213,11 @@ class AdaptivePersistence:
                 **self._args(),
             )
         except AdaptiveDraftIntegrityError as error:
-            raise AdaptivePlanningRejection(error.codes) from error
+            raise AdaptivePlanningRejection.from_save_findings(
+                error.blockers, error.local_ids
+            ) from error
+        except DraftReferenceError as error:
+            raise AdaptivePlanningRejection.from_reference(error) from error
         except (PlanningRunForbiddenError, PlanningRunNotFoundError) as error:
             raise AdaptivePlanningRejection(
                 ("PLANNING_ROLE_FORBIDDEN",), repairable=False
@@ -460,6 +480,10 @@ async def execute_adaptive_job(
         manager_answers=answers,
         model_calls_used=int(progress.get("model_calls_used", 0)),
         repair_codes=tuple(progress.get("repair_codes", ())),
+        repair_feedback=tuple(
+            PlanningRepairFeedback.model_validate(item)
+            for item in progress.get("repair_feedback", ())
+        ),
         rejected_candidate_digests=tuple(progress.get("rejected_candidate_digests", ())),
         skill_refs=skill_refs,
     )

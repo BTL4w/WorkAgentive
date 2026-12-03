@@ -81,6 +81,68 @@ async def seed(
 
 
 @pytest.mark.asyncio
+async def test_assessment_brief_reference_expires_before_stored_text_is_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+    from datetime import UTC
+    from typing import cast
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
+    from app.modules.assistant.application.ports import (
+        AssistantTransaction,
+        AssistantTransactionFactory,
+    )
+    from app.modules.feedback.adapters import payload_repository
+    from app.modules.planning_runs.adapters.ai_runtime import PlanningAIRuntime
+    from app.modules.planning_runs.application.proposal_service import ProposalService
+    from app.modules.planning_runs.application.run_service import PlanningRunService, fingerprint
+    from work_management_ai.runtime.contracts import ContextReference
+
+    engine = create_database_engine(Settings(environment="test"))
+    transactions = PostgreSQLPlanningRunTransactionFactory(create_session_factory(engine))
+    assistant_tx = MagicMock()
+    assistant_tx.repository.has_planning_conversation_link = AsyncMock(return_value=True)
+
+    @asynccontextmanager
+    async def bound_conversation(_: AuthenticatedActor) -> AsyncGenerator[AssistantTransaction]:
+        yield cast(AssistantTransaction, assistant_tx)
+
+    try:
+        actor, run_id = await seed(engine)
+        runs = PlanningRunService(transaction_factory=transactions, runtime=PlanningAIRuntime())
+        source = await runs.get_workflow_run(actor=actor, run_id=run_id)
+        references = PlanningReferences(
+            transactions=cast(AssistantTransactionFactory, bound_conversation),
+            runs=runs,
+            drafts=PlanningDraftService(
+                transaction_factory=build_draft_transaction_factory(transactions)
+            ),
+            proposals=cast(ProposalService, MagicMock(spec=ProposalService)),
+        )
+        ref = ContextReference(
+            reference_id=uuid4(),
+            organization_id=actor.organization_id,
+            resource_type="PLANNING_WORKFLOW_RUN",
+            resource_id=run_id,
+            version=source.version,
+            fingerprint=fingerprint("planning.workflow.brief", {"brief": source.input_goal_text}),
+            observed_at=datetime.now(UTC),
+        )
+        turn_id = uuid4()
+        assert await references.verify(actor, turn_id, ref)
+        expired_policy = Settings(environment="test").model_copy(
+            update={"ai_raw_context_retention_days": 0},
+        )
+        monkeypatch.setattr(payload_repository, "get_settings", lambda: expired_policy)
+        assert not await references.verify(actor, turn_id, ref)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_draft_publish_race_replay_rls_and_revoked_read() -> None:
     engine = create_database_engine(Settings(environment="test"))
     transactions = PostgreSQLPlanningRunTransactionFactory(create_session_factory(engine))
@@ -296,6 +358,7 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
     from work_management_ai.workflows.planning.adaptive_graph import (
         AdaptiveCreateDecision,
         AdaptiveRevisionDecision,
+        PlanningRepairFeedback,
     )
 
     enabled = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=True)
@@ -341,6 +404,8 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
                 return replace(response, parsed=request.output_schema.model_validate(content))
             if isinstance(response.parsed, AdaptiveCreateDecision) and not self.repaired:
                 assert "SOURCE_NOT_PERMITTED" in request.messages[-1].content
+                assert "objective.source_refs" in request.messages[-1].content
+                assert "unverified" not in request.messages[-1].content
                 self.repaired = True
             return response
 
@@ -350,8 +415,14 @@ async def test_adaptive_worker_dispatch_uses_saved_workflow_pin_after_admission_
         return repair_once
 
     class StopAfterRepairCheckpoint(adaptive_runtime.AdaptivePersistence):
-        async def record_repair(self, codes: tuple[str, ...], candidate_digest: str | None) -> None:
-            await super().record_repair(codes, candidate_digest)
+        async def record_repair(
+            self,
+            codes: tuple[str, ...],
+            candidate_digest: str | None,
+            *,
+            feedback: tuple[PlanningRepairFeedback, ...] = (),
+        ) -> None:
+            await super().record_repair(codes, candidate_digest, feedback=feedback)
             raise RuntimeError("simulated worker interruption after recording feedback")
 
     monkeypatch.setattr(ai_runtime, "build_model_gateway", build_repair_gateway)

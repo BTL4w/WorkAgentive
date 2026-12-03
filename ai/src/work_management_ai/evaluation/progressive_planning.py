@@ -23,6 +23,7 @@ from work_management_ai.agents.orchestrator.contracts import (
 )
 from work_management_ai.agents.orchestrator.harness import OrchestratorHarness
 from work_management_ai.agents.planning.contracts import PlanningAgentInput, PlanningOperation
+from work_management_ai.evaluation.model_observation import ObservedGateway
 from work_management_ai.evaluation.phase2_multi_agent import build_evaluation_registry
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
@@ -174,29 +175,6 @@ class MockProgressiveEvaluationGateway:
         return await MockModelGateway(
             fixtures={request.invocation_key: fixture}, model_ref="mock:progressive-golden-v1"
         ).generate_structured(request)
-
-
-class ObservedGateway:
-    def __init__(self, gateway: ModelGateway) -> None:
-        self.gateway = gateway
-        self.calls = 0
-        self.inputs = 0
-        self.outputs = 0
-        self.usage_known = True
-        self.refs: list[str] = []
-
-    async def generate_structured[T: BaseModel](
-        self, request: StructuredModelRequest[T]
-    ) -> StructuredModelResponse[T]:
-        self.calls += 1
-        response = await self.gateway.generate_structured(request)
-        self.refs.append(response.model_ref)
-        if response.usage is None:
-            self.usage_known = False
-        else:
-            self.inputs += response.usage.input_tokens
-            self.outputs += response.usage.output_tokens
-        return response
 
 
 class EvaluationContext:
@@ -585,6 +563,8 @@ def measure_postgres_boundaries() -> dict[tuple[str, str], bool]:
                 "run",
                 "--project",
                 str(ROOT / "backend"),
+                "python",
+                "-m",
                 "pytest",
                 "tests/test_progressive_acceptance_boundaries.py",
                 "-q",

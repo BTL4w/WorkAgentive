@@ -38,6 +38,7 @@ from work_management_ai.workflows.planning.adaptive_patch import (
     apply_draft_patch,
 )
 from work_management_ai.workflows.planning.adaptive_validation import (
+    PlanningFinding,
     PlanningValidationContext,
     validate_draft_integrity,
 )
@@ -69,9 +70,11 @@ def _scope_fingerprint_fields(
 
 
 class AdaptiveDraftIntegrityError(ValueError):
-    def __init__(self, codes: tuple[str, ...]) -> None:
-        super().__init__("draft integrity failed: " + ", ".join(codes))
-        self.codes = codes
+    def __init__(self, blockers: tuple[PlanningFinding, ...], local_ids: dict[str, UUID]) -> None:
+        self.codes = tuple(sorted({finding.code for finding in blockers}))
+        super().__init__("draft integrity failed: " + ", ".join(self.codes))
+        self.blockers = blockers
+        self.local_ids = local_ids
 
 
 def _validated_write(
@@ -84,9 +87,9 @@ def _validated_write(
     evidence_refs: frozenset[str] = frozenset(),
 ) -> AdaptiveDraftWrite:
     findings = validate_draft_integrity(draft, context)
-    blockers = sorted({finding.code for finding in findings if "SAVE" in finding.blocking_gates})
+    blockers = tuple(finding for finding in findings if "SAVE" in finding.blocking_gates)
     if blockers:
-        raise AdaptiveDraftIntegrityError(tuple(blockers))
+        raise AdaptiveDraftIntegrityError(blockers, ids)
     validation: dict[str, object] = {"findings": [asdict(finding) for finding in findings]}
     if diff:
         validation["revision"] = {

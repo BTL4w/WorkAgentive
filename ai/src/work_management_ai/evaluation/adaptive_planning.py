@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,8 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.agents.planning.skills import CONSTRUCT_PLAN, EVALUATE_PLAN, MAINTAIN_PLAN
+from work_management_ai.evaluation.adaptive_promotion import HostedPromotionResult
+from work_management_ai.evaluation.model_observation import ObservedGateway
 from work_management_ai.evaluation.progressive_planning import (
     ROOT,
     EvaluationActor,
@@ -29,21 +32,25 @@ from work_management_ai.evaluation.progressive_planning import (
     measure_postgres_boundaries,
 )
 from work_management_ai.model_gateway.contracts import (
+    ModelGateway,
     StructuredModelRequest,
     StructuredModelResponse,
 )
+from work_management_ai.model_gateway.errors import ModelGatewayError
 from work_management_ai.model_gateway.mock import MockModelGateway
-from work_management_ai.runtime.contracts import PlanningDraftResponseBlock
+from work_management_ai.runtime.contracts import PlanningDraftResponseBlock, QuestionResponseBlock
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate, PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import (
     DraftBinding,
     DraftTask,
     PlanningDraft,
+    PlanningField,
     ProgressivePlanningCandidate,
 )
 from work_management_ai.workflows.planning.adaptive_graph import (
     AdaptivePlanningRejection,
     AdaptivePlanningState,
+    PlanningRepairFeedback,
     run_adaptive_planning,
 )
 from work_management_ai.workflows.planning.adaptive_materialization import (
@@ -52,6 +59,7 @@ from work_management_ai.workflows.planning.adaptive_materialization import (
 )
 from work_management_ai.workflows.planning.adaptive_patch import (
     DraftPatch,
+    DraftReferenceError,
     RequestedChangeScope,
     ValidatedDraftScope,
     allocate_candidate_ids,
@@ -99,6 +107,16 @@ class AdaptivePlanningCase(BaseModel):
     expected_outcome: Literal["DRAFT", "ASK_GOAL"] | None = None
     expected_required_deliverables: tuple[str, ...] = ()
     forbidden_deliverables: tuple[str, ...] = ()
+    title_aliases: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    expected_scope_out: tuple[str, ...] = ()
+    expected_acceptance_terms: tuple[str | tuple[str, ...], ...] = ()
+    expected_plan_terms: tuple[str, ...] = ()
+    expected_question_topics: tuple[str, ...] = ()
+    expected_outline_only_deliverables: tuple[str, ...] = ()
+    expected_dependency_chain: tuple[str, ...] = ()
+    expected_step_duration_days: int | None = Field(default=None, gt=0)
+    expected_prepare_blocker_codes: tuple[str, ...] = ()
+    expected_deadline_days: int | None = Field(default=None, gt=0)
     target_ids: tuple[str, ...] = ()
     expected_unaffected_ids: tuple[str, ...] = ()
     expected_gate: GateExpectation
@@ -113,6 +131,22 @@ class AdaptivePlanningCase(BaseModel):
             self.expected_required_deliverables
         ):
             raise ValueError("required deliverable labels must be unique")
+        titles = set(
+            self.expected_required_deliverables
+            + self.forbidden_deliverables
+            + self.expected_scope_out
+            + self.expected_outline_only_deliverables
+            + self.expected_dependency_chain
+        )
+        if not self.title_aliases.keys() <= titles:
+            raise ValueError("title aliases must refer to an expected title")
+        labels = [
+            _label(name) for title in titles for name in (title, *self.title_aliases.get(title, ()))
+        ]
+        if not all(labels) or len(labels) != len(set(labels)):
+            raise ValueError("expectations and their aliases must use distinct nonempty titles")
+        if len(self.expected_dependency_chain) == 1:
+            raise ValueError("a dependency chain requires at least two work items")
         if self.baseline_candidates and (
             self.layer != "GRAPH" or len(self.baseline_candidates) != len(self.turns)
         ):
@@ -125,6 +159,18 @@ class AdaptivePlanningObservation(BaseModel):
 
     outcome: str | None = None
     deliverables: tuple[str, ...] | None = None
+    planned_titles: tuple[str, ...] | None = None
+    plan_details: tuple[str, ...] = ()
+    scope_out: tuple[str, ...] | None = None
+    acceptance_criteria: tuple[str, ...] | None = None
+    question_text: str | None = None
+    outline_only_deliverables: tuple[str, ...] | None = None
+    work_item_titles: dict[str, str] | None = None
+    dependency_edges: tuple[tuple[str, str], ...] | None = None
+    work_item_duration_days: dict[str, int] | None = None
+    prepare_blocker_codes: tuple[str, ...] | None = None
+    prepare_blocker_targets: tuple[tuple[str, tuple[str, ...]], ...] | None = None
+    confirmed_deadline_days: int | None = None
     timing_confirmed: bool | None = None
     changed_ids: frozenset[str] | None = None
     unchanged_ids: frozenset[str] | None = None
@@ -135,9 +181,13 @@ class AdaptivePlanningObservation(BaseModel):
     model_calls: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    provider_cost_usd: float | None = None
     latency_ms: float | None = None
     model_refs: tuple[str, ...] = ()
     loaded_skills: tuple[str, ...] = ()
+    repair_codes: tuple[str, ...] = ()
+    execution_error: str | None = None
+    review_snapshot: dict[str, object] | None = Field(default=None, exclude=True)
 
 
 class AdaptivePlanningCaseResult(AdaptivePlanningObservation):
@@ -161,6 +211,38 @@ class AdaptivePlanningEvaluationReport(BaseModel):
 
 def _label(value: str) -> str:
     return " ".join(value.casefold().split())
+
+
+def _titles(case: AdaptivePlanningCase, title: str) -> frozenset[str]:
+    return frozenset(map(_label, (title, *case.title_aliases.get(title, ()))))
+
+
+def _contains_term(text: str, term: str) -> bool:
+    normalized = _label(term)
+    return (
+        bool(normalized)
+        and re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", _label(text)) is not None
+    )
+
+
+def _grounded(field: PlanningField) -> bool:
+    return field.value is not None and field.status in {"USER_STATED", "AUTHORIZED_SOURCE"}
+
+
+def _matches_endpoint(statement: str, endpoint: str, code: str) -> bool:
+    return _contains_term(statement, endpoint) and _contains_term(statement, code)
+
+
+def _scope_out(fields: tuple[PlanningField, ...]) -> tuple[str, ...]:
+    values: list[str] = []
+    for field in fields:
+        if not _grounded(field):
+            continue
+        if isinstance(field.value, str):
+            values.append(field.value)
+        elif isinstance(field.value, list):
+            values.extend(field.value)
+    return tuple(values)
 
 
 def load_adaptive_cases(directory: Path = FIXTURES) -> list[AdaptivePlanningCase]:
@@ -189,12 +271,159 @@ def _matches_effects(expected: Mapping[str, int], measured: Mapping[str, int]) -
     return True if expected.keys() <= measured.keys() else None
 
 
-def _grade(
+def _dependency_chain_endpoints(
     case: AdaptivePlanningCase, observed: AdaptivePlanningObservation
+) -> set[str] | None:
+    titles, edges = observed.work_item_titles, observed.dependency_edges
+    if titles is None or edges is None:
+        return None
+
+    days = case.expected_step_duration_days
+    durations = observed.work_item_duration_days
+    if days is not None and durations is None:
+        return None
+    first, *remaining = case.expected_dependency_chain
+    matching_refs: dict[str, set[str]] = {
+        title: {
+            ref
+            for ref, observed_title in titles.items()
+            if any(_contains_term(observed_title, label) for label in _titles(case, title))
+            and (days is None or (durations is not None and durations.get(ref) == days))
+        }
+        for title in case.expected_dependency_chain
+    }
+    reachable = matching_refs[first]
+    for title in remaining:
+        reachable = {
+            after
+            for before, after in edges
+            if before in reachable and after in matching_refs[title]
+        }
+    return reachable
+
+
+def _content_checks(
+    case: AdaptivePlanningCase,
+    observed: AdaptivePlanningObservation,
+    *,
+    check_question_terms: bool,
+) -> dict[str, bool | None]:
+    checks: dict[str, bool | None] = {}
+    if case.forbidden_deliverables:
+        # A known forbidden entry is a failure even if the full work list was unavailable.
+        planned = set(observed.planned_titles or ()) | set(observed.deliverables or ())
+        forbidden = any(
+            _contains_term(title, alias)
+            for title in planned
+            for label in case.forbidden_deliverables
+            for alias in _titles(case, label)
+        )
+        checks["FORBIDDEN_WORK"] = (
+            False if forbidden else (True if observed.planned_titles is not None else None)
+        )
+    for check, required, measured in (
+        ("SCOPE_OUT", case.expected_scope_out, observed.scope_out),
+        (
+            "OUTLINE_ONLY",
+            case.expected_outline_only_deliverables,
+            observed.outline_only_deliverables,
+        ),
+    ):
+        if required:
+            checks[check] = (
+                all(
+                    any(
+                        _contains_term(value, label)
+                        for value in measured
+                        for label in _titles(case, title)
+                    )
+                    for title in required
+                )
+                if measured is not None
+                else None
+            )
+    if case.expected_acceptance_terms:
+        checks["ACCEPTANCE_CRITERIA"] = (
+            all(
+                any(
+                    _contains_term(text, term)
+                    for text in observed.acceptance_criteria
+                    for term in ((terms,) if isinstance(terms, str) else terms)
+                )
+                for terms in case.expected_acceptance_terms
+            )
+            if observed.acceptance_criteria is not None
+            else None
+        )
+    if case.expected_plan_terms:
+        checks["PLAN_TERMS"] = (
+            all(
+                any(
+                    _contains_term(value, term)
+                    for value in (
+                        *observed.planned_titles,
+                        *observed.plan_details,
+                        *observed.acceptance_criteria,
+                    )
+                )
+                for term in case.expected_plan_terms
+            )
+            if observed.planned_titles is not None and observed.acceptance_criteria is not None
+            else None
+        )
+    if check_question_terms and case.expected_question_topics:
+        checks["QUESTION_FOCUS"] = question_keyword_match(case, observed.question_text)
+    if case.expected_deadline_days is not None:
+        checks["DEADLINE_DAYS"] = (
+            observed.confirmed_deadline_days == case.expected_deadline_days
+            if observed.timing_confirmed is not None
+            else None
+        )
+    endpoints = None
+    if case.expected_dependency_chain:
+        endpoints = _dependency_chain_endpoints(case, observed)
+        checks["DEPENDENCY_CHAIN"] = bool(endpoints) if endpoints is not None else None
+    if case.expected_prepare_blocker_codes:
+        codes = observed.prepare_blocker_codes
+        checks["PREPARE_REASON"] = (
+            bool(set(case.expected_prepare_blocker_codes).intersection(codes))
+            if codes is not None
+            else None
+        )
+        if checks["PREPARE_REASON"] and endpoints:
+            blockers = observed.prepare_blocker_targets
+            checks["PREPARE_REASON"] = (
+                any(
+                    code in case.expected_prepare_blocker_codes and endpoints.intersection(refs)
+                    for code, refs in blockers
+                )
+                if blockers is not None
+                else None
+            )
+    return checks
+
+
+def question_keyword_match(case: AdaptivePlanningCase, question: str | None) -> bool | None:
+    if question is None or not case.expected_question_topics:
+        return None
+    return any(_contains_term(question, term) for term in case.expected_question_topics)
+
+
+def _grade(
+    case: AdaptivePlanningCase,
+    observed: AdaptivePlanningObservation,
+    *,
+    check_question_terms: bool = True,
 ) -> AdaptivePlanningCaseResult:
-    labels = {_label(item) for item in observed.deliverables or ()}
+    labels = observed.deliverables or ()
     missing = (
-        tuple(label for label in case.expected_required_deliverables if _label(label) not in labels)
+        tuple(
+            label
+            for label in case.expected_required_deliverables
+            if not any(
+                _contains_term(title, alias) for title in labels for alias in _titles(case, label)
+            )
+        )
         if observed.deliverables is not None
         else ()
     )
@@ -230,12 +459,7 @@ def _grade(
         )
     if expected_count:
         checks["REQUIRED_DELIVERABLES"] = coverage == 1 if coverage is not None else None
-    if case.forbidden_deliverables:
-        checks["FORBIDDEN_DELIVERABLES"] = (
-            not any(_label(label) in labels for label in case.forbidden_deliverables)
-            if observed.deliverables is not None
-            else None
-        )
+    checks.update(_content_checks(case, observed, check_question_terms=check_question_terms))
     if case.target_ids:
         checks["WRITE_SET"] = (
             observed.changed_ids == frozenset(case.target_ids)
@@ -299,10 +523,16 @@ def _compare_tasks(
 
 
 class ProgressiveBaselineRunner:
-    """Run the v1 harness and graph with a scripted gateway and in-memory draft store."""
+    """Exercise the v1 harness and graph with an injected or scripted gateway."""
 
-    def __init__(self, *, boundaries: Mapping[tuple[str, str], bool] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        boundaries: Mapping[tuple[str, str], bool] | None = None,
+        gateway: ModelGateway | None = None,
+    ) -> None:
         self.boundaries = boundaries or {}
+        self.gateway = gateway
 
     async def __call__(self, case: AdaptivePlanningCase) -> AdaptivePlanningObservation | None:
         if case.layer == "POSTGRES":
@@ -318,21 +548,27 @@ class ProgressiveBaselineRunner:
                 gates={"APPLY": False}, persisted_effects={"projects": 0}
             )
 
-        if not case.baseline_candidates:
+        if self.gateway is None and not case.baseline_candidates:
             return None
         started = time.monotonic()
         actor = EvaluationActor()
         conversation_id, workflow_id = uuid4(), uuid4()
-        gateway = MockProgressiveEvaluationGateway()
+        gateway = self.gateway if self.gateway is not None else MockProgressiveEvaluationGateway()
         published: list[PlanningDraft] = []
         bindings: list[DraftBinding] = []
         refs: list[str] = []
         model_calls = inputs = outputs = 0
         usage_known = True
+        cost_known = True
+        cost = 0.0
         outcome: str | None = None
+        question_text: str | None = None
+        prepare_blocker_codes: tuple[str, ...] | None = None
+        prepare_blocker_targets: tuple[tuple[str, tuple[str, ...]], ...] | None = None
         gates: dict[Gate, bool] = {}
         failed = False
-        for message, script in zip(case.turns, case.baseline_candidates, strict=True):
+        for index, message in enumerate(case.turns):
+            script = case.baseline_candidates[index] if self.gateway is None else None
             base = published[-1] if published else None
             binding = bindings[-1] if bindings else None
             execution = await execute_progressive_graph_case(
@@ -341,11 +577,11 @@ class ProgressiveBaselineRunner:
                     scenario=case.scenario,
                     locale=case.locale,
                     message=message,
-                    expected=script.decision.kind,
+                    expected=script.decision.kind if script else "DRAFT",
                     layer="GRAPH",
                     active=base is not None,
                     base=base.model_dump(mode="json") if base else None,
-                    candidate=script.model_dump(mode="json"),
+                    candidate=script.model_dump(mode="json") if script else None,
                 ),
                 gateway,
                 actor=actor,
@@ -358,6 +594,8 @@ class ProgressiveBaselineRunner:
             inputs += observed.inputs
             outputs += observed.outputs
             usage_known &= observed.usage_known
+            cost_known &= observed.cost_known
+            cost += observed.cost_usd
             refs.extend(observed.refs)
             specialist = execution.specialist
             result = specialist.result
@@ -369,6 +607,13 @@ class ProgressiveBaselineRunner:
                 bindings.append(saved_binding)
                 if not result.validation.can_prepare:
                     gates["PREPARE"] = False
+                prepare_blocker_codes = tuple(
+                    finding.code
+                    for finding in (*result.validation.errors, *result.validation.conflicts)
+                )
+                prepare_blocker_targets = tuple(
+                    (conflict.code, conflict.chain_refs) for conflict in result.validation.conflicts
+                )
                 cards = [
                     block
                     for block in execution.output.blocks
@@ -390,17 +635,24 @@ class ProgressiveBaselineRunner:
                     break
                 outcome = result.decision.kind
                 continue
-            if (
+            direct_goal_question = (
                 result is None
                 and execution.output.execution_plan is not None
-                and (
-                    execution.output.execution_plan.goal_question is not None
-                    and len(execution.output.blocks) == 1
-                    and execution.output.blocks[0].kind == "question"
-                    and not execution.output.agent_results
-                )
+                and execution.output.execution_plan.goal_question is not None
+                and not execution.output.agent_results
+            )
+            delegated_goal_question = (
+                result is not None
+                and result.decision is not None
+                and result.decision.kind == "ASK_GOAL"
+                and not specialist.persistence.published
+            )
+            if (direct_goal_question or delegated_goal_question) and (
+                len(execution.output.blocks) == 1
+                and isinstance(execution.output.blocks[0], QuestionResponseBlock)
             ):
                 outcome = "ASK_GOAL"
+                question_text = execution.output.blocks[0].question
                 gates["SAVE"] = False
             else:
                 failed = True
@@ -411,18 +663,80 @@ class ProgressiveBaselineRunner:
             if (len(published) > 1 and draft is not None)
             else (None, None)
         )
-        return AdaptivePlanningObservation(
-            outcome=outcome,
-            deliverables=tuple(
+        if self.gateway is not None and changed is not None and unchanged is not None:
+            labels = {
+                task.ref: label
+                for label, endpoint, code in (
+                    ("api", "POST /orders", "201"),
+                    ("smoke", "GET /health", "200"),
+                )
+                for task in published[0].tasks
+                if any(
+                    _matches_endpoint(criterion, endpoint, code)
+                    for criterion in task.acceptance_criteria
+                )
+            }
+            if set(labels.values()) != {"api", "smoke"} or len(labels) != 2:
+                failed = True
+            else:
+                changed = frozenset(labels.get(ref, f"unlabeled:{ref}") for ref in changed)
+                unchanged = frozenset(labels.get(ref, f"unlabeled:{ref}") for ref in unchanged)
+        timing = draft.brief.timing if draft else None
+        timing_confirmed = _grounded(timing) if timing is not None else None
+        confirmed_deadline_days = (
+            timing.value
+            if timing is not None and timing_confirmed and type(timing.value) is int
+            else None
+        )
+        deliverables = (
+            tuple(
                 field.value
                 for field in draft.brief.expected_outcomes
                 if isinstance(field.value, str)
             )
             if draft
+            else ()
+        )
+        task_titles = {task.ref: task.title for task in draft.tasks} if draft else {}
+        prior_criteria: set[tuple[str, str]] = (
+            {
+                (task.ref, criterion)
+                for task in published[0].tasks
+                for criterion in task.acceptance_criteria
+            }
+            if len(published) > 1
+            else set()
+        )
+        return AdaptivePlanningObservation(
+            outcome=outcome,
+            question_text=question_text,
+            deliverables=deliverables,
+            planned_titles=(*deliverables, *task_titles.values()) if draft else None,
+            plan_details=tuple(task.description for task in draft.tasks if task.description)
+            if draft
             else (),
-            timing_confirmed=draft.brief.timing.status in {"USER_STATED", "AUTHORIZED_SOURCE"}
+            scope_out=_scope_out(draft.brief.scope_out) if draft else None,
+            acceptance_criteria=tuple(
+                criterion
+                for task in draft.tasks
+                for criterion in task.acceptance_criteria
+                if (task.ref, criterion) not in prior_criteria
+            )
             if draft
             else None,
+            work_item_titles=task_titles if draft else None,
+            dependency_edges=tuple(
+                (edge.predecessor_ref, edge.successor_ref) for edge in draft.dependencies
+            )
+            if draft
+            else None,
+            prepare_blocker_codes=prepare_blocker_codes,
+            prepare_blocker_targets=prepare_blocker_targets,
+            work_item_duration_days={task.ref: task.duration_days for task in draft.tasks}
+            if draft
+            else None,
+            timing_confirmed=timing_confirmed,
+            confirmed_deadline_days=confirmed_deadline_days,
             changed_ids=changed,
             unchanged_ids=unchanged,
             preserved_draft_id=all(binding.draft_id == bindings[0].draft_id for binding in bindings)
@@ -434,8 +748,20 @@ class ProgressiveBaselineRunner:
             model_calls=model_calls,
             input_tokens=inputs if usage_known else None,
             output_tokens=outputs if usage_known else None,
+            provider_cost_usd=cost if model_calls and cost_known else None,
             latency_ms=round((time.monotonic() - started) * 1000, 3),
             model_refs=tuple(dict.fromkeys(refs)),
+            review_snapshot={
+                "draft": draft.model_dump(mode="json") if draft else None,
+                "previous_draft": published[0].model_dump(mode="json")
+                if len(published) > 1
+                else None,
+                "question": question_text,
+                "prepare_allowed": gates.get("PREPARE"),
+                "prepare_blocker_codes": prepare_blocker_codes,
+            }
+            if self.gateway is not None
+            else None,
         )
 
 
@@ -449,19 +775,37 @@ class _AdaptiveMockStore:
         self.binding: DraftBinding | None = None
         self.scope: ValidatedDraftScope | None = None
         self.initial: PlanningDraftV2 | None = None
+        self.comparison_labels: dict[UUID, str] = {}
+        self.repair_codes: list[str] = []
 
     async def load_permitted_context(
         self, request: PlanningContextRequest
     ) -> PermittedPlanningContext:
-        return PermittedPlanningContext(tuple(sorted(self.context.permitted_source_refs)), (), {})
+        facts: dict[str, object] = (
+            {
+                "initial_goal_source": "fixture:brief",
+                "current_message_ref": "fixture:revision" if self.binding else "fixture:brief",
+            }
+            if "fixture:brief" in self.context.permitted_source_refs
+            else {}
+        )
+        return PermittedPlanningContext(
+            tuple(sorted(self.context.permitted_source_refs)), (), facts
+        )
 
-    async def record_repair(self, codes: tuple[str, ...], candidate_digest: str | None) -> None:
-        pass
+    async def record_repair(
+        self,
+        codes: tuple[str, ...],
+        candidate_digest: str | None,
+        *,
+        feedback: tuple[PlanningRepairFeedback, ...] = (),
+    ) -> None:
+        self.repair_codes.extend(codes)
 
-    def _save(self, draft: PlanningDraftV2) -> DraftBinding:
+    def _save(self, draft: PlanningDraftV2, local_ids: dict[str, UUID]) -> DraftBinding:
         findings = validate_draft_integrity(draft, self.context)
-        if blocking := tuple(item.code for item in findings if "SAVE" in item.blocking_gates):
-            raise AdaptivePlanningRejection(blocking)
+        if any("SAVE" in item.blocking_gates for item in findings):
+            raise AdaptivePlanningRejection.from_save_findings(findings, local_ids)
         if self.initial is None:
             self.initial = draft
         self.draft = draft
@@ -475,9 +819,9 @@ class _AdaptiveMockStore:
     async def save_candidate(self, candidate: PlanningDraftCandidate) -> DraftBinding:
         try:
             draft, ids = allocate_candidate_ids(candidate)
-        except ValueError as error:
-            raise AdaptivePlanningRejection(("DRAFT_REFERENCES_INVALID",)) from error
-        binding = self._save(draft)
+        except DraftReferenceError as error:
+            raise AdaptivePlanningRejection.from_reference(error) from error
+        binding = self._save(draft, ids)
         self.ids = ids
         return binding
 
@@ -485,9 +829,16 @@ class _AdaptiveMockStore:
         self, patch: DraftPatch, requested_scope: RequestedChangeScope
     ) -> DraftBinding:
         assert self.draft is not None and self.scope is not None
-        scope = self.scope.restrict(requested_scope, self.context.permitted_source_refs)
-        result = apply_draft_patch(self.draft, patch, scope)
-        return self._save(result.candidate)
+        try:
+            scope = self.scope.restrict(requested_scope, self.context.permitted_source_refs)
+            result = apply_draft_patch(self.draft, patch, scope)
+        except DraftReferenceError as error:
+            raise AdaptivePlanningRejection.from_reference(error) from error
+        except ValueError as error:
+            raise AdaptivePlanningRejection(("PATCH_INVALID_OR_OUTSIDE_SCOPE",)) from error
+        if not result.diff and self.binding is not None:
+            return self.binding
+        return self._save(result.candidate, result.provisional_refs)
 
     def compare_versions(self) -> tuple[frozenset[str] | None, frozenset[str] | None]:
         if self.initial is None or self.draft is None or not self.binding:
@@ -501,7 +852,7 @@ class _AdaptiveMockStore:
             return rows
 
         before, after = by_id(self.initial), by_id(self.draft)
-        ref_by_id = {stable: label for label, stable in self.ids.items()}
+        ref_by_id = self.comparison_labels or {stable: label for label, stable in self.ids.items()}
         changed_dependencies = set(self.initial.dependencies) ^ set(self.draft.dependencies)
         affected = {
             endpoint
@@ -543,15 +894,12 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
     task_rows: list[dict[str, object]] = []
     deliverables: list[dict[str, object]] = []
     timing = draft.brief.timing
-    has_timing = timing.status in {"USER_STATED", "AUTHORIZED_SOURCE"}
+    has_timing = _grounded(timing) and type(timing.value) is int
     for index, outcome in enumerate(draft.brief.expected_outcomes):
         if not isinstance(outcome.value, str):
             continue
         task = draft.tasks[index] if index < len(draft.tasks) else None
         ref = task.ref if task is not None else f"outcome-{index}"
-        acceptance = (
-            task.acceptance_criteria[0] if task and task.acceptance_criteria else outcome.value
-        )
         deliverables.append(
             {
                 "id": ref,
@@ -559,10 +907,11 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
                 "requiredness": "REQUIRED",
                 "acceptance_criteria": [
                     {
-                        "id": f"{ref}-acceptance",
-                        "statement": acceptance,
+                        "id": f"{ref}-acceptance-{number}",
+                        "statement": statement,
                         "requiredness": "REQUIRED",
                     }
+                    for number, statement in enumerate(task.acceptance_criteria if task else ())
                 ],
             }
         )
@@ -579,14 +928,18 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
         if not later:
             row["acceptance_criteria"] = [
                 {
-                    "id": f"{task.ref}-check",
-                    "statement": task.title,
+                    "id": f"{task.ref}-check-{number}",
+                    "statement": statement,
                     "requiredness": "REQUIRED",
                 }
+                for number, statement in enumerate(task.acceptance_criteria)
             ]
         if case.scenario == "hard-constraint":
             row["schedule"] = {"start_day": task.start_day, "end_day": task.end_day}
-            row["estimated_effort_hours"] = 8
+            row["duration_days"] = task.duration_days
+            row["estimated_effort_hours"] = task.estimated_effort_hours
+            if task.duration_source != "AI_ASSUMPTION":
+                row["estimate_source_refs"] = [source]
         task_rows.append(row)
     constraints = (
         [
@@ -597,8 +950,8 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
                 "description": str(timing.value),
                 "unit": "CALENDAR_DAYS",
                 "limit": {
-                    "value": draft.duration_days,
-                    "status": "USER_STATED",
+                    "value": timing.value,
+                    "status": timing.status,
                     "source_refs": [source],
                 },
             }
@@ -606,6 +959,22 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
         if has_timing
         else []
     )
+    if (budget := draft.brief.budget) is not None:
+        constraints.append(
+            {
+                "id": "known-budget",
+                "kind": "BUDGET",
+                "hardness": "SOFT",
+                "description": "Printing budget",
+                "unit": budget.currency,
+                "limit": {
+                    "value": budget.amount,
+                    "status": budget.status,
+                    "source_refs": [source] if budget.source_refs else [],
+                    "assumption_reason": budget.assumption_reason,
+                },
+            }
+        )
     return {
         "draft": {
             "schema_version": "planning-draft-candidate.v1",
@@ -615,6 +984,13 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
                 "source_refs": [source],
             },
             "horizon_days": draft.duration_days,
+            "scope_out": [
+                {
+                    **field.model_dump(mode="json"),
+                    "source_refs": [source] if field.source_refs else [],
+                }
+                for field in draft.brief.scope_out
+            ],
             "deliverables": deliverables,
             "work_items": task_rows,
             "constraints": constraints,
@@ -629,12 +1005,53 @@ def _adaptive_script(case: AdaptivePlanningCase, draft: PlanningDraft) -> dict[s
     }
 
 
+def _outline_only_deliverables(draft: PlanningDraftV2) -> tuple[str, ...]:
+    items = {item.plan_item_id: item for item in draft.work_items}
+    represented: set[UUID] = set()
+    planned: set[UUID] = set()
+    for item in items.values():
+        root = item.parent_id
+        while root in items:
+            root = items[root].parent_id
+        represented.add(root)
+        if item.maturity == "DETAILED" or any(
+            value is not None
+            for value in (
+                item.schedule,
+                item.duration_days,
+                item.estimated_effort_hours,
+            )
+        ):
+            planned.add(root)
+    return tuple(item.title for item in draft.deliverables if item.id in represented - planned)
+
+
+def _adaptive_criteria(draft: PlanningDraftV2) -> dict[UUID, str]:
+    return {
+        criterion.id: criterion.statement
+        for criterion in (
+            *draft.success_criteria,
+            *(
+                criterion
+                for item in (*draft.deliverables, *draft.work_items)
+                for criterion in item.acceptance_criteria
+            ),
+        )
+        if criterion.requiredness == "REQUIRED"
+    }
+
+
 class AdaptiveMockRunner:
     def __init__(
-        self, skills: tuple[str, ...], boundaries: Mapping[str, bool] | None = None
+        self,
+        skills: tuple[str, ...],
+        boundaries: Mapping[str, bool] | None = None,
+        *,
+        gateway: ModelGateway | None = None,
     ) -> None:
         self.skills = skills
         self.boundaries = boundaries or {}
+        self.gateway = gateway
 
     async def __call__(self, case: AdaptivePlanningCase) -> AdaptivePlanningObservation | None:
         if case.layer == "POSTGRES":
@@ -646,7 +1063,7 @@ class AdaptiveMockRunner:
                 persisted_effects={"projects": 0} if boundary else {},
                 execution_failed=not boundary,
             )
-        if not case.baseline_candidates:
+        if self.gateway is None and not case.baseline_candidates:
             return None
         start = time.monotonic()
         store = _AdaptiveMockStore(frozenset({"fixture:brief", "fixture:revision"}))
@@ -662,26 +1079,47 @@ class AdaptiveMockRunner:
         loaded: list[str] = []
         calls = 0
         outcome: str | None = None
+        question_text: str | None = None
+        prepare_blocker_codes: tuple[str, ...] | None = None
+        prepare_blocker_targets: tuple[tuple[str, tuple[str, ...]], ...] | None = None
         gates: dict[Gate, bool] = {}
         failed = False
-        for turn, fixture in zip(case.turns, case.baseline_candidates, strict=True):
-            script = fixture.decision
-            mode = "create"
-            if script.draft is None:
-                reply: dict[str, object] = {"question": script.question}
-            elif store.binding is None:
-                reply = _adaptive_script(case, script.draft)
-            else:
-                mode = "revise"
-                assert store.draft is not None
-                # Scope is fixed by the fixture card and independently checked by the grader.
-                target_label = "api"
-                owner = next(
-                    item for item in store.draft.deliverables if item.id == store.ids[target_label]
-                )
-                target = owner.acceptance_criteria[0].id
+        execution_error: str | None = None
+        observed = ObservedGateway(self.gateway) if self.gateway is not None else None
+        for index, turn in enumerate(case.turns):
+            script = case.baseline_candidates[index].decision if observed is None else None
+            mode = "revise" if store.binding is not None else "create"
+            if store.binding is not None and store.draft is not None:
+                if script is None:
+                    # Model-generated IDs are never used as fixture labels. Simulate the
+                    # manager selecting the API criterion on the exact persisted card.
+                    matches = [
+                        (item.id, criterion.id)
+                        for item in store.draft.deliverables
+                        for criterion in item.acceptance_criteria
+                        if _matches_endpoint(criterion.statement, "POST /orders", "201")
+                    ]
+                    smoke_ids = {
+                        item.id
+                        for item in store.draft.deliverables
+                        if any(
+                            _matches_endpoint(criterion.statement, "GET /health", "200")
+                            for criterion in item.acceptance_criteria
+                        )
+                    }
+                    if len(matches) != 1 or len(smoke_ids) != 1 or matches[0][0] in smoke_ids:
+                        failed = True
+                        execution_error = "REVISION_TARGET_NOT_FOUND"
+                        break
+                    ((owner_id, target),) = matches
+                    store.comparison_labels = {owner_id: "api", smoke_ids.pop(): "smoke"}
+                else:
+                    owner = next(
+                        item for item in store.draft.deliverables if item.id == store.ids["api"]
+                    )
+                    owner_id, target = owner.id, owner.acceptance_criteria[0].id
                 scope = RequestedChangeScope(
-                    target_ids=(owner.id, target),
+                    target_ids=(owner_id, target),
                     operations=("update_acceptance",),
                     evidence_refs=("fixture:revision",),
                     field_masks={target: frozenset({"statement"})},
@@ -693,39 +1131,56 @@ class AdaptiveMockRunner:
                     frozenset(scope.evidence_refs),
                     scope.field_masks,
                 )
-                scripted_task = next(
-                    item for item in script.draft.tasks if item.ref == target_label
-                )
-                reply = {
-                    "requested_scope": scope,
-                    "patch": {
-                        "binding": store.binding,
-                        "operations": [
-                            {
-                                "op": "update_acceptance",
-                                "target_id": owner.id,
-                                "criterion_id": target,
-                                "statement": scripted_task.acceptance_criteria[0],
-                            }
-                        ],
-                    },
-                }
                 state = replace(
                     state,
                     current_draft=store.draft,
                     current_binding=store.binding,
                     authorized_scope=scope,
                 )
-            key = f"planning.adaptive.{case.locale}.{mode}"
-            gateway = _RecordingAdaptiveGateway(key, reply)
-            result = await run_adaptive_planning(
-                replace(state, user_brief=turn),
-                gateway=gateway,
-                context_port=store,
-                persistence=store,
-            )
+            if script is None:
+                assert observed is not None
+                gateway: ModelGateway = observed
+            else:
+                if script.draft is None:
+                    reply: dict[str, object] = {"question": script.question}
+                elif mode == "create":
+                    reply = _adaptive_script(case, script.draft)
+                else:
+                    assert state.authorized_scope is not None
+                    owner_id, target = state.authorized_scope.target_ids
+                    scripted_task = next(item for item in script.draft.tasks if item.ref == "api")
+                    reply = {
+                        "requested_scope": state.authorized_scope,
+                        "patch": {
+                            "binding": state.current_binding,
+                            "operations": [
+                                {
+                                    "op": "update_acceptance",
+                                    "target_id": owner_id,
+                                    "criterion_id": target,
+                                    "statement": scripted_task.acceptance_criteria[0],
+                                }
+                            ],
+                        },
+                    }
+                gateway = _RecordingAdaptiveGateway(
+                    f"planning.adaptive.{case.locale}.{mode}", reply
+                )
+            try:
+                async with asyncio.timeout(120):
+                    result = await run_adaptive_planning(
+                        replace(state, user_brief=turn),
+                        gateway=gateway,
+                        context_port=store,
+                        persistence=store,
+                    )
+            except (ModelGatewayError, TimeoutError) as error:
+                failed = True
+                execution_error = type(error).__name__
+                break
             calls += result.model_calls_used
-            loaded.extend(gateway.skills)
+            if isinstance(gateway, _RecordingAdaptiveGateway):
+                loaded.extend(gateway.skills)
             if result.outcome == "DRAFT_AVAILABLE":
                 outcome = "DRAFT"
                 gates["SAVE"] = True
@@ -735,33 +1190,111 @@ class AdaptiveMockRunner:
                 and result.question.purpose == "GOAL"
             ):
                 outcome = "ASK_GOAL"
+                question_text = result.question.text
                 gates["SAVE"] = False
             else:
                 failed = True
+                execution_error = result.safe_error_code or result.outcome
                 break
         draft, binding = store.draft, store.binding
-        if draft and case.expected_gate.name == "PREPARE":
-            assert draft.horizon_days is not None
+        deadlines = tuple(
+            constraint
+            for constraint in (draft.constraints if draft else ())
+            if constraint.kind == "DEADLINE" and _grounded(constraint.limit)
+        )
+        hard_deadlines = tuple(
+            constraint
+            for constraint in deadlines
+            if constraint.hardness == "HARD"
+            and constraint.unit == "CALENDAR_DAYS"
+            and not constraint.affected_item_ids
+            and type(constraint.limit.value) is int
+        )
+        horizon = (draft.horizon_days or case.expected_deadline_days) if draft else None
+        if draft and horizon is not None and case.expected_gate.name == "PREPARE":
+            # Use only the deadline independently supplied by this fixture's brief.
+            trusted = tuple(
+                constraint
+                for constraint in hard_deadlines
+                if constraint.limit.value == case.expected_deadline_days
+            )
             projected = evaluate_materialization(
                 draft,
                 MaterializationScope(
-                    horizon_days=draft.horizon_days,
+                    horizon_days=horizon,
                     selected_item_ids=tuple(item.plan_item_id for item in draft.work_items),
                 ),
                 date(2027, 1, 4),
                 "UTC",
-                context=replace(store.context, trusted_constraints=draft.constraints),
+                context=replace(store.context, trusted_constraints=trusted),
             )
             gates["PREPARE"] = projected.projection is not None
+            prepare_blocker_codes = tuple(
+                finding.code
+                for finding in projected.findings
+                if "PREPARE" in finding.blocking_gates
+            )
+            prepare_blocker_targets = tuple(
+                (finding.code, finding.affected_entities)
+                for finding in projected.findings
+                if "PREPARE" in finding.blocking_gates
+            )
         changed, unchanged = store.compare_versions()
+        prior_criteria: dict[UUID, str] = (
+            _adaptive_criteria(store.initial)
+            if store.initial is not None and changed is not None
+            else {}
+        )
+        task_titles = {item.plan_item_id: item.title for item in draft.work_items} if draft else {}
         return AdaptivePlanningObservation(
             outcome=outcome,
+            question_text=question_text,
             deliverables=tuple(
                 item.title for item in draft.deliverables if item.requiredness == "REQUIRED"
             )
             if draft
             else (),
-            timing_confirmed=bool(draft.constraints) if draft else None,
+            planned_titles=(*(item.title for item in draft.deliverables), *task_titles.values())
+            if draft
+            else None,
+            plan_details=tuple(item.description for item in draft.work_items if item.description)
+            if draft
+            else (),
+            scope_out=_scope_out(draft.scope_out) if draft else None,
+            acceptance_criteria=tuple(
+                statement
+                for key, statement in _adaptive_criteria(draft).items()
+                if prior_criteria.get(key) != statement
+            )
+            if draft
+            else None,
+            outline_only_deliverables=_outline_only_deliverables(draft) if draft else None,
+            work_item_titles={str(item_id): title for item_id, title in task_titles.items()}
+            if draft
+            else None,
+            dependency_edges=tuple(
+                (str(edge.predecessor_id), str(edge.successor_id)) for edge in draft.dependencies
+            )
+            if draft
+            else None,
+            prepare_blocker_codes=prepare_blocker_codes,
+            prepare_blocker_targets=prepare_blocker_targets,
+            work_item_duration_days={
+                str(item.plan_item_id): item.duration_days
+                for item in draft.work_items
+                if item.duration_days is not None
+            }
+            if draft
+            else None,
+            timing_confirmed=bool(deadlines) if draft else None,
+            confirmed_deadline_days=min(
+                (
+                    constraint.limit.value
+                    for constraint in hard_deadlines
+                    if type(constraint.limit.value) is int
+                ),
+                default=None,
+            ),
             changed_ids=changed,
             unchanged_ids=unchanged,
             preserved_draft_id=binding.draft_id == state.current_binding.draft_id
@@ -770,10 +1303,34 @@ class AdaptiveMockRunner:
             gates=gates,
             persisted_effects={"draft_versions": binding.draft_version if binding else 0},
             execution_failed=failed,
-            model_calls=calls,
+            model_calls=observed.calls if observed else calls,
+            input_tokens=observed.inputs
+            if observed and observed.calls and observed.usage_known
+            else None,
+            output_tokens=observed.outputs
+            if observed and observed.calls and observed.usage_known
+            else None,
+            provider_cost_usd=observed.cost_usd
+            if observed and observed.calls and observed.cost_known
+            else None,
             latency_ms=round((time.monotonic() - start) * 1000, 3),
-            model_refs=("mock:adaptive-planning",),
+            model_refs=tuple(dict.fromkeys(observed.refs))
+            if observed
+            else ("mock:adaptive-planning",),
             loaded_skills=tuple(loaded),
+            repair_codes=tuple(store.repair_codes),
+            execution_error=execution_error,
+            review_snapshot={
+                "draft": draft.model_dump(mode="json") if draft else None,
+                "previous_draft": store.initial.model_dump(mode="json")
+                if store.initial and changed is not None
+                else None,
+                "question": question_text,
+                "prepare_allowed": gates.get("PREPARE"),
+                "prepare_blocker_codes": prepare_blocker_codes,
+            }
+            if observed is not None
+            else None,
         )
 
 
@@ -804,22 +1361,19 @@ class AdaptivePlanningMatrixReport(BaseModel):
     postgres: dict[str, Status]
     mock_graph_metrics: dict[str, dict[str, MockPlanningMetrics]]
     hosted_status: Status = "NOT_RUN"
+    hosted: HostedPromotionResult | None = None
     production_status: Status = "NOT_RUN"
     promotion_status: Status = "NOT_RUN"
-    unmeasured_promotion_checks: tuple[str, ...] = (
-        "CALIBRATED_SEMANTIC_AND_OVERPLANNING_THRESHOLDS",
-        "HOSTED_REPETITIONS",
-        "HOSTED_INPUT_OUTPUT_TOKENS_AND_COST",
-        "HOSTED_LATENCY",
-        "PRODUCTION_OBSERVATIONS",
-        "EVALUATE_SEMANTIC_ABLATION_ON_ASSESSMENT_CASES",
-    )
+    promotion_failed_checks: tuple[str, ...] = ()
+    unmeasured_promotion_checks: tuple[str, ...] = ()
 
 
 async def evaluate_adaptive_matrix(
     *,
     baseline_boundaries: Mapping[tuple[str, str], bool] | None = None,
     adaptive_boundaries: Mapping[str, bool] | None = None,
+    hosted: HostedPromotionResult | None = None,
+    production_status: Status = "NOT_RUN",
 ) -> AdaptivePlanningMatrixReport:
     cases = load_adaptive_cases()
     mock = {
@@ -839,19 +1393,60 @@ async def evaluate_adaptive_matrix(
         mock[name] = await evaluate_adaptive_planning(
             cases, AdaptiveMockRunner(permitted, adaptive_boundaries)
         )
-    db = adaptive_boundaries or {}
-    hard_failure = any(result.status == "FAIL" for result in mock["candidate"].cases)
+    postgres: dict[str, Status] = {
+        locale: "PASS" if passed else "FAIL"
+        for locale, passed in (adaptive_boundaries or {}).items()
+    }
+    for locale in ("vi", "en"):
+        postgres.setdefault(locale, "NOT_RUN")
+    failed = list(hosted.failed_checks if hosted else ())
+    graph_statuses = {
+        result.status
+        for name, report in mock.items()
+        for result in report.cases
+        if result.layer == "GRAPH"
+        and not (
+            name == "baseline"
+            and result.status == "NOT_RUN"
+            and result.unmeasured_checks == ("OUTLINE_ONLY",)
+        )
+    }
+    if "FAIL" in graph_statuses or "FAIL" in postgres.values():
+        failed.append("SCRIPTED_OR_POSTGRES_INVARIANTS")
+    pending = list(hosted.unmeasured_checks if hosted else ("HOSTED_EVIDENCE",))
+    if "NOT_RUN" in graph_statuses:
+        pending.append("SCRIPTED_PLANNING_INVARIANTS")
+    if hosted and hosted.status == "NOT_RUN" and not pending:
+        pending.append("HOSTED_EVIDENCE")
+    if production_status == "FAIL":
+        failed.append("PRODUCTION_OBSERVATIONS")
+    elif production_status == "NOT_RUN":
+        pending.append("PRODUCTION_OBSERVATIONS")
+    if "NOT_RUN" in postgres.values():
+        pending.append("POSTGRES_ADAPTIVE_LIFECYCLE")
+    legacy = [result.status for result in mock["baseline"].cases if result.layer == "POSTGRES"]
+    if "FAIL" in legacy:
+        failed.append("POSTGRES_PROGRESSIVE_STALE_APPROVAL")
+    if "NOT_RUN" in legacy:
+        pending.append("POSTGRES_PROGRESSIVE_STALE_APPROVAL")
+    promotion_status: Status = "PASS"
+    if failed or (hosted and hosted.status == "FAIL"):
+        promotion_status = "FAIL"
+    elif pending:
+        promotion_status = "NOT_RUN"
     return AdaptivePlanningMatrixReport(
         mock=mock,
         mock_graph_metrics={
             name: {locale: _mock_metrics(report, locale) for locale in ("vi", "en")}
             for name, report in mock.items()
         },
-        promotion_status="FAIL" if hard_failure else "NOT_RUN",
-        postgres={
-            locale: ("PASS" if db[locale] else "FAIL") if locale in db else "NOT_RUN"
-            for locale in ("vi", "en")
-        },
+        hosted=hosted,
+        hosted_status=hosted.status if hosted else "NOT_RUN",
+        production_status=production_status,
+        promotion_status=promotion_status,
+        promotion_failed_checks=tuple(failed),
+        unmeasured_promotion_checks=tuple(pending),
+        postgres=postgres,
     )
 
 
@@ -869,6 +1464,8 @@ def measure_adaptive_postgres() -> dict[str, bool]:
                     "run",
                     "--project",
                     str(ROOT / "backend"),
+                    "python",
+                    "-m",
                     "pytest",
                     f"tests/test_planning_draft_approval_integration.py::{test}",
                     "-q",

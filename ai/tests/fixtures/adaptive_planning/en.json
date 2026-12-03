@@ -5,7 +5,7 @@
     "locale": "en",
     "split": "development",
     "turns": [
-      "Plan a two-week company website with a contact page and a handover guide."
+      "Our company site has to go live within 14 days of kickoff. We already have hosting. On /contact the form should show an error if email is missing and confirm a successful submission. The operations team needs a handover guide so they can change the hotline and opening hours themselves."
     ],
     "expected_required_deliverables": [
       "Contact page",
@@ -19,6 +19,18 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "email",
+      ["confirmation", "confirms", "success message", "success notification"],
+      "hotline",
+      "opening hours"
+    ],
+    "expected_plan_terms": ["/contact"],
+    "title_aliases": {
+      "Contact page": ["Contact form"],
+      "Handover guide": ["Handoff guide"]
+    },
+    "expected_deadline_days": 14,
     "baseline_candidates": [
       {
         "decision": {
@@ -49,7 +61,7 @@
                 }
               ],
               "timing": {
-                "value": "2 weeks",
+                "value": 14,
                 "status": "USER_STATED",
                 "source_refs": [
                   "message:prior"
@@ -69,20 +81,26 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Publish contact page",
+                "title": "Publish /contact with its form",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "The form on /contact rejects a submission without email and confirms a successful submission."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Write handover guide",
+                "title": "Hand over hotline and opening hours maintenance",
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Operations can use the handover guide to update the hotline and opening hours in a test run."
+                ]
               }
             ],
             "dependencies": []
@@ -97,7 +115,7 @@
     "locale": "en",
     "split": "holdout",
     "turns": [
-      "Plan a six-month course rollout. We need a pilot course and a production launch."
+      "We have six months to roll out the course on our existing LMS. In the first two weeks, run a pilot with 10 learners and collect feedback after their first session. Keep the production launch in the plan as an outline. We will set its dates and effort after reading the pilot feedback."
     ],
     "expected_required_deliverables": [
       "Pilot course",
@@ -111,6 +129,13 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "10",
+      "feedback"
+    ],
+    "expected_outline_only_deliverables": [
+      "Production launch"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -139,14 +164,7 @@
                     "message:prior"
                   ]
                 }
-              ],
-              "timing": {
-                "value": "6 months",
-                "status": "USER_STATED",
-                "source_refs": [
-                  "message:prior"
-                ]
-              }
+              ]
             },
             "duration_days": 180,
             "phases": [
@@ -161,20 +179,26 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Publish pilot course",
+                "title": "Open the pilot and collect feedback",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "10 learners can sign in to the LMS, finish the first session and submit feedback."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Plan production launch",
+                "title": "Outline the production launch",
                 "start_day": 10,
                 "end_day": 11,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "The course owner reviews feedback before deciding the production launch scope."
+                ]
               }
             ],
             "dependencies": []
@@ -189,7 +213,7 @@
     "locale": "en",
     "split": "development",
     "turns": [
-      "Make a plan for me."
+      "There are two of us with about four hours each this week. My manager wants to see a plan at Friday’s check-in. Can you put one together?"
     ],
     "expected_outcome": "ASK_GOAL",
     "expected_gate": {
@@ -199,6 +223,14 @@
     "expected_persisted_effects": {
       "draft_versions": 0
     },
+    "expected_question_topics": [
+      "outcome",
+      "goal",
+      "achieve",
+      "accomplish",
+      "deliverable",
+      "what are we planning"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -219,7 +251,7 @@
     "locale": "en",
     "split": "holdout",
     "turns": [
-      "Plan a volunteer onboarding guide. We have no deadline yet."
+      "The volunteer coordinator needs an onboarding guide people can use before their first shift. It needs the emergency contact and a first-shift checklist. We have not agreed on a deadline yet. We have USD 80 available if we need a print test."
     ],
     "expected_required_deliverables": [
       "Onboarding guide"
@@ -232,6 +264,11 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_timing_confirmed": false,
+    "expected_acceptance_terms": [
+      "emergency contact",
+      "first-shift checklist"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -253,7 +290,15 @@
                     "message:prior"
                   ]
                 }
-              ]
+              ],
+              "budget": {
+                "amount": 80,
+                "currency": "USD",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
             },
             "duration_days": 7,
             "phases": [
@@ -268,19 +313,21 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Draft onboarding guide",
+                "title": "Draft and test the first-shift guide",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "A new volunteer can find the emergency contact and complete the first-shift checklist unaided."
+                ]
               }
             ],
             "dependencies": []
           }
         }
       }
-    ],
-    "expected_timing_confirmed": false
+    ]
   },
   {
     "case_id": "scope-mvp-en",
@@ -288,7 +335,7 @@
     "locale": "en",
     "split": "development",
     "turns": [
-      "Plan the MVP catalog and checkout. Leave PDF export outside this plan."
+      "Sales is demoing the store next week. For the MVP we need a catalog that shows the price for SKU-DEMO and a sandbox checkout that returns an order ID after payment. Leave PDF export for a later release."
     ],
     "expected_required_deliverables": [
       "Catalog",
@@ -301,6 +348,30 @@
     },
     "expected_persisted_effects": {
       "draft_versions": 1
+    },
+    "forbidden_deliverables": [
+      "PDF export"
+    ],
+    "expected_acceptance_terms": [
+      "SKU-DEMO",
+      "order ID"
+    ],
+    "expected_scope_out": [
+      "PDF export"
+    ],
+    "title_aliases": {
+      "Catalog": [
+        "MVP product catalog",
+        "Product catalog"
+      ],
+      "Checkout": [
+        "MVP checkout",
+        "MVP checkout flow"
+      ],
+      "PDF export": [
+        "Export to PDF",
+        "Export as PDF"
+      ]
     },
     "baseline_candidates": [
       {
@@ -354,29 +425,32 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Build catalog",
+                "title": "Show the demo product price",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "The catalog shows the price and availability for SKU-DEMO."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Validate checkout",
+                "title": "Verify payment in the sandbox",
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "A successful sandbox checkout returns an order ID."
+                ]
               }
             ],
             "dependencies": []
           }
         }
       }
-    ],
-    "forbidden_deliverables": [
-      "PDF export"
     ]
   },
   {
@@ -385,7 +459,7 @@
     "locale": "en",
     "split": "holdout",
     "turns": [
-      "Prepare an acceptance package within a non-negotiable two days. Prototype, trial and sign-off must be sequential and take one day each."
+      "The warehouse needs the scanner acceptance package within 2 calendar days of kickoff. Preparing sample A-17 takes 1 day, running the trial takes 1 day, and the warehouse manager needs 1 day to sign off. Each step must wait for the previous one to finish. No extension has been approved."
     ],
     "expected_required_deliverables": [
       "Acceptance package"
@@ -398,6 +472,21 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "A-17",
+      "signature"
+    ],
+    "expected_dependency_chain": [
+      "Prepare sample",
+      "Run trial",
+      "Sign off"
+    ],
+    "expected_step_duration_days": 1,
+    "expected_prepare_blocker_codes": [
+      "HORIZON_DEPENDENCY_CONFLICT",
+      "DEADLINE_SCHEDULE_CONFLICT"
+    ],
+    "expected_deadline_days": 2,
     "baseline_candidates": [
       {
         "decision": {
@@ -421,7 +510,7 @@
                 }
               ],
               "timing": {
-                "value": "2 days",
+                "value": 2,
                 "status": "USER_STATED",
                 "source_refs": [
                   "message:prior"
@@ -441,29 +530,47 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Prototype",
+                "title": "Prepare sample",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "The package contains sample ID A-17, the trial results and the warehouse manager’s signature."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Trial",
+                "title": "Run trial",
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "Record the A-17 scan results and exceptions in the trial log."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               },
               {
                 "ref": "task-3",
                 "phase_ref": "delivery",
-                "title": "Sign-off",
+                "title": "Sign off",
                 "start_day": 2,
                 "end_day": 3,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "The warehouse manager signs after checking the trial log."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               }
             ],
             "dependencies": [
@@ -487,8 +594,8 @@
     "locale": "en",
     "split": "holdout",
     "turns": [
-      "Plan the API specification and smoke-test suite.",
-      "Revise the API specification acceptance criterion to include auth failure responses. Keep the smoke tests unchanged."
+      "Plan the order service handover to the integration team. We need an API specification that documents HTTP 201 for a successful POST /orders, and a smoke-test suite that checks GET /health returns HTTP 200 on staging.",
+      "Update the POST /orders acceptance criterion to include HTTP 401 for a missing token and HTTP 403 when the token lacks orders:write. Keep HTTP 201 for successful orders and leave the GET /health smoke test as it is."
     ],
     "expected_required_deliverables": [
       "API specification",
@@ -508,6 +615,13 @@
     "expected_persisted_effects": {
       "draft_versions": 2
     },
+    "expected_acceptance_terms": [
+      "POST /orders",
+      "HTTP 201",
+      "HTTP 401",
+      "HTTP 403",
+      "orders:write"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -555,7 +669,10 @@
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Document that a successful POST /orders returns HTTP 201 and an order ID."
+                ]
               },
               {
                 "ref": "smoke",
@@ -564,7 +681,10 @@
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "The staging smoke test confirms GET /health returns HTTP 200."
+                ]
               }
             ],
             "dependencies": []
@@ -619,7 +739,7 @@
                 "duration_days": 1,
                 "duration_source": "AI_ASSUMPTION",
                 "acceptance_criteria": [
-                  "Documents auth failure responses."
+                  "Document that POST /orders returns HTTP 201 on success, HTTP 401 for a missing token and HTTP 403 when orders:write is absent."
                 ]
               },
               {
@@ -629,7 +749,10 @@
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "The staging smoke test confirms GET /health returns HTTP 200."
+                ]
               }
             ],
             "dependencies": []
@@ -642,7 +765,7 @@
           "source_refs": [
             "message:edit"
           ],
-          "reason": "Revise the API specification acceptance criterion to include auth failure responses. Keep the smoke tests unchanged."
+          "reason": "Update the POST /orders acceptance criterion to include HTTP 401 for a missing token and HTTP 403 when the token lacks orders:write. Keep HTTP 201 for successful orders and leave the GET /health smoke test as it is."
         }
       }
     ]
@@ -653,7 +776,7 @@
     "locale": "en",
     "split": "holdout",
     "turns": [
-      "Approve the earlier proposal after its source draft was revised."
+      "I still have the Project proposal from draft v1 open. A teammate just saved an updated acceptance criterion in draft v2. I click Approve on the proposal that is already open."
     ],
     "layer": "POSTGRES",
     "expected_gate": {

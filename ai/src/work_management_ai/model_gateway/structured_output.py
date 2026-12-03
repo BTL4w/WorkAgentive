@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -24,6 +25,7 @@ from work_management_ai.model_gateway.contracts import (
 from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
     normalize_model_error,
+    output_schema_issues,
 )
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 
@@ -76,6 +78,14 @@ class _ChatModel(Protocol):
 
 
 _ChatModelFactory = Callable[..., _ChatModel]
+
+
+def _reported_cost(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        cost = float(value)
+        if math.isfinite(cost) and cost >= 0:
+            return cost
+    return None
 
 
 def _create_chat_model(
@@ -189,23 +199,30 @@ class StructuredOutputGateway:
             reported = error.completion.usage
             raise ModelInvalidOutputError(
                 "model output reached the output token limit",
-                usage=ModelUsage(reported.prompt_tokens, reported.completion_tokens)
+                usage=ModelUsage(
+                    reported.prompt_tokens,
+                    reported.completion_tokens,
+                    _reported_cost(getattr(reported, "cost", None)),
+                )
                 if reported is not None
                 else None,
             ) from (None if private_request else error)
         except ValidationError as error:
-            raise ModelInvalidOutputError("model output failed schema validation") from (
-                None if private_request else error
-            )
+            raise ModelInvalidOutputError(
+                "model output failed schema validation",
+                schema_issues=output_schema_issues(error, request.output_schema),
+            ) from (None if private_request else error)
         except Exception as error:
             raise normalize_model_error(error) from (None if private_request else error)
 
         usage: ModelUsage | None = None
+        parsing_error: object = None
         try:
             if not isinstance(raw_output, Mapping):
                 raise ValueError("invalid structured response envelope")
             envelope = cast(Mapping[str, object], raw_output)
-            metadata = getattr(envelope.get("raw"), "usage_metadata", None)
+            raw_message = envelope.get("raw")
+            metadata = getattr(raw_message, "usage_metadata", None)
             if metadata is not None:
                 if not isinstance(metadata, Mapping):
                     raise ValueError("invalid usage metadata")
@@ -215,15 +232,31 @@ class StructuredOutputGateway:
                     or type(counts.get("output_tokens")) is not int
                 ):
                     raise ValueError("invalid usage metadata")
-                usage = ModelUsage(
-                    cast(int, counts["input_tokens"]), cast(int, counts["output_tokens"])
+                response_metadata: object = getattr(raw_message, "response_metadata", None)
+                token_usage = (
+                    cast(Mapping[str, object], response_metadata).get("token_usage")
+                    if isinstance(response_metadata, Mapping)
+                    else None
                 )
-            if envelope.get("parsing_error") is not None or envelope.get("parsed") is None:
+                cost = (
+                    _reported_cost(cast(Mapping[str, object], token_usage).get("cost"))
+                    if isinstance(token_usage, Mapping)
+                    else None
+                )
+                usage = ModelUsage(
+                    cast(int, counts["input_tokens"]), cast(int, counts["output_tokens"]), cost
+                )
+            parsing_error = envelope.get("parsing_error")
+            if parsing_error is not None or envelope.get("parsed") is None:
                 raise ValueError("invalid structured response")
             parsed = request.output_schema.model_validate(envelope["parsed"])
         except (TypeError, ValidationError, ValueError) as error:
             raise ModelInvalidOutputError(
-                "model output failed schema validation", usage=usage
+                "model output failed schema validation",
+                usage=usage,
+                schema_issues=output_schema_issues(
+                    parsing_error if parsing_error is not None else error, request.output_schema
+                ),
             ) from (None if private_request else error)
 
         return StructuredModelResponse(

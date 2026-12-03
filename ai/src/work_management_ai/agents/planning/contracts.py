@@ -209,6 +209,7 @@ class AdaptivePlanningReceipt(_StrictFrozenModel):
     output: PlanningAgentOutput | None = None
     evidence: tuple[ContextReference, ...] = Field(default=(), max_length=16)
     assessment_outline: SharedPlanOutline | None = None
+    assessment_brief: str | None = None
     prepared_review: PlanningReviewV1 | None = None
     historical: bool = False
     remaining_item_ids: tuple[UUID, ...] = ()

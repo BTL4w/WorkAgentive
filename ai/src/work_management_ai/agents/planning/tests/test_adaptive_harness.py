@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel
 
 from work_management_ai.agents.planning import contracts
 from work_management_ai.agents.planning.contracts import PlanningAgentOutput, PlanningOperation
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
+from work_management_ai.model_gateway.contracts import (
+    StructuredModelRequest,
+    StructuredModelResponse,
+)
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
@@ -41,6 +47,7 @@ class _AdaptiveApplication:
         self.bound: contracts.AdaptivePlanningGoal | None = None
         self.question: str | None = None
         self.assessment_outline: SharedPlanOutline | None = None
+        self.assessment_brief: str | None = None
 
     async def verify(self, handoff: AgentHandoffV2) -> None:
         if self.denied:
@@ -59,7 +66,10 @@ class _AdaptiveApplication:
         self.reads.append(goal)
         assert goal.target is not None
         return contracts.AdaptivePlanningReceipt(
-            output=self.output, evidence=(goal.target,), assessment_outline=self.assessment_outline
+            output=self.output,
+            evidence=(goal.target,),
+            assessment_outline=self.assessment_outline,
+            assessment_brief=self.assessment_brief,
         )
 
     async def execute(
@@ -278,6 +288,18 @@ async def test_adaptive_application_question_has_no_workflow_wait() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("assess", [True, False])
 async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> None:
+    class AssessmentGateway(MockModelGateway):
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            if request.invocation_key.endswith(".assess_plan"):
+                context = json.loads(request.messages[-1].content)
+                assert context.get("original_brief") == original_brief
+                assert context["request"] != original_brief
+                assert context["outline"]["objective"] == "Publish the pilot"
+            return await super().generate_structured(request)
+
+    original_brief = "Run a pilot with 10 volunteers before publishing the course."
     actor = _actor()
     ref = _planning_ref(actor, "planning_draft", 2)
     app = _AdaptiveApplication(
@@ -304,7 +326,8 @@ async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> N
         dependencies=(),
         review_checkpoints=(),
     )
-    gateway = MockModelGateway(
+    app.assessment_brief = original_brief
+    gateway = AssessmentGateway(
         fixtures={
             "planning_agent.en.adaptive_goal_intake": {"operation": "EXPLAIN", "assess": assess},
             **(

@@ -1,7 +1,8 @@
 """Read and execute adaptive Planning goals with conversation-bound references."""
 
+from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -14,6 +15,7 @@ from app.modules.planning_runs.application.run_service import PlanningRunService
 from app.modules.planning_runs.domain.drafts import PlanningDraftSnapshot
 from app.modules.planning_runs.domain.models import (
     PlanningRunDomainError,
+    PlanningRunForbiddenError,
     PlanningRunNotFoundError,
     Proposal,
     ProposalVersion,
@@ -42,6 +44,10 @@ def _proposal_digest(version: ProposalVersion) -> str:
     if version.planning_review is not None:
         return version.planning_review.fingerprint
     return fingerprint("planning.proposal.version", version.content)
+
+
+def _brief_digest(brief: str) -> str:
+    return fingerprint("planning.workflow.brief", {"brief": brief})
 
 
 class PlanningReferences:
@@ -82,6 +88,11 @@ class PlanningReferences:
         elif ref.resource_type == "PLANNING_WORKFLOW_RUN":
             run = await self.runs.get_workflow_run(actor=actor, run_id=ref.resource_id)
             if run.version != ref.version or run.requested_by_membership_id != actor.membership_id:
+                raise PlanningRunNotFoundError
+            if ref.fingerprint is not None and (
+                not run.input_goal_text.strip()
+                or ref.fingerprint != _brief_digest(run.input_goal_text)
+            ):
                 raise PlanningRunNotFoundError
             workflow_id = run.id
             resource = run
@@ -275,10 +286,36 @@ class AssistantAdaptivePlanning:
                     awaiting="NONE",
                     public_summary=resource.input_goal_text,
                 )
+            original_brief = None
+            evidence = (goal.target,)
+            if goal.assess and outline is not None:
+                with suppress(PlanningRunNotFoundError, PlanningRunForbiddenError):
+                    run = await self.references.runs.get_workflow_run(
+                        actor=self.actor, run_id=output.workflow_run_id
+                    )
+                    if run.requested_by_membership_id == self.actor.membership_id:
+                        # The workflow reader redacts expired raw context.
+                        original_brief = run.input_goal_text.strip() or None
+                        if original_brief is not None:
+                            evidence = (
+                                *evidence,
+                                ContextReference(
+                                    reference_id=uuid5(
+                                        handoff.source_turn_ref, f"planning-brief:{run.id}"
+                                    ),
+                                    organization_id=self.actor.organization_id,
+                                    resource_type="PLANNING_WORKFLOW_RUN",
+                                    resource_id=run.id,
+                                    version=run.version,
+                                    fingerprint=_brief_digest(run.input_goal_text),
+                                    observed_at=datetime.now(UTC),
+                                ),
+                            )
             return AdaptivePlanningReceipt(
                 output=output,
-                evidence=(goal.target,),
+                evidence=evidence,
                 assessment_outline=outline,
+                assessment_brief=original_brief,
                 prepared_review=prepared_review,
                 historical=historical,
                 remaining_item_ids=remaining,

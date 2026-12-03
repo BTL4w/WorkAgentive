@@ -66,12 +66,15 @@ class ModelUsage:
 
     input_tokens: int
     output_tokens: int
+    cost_usd: float | None = None
 
     def __post_init__(self) -> None:
         if any(
             type(value) is not int or value < 0 for value in (self.input_tokens, self.output_tokens)
         ):
             raise ValueError("token usage must contain non-negative integers")
+        if self.cost_usd is not None and (not math.isfinite(self.cost_usd) or self.cost_usd < 0):
+            raise ValueError("provider cost must be finite and non-negative")
 
     @property
     def total_tokens(self) -> int:

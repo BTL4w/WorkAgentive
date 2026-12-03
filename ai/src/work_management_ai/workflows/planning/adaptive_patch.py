@@ -203,16 +203,23 @@ _REF_KEYS = _ID_KEYS | {"parent_id", "predecessor_id", "successor_id"}
 _REF_LIST_KEYS = frozenset({"deliverable_ids", "affected_item_ids"})
 
 
-def _declared_refs(value: object) -> Iterator[str]:
+class DraftReferenceError(ValueError):
+    def __init__(self, message: str, location: str) -> None:
+        super().__init__(message)
+        self.location = location
+
+
+def _declared_refs(value: object, path: str) -> Iterator[tuple[str, str]]:
     if isinstance(value, dict):
         for key, child in cast(Record, value).items():
+            location = f"{path}.{key}"
             if key in _ID_KEYS:
-                yield cast(str, child)
+                yield cast(str, child), location
             else:
-                yield from _declared_refs(child)
+                yield from _declared_refs(child, location)
     elif isinstance(value, list):
-        for child in cast(list[object], value):
-            yield from _declared_refs(child)
+        for index, child in enumerate(cast(list[object], value)):
+            yield from _declared_refs(child, f"{path}[{index}]")
 
 
 def _parse_uuid(ref: str) -> UUID | None:
@@ -222,36 +229,44 @@ def _parse_uuid(ref: str) -> UUID | None:
         return None
 
 
-def _allocate(value: object, ids: dict[str, UUID]) -> None:
-    for ref in _declared_refs(value):
+def _allocate(value: object, ids: dict[str, UUID], path: str) -> None:
+    for ref, location in _declared_refs(value, path):
         if ref in ids:
-            raise ValueError("duplicate temporary draft reference")
+            raise DraftReferenceError("duplicate temporary draft reference", location)
         if _parse_uuid(ref) is not None:
-            raise ValueError("temporary draft references must differ from stable IDs")
+            raise DraftReferenceError(
+                "temporary draft references must differ from stable IDs", location
+            )
         ids[ref] = uuid4()
 
 
-def _resolve(ref: DraftRef, ids: Mapping[str, UUID], *, allow_stable: bool) -> UUID:
+def _resolve(ref: DraftRef, ids: Mapping[str, UUID], location: str, *, allow_stable: bool) -> UUID:
     if isinstance(ref, str) and ref in ids:
         return ids[ref]
     stable = (ref if isinstance(ref, UUID) else _parse_uuid(ref)) if allow_stable else None
     if stable is None:
-        raise ValueError("draft contains an unresolved reference")
+        raise DraftReferenceError("draft contains an unresolved reference", location)
     return stable
 
 
-def _resolve_record(record: Record, ids: Mapping[str, UUID], *, allow_stable: bool) -> None:
+def _resolve_record(
+    record: Record, ids: Mapping[str, UUID], path: str, *, allow_stable: bool
+) -> None:
     for key, value in record.items():
+        location = f"{path}.{key}"
         if key in _REF_KEYS:
-            record[key] = str(_resolve(cast(str, value), ids, allow_stable=allow_stable))
+            record[key] = str(_resolve(cast(str, value), ids, location, allow_stable=allow_stable))
         elif key in _REF_LIST_KEYS:
             record[key] = [
-                str(_resolve(ref, ids, allow_stable=allow_stable)) for ref in cast(list[str], value)
+                str(_resolve(ref, ids, f"{location}[{index}]", allow_stable=allow_stable))
+                for index, ref in enumerate(cast(list[str], value))
             ]
         elif isinstance(value, list):
-            for child in cast(list[object], value):
+            for index, child in enumerate(cast(list[object], value)):
                 if isinstance(child, dict):
-                    _resolve_record(cast(Record, child), ids, allow_stable=allow_stable)
+                    _resolve_record(
+                        cast(Record, child), ids, f"{location}[{index}]", allow_stable=allow_stable
+                    )
 
 
 def allocate_candidate_ids(
@@ -259,8 +274,8 @@ def allocate_candidate_ids(
 ) -> tuple[PlanningDraftV2, dict[str, UUID]]:
     raw = candidate.model_dump(mode="json")
     ids: dict[str, UUID] = {}
-    _allocate(raw, ids)
-    _resolve_record(raw, ids, allow_stable=False)
+    _allocate(raw, ids, "draft")
+    _resolve_record(raw, ids, "draft", allow_stable=False)
     raw["schema_version"] = "planning-draft.v2"
     return PlanningDraftV2.model_validate(raw), ids
 
@@ -316,7 +331,7 @@ def apply_draft_patch(
     items = _index(_records(raw, "work_items"), "plan_item_id")
     edges = _index(_records(raw, "dependencies"), "predecessor_id", "successor_id")
     ids: dict[str, UUID] = {}
-    for operation in patch.operations:
+    for index, operation in enumerate(patch.operations):
         if next(evidence_findings(operation.model_dump(mode="json"), scope.source_refs), None):
             raise ValueError("patch evidence is outside the verified draft scope")
         if isinstance(operation, (UpdateObjective, UpdateItem, UpdateAcceptance)):
@@ -331,7 +346,9 @@ def apply_draft_patch(
         if operation.op not in scope.operations:
             raise ValueError("operation is outside the verified draft scope")
         if isinstance(operation, AddChild):
-            _allocate(operation.item.model_dump(mode="json"), ids)
+            _allocate(
+                operation.item.model_dump(mode="json"), ids, f"patch.operations[{index}].item"
+            )
     permitted = scope.target_ids | frozenset(ids.values())
     touched: set[tuple[UUID, ...]] = set()
     edited: set[UUID] = set()
@@ -344,7 +361,8 @@ def apply_draft_patch(
             raise ValueError("duplicate or conflicting draft operation")
         touched.add(key)
 
-    for operation in patch.operations:
+    for index, operation in enumerate(patch.operations):
+        path = f"patch.operations[{index}]"
         if isinstance(operation, UpdateObjective):
             if operation.target_id != patch.binding.draft_id:
                 raise ValueError("objective target must match the verified draft binding")
@@ -352,7 +370,7 @@ def apply_draft_patch(
             raw["objective"] = operation.objective.model_dump(mode="json")
         elif isinstance(operation, AddChild):
             record = operation.item.model_dump(mode="json")
-            _resolve_record(record, ids, allow_stable=True)
+            _resolve_record(record, ids, f"{path}.item", allow_stable=True)
             item_id = ids[operation.item.plan_item_id]
             parent = UUID(cast(str, record["parent_id"]))
             mark((item_id,), (parent,))
@@ -364,8 +382,10 @@ def apply_draft_patch(
             items[item_id,] = record
         elif isinstance(operation, (AddDependency, RemoveDependency)):
             pair = (
-                _resolve(operation.predecessor_id, ids, allow_stable=True),
-                _resolve(operation.successor_id, ids, allow_stable=True),
+                _resolve(
+                    operation.predecessor_id, ids, f"{path}.predecessor_id", allow_stable=True
+                ),
+                _resolve(operation.successor_id, ids, f"{path}.successor_id", allow_stable=True),
             )
             mark(pair, pair)
             pair_refs = (

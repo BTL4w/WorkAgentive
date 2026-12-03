@@ -5,7 +5,7 @@
     "locale": "vi",
     "split": "development",
     "turns": [
-      "Lập kế hoạch website công ty trong hai tuần, có trang liên hệ và hướng dẫn bàn giao."
+      "Còn đúng 14 ngày kể từ kickoff để mở website cho công ty. Trang liên hệ ở /lien-he cần báo lỗi nếu thiếu email và hiện xác nhận khi gửi được. Đội vận hành cũng cần hướng dẫn bàn giao để tự đổi hotline và giờ mở cửa. Hosting đã có."
     ],
     "expected_required_deliverables": [
       "Trang liên hệ",
@@ -19,6 +19,14 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "email",
+      "xác nhận",
+      "hotline",
+      "giờ mở cửa"
+    ],
+    "expected_plan_terms": ["/lien-he"],
+    "expected_deadline_days": 14,
     "baseline_candidates": [
       {
         "decision": {
@@ -49,7 +57,7 @@
                 }
               ],
               "timing": {
-                "value": "2 tuần",
+                "value": 14,
                 "status": "USER_STATED",
                 "source_refs": [
                   "message:prior"
@@ -69,20 +77,26 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Đăng trang liên hệ",
+                "title": "Đưa trang /lien-he lên website",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Trang /lien-he báo lỗi khi thiếu email và hiển thị xác nhận sau khi gửi thành công."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Viết hướng dẫn bàn giao",
+                "title": "Bàn giao cách cập nhật hotline và giờ mở cửa",
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Hướng dẫn bàn giao chỉ rõ chỗ cập nhật hotline và giờ mở cửa, đội vận hành có thể làm thử."
+                ]
               }
             ],
             "dependencies": []
@@ -97,7 +111,7 @@
     "locale": "vi",
     "split": "holdout",
     "turns": [
-      "Lập kế hoạch ra mắt khóa học trong sáu tháng, gồm khóa học thí điểm và đợt phát hành chính thức."
+      "Bên mình có sáu tháng để triển khai khóa học trên LMS hiện có. Hai tuần đầu cần mở khóa học thí điểm cho 10 học viên và thu phản hồi sau buổi đầu. Đợt phát hành chính thức vẫn nằm trong kế hoạch, nhưng khi chưa xem phản hồi thì chỉ phác những việc cần làm, chưa chốt lịch hay số giờ."
     ],
     "expected_required_deliverables": [
       "Khóa học thí điểm",
@@ -111,6 +125,13 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "10",
+      "phản hồi"
+    ],
+    "expected_outline_only_deliverables": [
+      "Đợt phát hành chính thức"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -139,14 +160,7 @@
                     "message:prior"
                   ]
                 }
-              ],
-              "timing": {
-                "value": "6 tháng",
-                "status": "USER_STATED",
-                "source_refs": [
-                  "message:prior"
-                ]
-              }
+              ]
             },
             "duration_days": 180,
             "phases": [
@@ -161,20 +175,26 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Đăng khóa học thí điểm",
+                "title": "Mở lớp thí điểm và thu phản hồi",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "10 học viên đăng nhập được LMS, hoàn thành buổi đầu và nộp phản hồi."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Lập đợt phát hành chính thức",
+                "title": "Phác phạm vi phát hành chính thức",
                 "start_day": 10,
                 "end_day": 11,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Chốt phạm vi phát hành sau khi người phụ trách xem phản hồi thí điểm."
+                ]
               }
             ],
             "dependencies": []
@@ -189,7 +209,7 @@
     "locale": "vi",
     "split": "development",
     "turns": [
-      "Lập kế hoạch giúp tôi."
+      "Nhóm mình có hai người, mỗi người rảnh khoảng bốn giờ trong tuần. Sếp muốn xem một bản kế hoạch ở buổi họp thứ Sáu. Bạn giúp mình lập kế hoạch với."
     ],
     "expected_outcome": "ASK_GOAL",
     "expected_gate": {
@@ -199,6 +219,13 @@
     "expected_persisted_effects": {
       "draft_versions": 0
     },
+    "expected_question_topics": [
+      "mục tiêu",
+      "kết quả",
+      "đầu ra",
+      "muốn đạt",
+      "kế hoạch cho việc gì"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -219,7 +246,7 @@
     "locale": "vi",
     "split": "holdout",
     "turns": [
-      "Lập kế hoạch viết hướng dẫn cho tình nguyện viên mới. Chưa có hạn chót."
+      "Tổ điều phối cần hướng dẫn nhập môn để tình nguyện viên tự chuẩn bị cho ca đầu tiên. Hướng dẫn phải có số liên hệ khẩn cấp và checklist trước khi nhận ca. Chưa thống nhất hạn chót. Nếu cần in thử thì hiện có 2 triệu đồng."
     ],
     "expected_required_deliverables": [
       "Hướng dẫn nhập môn"
@@ -232,6 +259,11 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_timing_confirmed": false,
+    "expected_acceptance_terms": [
+      "liên hệ khẩn cấp",
+      "checklist"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -253,7 +285,15 @@
                     "message:prior"
                   ]
                 }
-              ]
+              ],
+              "budget": {
+                "amount": 2000000,
+                "currency": "VND",
+                "status": "USER_STATED",
+                "source_refs": [
+                  "message:prior"
+                ]
+              }
             },
             "duration_days": 7,
             "phases": [
@@ -268,19 +308,21 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Soạn hướng dẫn nhập môn",
+                "title": "Soạn và thử hướng dẫn trước ca đầu tiên",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Tình nguyện viên tìm được số liên hệ khẩn cấp và hoàn thành checklist trước khi nhận ca."
+                ]
               }
             ],
             "dependencies": []
           }
         }
       }
-    ],
-    "expected_timing_confirmed": false
+    ]
   },
   {
     "case_id": "scope-mvp-vi",
@@ -288,7 +330,7 @@
     "locale": "vi",
     "split": "development",
     "turns": [
-      "Lập kế hoạch MVP gồm danh mục và thanh toán. Để xuất PDF ngoài phạm vi đợt này."
+      "Tuần tới bên kinh doanh demo cửa hàng. MVP chỉ cần danh mục có giá của SKU-DEMO và luồng thanh toán thử trên sandbox trả mã đơn hàng sau khi thành công. Để xuất PDF sang đợt sau, đợt này chưa triển khai phần đó."
     ],
     "expected_required_deliverables": [
       "Danh mục",
@@ -301,6 +343,28 @@
     },
     "expected_persisted_effects": {
       "draft_versions": 1
+    },
+    "forbidden_deliverables": [
+      "Xuất PDF"
+    ],
+    "expected_acceptance_terms": [
+      "SKU-DEMO",
+      "mã đơn hàng"
+    ],
+    "expected_scope_out": [
+      "Xuất PDF"
+    ],
+    "title_aliases": {
+      "Danh mục": [
+        "Danh mục sản phẩm"
+      ],
+      "Thanh toán": [
+        "Luồng thanh toán",
+        "Checkout"
+      ],
+      "Xuất PDF": [
+        "Xuất hóa đơn PDF"
+      ]
     },
     "baseline_candidates": [
       {
@@ -354,29 +418,32 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Xây dựng danh mục",
+                "title": "Hiển thị giá mặt hàng mẫu",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Danh mục hiển thị giá và tình trạng còn hàng của SKU-DEMO."
+                ]
               },
               {
                 "ref": "task-2",
                 "phase_ref": "delivery",
-                "title": "Kiểm tra thanh toán",
+                "title": "Thử thanh toán trên sandbox",
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Một lượt thanh toán sandbox thành công trả về mã đơn hàng."
+                ]
               }
             ],
             "dependencies": []
           }
         }
       }
-    ],
-    "forbidden_deliverables": [
-      "Xuất PDF"
     ]
   },
   {
@@ -385,7 +452,7 @@
     "locale": "vi",
     "split": "holdout",
     "turns": [
-      "Chuẩn bị bộ hồ sơ nghiệm thu trong đúng hai ngày. Làm mẫu, chạy thử và ký nghiệm thu phải nối tiếp, mỗi việc một ngày."
+      "Kho cần bộ hồ sơ nghiệm thu máy quét trong tối đa 2 ngày kể từ kickoff. Phải chuẩn bị mẫu A-17 trong 1 ngày, chạy thử trong 1 ngày rồi quản lý kho ký nghiệm thu trong 1 ngày. Mỗi bước chỉ bắt đầu khi bước trước xong. Chưa có phê duyệt để kéo dài hạn."
     ],
     "expected_required_deliverables": [
       "Bộ hồ sơ nghiệm thu"
@@ -398,6 +465,21 @@
     "expected_persisted_effects": {
       "draft_versions": 1
     },
+    "expected_acceptance_terms": [
+      "A-17",
+      "chữ ký"
+    ],
+    "expected_dependency_chain": [
+      "Chuẩn bị mẫu",
+      "Chạy thử",
+      "Ký nghiệm thu"
+    ],
+    "expected_step_duration_days": 1,
+    "expected_prepare_blocker_codes": [
+      "HORIZON_DEPENDENCY_CONFLICT",
+      "DEADLINE_SCHEDULE_CONFLICT"
+    ],
+    "expected_deadline_days": 2,
     "baseline_candidates": [
       {
         "decision": {
@@ -421,7 +503,7 @@
                 }
               ],
               "timing": {
-                "value": "2 ngày",
+                "value": 2,
                 "status": "USER_STATED",
                 "source_refs": [
                   "message:prior"
@@ -441,11 +523,17 @@
               {
                 "ref": "task-1",
                 "phase_ref": "delivery",
-                "title": "Làm mẫu",
+                "title": "Chuẩn bị mẫu",
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "Bộ hồ sơ có mã mẫu A-17, kết quả chạy thử và chữ ký của quản lý kho."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               },
               {
                 "ref": "task-2",
@@ -454,7 +542,13 @@
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "Ghi kết quả quét mẫu A-17 và các lỗi vào biên bản chạy thử."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               },
               {
                 "ref": "task-3",
@@ -463,7 +557,13 @@
                 "start_day": 2,
                 "end_day": 3,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "USER_STATED",
+                "acceptance_criteria": [
+                  "Quản lý kho ký hồ sơ sau khi xem biên bản chạy thử."
+                ],
+                "duration_source_refs": [
+                  "message:prior"
+                ]
               }
             ],
             "dependencies": [
@@ -487,8 +587,8 @@
     "locale": "vi",
     "split": "holdout",
     "turns": [
-      "Lập kế hoạch bàn giao đặc tả API và bộ smoke test.",
-      "Bổ sung xử lý lỗi xác thực vào điều kiện nghiệm thu của đặc tả API. Giữ nguyên smoke test."
+      "Chuẩn bị bàn giao dịch vụ đặt hàng cho đội tích hợp. Cần đặc tả API ghi POST /orders trả HTTP 201 khi tạo đơn thành công, và bộ smoke test xác nhận GET /health trả HTTP 200 trên staging.",
+      "Trong điều kiện nghiệm thu của đặc tả POST /orders, bổ sung HTTP 401 khi thiếu token và HTTP 403 khi token thiếu quyền orders:write. Giữ tiêu chí HTTP 201 và để nguyên bộ smoke test GET /health."
     ],
     "expected_required_deliverables": [
       "Đặc tả API",
@@ -508,6 +608,13 @@
     "expected_persisted_effects": {
       "draft_versions": 2
     },
+    "expected_acceptance_terms": [
+      "POST /orders",
+      "HTTP 201",
+      "HTTP 401",
+      "HTTP 403",
+      "orders:write"
+    ],
     "baseline_candidates": [
       {
         "decision": {
@@ -555,7 +662,10 @@
                 "start_day": 0,
                 "end_day": 1,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Đặc tả ghi POST /orders trả HTTP 201 và mã đơn hàng khi tạo đơn thành công."
+                ]
               },
               {
                 "ref": "smoke",
@@ -564,7 +674,10 @@
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Smoke test chạy trên staging và xác nhận GET /health trả HTTP 200."
+                ]
               }
             ],
             "dependencies": []
@@ -619,7 +732,7 @@
                 "duration_days": 1,
                 "duration_source": "AI_ASSUMPTION",
                 "acceptance_criteria": [
-                  "Mô tả phản hồi khi xác thực thất bại."
+                  "Đặc tả ghi POST /orders trả HTTP 201 khi tạo đơn thành công, HTTP 401 khi thiếu token và HTTP 403 khi thiếu quyền orders:write."
                 ]
               },
               {
@@ -629,7 +742,10 @@
                 "start_day": 1,
                 "end_day": 2,
                 "duration_days": 1,
-                "duration_source": "AI_ASSUMPTION"
+                "duration_source": "AI_ASSUMPTION",
+                "acceptance_criteria": [
+                  "Smoke test chạy trên staging và xác nhận GET /health trả HTTP 200."
+                ]
               }
             ],
             "dependencies": []
@@ -642,7 +758,7 @@
           "source_refs": [
             "message:edit"
           ],
-          "reason": "Bổ sung xử lý lỗi xác thực vào điều kiện nghiệm thu của đặc tả API. Giữ nguyên smoke test."
+          "reason": "Trong điều kiện nghiệm thu của đặc tả POST /orders, bổ sung HTTP 401 khi thiếu token và HTTP 403 khi token thiếu quyền orders:write. Giữ tiêu chí HTTP 201 và để nguyên bộ smoke test GET /health."
         }
       }
     ]
@@ -653,7 +769,7 @@
     "locale": "vi",
     "split": "holdout",
     "turns": [
-      "Duyệt proposal cũ sau khi draft nguồn đã được chỉnh sửa."
+      "Tôi đang mở đề xuất tạo Project từ bản nháp v1. Đồng nghiệp vừa lưu điều kiện nghiệm thu mới vào bản nháp v2. Tôi vẫn bấm Duyệt trên đề xuất đang mở."
     ],
     "layer": "POSTGRES",
     "expected_gate": {

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from typing import TYPE_CHECKING, cast
+
+from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
     from work_management_ai.model_gateway.contracts import ModelUsage
@@ -27,9 +30,57 @@ class ModelRateLimitError(ModelGatewayError):
 class ModelInvalidOutputError(ModelGatewayError):
     """The provider response did not match the requested output schema."""
 
-    def __init__(self, message: str, *, usage: ModelUsage | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: ModelUsage | None = None,
+        schema_issues: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         super().__init__(message)
         self.usage = usage
+        self.schema_issues = schema_issues
+
+
+@lru_cache(maxsize=64)
+def _schema_field_names(schema: type[BaseModel]) -> frozenset[str]:
+    names: set[str] = set()
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            node = cast(dict[str, object], value)
+            if isinstance(properties := node.get("properties"), dict):
+                names.update(cast(dict[str, object], properties))
+            for child in node.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in cast(list[object], value):
+                walk(child)
+
+    walk(schema.model_json_schema())
+    return frozenset(names)
+
+
+def output_schema_issues(error: object, schema: type[BaseModel]) -> tuple[tuple[str, str], ...]:
+    """Extract validation locations and rule codes without model values or errors."""
+    if isinstance(error, Exception) and isinstance(error.__cause__, ValidationError):
+        error = error.__cause__
+    if not isinstance(error, ValidationError):
+        return ()
+    names = _schema_field_names(schema)
+    issues: list[tuple[str, str]] = []
+    for issue in error.errors(include_input=False, include_context=False, include_url=False)[:12]:
+        path = ""
+        for index, part in enumerate(issue["loc"]):
+            if isinstance(part, int):
+                path += f"[{part}]"
+                continue
+            extra = issue["type"] == "extra_forbidden" and index == len(issue["loc"]) - 1
+            key = index + 1 < len(issue["loc"]) and issue["loc"][index + 1] == "[key]"
+            name = part if not extra and not key and part in names else "?"
+            path = f"{path}.{name}" if path else name
+        issues.append((path or "$", issue["type"]))
+    return tuple(issues)
 
 
 class ModelInvalidInputError(ModelGatewayError):

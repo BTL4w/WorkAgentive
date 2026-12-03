@@ -6,6 +6,7 @@ import subprocess
 import sys
 from typing import Any
 
+from .adaptive_hosted import read_hosted_promotion, read_production_promotion
 from .adaptive_planning import evaluate_adaptive_matrix, measure_adaptive_postgres
 from .orchestrator_tool_loop import evaluate_tool_loop
 from .phase5_cases import load_cases
@@ -62,7 +63,10 @@ def main() -> int:
     }
     adaptive = asyncio.run(
         evaluate_adaptive_matrix(
-            baseline_boundaries=baseline_boundaries, adaptive_boundaries=measure_adaptive_postgres()
+            baseline_boundaries=baseline_boundaries,
+            adaptive_boundaries=measure_adaptive_postgres(),
+            hosted=read_hosted_promotion(),
+            production_status=read_production_promotion(),
         )
     )
     reports["adaptive_planning"] = adaptive.model_dump(mode="json")

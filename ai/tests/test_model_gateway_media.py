@@ -41,6 +41,7 @@ class FakeStructuredModel:
     def __init__(self, outcome: object) -> None:
         self.outcome = outcome
         self.messages: object = None
+        self.response_metadata: dict[str, object] = {}
 
     async def ainvoke(self, messages: object) -> object:
         self.messages = messages
@@ -50,6 +51,7 @@ class FakeStructuredModel:
             "raw": AIMessage(
                 content="",
                 usage_metadata={"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+                response_metadata=self.response_metadata,
             ),
             "parsed": self.outcome,
             "parsing_error": None,
@@ -231,6 +233,26 @@ async def test_mock_failed_output_retains_configured_usage() -> None:
     with pytest.raises(ModelInvalidOutputError) as captured:
         await gateway.generate_structured(request)
     assert captured.value.usage == ModelUsage(200, 80)
+
+
+@pytest.mark.asyncio
+async def test_openrouter_reports_cost_when_present_even_on_schema_error() -> None:
+    chat = FakeChatModel({"wrong": "shape"})
+    chat.structured.response_metadata = {"token_usage": {"cost": 0.00042}}
+
+    def factory(**_: object) -> FakeChatModel:
+        return chat
+
+    gateway = StructuredOutputGateway(
+        model_name="test",
+        api_key=SecretStr("test"),
+        provider="openrouter",
+        chat_model_factory=factory,
+    )
+    with pytest.raises(ModelInvalidOutputError) as captured:
+        await gateway.generate_structured(text_request())
+    assert captured.value.usage is not None
+    assert captured.value.usage.cost_usd == 0.00042
 
 
 @pytest.mark.asyncio

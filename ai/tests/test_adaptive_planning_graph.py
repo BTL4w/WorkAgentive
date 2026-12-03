@@ -1,5 +1,6 @@
 """Adaptive planning saves sufficient drafts and repairs only actionable failures."""
 
+import json
 from dataclasses import replace
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_graph import (
     AdaptivePlanningRejection,
     AdaptivePlanningState,
+    PlanningRepairFeedback,
     run_adaptive_planning,
 )
 from work_management_ai.workflows.planning.adaptive_patch import (
@@ -76,7 +78,13 @@ class Store:
         self.binding = DraftBinding(draft_id=uuid4(), draft_version=1, fingerprint="f" * 64)
         self.last_repair: tuple[tuple[str, ...], str | None] | None = None
 
-    async def record_repair(self, codes: tuple[str, ...], candidate_digest: str | None) -> None:
+    async def record_repair(
+        self,
+        codes: tuple[str, ...],
+        candidate_digest: str | None,
+        *,
+        feedback: tuple[PlanningRepairFeedback, ...] = (),
+    ) -> None:
         self.last_repair = codes, candidate_digest
 
     async def save_candidate(self, candidate: PlanningDraftCandidate) -> DraftBinding:
@@ -145,6 +153,39 @@ async def test_graph_repairs_rejected_draft_without_unnecessary_extra_call() -> 
     )
     assert result.binding == store.binding and result.model_calls_used == store.calls == 2
     model.assert_complete()
+
+
+@pytest.mark.asyncio
+async def test_graph_repair_points_to_invalid_field_without_echoing_candidate_text() -> None:
+    class CaptureGateway(MockModelGateway):
+        repair_payload: dict[str, object]
+
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            self.repair_payload = json.loads(request.messages[-1].content)
+            return await super().generate_structured(request)
+
+    valid = candidate()
+    invalid = {**valid, "horizon_days": "private invalid value"}
+    gateway = CaptureGateway(
+        fixtures={},
+        sequence_fixtures={
+            "planning.adaptive.en.create": (
+                {"draft": invalid},
+                {"draft": valid},
+            )
+        },
+    )
+    store = Store()
+    result = await run_adaptive_planning(
+        state(), gateway=gateway, context_port=Context(), persistence=store
+    )
+
+    assert result.binding == store.binding and store.calls == 1
+    assert gateway.repair_payload["repair_codes"] == ["INVALID_SHAPE"]
+    assert "draft.horizon_days" in json.dumps(gateway.repair_payload["repair_feedback"])
+    assert "private invalid value" not in json.dumps(gateway.repair_payload)
 
 
 @pytest.mark.asyncio
@@ -252,3 +293,31 @@ async def test_adaptive_skills_activate_for_matching_goals_and_skip_unneeded_ski
     assert ("# Construct a project plan" in prompt) == (mode == "create")
     assert ("# Maintain a project plan" in prompt) == (mode == "revise")
     assert "# Evaluate a plan" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skills", [(), ("construct_project_plan@1",)])
+async def test_new_plan_prompt_guides_verifiable_criteria_for_stated_outcomes_and_deadlines(
+    skills: tuple[str, ...],
+) -> None:
+    class PromptCaptureGateway(MockModelGateway):
+        system_prompt: str = ""
+
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            self.system_prompt = request.messages[0].content
+            return await super().generate_structured(request)
+
+    gateway = PromptCaptureGateway(fixtures={"planning.adaptive.en.create": {"draft": candidate()}})
+    result = await run_adaptive_planning(
+        replace(state(), skill_refs=skills),
+        gateway=gateway,
+        context_port=Context(),
+        persistence=Store(),
+    )
+
+    assert result.outcome == "DRAFT_AVAILABLE"
+    assert "success_criteria" in gateway.system_prompt
+    assert "14 days" not in gateway.system_prompt
+    assert "small-brief" not in gateway.system_prompt

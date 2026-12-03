@@ -17,6 +17,7 @@ from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
     ModelUnavailableError,
     normalize_model_error,
+    output_schema_issues,
 )
 from work_management_ai.model_gateway.tool_contracts import (
     ToolModelRequest,
@@ -148,6 +149,7 @@ class MockModelGateway:
             raise ModelInvalidOutputError(
                 "model output failed schema validation",
                 usage=self._usage_fixtures.get(request.invocation_key),
+                schema_issues=output_schema_issues(error, request.output_schema),
             ) from error
 
         return StructuredModelResponse(
