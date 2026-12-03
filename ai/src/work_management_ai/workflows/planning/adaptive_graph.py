@@ -12,6 +12,7 @@ from pydantic.json_schema import DEFAULT_REF_TEMPLATE, GenerateJsonSchema, JsonS
 
 from work_management_ai.agents.planning.skills import (
     CONSTRUCT_PLAN,
+    LEGACY_CONSTRUCT_PLAN,
     MAINTAIN_PLAN,
     load_adaptive_skill,
 )
@@ -300,9 +301,10 @@ async def run_adaptive_planning(
             "NEEDS_INPUT", used, state.current_binding, _scope_question(state.locale)
         )
 
-    skill = load_adaptive_skill(
-        CONSTRUCT_PLAN if state.current_draft is None else MAINTAIN_PLAN, state.skill_refs
-    )
+    skill_ref = MAINTAIN_PLAN
+    if state.current_draft is None:
+        skill_ref = CONSTRUCT_PLAN if CONSTRUCT_PLAN in state.skill_refs else LEGACY_CONSTRUCT_PLAN
+    skill = load_adaptive_skill(skill_ref, state.skill_refs)
     instructions = _INSTRUCTIONS if skill is None else f"{_INSTRUCTIONS}\n\n{skill}"
     data: dict[str, object] = {
         "brief": state.user_brief,

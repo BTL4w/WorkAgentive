@@ -765,6 +765,7 @@ def runner_digest() -> str:
         "agents/planning/harness.py",
         "agents/planning/agent.adaptive.yaml",
         "agents/planning/agent.adaptive-skills.yaml",
+        "agents/planning/agent.adaptive-skills.v2.yaml",
         "evaluation/adaptive_assessment.py",
         "evaluation/adaptive_hosted.py",
         "evaluation/adaptive_planning.py",

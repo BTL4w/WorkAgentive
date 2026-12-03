@@ -7,11 +7,13 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel
 
+from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
     StructuredModelResponse,
 )
 from work_management_ai.model_gateway.mock import MockModelGateway
+from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
 from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_graph import (
@@ -321,3 +323,43 @@ async def test_new_plan_prompt_guides_verifiable_criteria_for_stated_outcomes_an
     assert "success_criteria" in gateway.system_prompt
     assert "14 days" not in gateway.system_prompt
     assert "small-brief" not in gateway.system_prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent_version", "construct_ref", "uses_revised_guidance"),
+    [("2.1.0", "construct_project_plan@1", False), ("2.2.0", "construct_project_plan@2", True)],
+)
+async def test_construct_guidance_is_selected_by_saved_agent_version(
+    agent_version: str, construct_ref: str, uses_revised_guidance: bool
+) -> None:
+    class RecordingGateway(MockModelGateway):
+        system_prompt: str = ""
+
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            self.system_prompt = request.messages[0].content
+            return await super().generate_structured(request)
+
+    manifest = load_yaml_resource(
+        "work_management_ai.agents.planning",
+        ADAPTIVE_PLANNING_MANIFESTS[agent_version],
+        GoalDirectedAgentManifest,
+    )
+    assert manifest.agent.version == agent_version
+    assert construct_ref in manifest.allowed_skills
+    gateway = RecordingGateway(fixtures={"planning.adaptive.en.create": {"draft": candidate()}})
+    result = await run_adaptive_planning(
+        replace(state(), skill_refs=manifest.allowed_skills),
+        gateway=gateway,
+        context_port=Context(),
+        persistence=Store(),
+    )
+
+    assert result.outcome == "DRAFT_AVAILABLE"
+    assert "# Construct a project plan" in gateway.system_prompt
+    assert (
+        "including any stated delivery deadline rather than leaving it only in the objective"
+        in gateway.system_prompt
+    ) is uses_revised_guidance

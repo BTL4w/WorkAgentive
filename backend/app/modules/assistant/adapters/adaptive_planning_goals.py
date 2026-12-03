@@ -24,7 +24,8 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStatus,
 )
 from work_management_ai.agents.planning.contracts import (
-    ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
+    ADAPTIVE_PLANNING_AGENT_VERSION,
+    ADAPTIVE_PLANNING_MANIFESTS,
     AdaptivePlanningError,
     AdaptivePlanningGoal,
     AdaptivePlanningReceipt,
@@ -344,7 +345,8 @@ class AssistantAdaptivePlanning:
                     idempotency_key=f"assistant:{handoff.source_turn_ref}:planning:create:v2",
                     planning_agent_version=(
                         handoff.target_agent_version
-                        if handoff.target_agent_version == ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION
+                        if handoff.target_agent_version in ADAPTIVE_PLANNING_MANIFESTS
+                        and handoff.target_agent_version != ADAPTIVE_PLANNING_AGENT_VERSION
                         else None
                     ),
                 )

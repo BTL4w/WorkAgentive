@@ -330,11 +330,11 @@ async def test_adaptive_matrix_keeps_mock_success_separate_from_hosted_promotion
         scoped = candidate[f"revise-deliverable-{locale}"]
         assert scoped.status == "PASS" and scoped.unaffected_preservation == 1
         assert scoped.changed_ids == {"api"} and scoped.preserved_draft_id
-        assert scoped.loaded_skills == ("construct_project_plan@1", "maintain_project_plan@1")
+        assert scoped.loaded_skills == ("construct_project_plan@2", "maintain_project_plan@1")
         ablation = next(
             case for case in report.mock["without_maintain"].cases if case.case_id == scoped.case_id
         )
-        assert ablation.loaded_skills == ("construct_project_plan@1",)
+        assert ablation.loaded_skills == ("construct_project_plan@2",)
         assert ablation.input_tokens is None
 
 

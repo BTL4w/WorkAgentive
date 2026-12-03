@@ -12,12 +12,15 @@ _PACKAGES = {
 }
 
 
-CONSTRUCT_PLAN = "construct_project_plan@1"
+LEGACY_CONSTRUCT_PLAN = "construct_project_plan@1"
+CONSTRUCT_PLAN = "construct_project_plan@2"
 MAINTAIN_PLAN = "maintain_project_plan@1"
 EVALUATE_PLAN = "evaluate_plan@1"
 _ADAPTIVE_PACKAGES = {
-    reference: f"work_management_ai.skills.{reference.split('@', 1)[0]}"
-    for reference in (CONSTRUCT_PLAN, MAINTAIN_PLAN, EVALUATE_PLAN)
+    LEGACY_CONSTRUCT_PLAN: "work_management_ai.skills.construct_project_plan",
+    CONSTRUCT_PLAN: "work_management_ai.skills.construct_project_plan.v2",
+    MAINTAIN_PLAN: "work_management_ai.skills.maintain_project_plan",
+    EVALUATE_PLAN: "work_management_ai.skills.evaluate_plan",
 }
 ADAPTIVE_SKILL_RESOURCES = tuple((package, "skill.yaml") for package in _ADAPTIVE_PACKAGES.values())
 

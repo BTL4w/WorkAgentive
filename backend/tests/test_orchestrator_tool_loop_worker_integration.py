@@ -381,7 +381,7 @@ async def run_candidate_turn(
             for pin in registry.specialist_pins(
                 goal_directed=True,
                 versions={
-                    AgentId.PLANNING: ("2.1.0" if skills else "2.0.0")
+                    AgentId.PLANNING: ("2.2.0" if skills else "2.0.0")
                     if adaptive
                     else next(
                         item.version
@@ -544,6 +544,16 @@ async def run_candidate_turn(
                 "constraints",
                 "expected_result",
             }
+            if skills:
+                async with engine.connect() as connection:
+                    started_version = await connection.scalar(
+                        text(
+                            "SELECT payload->>'planning_agent_version' FROM workflow_jobs "
+                            "WHERE organization_id=:org AND job_type='planning.start'"
+                        ),
+                        {"org": organization_id},
+                    )
+                assert started_version == "2.2.0"
             planning_worker = JobService(
                 transaction_factory=planning_transactions,
                 handlers=build_planning_job_handlers(
