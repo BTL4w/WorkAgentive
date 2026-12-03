@@ -55,6 +55,12 @@ from app.modules.work.planning.adapters.database_models import (
     TaskDependencyModel,
 )
 from app.modules.work.planning.domain.project_weeks import ProjectWeekStatus
+from work_management_ai.workflows.planning.planning_assessment import (
+    LivePlanSnapshot,
+    assess_completion,
+    deliverable_branches,
+    forecast_plan,
+)
 
 
 async def approved_project_deadline(
@@ -70,23 +76,6 @@ async def approved_project_deadline(
         )
     )
     return date.fromisoformat(deadline) if deadline is not None else None
-
-
-def _deliverable_branches(approved: ApprovedPlanOutlineV1) -> dict[UUID, set[UUID]]:
-    children: dict[UUID, list[UUID]] = defaultdict(list)
-    for item in approved.outline.work_items:
-        children[item.parent_id].append(item.id)
-    branches: dict[UUID, set[UUID]] = {}
-    for deliverable in approved.outline.deliverables:
-        branch: set[UUID] = set()
-        pending = list(children[deliverable.id])
-        while pending:
-            item_id = pending.pop()
-            if item_id not in branch:
-                branch.add(item_id)
-                pending.extend(children[item_id])
-        branches[deliverable.id] = branch
-    return branches
 
 
 class LivePlanRepairRepository:
@@ -233,7 +222,7 @@ class LivePlanRepairRepository:
                 )
             )
 
-        branches = _deliverable_branches(approved)
+        branches = deliverable_branches(approved.outline)
         deliverables: list[LiveDeliverableProgress] = []
         for deliverable in approved.outline.deliverables:
             branch = branches[deliverable.id]
@@ -276,7 +265,7 @@ class LivePlanRepairRepository:
                     tasks=mapped,
                 )
             )
-        return DeliverableProgress(
+        progress = DeliverableProgress(
             project_id=project_id,
             captured_at=captured_at,
             outline_available=True,
@@ -290,6 +279,21 @@ class LivePlanRepairRepository:
                 )
                 for criterion in approved.outline.success_criteria
             ),
+        )
+        # Task attestations do not verify outcome criteria. There is currently no
+        # approved outcome-attestation source or reviewed comparison cohort.
+        return progress.model_copy(
+            update={
+                "completion_assessment": assess_completion(approved, progress),
+                "forecast": forecast_plan(
+                    LivePlanSnapshot(
+                        organization_id=organization_id,
+                        project_id=project_id,
+                        captured_at=captured_at,
+                    ),
+                    (),
+                ),
+            }
         )
 
     async def build_schedule_repair(
@@ -511,7 +515,7 @@ class LivePlanRepairRepository:
 
         affected_deliverables: tuple[ScheduleDeliverableImpact, ...] = ()
         if outline is not None:
-            branches = _deliverable_branches(outline)
+            branches = deliverable_branches(outline.outline)
             affected_plan_items = {
                 plan_id
                 for plan_id, task_id in outline.task_ids_by_plan_item.items()

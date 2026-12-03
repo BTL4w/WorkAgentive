@@ -489,6 +489,7 @@ async def _run_worker_with_tracing(
         task_service=task_service,
         project_service=project_service,
         planning_service=manual_planning_service,
+        project_progress=proposal_service,
     )
     work_tool_executor = RecordingToolExecutor(
         transaction_factory=assistant_transaction_factory,

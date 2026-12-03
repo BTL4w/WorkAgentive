@@ -45,6 +45,26 @@ export const deliverableProgressSchema = z.object({
     })),
   })),
   success_criteria: z.array(liveCriterionSchema),
+  completion_assessment: z.object({
+    status: z.enum(["READY_FOR_CLOSURE_REVIEW", "INCOMPLETE", "UNKNOWN"]),
+    criteria: z.array(z.object({
+      criterion_id: z.uuid(),
+      status: z.enum(["SATISFIED", "MISSING", "UNKNOWN", "OPTIONAL"]),
+      verification: z.string().nullish(),
+      deliverable_id: z.uuid().nullish(),
+      work_item_id: z.uuid().nullish(),
+      statement: z.string(),
+    })),
+    deliverables: z.array(z.object({
+      deliverable_id: z.uuid(),
+      remaining_plan_item_ids: z.array(z.uuid()),
+    })),
+  }).nullish(),
+  forecast: z.object({
+    status: z.enum(["UNKNOWN", "ESTIMATED"]),
+    earliest_date: z.iso.date().nullable(),
+    latest_date: z.iso.date().nullable(),
+  }).nullish(),
 });
 
 export type ScheduleRepairPrepared = z.infer<typeof scheduleRepairPreparedSchema>;

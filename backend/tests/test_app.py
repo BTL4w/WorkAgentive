@@ -169,6 +169,13 @@ async def test_openapi_document_is_available() -> None:
     assert progress["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/DeliverableProgress"
     }
+    progress_schema = response.json()["components"]["schemas"]["DeliverableProgress"]
+    assert progress_schema["properties"]["completion_assessment"]["anyOf"][0] == {
+        "$ref": "#/components/schemas/CompletionAssessment"
+    }
+    assert progress_schema["properties"]["forecast"]["anyOf"][0] == {
+        "$ref": "#/components/schemas/PlanningForecast"
+    }
     assert prepare["post"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/ScheduleRepairPrepared"
     }

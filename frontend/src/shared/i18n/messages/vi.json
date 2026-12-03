@@ -555,6 +555,20 @@
       "progress": "Tiến độ deliverable",
       "reschedule": "Xem xét đổi lịch",
       "noOutline": "Dự án này chưa có outline đã duyệt.",
+      "completion": {
+        "READY_FOR_CLOSURE_REVIEW": "Đủ điều kiện để xem xét kết thúc dự án",
+        "INCOMPLETE": "Dự án còn điều kiện hoàn thành chưa đạt",
+        "UNKNOWN": "Chưa xác định được dự án có đủ điều kiện kết thúc"
+      },
+      "outcome": {
+        "SATISFIED": "Đã xác minh",
+        "MISSING": "Thiếu bằng chứng",
+        "UNKNOWN": "Chưa xác định có áp dụng",
+        "OPTIONAL": "Không bắt buộc khi kết thúc dự án"
+      },
+      "forecastUnknown": "Chưa có dự báo vì thiếu dữ liệu lịch sử tương đồng.",
+      "verificationNeeded": "Bằng chứng cần có: {verification}",
+      "forecastRange": "Khoảng thời gian hoàn thành dự báo từ dữ liệu lịch sử: {earliest} đến {latest}.",
       "loading": "Đang tải tiến độ deliverable…",
       "task": "Công việc",
       "chooseTask": "Chọn công việc",

@@ -1,6 +1,7 @@
 # pyright: reportUnknownParameterType=false, reportMissingParameterType=false
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -9,6 +10,9 @@ from app.modules.assistant.adapters.work_tools import RecordingToolExecutor, Wor
 from app.modules.assistant.domain.models import InvocationStatus, ToolInvocation
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.domain.live_plan_change import DeliverableProgress
+from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
+from app.modules.work.domain.projects import Project
 from app.modules.work.planning.domain.acceptance_criteria import AcceptanceCriterion
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -17,6 +21,13 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.manifests import ToolManifest, load_yaml_resource
 from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
+from work_management_ai.workflows.planning.planning_assessment import (
+    AssessedOutlineSource,
+    CompletionAssessment,
+    PlanningForecast,
+)
 
 
 class Resolver:
@@ -208,6 +219,161 @@ async def test_acceptance_criterion_read_reuses_manual_visibility_service() -> N
     assert result.status == "SUCCEEDED"
     assert result.typed_output["resolution"] == "UNIQUE"
     assert result.evidence[0].resource_id == criterion.id
+
+
+@pytest.mark.asyncio
+async def test_project_assessment_evidence_is_scoped_and_revalidated() -> None:
+    now = datetime.now(UTC)
+    actor = AuthenticatedActor(
+        user_id=uuid4(),
+        email="manager@example.test",
+        display_name="Manager",
+        membership_id=uuid4(),
+        organization_id=uuid4(),
+        organization_name="Tenant",
+        role=MembershipRole.MANAGER,
+    )
+    project = Project(uuid4(), actor.organization_id, "Release", None, 1, now, now)
+    source = AssessedOutlineSource(proposal_id=uuid4(), proposal_version=1, approval_id=uuid4())
+    outline = ApprovedPlanOutlineV1(
+        proposal_id=source.proposal_id,
+        proposal_version=1,
+        approval_id=source.approval_id,
+        review_fingerprint="a" * 64,
+        draft_binding=DraftBinding(draft_id=uuid4(), draft_version=1, fingerprint="b" * 64),
+        outline=SharedPlanOutline(
+            objective="Launch",
+            scope_in=(),
+            scope_out=(),
+            success_criteria=(),
+            deliverables=(),
+            work_items=(),
+            milestones=(),
+            dependencies=(),
+            review_checkpoints=(),
+        ),
+        remaining_item_ids=(),
+        task_ids_by_plan_item={},
+        milestone_ids_by_plan_item={},
+    )
+    current_actor = actor
+    status = "INCOMPLETE"
+    reads = 0
+
+    class ActorResolver:
+        async def resolve(
+            self, *, organization_id: UUID, membership_id: UUID
+        ) -> AuthenticatedActor:
+            return current_actor
+
+    class Projects:
+        async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project:
+            assert actor.organization_id == project.organization_id and project_id == project.id
+            return project
+
+        async def get_approved_plan_outline(
+            self, *, actor: AuthenticatedActor, project_id: UUID
+        ) -> ApprovedPlanOutlineV1:
+            assert actor.organization_id == project.organization_id and project_id == project.id
+            return outline
+
+    class Progress:
+        async def read_deliverable_progress(
+            self, *, actor: AuthenticatedActor, project_id: UUID
+        ) -> DeliverableProgress:
+            nonlocal reads
+            assert actor.role is MembershipRole.MANAGER and project_id == project.id
+            reads += 1
+            captured_at = now + timedelta(seconds=reads)
+            return DeliverableProgress(
+                project_id=project_id,
+                captured_at=captured_at,
+                outline_available=True,
+                completion_assessment=CompletionAssessment(
+                    project_id=project_id,
+                    observed_at=captured_at,
+                    outline_source=source,
+                    status="INCOMPLETE" if status == "INCOMPLETE" else "UNKNOWN",
+                    criteria=(),
+                    deliverables=(),
+                ),
+                forecast=PlanningForecast(
+                    status="UNKNOWN",
+                    observed_at=captured_at,
+                    comparison_basis=None,
+                    reason="COMPARISON_BASIS_UNAVAILABLE",
+                ),
+            )
+
+    executor = WorkToolExecutor(
+        actor_resolver=ActorResolver(),
+        tool_registry=registry(),
+        task_service=object(),  # type: ignore[arg-type]
+        project_service=Projects(),  # type: ignore[arg-type]
+        planning_service=object(),  # type: ignore[arg-type]
+        project_progress=Progress(),
+    )
+    request = ToolExecutionRequest(
+        agent_run_id=uuid4(),
+        tool_id="work.read_resource",
+        tool_version="1.0.0",
+        call_id="project",
+        actor=ActorReference(
+            membership_id=actor.membership_id, organization_id=actor.organization_id
+        ),
+        typed_input={"resource_type": "PROJECT", "reference": str(project.id)},
+        idempotency_key="project-read",
+    )
+    result = await executor.execute(request)
+    assert "INCOMPLETE" in str(result.typed_output["evidence"])
+    assert "COMPARISON_BASIS_UNAVAILABLE" in str(result.typed_output["evidence"])
+    assert await executor.verify_reference(actor, result.evidence[0])
+    status = "UNKNOWN"
+    assert not await executor.verify_reference(actor, result.evidence[0])
+    current_actor = replace(actor, role=MembershipRole.EMPLOYEE)
+    stored = ToolInvocation(
+        id=uuid4(),
+        organization_id=actor.organization_id,
+        agent_run_id=request.agent_run_id,
+        tool_id=request.tool_id,
+        tool_version=request.tool_version,
+        risk_level="READ_ONLY",
+        typed_input=dict(request.typed_input),
+        typed_output=dict(result.typed_output),
+        context_references=tuple(ref.model_dump(mode="json") for ref in result.evidence),
+        status=InvocationStatus.SUCCEEDED,
+        idempotency_key=request.idempotency_key,
+        dedupe_key=request.call_id,
+        safe_error_code=None,
+    )
+
+    class Repo:
+        async def get_tool_invocation(self, **_):
+            return stored
+
+    class Transaction:
+        repository = Repo()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def commit(self):
+            return None
+
+    recording = RecordingToolExecutor(
+        transaction_factory=lambda _: Transaction(),  # type: ignore[arg-type]
+        tool_registry=registry(),
+        backend=executor,
+    )
+    employee_result = await recording.execute(request)
+    assert "UNVERIFIED" in str(employee_result.typed_output["evidence"])
+    assert "COMPARISON_BASIS_UNAVAILABLE" not in str(employee_result.typed_output["evidence"])
+    assert not await executor.verify_reference(current_actor, result.evidence[0])
+    assert await executor.verify_reference(actor, employee_result.evidence[0])
+    assert reads == 3
 
 
 @pytest.mark.asyncio

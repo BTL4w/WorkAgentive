@@ -26,6 +26,32 @@ export function LiveProjectPlanning({ projectId, queryScope, tasks, weeks, onCha
     queryFn: () => readDeliverableProgress(projectId),
     enabled: progressOpen,
   });
+  const assessment = progress.data?.completion_assessment;
+  const forecast = progress.data?.forecast;
+  const outcomes = new Map(assessment?.criteria.map((item) => [item.criterion_id, item]));
+  const remainingByDeliverable = new Map(assessment?.deliverables.map((item) => [
+    item.deliverable_id, item.remaining_plan_item_ids.length,
+  ]));
+
+  function renderOutcome(criterion: {
+    criterion_id: string;
+    statement: string;
+    status?: "ATTESTED" | "MISSING_EVIDENCE";
+  }) {
+    const outcome = outcomes.get(criterion.criterion_id);
+    const label = outcome
+      ? t(`outcome.${outcome.status}`)
+      : criterion.status && t(`evidence.${criterion.status}`);
+    return (
+      <li key={criterion.criterion_id}>
+        {criterion.statement}{label && ` · ${label}`}
+        {outcome?.status === "MISSING" && outcome.verification && (
+          <p>{t("verificationNeeded", { verification: outcome.verification })}</p>
+        )}
+      </li>
+    );
+  }
+
   const openWeeks = weeks.filter((week) => week.status !== "COMPLETED");
   const eligible = tasks.filter((task) => task.status !== "DONE" && openWeeks.some((week) => week.id === task.project_week_id));
 
@@ -40,16 +66,26 @@ export function LiveProjectPlanning({ projectId, queryScope, tasks, weeks, onCha
           {progress.isPending && <p role="status">{t("loading")}</p>}
           {progress.isError && <p role="alert">{t("failed")}</p>}
           {progress.data && !progress.data.outline_available && <p>{t("noOutline")}</p>}
+          {assessment && <p className="font-semibold">{t(`completion.${assessment.status}`)}</p>}
+          {forecast?.status === "UNKNOWN" && <p>{t("forecastUnknown")}</p>}
+          {forecast?.status === "ESTIMATED" && forecast.earliest_date && forecast.latest_date && (
+            <p>{t("forecastRange", { earliest: forecast.earliest_date, latest: forecast.latest_date })}</p>
+          )}
           {progress.data?.deliverables.map((item) => (
             <article key={item.deliverable_id} className="rounded-xl border border-[var(--border)] p-4">
               <h4 className="font-semibold">{item.title}</h4>
               <p>{t(`requiredness.${item.requiredness}`)}{item.requiredness === "CONDITIONAL" && item.condition_met === null ? ` · ${t("conditionUnknown")}` : ""}</p>
-              <p>{t("remaining", { count: item.remaining_plan_item_ids.length })}</p>
-              <ul>{item.criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul>
+              <p>{t("remaining", { count: remainingByDeliverable.get(item.deliverable_id) ?? item.remaining_plan_item_ids.length })}</p>
+              <ul>
+                {item.criteria.map(renderOutcome)}
+                {assessment?.criteria
+                  .filter((row) => row.deliverable_id === item.deliverable_id && row.work_item_id)
+                  .map(({ criterion_id, statement }) => renderOutcome({ criterion_id, statement }))}
+              </ul>
               <ul>{item.tasks.map((task) => <li key={task.task_id}>{task.title} · {t(`taskStatus.${task.status}`)}{task.open_blocker_ids.length > 0 && ` · ${t("blockers", { count: task.open_blocker_ids.length })}`}{task.blocking_predecessor_ids.length > 0 && ` · ${t("predecessors", { count: task.blocking_predecessor_ids.length })}`}<ul>{task.criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul></li>)}</ul>
             </article>
           ))}
-          {progress.data && progress.data.success_criteria.length > 0 && <ul aria-label={t("successCriteria")}>{progress.data.success_criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul>}
+          {progress.data && progress.data.success_criteria.length > 0 && <ul aria-label={t("successCriteria")}>{progress.data.success_criteria.map(renderOutcome)}</ul>}
         </div>
       )}
       {repairOpen && <ScheduleRepairForm projectId={projectId} queryScope={queryScope} tasks={eligible} allTasks={tasks} weeks={openWeeks} onChange={async () => {

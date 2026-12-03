@@ -129,6 +129,50 @@ function renderPanel(options: { canManage?: boolean; taskId?: string; locale?: "
 describe("ProjectPlanPanel", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("shows completion readiness and a forecast separately from the approved work", async () => {
+    const fetchMock = planFetch({ mutation(path) {
+      if (path.endsWith("/deliverable-progress")) return response({
+        project_id: projectId, outline_available: true, success_criteria: [],
+        deliverables: [{
+          deliverable_id: goal.id, title: "Pilot", requiredness: "REQUIRED", condition_met: null,
+          remaining_plan_item_ids: [taskId], criteria: [], tasks: [],
+        }],
+        completion_assessment: {
+          status: "READY_FOR_CLOSURE_REVIEW", criteria: [],
+          deliverables: [{ deliverable_id: goal.id, remaining_plan_item_ids: [] }],
+        },
+        forecast: { status: "UNKNOWN", earliest_date: null, latest_date: null },
+      });
+    } });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel({ locale: "en" });
+    fireEvent.click(await screen.findByRole("button", { name: "Deliverable progress" }));
+    expect(await screen.findByText("Ready for a closure review")).toBeVisible();
+    expect(screen.getByText("Forecast unavailable. There is insufficient comparable history.")).toBeVisible();
+    expect(screen.getByText("0 items remain in the outline")).toBeVisible();
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
+  it("explains what verification is missing for an approved outcome", async () => {
+    const fetchMock = planFetch({ mutation(path) {
+      if (path.endsWith("/deliverable-progress")) return response({
+        project_id: projectId, outline_available: true, deliverables: [],
+        success_criteria: [{ criterion_id: criterion.id, statement: "Checkout works", status: "MISSING_EVIDENCE" }],
+        completion_assessment: {
+          status: "INCOMPLETE", deliverables: [],
+          criteria: [{
+            criterion_id: criterion.id, statement: "Checkout works",
+            status: "MISSING", verification: "A checkout receipt",
+          }],
+        },
+      });
+    } });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel({ locale: "en" });
+    fireEvent.click(await screen.findByRole("button", { name: "Deliverable progress" }));
+    expect(await screen.findByText("Evidence needed: A checkout receipt")).toBeVisible();
+  });
+
   it("shows the exact schedule diff before sending the existing approval request", async () => {
     const approvalId = "77777777-7777-4777-8777-777777777777";
     const scheduledTask = { ...task, project_week_id: projectWeek.id, due_date: "2026-08-12", estimated_effort_hours: 4 };

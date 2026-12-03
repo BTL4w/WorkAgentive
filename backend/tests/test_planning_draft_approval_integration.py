@@ -1231,6 +1231,9 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
         assert progress.deliverables[0].tasks[0].open_blocker_ids == (blocker_id,)
         assert progress.deliverables[1].remaining_plan_item_ids == (later.plan_item_id,)
         assert progress.deliverables[1].criteria[0].status == "MISSING_EVIDENCE"
+        assert progress.completion_assessment is not None
+        assert progress.completion_assessment.status == "INCOMPLETE"
+        assert progress.completion_assessment.deliverables[0].unfinished_task_ids == (live_task_id,)
         async with transactions(actor) as transaction:
             repair = await transaction.repository.prepare_live_schedule_repair(
                 actor=actor,
@@ -1262,6 +1265,12 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
             )
         assert after_repair.deliverables[0].tasks[0].estimated_effort_hours == 5
         assert after_repair.deliverables[0].tasks[0].open_blocker_ids == (blocker_id,)
+        assert after_repair.completion_assessment is not None
+        assert after_repair.completion_assessment.status == "INCOMPLETE"
+        assert (
+            after_repair.completion_assessment.outline_source
+            == progress.completion_assessment.outline_source
+        )
         task_service = TaskService(SqlAlchemyTaskTransactionFactory(sessions))
         started = await task_service.transition_task(
             actor=actor,
@@ -1271,7 +1280,7 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
             request_id="task-start",
             idempotency_key="task-start",
         )
-        await task_service.transition_task(
+        done = await task_service.transition_task(
             actor=actor,
             task_id=live_task_id,
             target=TaskStatus.DONE,
@@ -1289,6 +1298,20 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
             )
         assert completed_progress.deliverables[0].tasks[0].criteria[0].status == "ATTESTED"
         assert completed_progress.deliverables[0].criteria[0].status == "MISSING_EVIDENCE"
+        assessment = completed_progress.completion_assessment
+        assert assessment is not None and assessment.status == "INCOMPLETE"
+        assert assessment.outline_source.proposal_id == outline.proposal_id
+        assert assessment.outline_source.proposal_version == outline.proposal_version
+        assert assessment.deliverables[0].unfinished_task_ids == ()
+        assert assessment.deliverables[1].remaining_plan_item_ids == (later.plan_item_id,)
+        assert any(item.status == "MISSING" and not item.evidence for item in assessment.criteria)
+        assert completed_progress.forecast is not None
+        assert completed_progress.forecast.status == "UNKNOWN"
+        assert completed_progress.forecast.source_refs == ()
+        assert await task_service.get_task(actor=actor, task_id=live_task_id) == done.task
+        assert (
+            await projects.get_approved_plan_outline(actor=actor, project_id=project_id) == outline
+        )
         remaining = outline.completion_context()["remaining_items"]
         assert isinstance(remaining, list) and later_title in remaining
     finally:

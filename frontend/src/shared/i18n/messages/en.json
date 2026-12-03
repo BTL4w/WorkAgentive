@@ -555,6 +555,20 @@
       "progress": "Deliverable progress",
       "reschedule": "Review a schedule change",
       "noOutline": "This project has no approved outline yet.",
+      "completion": {
+        "READY_FOR_CLOSURE_REVIEW": "Ready for a closure review",
+        "INCOMPLETE": "Project completion requirements are still open",
+        "UNKNOWN": "Project completion could not be determined"
+      },
+      "outcome": {
+        "SATISFIED": "Verified",
+        "MISSING": "Evidence missing",
+        "UNKNOWN": "Applicability unresolved",
+        "OPTIONAL": "Not required for closure"
+      },
+      "forecastUnknown": "Forecast unavailable. There is insufficient comparable history.",
+      "verificationNeeded": "Evidence needed: {verification}",
+      "forecastRange": "Forecast completion range from historical evidence: {earliest} to {latest}.",
       "loading": "Loading deliverable progress…",
       "task": "Task",
       "chooseTask": "Select a task",

@@ -21,6 +21,12 @@ from app.modules.assistant.domain.models import (
     ToolInvocation,
 )
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.domain.live_plan_change import DeliverableProgress
+from app.modules.planning_runs.domain.models import (
+    PlanningRunForbiddenError,
+    PlanningRunNotFoundError,
+)
 from app.modules.work.application.project_service import ProjectService
 from app.modules.work.application.task_service import TaskService
 from app.modules.work.domain.projects import Project, ProjectNotFoundError
@@ -53,6 +59,12 @@ class CurrentActorResolverPort(Protocol):
     async def resolve(
         self, *, organization_id: UUID, membership_id: UUID
     ) -> AuthenticatedActor | None: ...
+
+
+class ProjectProgressReader(Protocol):
+    async def read_deliverable_progress(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> DeliverableProgress: ...
 
 
 class ToolReplayValidator(Protocol):
@@ -204,7 +216,10 @@ class RecordingToolExecutor:
                     "automation.preview",
                     "reporting.read",
                     "reporting.chat",
-                }:
+                } or (
+                    request.tool_id == "work.read_resource"
+                    and request.typed_input.get("resource_type") == "PROJECT"
+                ):
                     # Read replay is operationally idempotent, never cached authority.
                     return await self._backend.execute(request)
                 return ToolExecutionResult(
@@ -292,12 +307,14 @@ class WorkToolExecutor:
         task_service: TaskService,
         project_service: ProjectService,
         planning_service: ManualPlanningService,
+        project_progress: ProjectProgressReader | None = None,
     ) -> None:
         self._actor_resolver = actor_resolver
         self._registry = tool_registry
         self._tasks = task_service
         self._projects = project_service
         self._planning = planning_service
+        self._project_progress = project_progress
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
         major = request.tool_version.split(".", maxsplit=1)[0]
@@ -327,7 +344,9 @@ class WorkToolExecutor:
                 version = task.version
             elif ref.resource_type == "PROJECT":
                 project = await self._projects.get_project(actor=actor, project_id=ref.resource_id)
-                fields = await self._project_evidence_fields(actor, project)
+                fields = await self._project_evidence_fields(
+                    actor, project, expected_fingerprint=ref.fingerprint
+                )
                 version = project.version
             elif ref.resource_type == "DEPENDENCY":
                 row = await self._planning.get_dependency(
@@ -357,15 +376,50 @@ class WorkToolExecutor:
         )
 
     async def _project_evidence_fields(
-        self, actor: AuthenticatedActor, project: Project
+        self,
+        actor: AuthenticatedActor,
+        project: Project,
+        *,
+        expected_fingerprint: str | None = None,
     ) -> dict[str, JsonValue]:
         fields: dict[str, JsonValue] = {"name": project.name, "description": project.description}
         outline = await self._projects.get_approved_plan_outline(actor=actor, project_id=project.id)
-        if outline is not None:
-            context = outline.completion_context()
-            fields["approved_plan_remaining_item_count"] = context["remaining_item_count"]
-            fields["approved_plan_completion_assessment"] = context["completion_assessment"]
-            fields["approved_plan"] = context
+        if outline is None:
+            return fields
+        context = outline.completion_context()
+        fields["approved_plan_remaining_item_count"] = context["remaining_item_count"]
+        fields["approved_plan_completion_assessment"] = context["completion_assessment"]
+        fields["approved_plan"] = context
+        # Revalidate existing references against their original projection.
+        if expected_fingerprint is not None and expected_fingerprint == _fingerprint(fields):
+            return fields
+        reader = self._project_progress
+        if reader is None or actor.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
+            return fields
+        try:
+            progress = await reader.read_deliverable_progress(actor=actor, project_id=project.id)
+        except (PlanningRunForbiddenError, PlanningRunNotFoundError):
+            return fields
+        assessment = progress.completion_assessment
+        revision = outline.structural_revision or outline
+        if (
+            assessment is None
+            or assessment.outline_source.proposal_id != revision.proposal_id
+            or assessment.outline_source.proposal_version != revision.proposal_version
+            or assessment.outline_source.approval_id != revision.approval_id
+        ):
+            return fields
+        context["completion_assessment"] = assessment.status
+        fields["approved_plan_completion_assessment"] = assessment.status
+        # The evidence envelope holds the read time. The fingerprint binds
+        # business values and source times so an unchanged read remains valid.
+        fields["approved_plan_live_assessment"] = assessment.model_dump(
+            mode="json", exclude={"observed_at"}
+        )
+        if progress.forecast is not None:
+            fields["approved_plan_forecast"] = progress.forecast.model_dump(
+                mode="json", exclude={"observed_at"}
+            )
         return fields
 
     async def _resolve(self, reference: ActorReference) -> AuthenticatedActor | None:

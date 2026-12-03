@@ -6,6 +6,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from work_management_ai.workflows.planning.planning_assessment import (
+    CompletionAssessment,
+    PlanningForecast,
+)
+
 LIVE_SCHEDULE_REPAIR = "live-schedule-repair.v1"
 LIVE_SCHEDULE_CONTENT_KEY = "live_schedule_repair"
 
@@ -173,3 +178,5 @@ class DeliverableProgress(Contract):
     outline_available: bool
     deliverables: tuple[LiveDeliverableProgress, ...] = ()
     success_criteria: tuple[LiveCriterionProgress, ...] = ()
+    completion_assessment: CompletionAssessment | None = None
+    forecast: PlanningForecast | None = None
