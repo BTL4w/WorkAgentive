@@ -73,8 +73,8 @@ from work_management_ai.agents.planning.contracts import (
 )
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
+from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.mock import MockModelGateway
-from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
 from work_management_ai.model_gateway.tool_contracts import (
     NativeToolGateway,
     ToolModelRequest,
@@ -214,7 +214,7 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
     provider = settings.ai_provider
     api_key = settings.main_model_api_key
     if provider in ("openai", "openrouter") and api_key is not None:
-        return OpenAINativeToolGateway(
+        return ChatCompletionsToolGateway(
             model_name=settings.ai_model,
             api_key=api_key,
             provider=provider,

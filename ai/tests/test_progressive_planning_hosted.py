@@ -18,7 +18,7 @@ from work_management_ai.model_gateway.contracts import (
     StructuredModelResponse,
 )
 from work_management_ai.model_gateway.errors import ModelInvalidInputError
-from work_management_ai.model_gateway.openai import OpenAIModelGateway
+from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 
 
 class HostedBudgetGateway:
@@ -72,7 +72,7 @@ async def test_hosted_bilingual_semantic_gate(repetition: int) -> None:
     async with asyncio.timeout(600):
         report = await run_progressive_planning_suite(
             load_cases(),
-            HostedBudgetGateway(OpenAIModelGateway(model_name=model, api_key=SecretStr(key))),
+            HostedBudgetGateway(StructuredOutputGateway(model_name=model, api_key=SecretStr(key))),
         )
     assert report.graph_passed and report.hosted_status == "MEASURED"
     # Six service boundaries remain NOT_RUN here; only real PostgreSQL evidence can pass them.

@@ -1,4 +1,4 @@
-"""Hosted OpenAI adapter kept behind project-owned gateway contracts."""
+"""Hosted structured output for OpenAI and OpenRouter."""
 
 import asyncio
 import base64
@@ -99,8 +99,8 @@ def _create_chat_model(
     return cast(_ChatModel, model)
 
 
-class OpenAIModelGateway:
-    """Generate and validate typed output through hosted OpenAI models."""
+class StructuredOutputGateway:
+    """Generate and validate typed output through a configured model provider."""
 
     def __init__(
         self,
@@ -128,7 +128,7 @@ class OpenAIModelGateway:
         self,
         request: StructuredModelRequest[StructuredOutputT],
     ) -> StructuredModelResponse[StructuredOutputT]:
-        """Invoke OpenAI with typed output and normalize all provider failures."""
+        """Invoke the configured model and normalize provider failures."""
 
         output_cap = validate_request(request)
         has_images = any(message.images for message in request.messages)

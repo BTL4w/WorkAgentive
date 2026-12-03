@@ -50,9 +50,9 @@ from work_management_ai.evaluation.tool_loop_harness import (
 from work_management_ai.evaluation.tool_loop_harness import (
     make_harness as _make_harness,
 )
+from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError
-from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
 from work_management_ai.model_gateway.tool_contracts import (
     ToolModelRequest,
     ToolModelResponse,
@@ -171,7 +171,7 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema(
                 max_completion_tokens=200,
             )
 
-        adapter = OpenAINativeToolGateway(
+        adapter = ChatCompletionsToolGateway(
             model_name="configured-model", api_key=SecretStr("fake"), chat_model_factory=factory
         )
         orch, value, scope, lease, _, store, _, _ = _make_harness(

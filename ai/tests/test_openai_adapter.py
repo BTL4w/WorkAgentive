@@ -14,7 +14,7 @@ from work_management_ai.model_gateway.errors import (
     ModelTimeoutError,
     ModelUnavailableError,
 )
-from work_management_ai.model_gateway.openai import OpenAIModelGateway
+from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 from work_management_ai.schemas.planning import PlanningModelOutput
 
 VALID_PLAN: dict[str, object] = {
@@ -92,7 +92,7 @@ def planning_request() -> StructuredModelRequest[PlanningModelOutput]:
 
 def gateway_with_outcome(
     outcome: object,
-) -> tuple[OpenAIModelGateway, FakeChatModel, dict[str, object]]:
+) -> tuple[StructuredOutputGateway, FakeChatModel, dict[str, object]]:
     chat_model = FakeChatModel(outcome)
     configuration: dict[str, object] = {}
 
@@ -100,7 +100,7 @@ def gateway_with_outcome(
         configuration.update(kwargs)
         return chat_model
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="gpt-planning",
         api_key=SecretStr("test-key-not-a-real-credential"),
         chat_model_factory=factory,
@@ -212,7 +212,7 @@ async def test_openrouter_json_object_mode_validates_against_original_contract()
     def factory(**_: object) -> FakeChatModel:
         return model
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test-planning",
         api_key=SecretStr("test-key"),
         provider="openrouter",

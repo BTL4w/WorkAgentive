@@ -14,6 +14,7 @@ from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableTy
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
+from app.core.smaller_llm import build_smaller_llm_gateway
 from app.core.tracing import build_trace_adapter
 from app.modules.assistant.adapters.agent_runtime import (
     AgentRecordingModelGateway,
@@ -34,7 +35,7 @@ from app.modules.assistant.adapters.daily_update_tools import (
 )
 from app.modules.assistant.adapters.planning_tools import AssistantPlanningToolAdapter
 from app.modules.assistant.adapters.report_chat_usage import ReportChatUsageFactory
-from app.modules.assistant.adapters.title_gateway import build_title_gateway
+from app.modules.assistant.adapters.title_gateway import MockTitleGateway
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.adapters.work_tools import RecordingToolExecutor, WorkToolExecutor
 from app.modules.assistant.application.execution_service import AssistantExecutionService
@@ -784,11 +785,12 @@ async def _run_worker_with_tracing(
         lease_seconds=settings.worker_lease_seconds,
         job_type="assistant.turn.resume",
     )
+    smaller_llm_gateway = build_smaller_llm_gateway(settings)
     title_execution_service = AssistantExecutionService(
         actor_resolver=actor_resolver,
         runtime=ConversationTitleService(
             transaction_factory=assistant_transaction_factory,
-            gateway=build_title_gateway(settings),
+            gateway=MockTitleGateway() if settings.ai_provider == "mock" else smaller_llm_gateway,
             timeout_seconds=settings.ai_title_timeout_seconds,
         ),
     )

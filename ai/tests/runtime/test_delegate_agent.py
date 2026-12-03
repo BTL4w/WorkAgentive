@@ -11,13 +11,13 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceInput
+from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import (
     ModelUsage,
     StructuredModelRequest,
     StructuredModelResponse,
 )
 from work_management_ai.model_gateway.mock import MockModelGateway
-from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
 from work_management_ai.model_gateway.tool_contracts import ToolItem, ToolModelRequest
 from work_management_ai.runtime.agent_registry import AgentRegistry
 from work_management_ai.runtime.context_exploration import (
@@ -599,7 +599,7 @@ async def test_filtered_delegate_schema_reaches_actual_openai_sdk_wire_payload()
                 max_completion_tokens=120,
             )
 
-        adapter = OpenAINativeToolGateway(
+        adapter = ChatCompletionsToolGateway(
             model_name="configured-model", api_key=SecretStr("fake"), chat_model_factory=factory
         )
         req = ToolModelRequest[_Final](

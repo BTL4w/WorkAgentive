@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.config import Settings
 from app.core.database import create_database_engine, create_session_factory
+from app.core.smaller_llm import DisabledSmallerLLMGateway
 from app.modules.assistant.adapters.database_models import (
     AgentCheckpointModel,
     AgentHandoffModel,
@@ -23,7 +24,6 @@ from app.modules.assistant.adapters.database_models import (
     AssistantTurnModel,
     OrchestrationRunModel,
 )
-from app.modules.assistant.adapters.title_gateway import DisabledTitleGateway
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.application.service import AssistantService, ResourceNotFoundError
 from app.modules.assistant.application.title_service import ConversationTitleService
@@ -778,7 +778,7 @@ async def test_title_job_is_owner_scoped_atomic_and_replay_safe(provider_disable
         assert job is not None and job.job_type == "assistant.conversation.title"
         assert job.turn_id == first.turn.id
         gateway = (
-            DisabledTitleGateway()
+            DisabledSmallerLLMGateway()
             if provider_disabled
             else MockModelGateway(
                 fixtures={"conversation_title.vi.v1": {"title": "Kế hoạch ra mắt sản phẩm"}},

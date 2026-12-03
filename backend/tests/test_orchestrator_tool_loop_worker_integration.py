@@ -738,7 +738,7 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
     from app.modules.assistant.application.event_service import AssistantEventService
     from app.modules.optimization.adapters.redis_runtime import create_redis_runtime
     from tests.test_assistant_answer_preview_integration import read_sse_event
-    from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
+    from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 
     enabled, reject = scenario != "disabled", scenario == "rejected"
     organization_id, membership_id = uuid4(), uuid4()
@@ -842,7 +842,7 @@ async def test_native_preview_streams_before_the_verified_worker_commit(
             actors=actors,
             admission=admission,
             artifacts=artifacts,
-            gateway=OpenAINativeToolGateway(
+            gateway=ChatCompletionsToolGateway(
                 model_name=settings.ai_model,
                 api_key=SecretStr("offline"),
                 chat_model_factory=factory,

@@ -33,8 +33,8 @@ from work_management_ai.model_gateway.errors import (
     ModelUnavailableError,
     normalize_model_error,
 )
-from work_management_ai.model_gateway.openai import private_provider_request
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
+from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
     ToolItem,
@@ -293,7 +293,7 @@ async def _stream_final(
     )
 
 
-class OpenAINativeToolGateway:
+class ChatCompletionsToolGateway:
     def __init__(
         self,
         *,

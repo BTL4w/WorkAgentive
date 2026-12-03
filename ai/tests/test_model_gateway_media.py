@@ -27,7 +27,7 @@ from work_management_ai.model_gateway.errors import (
     ModelTimeoutError,
 )
 from work_management_ai.model_gateway.mock import MockModelGateway
-from work_management_ai.model_gateway.openai import OpenAIModelGateway
+from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 
 
 class EvidenceReading(BaseModel):
@@ -118,7 +118,7 @@ async def test_openai_maps_images_and_returns_only_safe_usage(
         configuration.update(kwargs)
         return chat
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="vision-test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     request = media_request()
@@ -179,7 +179,7 @@ async def test_input_limits_reject_before_provider_creation(limits: ModelRequest
         return FakeChatModel(VALID_OUTPUT)
 
     request = replace(media_request(), limits=limits)
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     with pytest.raises(ModelInvalidInputError):
@@ -199,7 +199,7 @@ async def test_explicit_output_budget_is_honored_and_over_budget_denied() -> Non
         configuration.update(kwargs)
         return FakeChatModel(VALID_OUTPUT)
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     await gateway.generate_structured(replace(media_request(), max_output_tokens=80))
@@ -244,7 +244,7 @@ async def test_media_timeout_and_invalid_output_preserve_gateway_errors(
     def factory(**_: Any) -> FakeChatModel:
         return FakeChatModel(outcome)
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test",
         api_key=SecretStr("test"),
         chat_model_factory=factory,
@@ -271,7 +271,7 @@ async def test_media_disables_raw_sdk_traces_even_when_global_tracing_is_enabled
     def factory(**_: Any) -> FakeChatModel:
         return chat
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     await gateway.generate_structured(media_request())
@@ -298,7 +298,7 @@ async def test_failed_output_preserves_usage_without_exposing_raw_response(parse
     def factory(**_: Any) -> FakeChatModel:
         return chat
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     with pytest.raises(ModelInvalidOutputError) as captured:
@@ -359,7 +359,7 @@ async def test_sdk_transport_maps_image_and_usage_without_network(
                 max_completion_tokens=options["max_output_tokens"],
             )
 
-        gateway = OpenAIModelGateway(
+        gateway = StructuredOutputGateway(
             model_name="vision-test", api_key=SecretStr("fake-key"), chat_model_factory=factory
         )
         result = await gateway.generate_structured(media_request())
@@ -402,7 +402,7 @@ async def test_image_timeout_cancels_an_inflight_provider_call() -> None:
     def factory(**_: Any) -> FakeChatModel:
         return chat
 
-    gateway = OpenAIModelGateway(
+    gateway = StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     )
     with pytest.raises(ModelTimeoutError):
@@ -429,7 +429,7 @@ async def test_jpeg_and_png_at_limits_keep_message_order_and_source_identity() -
     def factory(**_: Any) -> FakeChatModel:
         return chat
 
-    result = await OpenAIModelGateway(
+    result = await StructuredOutputGateway(
         model_name="test", api_key=SecretStr("test"), chat_model_factory=factory
     ).generate_structured(request)
     assert result.parsed == EvidenceReading.model_validate(VALID_OUTPUT)

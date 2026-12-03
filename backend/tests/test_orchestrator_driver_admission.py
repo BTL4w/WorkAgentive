@@ -29,7 +29,7 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
         orchestrator_tool_loop_organizations=(pilot,),
         ai_provider="mock",
         ai_model="main-model",
-        ai_title_model="auxiliary-model",
+        ai_smaller_llm_model="auxiliary-model",
     )
     actor = AuthenticatedActor(
         user_id=uuid4(),
@@ -58,7 +58,7 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert pin.skill_versions == ()
     assert pin.tool_versions[0].fingerprint
     assert pin.model_ref == "main-model"
-    assert settings.ai_title_model == "auxiliary-model"
+    assert settings.ai_smaller_llm_model == "auxiliary-model"
     assert admission.select(actor, verified_action=True, continuation_source=None) is None
     assert admission.select(actor, verified_action=False, continuation_source="legacy") is None
     foreign = AuthenticatedActor(

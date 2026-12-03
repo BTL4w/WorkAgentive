@@ -11,13 +11,13 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
-from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
     ToolItem,
@@ -91,7 +91,7 @@ class StubChat:
         return self.outcome
 
 
-def gateway(outcome: object) -> tuple[OpenAINativeToolGateway, StubChat, dict[str, object]]:
+def gateway(outcome: object) -> tuple[ChatCompletionsToolGateway, StubChat, dict[str, object]]:
     stub = StubChat(outcome)
     config: dict[str, object] = {}
 
@@ -100,7 +100,7 @@ def gateway(outcome: object) -> tuple[OpenAINativeToolGateway, StubChat, dict[st
         return stub
 
     return (
-        OpenAINativeToolGateway(
+        ChatCompletionsToolGateway(
             model_name="configured-model", api_key=SecretStr("fake-key"), chat_model_factory=factory
         ),
         stub,
@@ -323,7 +323,7 @@ async def test_unusable_model_fails_closed() -> None:
         attempts.append(str(kwargs["model_name"]))
         raise NotImplementedError("private model not supported")
 
-    adapter = OpenAINativeToolGateway(
+    adapter = ChatCompletionsToolGateway(
         model_name="configured-model", api_key=SecretStr("fake"), chat_model_factory=factory
     )
     with pytest.raises(ModelUnavailableError):
@@ -426,7 +426,7 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
                 max_completion_tokens=cast(int | None, kwargs["max_output_tokens"]),
             )
 
-        adapter = OpenAINativeToolGateway(
+        adapter = ChatCompletionsToolGateway(
             model_name="configured-model", api_key=SecretStr("fake"), chat_model_factory=factory
         )
         previous = ToolCall(
@@ -500,7 +500,7 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
 async def test_default_factory_preserves_model_and_disables_provider_storage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import work_management_ai.model_gateway.openai_tools as module
+    import work_management_ai.model_gateway.chat_completions_tools as module
 
     config: dict[str, object] = {}
 
@@ -509,7 +509,7 @@ async def test_default_factory_preserves_model_and_disables_provider_storage(
         return StubChat(final_message())
 
     monkeypatch.setattr(module, "ChatOpenAI", create)
-    adapter = OpenAINativeToolGateway(model_name="configured-model", api_key=SecretStr("fake"))
+    adapter = ChatCompletionsToolGateway(model_name="configured-model", api_key=SecretStr("fake"))
     await adapter.generate_step(request())
     assert config["model"] == "configured-model"
     assert config["max_retries"] == 0
@@ -535,7 +535,7 @@ async def test_deadline_cancels_provider_await() -> None:
     def factory(**kwargs: object) -> Slow:
         return Slow(None)
 
-    adapter = OpenAINativeToolGateway(
+    adapter = ChatCompletionsToolGateway(
         model_name="configured-model",
         api_key=SecretStr("fake"),
         chat_model_factory=factory,
@@ -591,7 +591,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     endpoint: str,
 ) -> None:
     from work_management_ai.model_gateway.contracts import ModelMessage, StructuredModelRequest
-    from work_management_ai.model_gateway.openai import OpenAIModelGateway
+    from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 
     model = "deepseek/deepseek-v4.1-flash-1017"
     captured: list[dict[str, object]] = []
@@ -623,10 +623,10 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     credential = SecretStr("router-fixture")
-    native = OpenAINativeToolGateway(
+    native = ChatCompletionsToolGateway(
         model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
     )
-    structured = OpenAIModelGateway(
+    structured = StructuredOutputGateway(
         model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
     )
     native_result = await native.generate_step(request())
@@ -723,7 +723,7 @@ async def test_markdown_stream_uses_preview_with_tools_and_aborts_on_tool_calls(
     def factory(**_: object) -> StreamingChat:
         return stub
 
-    adapter = OpenAINativeToolGateway(
+    adapter = ChatCompletionsToolGateway(
         model_name="configured-model",
         api_key=SecretStr("fake-key"),
         chat_model_factory=factory,
@@ -794,7 +794,7 @@ async def test_only_native_final_text_streams_before_schema_validation(
     def factory(**_: object) -> StreamingChat:
         return stub
 
-    adapter = OpenAINativeToolGateway(
+    adapter = ChatCompletionsToolGateway(
         model_name="configured-model",
         api_key=SecretStr("fake-key"),
         provider=provider,

@@ -1,5 +1,7 @@
 """AI runtime configuration validation tests."""
 
+from typing import Literal
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -38,7 +40,67 @@ def test_openrouter_selects_separate_main_credentials(monkeypatch: pytest.Monkey
     assert settings.main_model_api_key == SecretStr("router-test-key")
     assert settings.openrouter_endpoint == "sail-research/fp4"
     assert settings.openai_api_key == SecretStr("title-test-key")
-    assert settings.ai_title_model == "gpt-4o-mini"
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_model", "expected_key"),
+    [
+        ("openai", "gpt-4o-mini", "openai-test-key"),
+        ("openrouter", "other/smaller-model", "router-test-key"),
+    ],
+)
+def test_smaller_llm_builds_a_separate_model_with_the_selected_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: Literal["openai", "openrouter"],
+    expected_model: str,
+    expected_key: str,
+) -> None:
+    from app.core import smaller_llm
+
+    settings = Settings(
+        _env_file=None,
+        ai_provider=provider,
+        ai_model="main-model",
+        ai_smaller_llm_model="other/smaller-model" if provider == "openrouter" else "",
+        openai_api_key=SecretStr("openai-test-key"),
+        openrouter_api_key=SecretStr("router-test-key"),
+        openrouter_endpoint="main-model-endpoint",
+    )
+    captured: dict[str, object] = {}
+
+    def create_gateway(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(smaller_llm, "StructuredOutputGateway", create_gateway)
+
+    smaller_llm.build_smaller_llm_gateway(settings)
+
+    assert captured == {
+        "model_name": expected_model,
+        "api_key": SecretStr(expected_key),
+        "provider": provider,
+    }
+
+
+@pytest.mark.asyncio
+async def test_openrouter_without_a_smaller_model_uses_title_fallback() -> None:
+    from app.core.smaller_llm import build_smaller_llm_gateway
+    from work_management_ai.conversation_title import fallback_title, generate_title
+
+    settings = Settings(
+        _env_file=None,
+        ai_provider="openrouter",
+        ai_model="main-model",
+        ai_smaller_llm_model="",
+        openai_api_key=SecretStr("openai-test-key"),
+        openrouter_api_key=SecretStr("router-test-key"),
+    )
+    message = "Track progress on the migration"
+    title = await generate_title(build_smaller_llm_gateway(settings), message=message, locale="en")
+
+    assert title.fallback is True
+    assert title.title == fallback_title(message)
 
 
 @pytest.mark.parametrize(

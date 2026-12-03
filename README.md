@@ -220,6 +220,13 @@ Demo accounts all use the local-only password `WorkDemo123!`:
 | `openai` | Hosted calls through the Model Gateway; requires `APP_AI_MODEL` and `APP_OPENAI_API_KEY` in the ignored environment configuration. |
 | `openrouter` | Hosted calls through OpenRouter; requires `APP_AI_MODEL` and `OPENROUTER_API_KEY`. Set `APP_OPENROUTER_ENDPOINT` to a provider endpoint slug to route the main model exclusively to that endpoint. |
 
+`APP_AI_SMALLER_LLM_MODEL` selects the model for lightweight tasks such as
+conversation titles. It uses `APP_AI_PROVIDER` and its credentials. OpenAI
+defaults to `gpt-4o-mini`. On OpenRouter, set a catalog model ID to enable the
+smaller LLM. OpenRouter routes it independently of the main model's endpoint
+pin. When the smaller LLM is unavailable, titles use a local fallback.
+`APP_AI_TITLE_MODEL` remains an environment alias for existing deployments.
+
 Set `APP_AI_MODEL_CONTEXT_WINDOWS` to a JSON object mapping `provider:model` to the
 context limit published for that model and endpoint. The chat ring divides the
 latest measured input plus output tokens by that limit. An unconfigured model

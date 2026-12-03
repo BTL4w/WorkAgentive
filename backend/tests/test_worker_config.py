@@ -137,10 +137,15 @@ async def test_naming_call_does_not_block_the_current_answer() -> None:
     assert answer_completed.is_set()
 
 
-def test_title_model_defaults_to_4o_mini_and_accepts_override(
+def test_smaller_llm_model_accepts_legacy_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("APP_AI_TITLE_MODEL", raising=False)
-    assert Settings.model_fields["ai_title_model"].default == "gpt-4o-mini"
-    monkeypatch.setenv("APP_AI_TITLE_MODEL", "custom-title-model")
-    assert Settings(environment="test").ai_title_model == "custom-title-model"
+    monkeypatch.delenv("APP_AI_SMALLER_LLM_MODEL", raising=False)
+    monkeypatch.setenv("APP_AI_TITLE_MODEL", "legacy-title-model")
+    assert Settings(environment="test", _env_file=None).ai_smaller_llm_model == "legacy-title-model"
+
+    monkeypatch.setenv("APP_AI_SMALLER_LLM_MODEL", "configured-smaller-model")
+    assert (
+        Settings(environment="test", _env_file=None).ai_smaller_llm_model
+        == "configured-smaller-model"
+    )

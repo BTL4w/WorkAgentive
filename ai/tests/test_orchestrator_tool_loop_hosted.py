@@ -27,7 +27,7 @@ from work_management_ai.evaluation.tool_loop_harness import (
     FixtureToolBackend,
     make_harness,
 )
-from work_management_ai.model_gateway.openai_tools import OpenAINativeToolGateway
+from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.tool_contracts import ToolModelRequest, ToolModelResponse
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.runtime.manifests import (
@@ -247,7 +247,7 @@ async def test_hosted_native_tool_loop(
 ) -> None:
     model, credential = hosted_settings
     gateway = BoundedNativeGateway(
-        OpenAINativeToolGateway(
+        ChatCompletionsToolGateway(
             model_name=model,
             api_key=credential,
             provider="openrouter",

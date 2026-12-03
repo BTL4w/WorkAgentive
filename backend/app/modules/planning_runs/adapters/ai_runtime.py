@@ -43,7 +43,7 @@ from work_management_ai.model_gateway.contracts import (
 )
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelUnavailableError
 from work_management_ai.model_gateway.mock import MockModelGateway
-from work_management_ai.model_gateway.openai import OpenAIModelGateway
+from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 from work_management_ai.observability.langsmith_adapter import LangSmithTraceAdapter
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway, ChildJobClaim
 from work_management_ai.schemas.planning import PlanningModelOutput
@@ -872,7 +872,7 @@ def build_model_gateway(settings: Settings) -> ModelGateway:
     provider = settings.ai_provider
     api_key = settings.main_model_api_key
     if provider in ("openai", "openrouter") and api_key is not None:
-        return OpenAIModelGateway(
+        return StructuredOutputGateway(
             model_name=settings.ai_model,
             api_key=api_key,
             provider=provider,
