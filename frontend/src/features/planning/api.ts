@@ -23,6 +23,8 @@ import {
   taskDependencySchema,
   deliverableProgressSchema,
   scheduleRepairPreparedSchema,
+  structuralRepairPreparedSchema,
+  type StructuralRepairInput,
   type AcceptanceCriterion,
   type AcceptanceCriterionInput,
   type AcceptanceCriterionPatch,
@@ -112,6 +114,14 @@ export function prepareScheduleRepair(projectId: string, input: {
 
 export function listPendingScheduleRepairs(projectId: string) {
   return requestJson(`/api/v1/projects/${projectId}/schedule-repairs/pending`, { schema: z.array(scheduleRepairPreparedSchema) });
+}
+
+export function prepareStructuralRepair(projectId: string, input: StructuralRepairInput, key: string) {
+  return mutate(`/api/v1/projects/${projectId}/structural-repairs/prepare`, "POST", input, structuralRepairPreparedSchema, key);
+}
+
+export function listPendingStructuralRepairs(projectId: string) {
+  return requestJson(`/api/v1/projects/${projectId}/structural-repairs/pending`, { schema: z.array(structuralRepairPreparedSchema) });
 }
 
 export async function getProjectPlanBundle(projectId: string): Promise<ProjectPlanBundle> {

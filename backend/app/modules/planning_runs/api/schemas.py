@@ -13,11 +13,11 @@ from app.modules.planning_runs.application.approval_ports import (
 from app.modules.planning_runs.application.ports import WorkflowRunSnapshot
 from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection
 from app.modules.planning_runs.domain.live_plan_change import (
-    LIVE_SCHEDULE_REPAIR,
     ApprovedRepairReceipt,
     ScheduleRepairScope,
     ScheduleTaskChange,
 )
+from app.modules.planning_runs.domain.live_structural_change import LIVE_REPAIR_WORKFLOW_VERSIONS
 from app.modules.planning_runs.domain.models import Proposal, ProposalVersion, WorkflowRun
 from work_management_ai.workflows.planning.adaptive_materialization import PlanningReviewV1
 
@@ -245,7 +245,7 @@ class WorkflowRunResponse(BaseModel):
         if (
             snapshot.proposal is not None
             and not snapshot.proposal.status.is_terminal
-            and snapshot.run.workflow_version != LIVE_SCHEDULE_REPAIR
+            and snapshot.run.workflow_version not in LIVE_REPAIR_WORKFLOW_VERSIONS
         ):
             actions.append("EDIT_PROPOSAL")
         if (

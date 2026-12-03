@@ -37,6 +37,7 @@ import type {
 } from "./contracts";
 import type { ProjectPlanBundle } from "./api";
 import { LiveProjectPlanning } from "./live-project-planning";
+import { LiveStructuralPlanning } from "./live-structural-planning";
 
 type Editor =
   | { kind: "goal"; item: Goal | null }
@@ -111,6 +112,8 @@ export function ProjectPlanPanel({
     const scope = ["work", organizationId, actorMembershipId];
     await Promise.all([
       reload(),
+      outline.refetch(),
+      queryClient.invalidateQueries({ queryKey: [...planKey, "deliverable-progress"] }),
       queryClient.invalidateQueries({ queryKey: [...scope, "tasks", projectId] }),
       queryClient.invalidateQueries({ queryKey: [...scope, "myTasks"] }),
     ]);
@@ -136,6 +139,18 @@ export function ProjectPlanPanel({
 
       {!taskId && outline.data ? <ApprovedOutlineSection value={outline.data} /> : null}
       {!taskId && canManage ? <LiveProjectPlanning key={`${actorMembershipId}:${projectId}`} queryScope={planKey} projectId={projectId} tasks={taskOptions} weeks={plan.data.project_weeks} onChange={reloadLivePlan} /> : null}
+      {!taskId && canManage && outline.data ? (
+        <LiveStructuralPlanning
+          key={`structural:${actorMembershipId}:${projectId}`}
+          queryScope={planKey}
+          projectId={projectId}
+          outline={outline.data}
+          tasks={taskOptions}
+          dependencies={plan.data.dependencies}
+          weeks={plan.data.project_weeks}
+          onChange={reloadLivePlan}
+        />
+      ) : null}
       {!taskId && outline.isError ? (
         <div className="mt-5 flex items-center gap-3 text-sm" role="status">
           {t("outline.unavailable")}
@@ -188,7 +203,8 @@ function ApprovedOutlineSection({ value }: { value: ApprovedPlanOutline }) {
   const { outline } = value;
   const remaining = new Set(value.remaining_item_ids);
   const created = outline.work_items.filter((item) => Object.hasOwn(value.task_ids_by_plan_item, item.id));
-  const upcoming = outline.work_items.filter((item) => remaining.has(item.id));
+  const deferred = new Set(value.deferred_item_ids);
+  const upcoming = outline.work_items.filter((item) => remaining.has(item.id) && !deferred.has(item.id));
 
   function conditionLabel(condition: string | null, met: boolean | null) {
     return condition ? t("condition", {
@@ -238,6 +254,7 @@ function ApprovedOutlineSection({ value }: { value: ApprovedPlanOutline }) {
         {[
           { title: t("created"), items: created },
           { title: t("remaining"), items: upcoming },
+          ...(deferred.size ? [{ title: t("deferred"), items: outline.work_items.filter((item) => deferred.has(item.id)) }] : []),
         ].map(({ title, items }) => (
           <div key={title}>
             <h5 className="text-sm font-semibold">{title}</h5>

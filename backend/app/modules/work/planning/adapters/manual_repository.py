@@ -60,6 +60,7 @@ from app.modules.work.planning.domain.dependencies import (
     TaskDependency,
     TaskDependencyDraft,
     TaskDependencyPatch,
+    would_create_dependency_cycle,
 )
 from app.modules.work.planning.domain.goals import Goal, GoalDraft, GoalPatch
 from app.modules.work.planning.domain.milestones import (
@@ -975,21 +976,11 @@ class SqlAlchemyManualPlanningRepository:
                 ).where(TaskDependencyModel.organization_id == actor.organization_id)
             )
         ).all()
-        adjacency: dict[UUID, set[UUID]] = {}
-        for row in rows:
-            if exclude_id is not None and row.id == exclude_id:
-                continue
-            adjacency.setdefault(row.predecessor_task_id, set()).add(row.successor_task_id)
-        frontier = [successor]
-        seen: set[UUID] = set()
-        while frontier:
-            current = frontier.pop()
-            if current == predecessor:
-                raise DependencyCycleError
-            if current in seen:
-                continue
-            seen.add(current)
-            frontier.extend(adjacency.get(current, ()))
+        edges = (
+            (row.predecessor_task_id, row.successor_task_id) for row in rows if row.id != exclude_id
+        )
+        if would_create_dependency_cycle(edges, predecessor, successor):
+            raise DependencyCycleError
 
     async def validate_dependency_edge(
         self, *, actor: AuthenticatedActor, predecessor_task_id: UUID, successor_task_id: UUID
@@ -1067,6 +1058,7 @@ class SqlAlchemyManualPlanningRepository:
         request_id: str,
         idempotency_key: str,
         request_fingerprint: str,
+        capture_baseline: bool = True,
     ) -> PlanningMutationResult:
         await self._activate(actor)
         operation = "task_dependency.create"
@@ -1090,14 +1082,15 @@ class SqlAlchemyManualPlanningRepository:
         )
         self._session.add(model)
         await self._session.flush()
-        task = await self._task(actor, model.successor_task_id)
-        await capture_project_baselines(
-            self._session,
-            actor,
-            task.project_id,
-            request_id=request_id,
-            idempotency_key=idempotency_key,
-        )
+        if capture_baseline:
+            task = await self._task(actor, model.successor_task_id)
+            await capture_project_baselines(
+                self._session,
+                actor,
+                task.project_id,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
+            )
         resource = _dependency(model)
         self._audit(
             actor,
@@ -1431,6 +1424,7 @@ class SqlAlchemyManualPlanningRepository:
         request_id: str,
         idempotency_key: str,
         request_fingerprint: str,
+        capture_baseline: bool = True,
         **ids: Any,
     ) -> PlanningDeleteResult:
         resource_id = next(value for key, value in ids.items() if key.endswith("_id"))
@@ -1476,7 +1470,9 @@ class SqlAlchemyManualPlanningRepository:
             after={},
         )
         task = (
-            await self._task(actor, model.successor_task_id) if kind == "task_dependency" else None
+            await self._task(actor, model.successor_task_id)
+            if kind == "task_dependency" and capture_baseline
+            else None
         )
         await self._session.delete(model)
         await self._session.flush()

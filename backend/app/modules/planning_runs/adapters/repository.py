@@ -36,6 +36,7 @@ from app.modules.planning_runs.adapters.database_models import (
     WorkflowRunModel,
 )
 from app.modules.planning_runs.adapters.live_plan_repair import LivePlanRepairRepository
+from app.modules.planning_runs.adapters.live_structural_repair import LiveStructuralRepairRepository
 from app.modules.planning_runs.adapters.risk_replanning import RiskPlanPersistence
 from app.modules.planning_runs.application.approval_ports import (
     ApprovalDecision,
@@ -61,6 +62,14 @@ from app.modules.planning_runs.domain.live_plan_change import (
     ScheduleRepairPreview,
     ScheduleRepairScope,
     ScheduleTaskChange,
+)
+from app.modules.planning_runs.domain.live_structural_change import (
+    LIVE_REPAIR_WORKFLOW_VERSIONS,
+    LIVE_STRUCTURAL_CONTENT_KEY,
+    LIVE_STRUCTURAL_REPAIR,
+    StructuralRepairPrepared,
+    StructuralRepairPrepareRequest,
+    StructuralRepairPreview,
 )
 from app.modules.planning_runs.domain.models import (
     Approval,
@@ -99,7 +108,10 @@ from app.modules.work.adapters.database_models import (
     TaskModel,
 )
 from app.modules.work.application.shared_commands import build_project_draft, build_task_draft
-from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
+from app.modules.work.domain.approved_plan_outline import (
+    ApprovedOutlineRevision,
+    ApprovedPlanOutlineV1,
+)
 from app.modules.work.domain.projects import ProjectError
 from app.modules.work.domain.tasks import TaskError, TaskStatus
 from app.modules.work.planning.adapters.database_models import (
@@ -305,6 +317,40 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
     async def list_pending_schedule_repairs(
         self, *, actor: AuthenticatedActor, project_id: UUID
     ) -> tuple[ScheduleRepairPrepared, ...]:
+        rows = await self._pending_live_reviews(actor, project_id, LIVE_SCHEDULE_REPAIR)
+        return tuple(
+            ScheduleRepairPrepared(
+                proposal_id=proposal_id,
+                approval_id=approval_id,
+                proposal_version=version,
+                review=ScheduleRepairPreview.model_validate(content[LIVE_SCHEDULE_CONTENT_KEY]),
+            )
+            for proposal_id, approval_id, version, content in rows
+        )
+
+    async def list_pending_structural_repairs(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+    ) -> tuple[StructuralRepairPrepared, ...]:
+        rows = await self._pending_live_reviews(actor, project_id, LIVE_STRUCTURAL_REPAIR)
+        return tuple(
+            StructuralRepairPrepared(
+                proposal_id=proposal_id,
+                approval_id=approval_id,
+                proposal_version=version,
+                review=StructuralRepairPreview.model_validate(content[LIVE_STRUCTURAL_CONTENT_KEY]),
+            )
+            for proposal_id, approval_id, version, content in rows
+        )
+
+    async def _pending_live_reviews(
+        self,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        workflow_version: str,
+    ) -> list[tuple[UUID, UUID, int, dict[str, Any]]]:
         if actor.role not in {
             MembershipRole.ADMIN,
             MembershipRole.MANAGER,
@@ -331,7 +377,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             .where(
                 WorkflowRunModel.organization_id == actor.organization_id,
                 WorkflowRunModel.project_id == project_id,
-                WorkflowRunModel.workflow_version == LIVE_SCHEDULE_REPAIR,
+                WorkflowRunModel.workflow_version == workflow_version,
                 ProposalModel.status == ProposalStatus.READY_FOR_DECISION.value,
                 ApprovalModel.status == ApprovalStatus.PENDING.value,
                 ProposalVersionModel.version_number == ProposalModel.current_version_number,
@@ -339,15 +385,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             .order_by(ProposalModel.created_at.desc(), ProposalModel.id.desc())
             .limit(50)
         )
-        return tuple(
-            ScheduleRepairPrepared(
-                proposal_id=proposal_id,
-                approval_id=approval_id,
-                proposal_version=version,
-                review=ScheduleRepairPreview.model_validate(content[LIVE_SCHEDULE_CONTENT_KEY]),
-            )
-            for proposal_id, approval_id, version, content in rows.tuples()
-        )
+        return list(rows.tuples())
 
     async def prepare_live_schedule_repair(
         self,
@@ -386,15 +424,92 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         if not review.can_approve:
             return ScheduleRepairPrepared(review=review)
 
+        proposal_id, approval_id = await self._publish_live_review(
+            actor=actor,
+            project_id=project_id,
+            workflow_version=LIVE_SCHEDULE_REPAIR,
+            goal="Review a scoped schedule repair",
+            content={LIVE_SCHEDULE_CONTENT_KEY: review.model_dump(mode="json")},
+            warning_codes=tuple(finding.code for finding in review.findings),
+            request_id=request_id,
+        )
+        result = ScheduleRepairPrepared(
+            review=review,
+            proposal_id=proposal_id,
+            proposal_version=1,
+            approval_id=approval_id,
+        )
+        await self._record_live_prepare(
+            actor, operation, idempotency_key, request_fingerprint, result.model_dump(mode="json")
+        )
+        return result
+
+    async def prepare_structural_repair(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        payload: StructuralRepairPrepareRequest,
+        request_id: str,
+        idempotency_key: str,
+    ) -> StructuralRepairPrepared:
+        project = await LivePlanRepairRepository(self._session).lock_project(actor, project_id)
+        operation = f"live_structural.prepare:{project_id}"
+        request_fingerprint = fingerprint(operation, payload.model_dump(mode="json"))
+        replay = await self._find_replay(
+            actor=actor,
+            operation=operation,
+            idempotency_key=idempotency_key,
+            request_fingerprint=request_fingerprint,
+        )
+        if replay is not None:
+            return StructuralRepairPrepared.model_validate(replay)
+        try:
+            review, _ = await LiveStructuralRepairRepository(self._session).build(
+                actor, project, payload.scope, payload.patch
+            )
+        except (AcceptanceCriterionError, TaskError) as error:
+            raise ProposalValidationError from error
+        proposal_id, approval_id = await self._publish_live_review(
+            actor=actor,
+            project_id=project_id,
+            workflow_version=LIVE_STRUCTURAL_REPAIR,
+            goal="Review a scoped structural repair",
+            content={LIVE_STRUCTURAL_CONTENT_KEY: review.model_dump(mode="json")},
+            warning_codes=tuple(sorted({finding.code for finding in review.findings})),
+            request_id=request_id,
+        )
+        result = StructuralRepairPrepared(
+            review=review,
+            proposal_id=proposal_id,
+            proposal_version=1,
+            approval_id=approval_id,
+        )
+        await self._record_live_prepare(
+            actor, operation, idempotency_key, request_fingerprint, result.model_dump(mode="json")
+        )
+        return result
+
+    async def _publish_live_review(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        workflow_version: str,
+        goal: str,
+        content: dict[str, object],
+        warning_codes: tuple[str, ...],
+        request_id: str,
+    ) -> tuple[UUID, UUID]:
         run = (
             WorkflowRun.create(
                 organization_id=actor.organization_id,
                 project_id=project_id,
                 requested_by_membership_id=actor.membership_id,
                 workflow_name="project_planning",
-                workflow_version=LIVE_SCHEDULE_REPAIR,
-                verifier_version=LIVE_SCHEDULE_REPAIR,
-                input_goal_text="Review a scoped schedule repair",
+                workflow_version=workflow_version,
+                verifier_version=workflow_version,
+                input_goal_text=goal,
             )
             .mark_running()
             .mark_waiting_for_decision()
@@ -404,7 +519,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         validation: dict[str, object] = {
             "can_approve": True,
             "errors": [],
-            "warnings": [{"code": finding.code} for finding in review.findings],
+            "warnings": [{"code": code} for code in warning_codes],
         }
         await self.create_proposal(
             proposal=proposal,
@@ -414,12 +529,12 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                 proposal_id=proposal.id,
                 version_number=1,
                 created_by_membership_id=actor.membership_id,
-                content={LIVE_SCHEDULE_CONTENT_KEY: review.model_dump(mode="json")},
+                content=content,
                 assumptions=[],
                 validation_result=validation,
-                workflow_version=LIVE_SCHEDULE_REPAIR,
-                schema_version=LIVE_SCHEDULE_REPAIR,
-                verifier_version=LIVE_SCHEDULE_REPAIR,
+                workflow_version=workflow_version,
+                schema_version=workflow_version,
+                verifier_version=workflow_version,
                 creator_type="HUMAN_MANAGER",
             ),
         )
@@ -456,12 +571,17 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                 },
             )
         )
-        result = ScheduleRepairPrepared(
-            review=review,
-            proposal_id=proposal.id,
-            proposal_version=1,
-            approval_id=ready.approval_id,
-        )
+        assert ready.approval_id is not None
+        return proposal.id, ready.approval_id
+
+    async def _record_live_prepare(
+        self,
+        actor: AuthenticatedActor,
+        operation: str,
+        idempotency_key: str,
+        request_fingerprint: str,
+        response_body: dict[str, Any],
+    ) -> None:
         record = self._new_idempotency(
             actor=actor,
             operation=operation,
@@ -471,9 +591,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         )
         record.state = IdempotencyState.COMPLETED
         record.response_status = 200
-        record.response_body = result.model_dump(mode="json")
+        record.response_body = response_body
         await self._session.flush()
-        return result
 
     async def decide_approval_mutation(self, **values: object) -> ApprovalDecisionResult:
         """Lock, revalidate and apply one exact immutable proposal version."""
@@ -519,7 +638,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             and decision_source.workflow_version == ADAPTIVE_WORKFLOW_VERSION
         )
         is_live = (
-            decision_source is not None and decision_source.workflow_version == LIVE_SCHEDULE_REPAIR
+            decision_source is not None
+            and decision_source.workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS
         )
         if (is_adaptive or is_live) and not await self._session.scalar(
             select(active_actor_scope(actor, manager=True))
@@ -675,8 +795,15 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             raise ProposalValidationError
 
         live_review = None
+        structural_review = None
         normalized = version_model.content
-        if is_live:
+        if version_model.workflow_version == LIVE_STRUCTURAL_REPAIR:
+            structural_review = StructuralRepairPreview.model_validate(
+                normalized.get(LIVE_STRUCTURAL_CONTENT_KEY)
+            )
+            if run_model.project_id != structural_review.project_id:
+                raise ProposalValidationError
+        elif is_live:
             live_review = ScheduleRepairPreview.model_validate(
                 normalized.get(LIVE_SCHEDULE_CONTENT_KEY)
             )
@@ -746,6 +873,35 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                         project_id=live_review.project_id, updated_task_ids=updated_ids
                     )
                     live_receipt = {"schedule_repair": receipt.model_dump(mode="json")}
+                elif structural_review is not None:
+                    created = await LiveStructuralRepairRepository(self._session).apply(
+                        actor,
+                        structural_review,
+                        ApprovedOutlineRevision(
+                            approval_id=approval_id,
+                            proposal_id=proposal_model.id,
+                            proposal_version=expected_version,
+                        ),
+                        request_id=request_id,
+                    )
+                    self._audit_success(
+                        actor=actor,
+                        action="project.structure_repaired",
+                        resource_type="project",
+                        resource_id=structural_review.project_id,
+                        request_id=request_id,
+                        idempotency_key=idempotency_key,
+                        after_data={
+                            "approval_id": str(approval_id),
+                            "source": structural_review.read_set.outline_source.model_dump(
+                                mode="json"
+                            ),
+                            "deferred_item_ids": [
+                                str(item.id) for item in structural_review.write_set.deferred_items
+                            ],
+                            "created": self._created_json(created),
+                        },
+                    )
                 else:
                     created = await self._apply_business_graph(
                         actor=actor,
@@ -801,9 +957,11 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                     "proposal_version": expected_version,
                     "decision": decision.value,
                     "checkpoint_sequence": checkpoint.sequence,
-                    "project_id": str(live_review.project_id)
-                    if live_review
-                    else (str(created.project_id) if created.project_id else None),
+                    "project_id": (
+                        str(run_model.project_id)
+                        if is_live
+                        else (str(created.project_id) if created.project_id else None)
+                    ),
                 },
                 attempt_count=0,
                 max_attempts=3,
@@ -898,7 +1056,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                     ProposalModel.id == proposal_id,
                 )
             )
-            if workflow_version == LIVE_SCHEDULE_REPAIR:
+            if workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS:
                 await LivePlanRepairRepository(self._session).lock_actor(actor)
         approval = await self._session.scalar(
             select(ApprovalModel)
@@ -1917,8 +2075,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         assert isinstance(proposal, Proposal)
         await self._lock_proposal_workflow(actor.organization_id, proposal.id)
         assert isinstance(version, ProposalVersion)
-        if version.workflow_version == LIVE_SCHEDULE_REPAIR:
-            raise WorkflowRunStateError("prepare a new live schedule review")
+        if version.workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS:
+            raise WorkflowRunStateError("prepare a new live repair review")
         if (
             version.workflow_version == ADAPTIVE_WORKFLOW_VERSION
             or version.planning_review is not None
@@ -2140,8 +2298,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         )
         if approval is None or version is None:
             raise ApprovalStateConflictError
-        if version.workflow_version == LIVE_SCHEDULE_REPAIR:
-            raise WorkflowRunStateError("prepare a new live schedule review")
+        if version.workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS:
+            raise WorkflowRunStateError("prepare a new live repair review")
         if version.planning_review is not None:
             raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
         now = datetime.now(UTC)

@@ -443,6 +443,7 @@ class SqlAlchemyTaskRepository:
         request_id: str,
         idempotency_key: str,
         request_fingerprint: str,
+        capture_baseline: bool = True,
     ) -> TaskMutationResult:
         await self._activate(actor)
         operation = "task.create"
@@ -496,13 +497,14 @@ class SqlAlchemyTaskRepository:
         )
         self._session.add(model)
         await self._session.flush()
-        await capture_project_baselines(
-            self._session,
-            actor,
-            model.project_id,
-            request_id=request_id,
-            idempotency_key=idempotency_key,
-        )
+        if capture_baseline:
+            await capture_project_baselines(
+                self._session,
+                actor,
+                model.project_id,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
+            )
         task = _task_from_row(model, display_name)
         self._audit(
             actor=actor,

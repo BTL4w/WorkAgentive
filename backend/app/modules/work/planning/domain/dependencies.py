@@ -2,9 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
+
+
+def would_create_dependency_cycle[Node: Hashable](
+    edges: Iterable[tuple[Node, Node]], predecessor: Node, successor: Node
+) -> bool:
+    adjacency: dict[Node, set[Node]] = {}
+    for left, right in edges:
+        adjacency.setdefault(left, set()).add(right)
+    frontier = [successor]
+    seen: set[Node] = set()
+    while frontier:
+        current = frontier.pop()
+        if current == predecessor:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        frontier.extend(adjacency.get(current, ()))
+    return False
 
 
 class DependencyError(Exception):

@@ -9,6 +9,12 @@ from work_management_ai.schemas.progressive_planning import DraftBinding, Strict
 from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
 
 
+class ApprovedOutlineRevision(StrictPlanningModel):
+    proposal_id: UUID
+    proposal_version: int
+    approval_id: UUID
+
+
 class ApprovedPlanOutlineV1(StrictPlanningModel):
     schema_version: Literal["approved-plan-outline.v1"] = "approved-plan-outline.v1"
     proposal_id: UUID
@@ -20,6 +26,9 @@ class ApprovedPlanOutlineV1(StrictPlanningModel):
     remaining_item_ids: tuple[UUID, ...]
     task_ids_by_plan_item: dict[UUID, UUID]
     milestone_ids_by_plan_item: dict[UUID, UUID]
+
+    deferred_item_ids: tuple[UUID, ...] = ()
+    structural_revision: ApprovedOutlineRevision | None = None
 
     def completion_context(self) -> dict[str, JsonValue]:
         """Report approved scope and open work without inferring acceptance from task status."""

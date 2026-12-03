@@ -86,6 +86,8 @@ async def test_openapi_document_is_available() -> None:
         "/api/v1/projects/{project_id}/deliverable-progress",
         "/api/v1/projects/{project_id}/schedule-repairs/prepare",
         "/api/v1/projects/{project_id}/schedule-repairs/pending",
+        "/api/v1/projects/{project_id}/structural-repairs/prepare",
+        "/api/v1/projects/{project_id}/structural-repairs/pending",
         "/api/v1/projects/{project_id}/weeks",
         "/api/v1/projects/{project_id}/weeks/{week_id}/progress",
         "/api/v1/projects/{project_id}/team-requirements",
@@ -173,6 +175,19 @@ async def test_openapi_document_is_available() -> None:
     assert pending["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"] == {
         "$ref": "#/components/schemas/ScheduleRepairPrepared"
     }
+    structural_prepare = paths[f"{project_path}/structural-repairs/prepare"]["post"]
+    assert {"name": "Idempotency-Key", "required": True}.items() <= next(
+        parameter
+        for parameter in structural_prepare["parameters"]
+        if parameter["name"] == "Idempotency-Key"
+    ).items()
+    assert structural_prepare["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/StructuralRepairPrepared"
+    }
+    structural_pending = paths[f"{project_path}/structural-repairs/pending"]["get"]
+    assert structural_pending["responses"]["200"]["content"]["application/json"]["schema"][
+        "items"
+    ] == {"$ref": "#/components/schemas/StructuralRepairPrepared"}
     people_mutations = (
         response.json()["paths"]["/api/v1/skills"]["post"],
         response.json()["paths"]["/api/v1/skills/{skill_id}"]["patch"],

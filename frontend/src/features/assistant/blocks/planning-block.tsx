@@ -65,7 +65,7 @@ export function PlanningBlock({
       proposal.workflow_run_id !== block.workflow_run_id) {
     return <SafePlanningFallback block={block} />;
   }
-  if ("live_schedule_repair" in proposal.content) {
+  if ("live_schedule_repair" in proposal.content || "live_structural_repair" in proposal.content) {
     return <p>{t("planningReview.liveProjectReview")}</p>;
   }
   const review = proposal.planning_review;

@@ -13,6 +13,10 @@ from app.modules.planning_runs.domain.live_plan_change import (
     ScheduleRepairScope,
     ScheduleTaskChange,
 )
+from app.modules.planning_runs.domain.live_structural_change import (
+    StructuralRepairPrepared,
+    StructuralRepairPrepareRequest,
+)
 from app.modules.planning_runs.domain.models import (
     Approval,
     ContextReference,
@@ -68,6 +72,23 @@ class PlanningRunRepository(Protocol):
         self,
         **values: object,
     ) -> ApprovalDecisionResult: ...
+
+    async def list_pending_structural_repairs(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+    ) -> tuple[StructuralRepairPrepared, ...]: ...
+
+    async def prepare_structural_repair(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        payload: StructuralRepairPrepareRequest,
+        request_id: str,
+        idempotency_key: str,
+    ) -> StructuralRepairPrepared: ...
 
     async def prepare_live_schedule_repair(
         self,

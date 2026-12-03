@@ -381,3 +381,61 @@ test("adaptive planning cards submit and review the exact draft version", async 
     },
   });
 });
+
+test("structural planning reviews and creates the next task on the same Project after refresh", async ({ page }) => {
+  const projectName = process.env.PROGRESSIVE_STRUCTURAL_PROJECT_NAME;
+  test.skip(!projectName, "Requires the synthetic structural-outline seed");
+  const login = await page.request.post("/api/v1/auth/login", {
+    data: { email: "manager@example.test", password },
+  });
+  expect(login.ok()).toBeTruthy();
+  await page.goto("/?view=projects");
+  await page.getByRole("button", { name: "en", exact: true }).click();
+
+  async function openPlanning() {
+    await page.goto("/?view=projects");
+    await page.getByRole("button").filter({
+      has: page.getByRole("heading", { name: projectName!, exact: true }),
+    }).click();
+    await page.getByRole("tab", { name: "Plan", exact: true }).click();
+    await page.getByRole("button", { name: "Review an outline change" }).click();
+  }
+
+  await openPlanning();
+  await page.getByRole("combobox", { name: "Change", exact: true }).selectOption("create_unassigned_task");
+  await page.getByRole("combobox", { name: "Outline item" }).selectOption({ label: "Verify release" });
+  await page.getByRole("combobox", { name: "Project week" }).selectOption({ label: "Week 1" });
+  await page.getByLabel("Estimated hours").fill("3");
+  const [http] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "POST" && response.url().endsWith("/structural-repairs/prepare"),
+    ),
+    page.getByRole("button", { name: "Prepare structural review" }).click(),
+  ]);
+  expect(http.ok()).toBeTruthy();
+  const prepared = await http.json();
+  const projectId = prepared.review.project_id;
+  const itemId = prepared.review.write_set.new_tasks[0].item.id;
+  await expect(page.getByText("“Verify release” is blocked by T2.")).toBeVisible();
+  await expect(page.getByText("Team capacity for the new Tasks has not been verified.")).toBeVisible();
+
+  const outlineUrl = `/api/v1/projects/${projectId}/planning-outline`;
+  const before = (await (await page.request.get(outlineUrl)).json()).outline;
+  expect(before.task_ids_by_plan_item[itemId]).toBeUndefined();
+
+  await openPlanning();
+  await page.getByRole("button", { name: "Review pending change for Verify release" }).click();
+  await expect(page.getByText("Add prerequisite T2 → Verify release")).toBeVisible();
+  await page.getByRole("button", { name: "Approve structural change" }).click();
+  await expect(page.getByText("Structural change applied.")).toBeVisible();
+  const after = (await (await page.request.get(outlineUrl)).json()).outline;
+  expect(after.task_ids_by_plan_item).toEqual({
+    ...before.task_ids_by_plan_item,
+    [itemId]: expect.any(String),
+  });
+
+  await openPlanning();
+  await expect(page.getByRole("button", { name: "Review pending change for Verify release" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Deliverable progress" }).click();
+  await expect(page.getByText("Verify release · To do · Waiting on 1 prerequisite")).toBeVisible();
+});

@@ -57,6 +57,21 @@ from app.modules.work.planning.adapters.database_models import (
 from app.modules.work.planning.domain.project_weeks import ProjectWeekStatus
 
 
+async def approved_project_deadline(
+    session: AsyncSession, organization_id: UUID, outline: ApprovedPlanOutlineV1 | None
+) -> date | None:
+    if outline is None:
+        return None
+    deadline = await session.scalar(
+        select(ProposalVersionModel.content["project"]["due_date"].as_string()).where(
+            ProposalVersionModel.organization_id == organization_id,
+            ProposalVersionModel.proposal_id == outline.proposal_id,
+            ProposalVersionModel.version_number == outline.proposal_version,
+        )
+    )
+    return date.fromisoformat(deadline) if deadline is not None else None
+
+
 def _deliverable_branches(approved: ApprovedPlanOutlineV1) -> dict[UUID, set[UUID]]:
     children: dict[UUID, list[UUID]] = defaultdict(list)
     for item in approved.outline.work_items:
@@ -152,6 +167,22 @@ class LivePlanRepairRepository:
             )
             .subquery()
         )
+        blocked_by_predecessor: dict[UUID, list[UUID]] = defaultdict(list)
+        predecessors = await self.session.execute(
+            select(TaskDependencyModel.successor_task_id, TaskDependencyModel.predecessor_task_id)
+            .join(TaskModel, TaskModel.id == TaskDependencyModel.predecessor_task_id)
+            .where(
+                TaskDependencyModel.organization_id == organization_id,
+                TaskDependencyModel.successor_task_id.in_(tasks),
+                TaskModel.project_id == project_id,
+                TaskModel.status != TaskStatus.DONE,
+            )
+            .order_by(
+                TaskDependencyModel.successor_task_id, TaskDependencyModel.predecessor_task_id
+            )
+        )
+        for task_id, predecessor_id in predecessors.tuples():
+            blocked_by_predecessor[task_id].append(predecessor_id)
         criteria_by_task: dict[UUID, list[LiveCriterionProgress]] = defaultdict(list)
         blockers_by_task: dict[UUID, list[UUID]] = defaultdict(list)
         blocker_rows = await self.session.execute(
@@ -217,6 +248,7 @@ class LivePlanRepairRepository:
                     estimated_effort_hours=tasks[task_id].estimated_effort_hours,
                     criteria=tuple(criteria_by_task[task_id]),
                     open_blocker_ids=tuple(blockers_by_task[task_id]),
+                    blocking_predecessor_ids=tuple(blocked_by_predecessor[task_id]),
                 )
                 for plan_id, task_id in approved.task_ids_by_plan_item.items()
                 if plan_id in branch and task_id in tasks
@@ -273,16 +305,9 @@ class LivePlanRepairRepository:
             if project.approved_plan_outline is not None
             else None
         )
-        approved_deadline = None
-        if outline is not None:
-            deadline = await self.session.scalar(
-                select(ProposalVersionModel.content["project"]["due_date"].as_string()).where(
-                    ProposalVersionModel.organization_id == actor.organization_id,
-                    ProposalVersionModel.proposal_id == outline.proposal_id,
-                    ProposalVersionModel.version_number == outline.proposal_version,
-                )
-            )
-            approved_deadline = date.fromisoformat(deadline) if deadline is not None else None
+        approved_deadline = await approved_project_deadline(
+            self.session, actor.organization_id, outline
+        )
         target_ids = {change.task_id for change in candidate_patch}
         scope_tasks = set(requested_scope.task_ids)
         scope_weeks = set(requested_scope.week_ids)

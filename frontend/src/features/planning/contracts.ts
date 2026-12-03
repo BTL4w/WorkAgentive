@@ -41,6 +41,7 @@ export const deliverableProgressSchema = z.object({
     tasks: z.array(z.object({
       task_id: z.uuid(), title: z.string(), status: z.enum(["TO_DO", "IN_PROGRESS", "DONE"]), criteria: z.array(liveCriterionSchema),
       open_blocker_ids: z.array(z.uuid()),
+      blocking_predecessor_ids: z.array(z.uuid()).default([]),
     })),
   })),
   success_criteria: z.array(liveCriterionSchema),
@@ -232,6 +233,7 @@ export const approvedPlanOutlineResponseSchema = z.object({
   outline: z.object({
     schema_version: z.literal("approved-plan-outline.v1"),
     remaining_item_ids: z.array(z.uuid()),
+    deferred_item_ids: z.array(z.uuid()).default([]),
     task_ids_by_plan_item: z.record(z.uuid(), z.uuid()),
     outline: z.object({
       objective: z.string(),
@@ -246,8 +248,75 @@ export const approvedPlanOutlineResponseSchema = z.object({
         condition_met: z.boolean().nullable(),
         acceptance_criteria: z.array(outlineCriterion),
       })),
-      work_items: z.array(z.object({ id: z.uuid(), title: z.string() })),
+      work_items: z.array(z.object({
+        id: z.uuid(), title: z.string(), parent_id: z.uuid().optional(),
+        kind: z.enum(["WORK_PACKAGE", "TASK"]).optional(),
+      })),
+      dependencies: z.array(z.object({ predecessor_id: z.uuid(), successor_id: z.uuid() })).default([]),
     }),
   }).nullable(),
 });
 export type ApprovedPlanOutline = NonNullable<z.infer<typeof approvedPlanOutlineResponseSchema>["outline"]>;
+
+const structuralEndpoint = z.object({ kind: z.enum(["task", "plan_item"]), id: z.uuid() });
+const structuralEdge = z.object({ predecessor: structuralEndpoint, successor: structuralEndpoint });
+const reviewedOutlineItem = z.object({
+  id: z.uuid(),
+  parent_id: z.uuid(),
+  title: z.string(),
+  kind: z.enum(["WORK_PACKAGE", "TASK"]),
+  acceptance_criteria: z.array(outlineCriterion),
+});
+
+export const structuralRepairReviewSchema = z.object({
+  schema_version: z.literal("live-structural-repair.v1"),
+  project_id: z.uuid(),
+  read_set: z.object({
+    outline_source: z.object({ proposal_id: z.uuid(), proposal_version: z.number().int() }),
+    tasks: z.array(z.object({ task_id: z.uuid(), title: z.string() })),
+    milestones: z.array(z.object({ milestone_id: z.uuid(), name: z.string(), target_date: z.iso.date().nullable() })).default([]),
+  }),
+  write_set: z.object({
+    new_items: z.array(reviewedOutlineItem),
+    deferred_items: z.array(reviewedOutlineItem),
+    new_tasks: z.array(z.object({
+      item: reviewedOutlineItem,
+      project_week_id: z.uuid(),
+      due_date: z.iso.date().nullable(),
+      estimated_effort_hours: z.number().int(),
+      milestone_id: z.uuid().nullable().default(null),
+    })),
+    added_dependencies: z.array(structuralEdge),
+    removed_dependencies: z.array(structuralEdge.extend({ dependency_id: z.uuid() })),
+  }),
+  affected_deliverables: z.array(z.object({ deliverable_id: z.uuid(), title: z.string() })),
+  readiness: z.array(z.object({
+    item_id: z.uuid(),
+    status: z.enum(["READY", "BLOCKED", "UNKNOWN"]),
+    blocking_predecessors: z.array(z.uuid()),
+  })),
+  findings: z.array(z.object({
+    code: z.enum(["STRUCTURAL_DEPENDENCY_TIMING_UNVERIFIED", "STRUCTURAL_CAPACITY_EVIDENCE_UNAVAILABLE"]),
+    status: z.literal("INCONCLUSIVE"),
+  })).default([]),
+});
+
+export const structuralRepairPreparedSchema = z.object({
+  review: structuralRepairReviewSchema,
+  proposal_id: z.uuid(),
+  proposal_version: z.number().int().positive(),
+  approval_id: z.uuid(),
+});
+export type StructuralRepairPrepared = z.infer<typeof structuralRepairPreparedSchema>;
+export type StructuralRepairInput = {
+  scope: { outline_item_ids: string[]; task_ids: string[]; week_ids: string[] };
+  patch: (
+    | { kind: "refine_outline"; parent_id: string; item_id: string; title: string;
+        item_kind: "TASK" | "WORK_PACKAGE"; acceptance_criterion_id?: string; acceptance_criterion?: string }
+    | { kind: "defer_outline"; item_id: string }
+    | { kind: "create_unassigned_task"; item_id: string; project_week_id: string;
+        due_date?: string; estimated_effort_hours: number }
+    | { kind: "add_dependency" | "remove_dependency";
+        predecessor: z.infer<typeof structuralEndpoint>; successor: z.infer<typeof structuralEndpoint> }
+  )[];
+};

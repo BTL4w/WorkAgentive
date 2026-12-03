@@ -36,6 +36,11 @@ from app.modules.planning_runs.domain.live_plan_change import (
     DeliverableProgress,
     ScheduleRepairPrepared,
 )
+from app.modules.planning_runs.domain.live_structural_change import (
+    StructuralRepairPrepared,
+    StructuralRepairPrepareRequest,
+    StructuralRepairValidationError,
+)
 from app.modules.planning_runs.domain.models import (
     ApprovalStateConflictError,
     IdempotencyKeyReusedError,
@@ -120,6 +125,13 @@ def _raise_planning_error(error: Exception) -> NoReturn:
             code="PROPOSAL_STALE",
             message_key="approval.error.proposalStale",
         )
+    elif isinstance(error, StructuralRepairValidationError):
+        mapped = ApplicationError(
+            status_code=422,
+            code="VALIDATION_FAILED",
+            message_key="common.error.validation",
+            details={"reason_code": error.reason_code},
+        )
     elif isinstance(error, ProposalValidationError):
         mapped = ApplicationError(
             status_code=422,
@@ -196,6 +208,47 @@ async def prepare_live_schedule_repair(
             idempotency_key=idempotency_key,
         )
     except (PlanningRunDomainError, ValueError) as error:
+        _raise_planning_error(error)
+
+
+@router.post(
+    "/projects/{project_id}/structural-repairs/prepare",
+    response_model=StructuralRepairPrepared,
+    responses=_ERROR_RESPONSES,
+)
+async def prepare_structural_repair(
+    project_id: UUID,
+    payload: StructuralRepairPrepareRequest,
+    request: Request,
+    actor: ActorDependency,
+    service: ProposalServiceDependency,
+    idempotency_key: IdempotencyKeyHeader,
+) -> StructuralRepairPrepared:
+    try:
+        return await service.prepare_structural_repair(
+            actor=actor,
+            project_id=project_id,
+            payload=payload,
+            request_id=str(request.state.request_id),
+            idempotency_key=idempotency_key,
+        )
+    except (PlanningRunDomainError, ValueError) as error:
+        _raise_planning_error(error)
+
+
+@router.get(
+    "/projects/{project_id}/structural-repairs/pending",
+    response_model=tuple[StructuralRepairPrepared, ...],
+    responses=_ERROR_RESPONSES,
+)
+async def list_pending_structural_repairs(
+    project_id: UUID,
+    actor: ActorDependency,
+    service: ProposalServiceDependency,
+) -> tuple[StructuralRepairPrepared, ...]:
+    try:
+        return await service.list_pending_structural_repairs(actor=actor, project_id=project_id)
+    except PlanningRunDomainError as error:
         _raise_planning_error(error)
 
 

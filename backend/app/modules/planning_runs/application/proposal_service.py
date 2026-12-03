@@ -18,11 +18,15 @@ from app.modules.planning_runs.application.ports import (
 )
 from app.modules.planning_runs.application.run_service import fingerprint
 from app.modules.planning_runs.domain.live_plan_change import (
-    LIVE_SCHEDULE_REPAIR,
     DeliverableProgress,
     ScheduleRepairPrepared,
     ScheduleRepairScope,
     ScheduleTaskChange,
+)
+from app.modules.planning_runs.domain.live_structural_change import (
+    LIVE_REPAIR_WORKFLOW_VERSIONS,
+    StructuralRepairPrepared,
+    StructuralRepairPrepareRequest,
 )
 from app.modules.planning_runs.domain.models import (
     ApprovalStatus,
@@ -66,6 +70,35 @@ class ProposalService:
         async with self._transaction_factory(actor) as transaction:
             return await transaction.repository.list_pending_schedule_repairs(
                 actor=actor, project_id=project_id
+            )
+
+    async def list_pending_structural_repairs(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+    ) -> tuple[StructuralRepairPrepared, ...]:
+        async with self._transaction_factory(actor) as transaction:
+            return await transaction.repository.list_pending_structural_repairs(
+                actor=actor, project_id=project_id
+            )
+
+    async def prepare_structural_repair(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        payload: StructuralRepairPrepareRequest,
+        request_id: str,
+        idempotency_key: str,
+    ) -> StructuralRepairPrepared:
+        async with self._transaction_factory(actor) as transaction:
+            return await transaction.repository.prepare_structural_repair(
+                actor=actor,
+                project_id=project_id,
+                payload=payload,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
             )
 
     async def prepare_live_schedule_repair(
@@ -197,8 +230,8 @@ class ProposalService:
                 )
                 if previous is None:
                     raise PlanningRunNotFoundError
-                if previous.workflow_version == LIVE_SCHEDULE_REPAIR:
-                    raise WorkflowRunStateError("prepare a new live schedule review")
+                if previous.workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS:
+                    raise WorkflowRunStateError("prepare a new live plan review")
                 if previous.planning_review is not None:
                     raise WorkflowRunStateError("patch the adaptive draft and prepare a new review")
                 if "risk_replan" in previous.content:

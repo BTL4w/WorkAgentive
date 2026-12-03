@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { planningReviewSchema } from "@/shared/api/planning-review";
-import { scheduleRepairReviewSchema } from "@/features/planning/contracts";
+import { scheduleRepairReviewSchema, structuralRepairReviewSchema } from "@/features/planning/contracts";
 
 export const workflowRunStatusSchema = z.enum([
   "QUEUED",
@@ -88,6 +88,7 @@ export const proposalContentSchema = z.object({
 
 const storedProposalContentSchema = z.union([
   z.object({ live_schedule_repair: scheduleRepairReviewSchema }),
+  z.object({ live_structural_repair: structuralRepairReviewSchema }),
   proposalContentSchema,
 ]);
 

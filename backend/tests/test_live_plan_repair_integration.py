@@ -1,20 +1,25 @@
 """Live review compares the schedule it used and incident dependency predicates."""
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.core.database import create_database_engine, create_session_factory
+from app.main import create_app
+from app.modules.identity.api.dependencies import get_authenticated_actor
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.adapters.ai_runtime import PlanningAIRuntime
 from app.modules.planning_runs.adapters.live_plan_repair import LivePlanRepairRepository
@@ -27,6 +32,7 @@ from app.modules.planning_runs.application.approval_ports import (
     ApprovalDecisionResult,
 )
 from app.modules.planning_runs.application.approval_service import ApprovalService
+from app.modules.planning_runs.application.proposal_service import ProposalService
 from app.modules.planning_runs.domain.live_plan_change import (
     ScheduleRepairScope,
     ScheduleTaskChange,
@@ -521,3 +527,695 @@ async def test_reschedule_across_bound_weeks_with_unverified_capacity(project: L
             {"earlier": project.week, "later": later_week},
         )
         assert actuals.all() == [(actual_snapshot, project.week, {"actuals": []})]
+
+
+@dataclass(frozen=True)
+class OutlineItems:
+    deliverable: UUID
+    package: UUID
+    predecessor: UUID
+    next_task: UUID
+    sibling: UUID
+
+
+async def seed_structural_outline(
+    project: LiveProject,
+    *,
+    dependency: bool = True,
+    package_contains_materialized_task: bool = True,
+) -> OutlineItems:
+    items = OutlineItems(*(uuid4() for _ in range(5)))
+    predecessor_parent = items.package if package_contains_materialized_task else items.deliverable
+    work = [
+        (items.package, items.deliverable, "WORK_PACKAGE", "Release"),
+        (items.predecessor, predecessor_parent, "TASK", "T2"),
+        (items.next_task, items.package, "TASK", "Verify release"),
+        (items.sibling, items.deliverable, "TASK", "Check accessibility"),
+    ]
+    outline: dict[str, object] = {
+        "proposal_id": str(uuid4()),
+        "proposal_version": 1,
+        "approval_id": str(uuid4()),
+        "draft_binding": {
+            "draft_id": str(uuid4()),
+            "draft_version": 1,
+            "fingerprint": "a" * 64,
+        },
+        "review_fingerprint": "b" * 64,
+        "remaining_item_ids": [str(items.package), str(items.next_task), str(items.sibling)],
+        "task_ids_by_plan_item": {str(items.predecessor): str(project.target)},
+        "milestone_ids_by_plan_item": {},
+        "outline": {
+            "objective": "Release a supported product",
+            "scope_in": [],
+            "scope_out": [],
+            "success_criteria": [],
+            "milestones": [],
+            "review_checkpoints": [],
+            "deliverables": [
+                {
+                    "id": str(items.deliverable),
+                    "title": "Release",
+                    "expected_outcome": None,
+                    "requiredness": "REQUIRED",
+                    "condition": None,
+                    "acceptance_criteria": [],
+                }
+            ],
+            "work_items": [
+                {
+                    "id": str(item),
+                    "parent_id": str(parent),
+                    "kind": kind,
+                    "title": title,
+                    "maturity": "OUTLINED",
+                    "acceptance_criteria": [],
+                }
+                for item, parent, kind, title in work
+            ],
+            "dependencies": [
+                {
+                    "predecessor_id": str(items.predecessor),
+                    "successor_id": str(items.next_task),
+                }
+            ]
+            if dependency
+            else [],
+        },
+    }
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE projects SET approved_plan_outline=CAST(:outline AS jsonb) WHERE id=:id"),
+            {"id": project.project, "outline": json.dumps(outline)},
+        )
+    return items
+
+
+async def read_structural_outline(project: LiveProject) -> dict[str, Any]:
+    async with project.engine.connect() as connection:
+        return await connection.scalar(
+            text("SELECT approved_plan_outline FROM projects WHERE id=:id"), {"id": project.project}
+        )
+
+
+def structural_client(project: LiveProject) -> AsyncClient:
+    app = create_app(
+        settings=Settings(environment="test"),
+        proposal_service=ProposalService(
+            transaction_factory=PostgreSQLPlanningRunTransactionFactory(
+                create_session_factory(project.engine)
+            ),
+            runtime=PlanningAIRuntime(),
+        ),
+    )
+    app.dependency_overrides[get_authenticated_actor] = lambda: project.actor
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def prepare_structural(
+    project: LiveProject,
+    *,
+    outline_ids: tuple[UUID, ...] = (),
+    task_ids: tuple[UUID, ...] = (),
+    patch: list[dict[str, object]],
+    key: str = "prepare-structural",
+) -> Response:
+    async with structural_client(project) as http:
+        return await http.post(
+            f"/api/v1/projects/{project.project}/structural-repairs/prepare",
+            headers={"Idempotency-Key": key},
+            json={
+                "scope": {
+                    "outline_item_ids": list(map(str, outline_ids)),
+                    "task_ids": list(map(str, task_ids)),
+                    "week_ids": [str(project.week)],
+                },
+                "patch": patch,
+            },
+        )
+
+
+def create_unassigned(item: UUID, project: LiveProject) -> dict[str, object]:
+    return {
+        "kind": "create_unassigned_task",
+        "item_id": str(item),
+        "project_week_id": str(project.week),
+        "estimated_effort_hours": 3,
+    }
+
+
+def structural_dependency(predecessor: UUID, successor: UUID) -> dict[str, object]:
+    return {
+        "kind": "add_dependency",
+        "predecessor": {"kind": "task", "id": str(predecessor)},
+        "successor": {"kind": "task", "id": str(successor)},
+    }
+
+
+async def seed_structural_task(project: LiveProject, title: str) -> UUID:
+    task_id = uuid4()
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO tasks (id,organization_id,project_id,project_week_id,title,status,"
+                "created_by_membership_id,updated_by_membership_id) "
+                "SELECT :id,organization_id,project_id,project_week_id,:title,'TO_DO',"
+                "created_by_membership_id,updated_by_membership_id FROM tasks WHERE id=:source"
+            ),
+            {"id": task_id, "title": title, "source": project.target},
+        )
+    return task_id
+
+
+async def seed_structural_milestone(project: LiveProject, deliverable_id: UUID) -> UUID:
+    milestone, plan_item = uuid4(), uuid4()
+    outline = await read_structural_outline(project)
+    outline["outline"]["milestones"] = [
+        {"id": str(plan_item), "title": "Release target", "deliverable_ids": [str(deliverable_id)]}
+    ]
+    outline["milestone_ids_by_plan_item"] = {str(plan_item): str(milestone)}
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO milestones (id,organization_id,project_id,name,target_date,position,"
+                "created_by_membership_id,updated_by_membership_id) VALUES "
+                "(:id,:org,:project,'Release target','2026-12-10',1,:actor,:actor)"
+            ),
+            {
+                "id": milestone,
+                "org": project.actor.organization_id,
+                "project": project.project,
+                "actor": project.actor.membership_id,
+            },
+        )
+        await connection.execute(
+            text("UPDATE projects SET approved_plan_outline=CAST(:outline AS jsonb) WHERE id=:id"),
+            {"id": project.project, "outline": json.dumps(outline)},
+        )
+    return milestone
+
+
+@pytest.mark.asyncio
+async def test_next_horizon_keeps_project_and_maps_new_task_once(project: LiveProject) -> None:
+    items = await seed_structural_outline(project)
+    before = await read_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        task_ids=(project.target,),
+        patch=[create_unassigned(items.next_task, project)],
+    )
+    assert response.status_code == 200, response.text
+    prepared = response.json()
+    assert await read_structural_outline(project) == before
+    async with structural_client(project) as http:
+        pending = await http.get(f"/api/v1/projects/{project.project}/structural-repairs/pending")
+        assert pending.json() == [prepared]
+    approval_id = UUID(prepared["approval_id"])
+    first, second = await asyncio.gather(project.approve(approval_id), project.approve(approval_id))
+    assert sorted(result.replayed for result in (first, second)) == [False, True]
+    assert first.created == second.created
+    assert first.created.project_id == project.project
+    (task_id,) = first.created.task_ids
+    after = await read_structural_outline(project)
+    assert after["proposal_id"] == before["proposal_id"]
+    assert after["task_ids_by_plan_item"] == {
+        **before["task_ids_by_plan_item"],
+        str(items.next_task): str(task_id),
+    }
+    assert str(items.next_task) not in after["remaining_item_ids"]
+    assert str(items.sibling) in after["remaining_item_ids"]
+    assert str(items.package) in after["remaining_item_ids"]
+    async with project.engine.connect() as connection:
+        row = (
+            await connection.execute(
+                text(
+                    "SELECT project_id, assignee_membership_id, project_week_id, status "
+                    "FROM tasks WHERE id=:id"
+                ),
+                {"id": task_id},
+            )
+        ).one()
+        assert tuple(row) == (project.project, None, project.week, "TO_DO")
+        assert (
+            await connection.scalar(
+                text("SELECT count(*) FROM tasks WHERE project_id=:id"), {"id": project.project}
+            )
+            == 3
+        )
+
+
+@pytest.mark.asyncio
+async def test_existing_incomplete_predecessor_keeps_successor_blocked_after_materialization(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        task_ids=(project.target,),
+        patch=[create_unassigned(items.next_task, project)],
+    )
+    assert response.status_code == 200, response.text
+    prepared = response.json()
+    assert {finding["code"] for finding in prepared["review"]["findings"]} == {
+        "STRUCTURAL_DEPENDENCY_TIMING_UNVERIFIED",
+        "STRUCTURAL_CAPACITY_EVIDENCE_UNAVAILABLE",
+    }
+    assert prepared["review"]["readiness"] == [
+        {
+            "item_id": str(items.next_task),
+            "status": "BLOCKED",
+            "blocking_predecessors": [str(project.target)],
+        }
+    ]
+    applied = await project.approve(UUID(prepared["approval_id"]))
+    async with project.engine.connect() as connection:
+        edge = (
+            await connection.execute(
+                text(
+                    "SELECT predecessor_task_id, successor_task_id "
+                    "FROM task_dependencies WHERE id=:id"
+                ),
+                {"id": applied.created.dependency_ids[0]},
+            )
+        ).one()
+        assert tuple(edge) == (project.target, applied.created.task_ids[0])
+    async with project.transaction() as tx:
+        progress = await tx.repository.read_deliverable_progress(
+            actor=project.actor,
+            project_id=project.project,
+        )
+    successor = next(
+        task
+        for task in progress.deliverables[0].tasks
+        if task.task_id == applied.created.task_ids[0]
+    )
+    assert successor.blocking_predecessor_ids == (project.target,)
+
+
+@pytest.mark.asyncio
+async def test_next_horizon_rejects_due_date_before_incomplete_predecessor(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        task_ids=(project.target,),
+        patch=[{**create_unassigned(items.next_task, project), "due_date": "2026-12-09"}],
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["details"]["reason_code"] == (
+        "STRUCTURAL_DEPENDENCY_DATE_CONFLICT"
+    )
+
+
+@pytest.mark.asyncio
+async def test_next_horizon_rejects_week_before_prerequisite_week(project: LiveProject) -> None:
+    items = await seed_structural_outline(project)
+    later_week = uuid4()
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO project_weeks (id,organization_id,project_id,week_number,start_date,"
+                "end_date,objective,status,created_by_membership_id,updated_by_membership_id) "
+                "SELECT :id,organization_id,project_id,2,'2026-12-14','2026-12-20',"
+                "objective,status,created_by_membership_id,updated_by_membership_id "
+                "FROM project_weeks WHERE id=:source"
+            ),
+            {"id": later_week, "source": project.week},
+        )
+        await connection.execute(
+            text("UPDATE tasks SET project_week_id=:week, due_date=NULL WHERE id=:id"),
+            {"id": project.target, "week": later_week},
+        )
+
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        task_ids=(project.target,),
+        patch=[create_unassigned(items.next_task, project)],
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["details"]["reason_code"] == (
+        "STRUCTURAL_DEPENDENCY_DATE_CONFLICT"
+    )
+
+
+@pytest.mark.asyncio
+async def test_next_horizon_respects_the_deliverables_bound_milestone(project: LiveProject) -> None:
+    items = await seed_structural_outline(project, dependency=False)
+    milestone = await seed_structural_milestone(project, items.deliverable)
+
+    too_late = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        patch=[{**create_unassigned(items.next_task, project), "due_date": "2026-12-11"}],
+    )
+    assert too_late.status_code == 422, too_late.text
+
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        patch=[{**create_unassigned(items.next_task, project), "due_date": "2026-12-09"}],
+    )
+    assert response.status_code == 200, response.text
+    prepared = response.json()
+    assert prepared["review"]["write_set"]["new_tasks"][0]["milestone_id"] == str(milestone)
+    result = await project.approve(UUID(prepared["approval_id"]))
+    async with project.engine.connect() as connection:
+        actual = await connection.scalar(
+            text("SELECT milestone_id FROM tasks WHERE id=:id"), {"id": result.created.task_ids[0]}
+        )
+    assert actual == milestone
+
+
+@pytest.mark.asyncio
+async def test_structural_dependency_rechecks_predecessor_due_date_at_approval(
+    project: LiveProject,
+) -> None:
+    await seed_structural_outline(project)
+    before = await read_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        task_ids=(project.target, project.unrelated),
+        patch=[
+            {
+                "kind": "add_dependency",
+                "predecessor": {"kind": "task", "id": str(project.target)},
+                "successor": {"kind": "task", "id": str(project.unrelated)},
+            }
+        ],
+    )
+    assert response.status_code == 200, response.text
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE tasks SET due_date='2026-12-12', version=version+1 WHERE id=:id"),
+            {"id": project.target},
+        )
+
+    with pytest.raises(ProposalStaleError):
+        await project.approve(UUID(response.json()["approval_id"]))
+    assert await read_structural_outline(project) == before
+
+
+@pytest.mark.asyncio
+async def test_structural_update_rechecks_cycle_on_combined_graph(project: LiveProject) -> None:
+    await seed_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        task_ids=(project.target, project.unrelated),
+        patch=[
+            {
+                "kind": "add_dependency",
+                "predecessor": {"kind": "task", "id": str(project.target)},
+                "successor": {"kind": "task", "id": str(project.unrelated)},
+            }
+        ],
+    )
+    assert response.status_code == 200, response.text
+    async with project.transaction() as tx:
+        await add_dependency(project, tx)
+    with pytest.raises(ProposalStaleError):
+        await project.approve(UUID(response.json()["approval_id"]))
+
+
+@pytest.mark.asyncio
+async def test_structural_review_stales_when_successor_closure_changes(
+    project: LiveProject,
+) -> None:
+    await seed_structural_outline(project)
+    downstream = await seed_structural_task(project, "Downstream")
+    final = await seed_structural_task(project, "Final")
+
+    async def add(predecessor: UUID, successor: UUID) -> None:
+        async with project.transaction() as tx:
+            await SqlAlchemyManualPlanningRepository(tx.session).create_dependency(
+                actor=project.actor,
+                draft=TaskDependencyDraft.create(
+                    predecessor_task_id=predecessor, successor_task_id=successor
+                ),
+                request_id="add-edge",
+                idempotency_key=str(predecessor),
+                request_fingerprint=str(successor),
+            )
+
+    await add(project.unrelated, downstream)
+    response = await prepare_structural(
+        project,
+        task_ids=(project.target, project.unrelated),
+        patch=[structural_dependency(project.target, project.unrelated)],
+    )
+    assert response.status_code == 200, response.text
+    await add(downstream, final)
+    with pytest.raises(ProposalStaleError):
+        await project.approve(UUID(response.json()["approval_id"]))
+
+
+@pytest.mark.asyncio
+async def test_unmapped_dependency_keeps_approved_outline_source(project: LiveProject) -> None:
+    items = await seed_structural_outline(project)
+    other = await seed_structural_task(project, "Unrelated successor")
+    before = await read_structural_outline(project)
+    horizon = await prepare_structural(
+        project,
+        outline_ids=(items.next_task,),
+        task_ids=(project.target,),
+        patch=[create_unassigned(items.next_task, project)],
+    )
+    edge = await prepare_structural(
+        project,
+        task_ids=(project.unrelated, other),
+        patch=[structural_dependency(project.unrelated, other)],
+        key="prepare-unrelated-edge",
+    )
+    assert horizon.status_code == edge.status_code == 200
+    await project.approve(UUID(edge.json()["approval_id"]))
+
+    assert await read_structural_outline(project) == before
+    applied = await project.approve(UUID(horizon.json()["approval_id"]))
+    assert len(applied.created.task_ids) == 1
+
+
+@pytest.mark.asyncio
+async def test_defer_preserves_history_and_required_deliverable(project: LiveProject) -> None:
+    items = await seed_structural_outline(project)
+    before = await read_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.sibling,),
+        patch=[{"kind": "defer_outline", "item_id": str(items.sibling)}],
+    )
+    assert response.status_code == 200, response.text
+    await project.approve(UUID(response.json()["approval_id"]))
+    after = await read_structural_outline(project)
+    assert after["deferred_item_ids"] == [str(items.sibling)]
+    assert str(items.sibling) in after["remaining_item_ids"]
+    assert after["outline"]["deliverables"][0]["requiredness"] == "REQUIRED"
+    assert [item["id"] for item in after["outline"]["work_items"]] == [
+        item["id"] for item in before["outline"]["work_items"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_defer_work_package_requires_scope_for_affected_children(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project, package_contains_materialized_task=False)
+    patch: list[dict[str, object]] = [{"kind": "defer_outline", "item_id": str(items.package)}]
+    response = await prepare_structural(project, outline_ids=(items.package,), patch=patch)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["details"]["reason_code"] == "STRUCTURAL_DEFER_OUTSIDE_SCOPE"
+
+    scope = (items.package, items.next_task)
+    response = await prepare_structural(project, outline_ids=scope, patch=patch)
+    assert response.status_code == 200, response.text
+    await project.approve(UUID(response.json()["approval_id"]))
+    after = await read_structural_outline(project)
+    assert set(after["deferred_item_ids"]) == set(map(str, scope))
+
+
+@pytest.mark.asyncio
+async def test_materialized_task_cancel_is_unavailable_under_current_policy(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project)
+    before = await read_structural_outline(project)
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.predecessor,),
+        patch=[{"kind": "defer_outline", "item_id": str(items.predecessor)}],
+    )
+    assert response.status_code == 422, response.text
+    assert await read_structural_outline(project) == before
+
+
+@pytest.mark.asyncio
+async def test_refine_creates_child_and_can_materialize_in_a_second_review(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project)
+    child_id, criterion_id = uuid4(), uuid4()
+    response = await prepare_structural(
+        project,
+        outline_ids=(items.package, child_id),
+        patch=[
+            {
+                "kind": "refine_outline",
+                "parent_id": str(items.package),
+                "item_id": str(child_id),
+                "item_kind": "TASK",
+                "title": "Check rollback",
+                "acceptance_criterion": "A rollback can be observed in staging",
+                "acceptance_criterion_id": str(criterion_id),
+            }
+        ],
+    )
+    assert response.status_code == 200, response.text
+    prepared = response.json()
+    competing = await prepare_structural(
+        project,
+        outline_ids=(items.sibling,),
+        patch=[{"kind": "defer_outline", "item_id": str(items.sibling)}],
+        key="prepare-competing-review",
+    )
+    assert competing.status_code == 200, competing.text
+
+    await project.approve(UUID(prepared["approval_id"]))
+    with pytest.raises(ProposalStaleError):
+        await project.approve(UUID(competing.json()["approval_id"]))
+    follow_up = await prepare_structural(
+        project,
+        outline_ids=(child_id,),
+        patch=[create_unassigned(child_id, project)],
+        key="prepare-materialize-child",
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    follow_up_body = follow_up.json()
+    source = follow_up_body["review"]["read_set"]["outline_source"]
+    assert source["approval_id"] == prepared["approval_id"]
+    assert source["proposal_id"] == prepared["proposal_id"]
+    result = await project.approve(UUID(follow_up_body["approval_id"]))
+    (created_task,) = result.created.task_ids
+    (created_criterion,) = result.created.acceptance_criterion_ids
+    async with project.engine.connect() as connection:
+        evidence = (
+            await connection.execute(
+                text("SELECT task_id, text FROM acceptance_criteria WHERE id=:id"),
+                {"id": created_criterion},
+            )
+        ).one()
+    assert tuple(evidence) == (created_task, "A rollback can be observed in staging")
+    after = await read_structural_outline(project)
+    assert after["task_ids_by_plan_item"][str(child_id)] == str(created_task)
+    assert after["task_ids_by_plan_item"][str(items.predecessor)] == str(project.target)
+    assert str(items.sibling) in after["remaining_item_ids"]
+    assert str(items.next_task) in after["remaining_item_ids"]
+
+
+@pytest.mark.asyncio
+async def test_dependency_reversal_records_one_approved_baseline(project: LiveProject) -> None:
+    await seed_structural_outline(project)
+    async with project.transaction() as tx:
+        await add_dependency(project, tx)
+    left, right = (
+        {"kind": "task", "id": str(task)} for task in (project.unrelated, project.target)
+    )
+    response = await prepare_structural(
+        project,
+        task_ids=(project.target, project.unrelated),
+        patch=[
+            {"kind": "add_dependency", "predecessor": right, "successor": left},
+            {"kind": "remove_dependency", "predecessor": left, "successor": right},
+        ],
+    )
+    assert response.status_code == 200, response.text
+    prepared = response.json()
+    graph_diff = prepared["review"]["write_set"]
+    assert graph_diff["removed_dependencies"][0]["expected_version"] == 1
+    assert graph_diff["added_dependencies"] == [{"predecessor": right, "successor": left}]
+    result = await project.approve(UUID(prepared["approval_id"]))
+    assert len(result.created.dependency_ids) == 1
+    async with project.engine.connect() as connection:
+        rows = await connection.execute(
+            text(
+                "SELECT kind, payload FROM weekly_plan_baselines "
+                "WHERE project_week_id=:week ORDER BY sequence"
+            ),
+            {"week": project.week},
+        )
+        original, revised = rows.all()
+    assert original.kind == "MANUAL"
+    assert revised.kind == "APPROVED"
+    before = {item["task_id"]: item["predecessor_ids"] for item in original.payload["task_entries"]}
+    after = {item["task_id"]: item["predecessor_ids"] for item in revised.payload["task_entries"]}
+    assert before == {str(project.target): [str(project.unrelated)], str(project.unrelated): []}
+    assert after == {str(project.target): [], str(project.unrelated): [str(project.target)]}
+
+
+@pytest.mark.asyncio
+async def test_project_bound_scope_rejects_cross_tenant_task(project: LiveProject) -> None:
+    await seed_structural_outline(project)
+    foreign, _ = await seed(project.engine)
+    project_id, task_id = uuid4(), uuid4()
+    async with project.engine.begin() as connection:
+        params = {
+            "organization": foreign.organization_id,
+            "actor": foreign.membership_id,
+            "project": project_id,
+            "task": task_id,
+        }
+        await connection.execute(
+            text(
+                "INSERT INTO projects (id,organization_id,name,created_by_membership_id,"
+                "updated_by_membership_id) VALUES (:project,:organization,'Foreign',:actor,:actor)"
+            ),
+            params,
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO tasks (id,organization_id,project_id,title,status,"
+                "created_by_membership_id,updated_by_membership_id) VALUES "
+                "(:task,:organization,:project,'Foreign task','TO_DO',:actor,:actor)"
+            ),
+            params,
+        )
+    response = await prepare_structural(
+        project,
+        task_ids=(task_id, project.target),
+        patch=[
+            {
+                "kind": "add_dependency",
+                "predecessor": {"kind": "task", "id": str(task_id)},
+                "successor": {"kind": "task", "id": str(project.target)},
+            }
+        ],
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["details"]["reason_code"] == "STRUCTURAL_TASK_SCOPE_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_existing_outline_prerequisite_outside_projection_blocks_prepare(
+    project: LiveProject,
+) -> None:
+    items = await seed_structural_outline(project)
+    async with project.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE projects SET approved_plan_outline=jsonb_set("
+                "approved_plan_outline,'{outline,dependencies,0,predecessor_id}',"
+                "to_jsonb(CAST(:predecessor AS text))) WHERE id=:project"
+            ),
+            {"predecessor": str(items.sibling), "project": project.project},
+        )
+    response = await prepare_structural(
+        project, outline_ids=(items.next_task,), patch=[create_unassigned(items.next_task, project)]
+    )
+    assert response.status_code == 422, response.text
+    assert (
+        response.json()["error"]["details"]["reason_code"]
+        == "STRUCTURAL_PREREQUISITE_OUTSIDE_PROJECTION"
+    )

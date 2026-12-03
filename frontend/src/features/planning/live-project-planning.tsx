@@ -46,7 +46,7 @@ export function LiveProjectPlanning({ projectId, queryScope, tasks, weeks, onCha
               <p>{t(`requiredness.${item.requiredness}`)}{item.requiredness === "CONDITIONAL" && item.condition_met === null ? ` · ${t("conditionUnknown")}` : ""}</p>
               <p>{t("remaining", { count: item.remaining_plan_item_ids.length })}</p>
               <ul>{item.criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul>
-              <ul>{item.tasks.map((task) => <li key={task.task_id}>{task.title} · {t(`taskStatus.${task.status}`)}{task.open_blocker_ids.length > 0 && ` · ${t("blockers", { count: task.open_blocker_ids.length })}`}<ul>{task.criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul></li>)}</ul>
+              <ul>{item.tasks.map((task) => <li key={task.task_id}>{task.title} · {t(`taskStatus.${task.status}`)}{task.open_blocker_ids.length > 0 && ` · ${t("blockers", { count: task.open_blocker_ids.length })}`}{task.blocking_predecessor_ids.length > 0 && ` · ${t("predecessors", { count: task.blocking_predecessor_ids.length })}`}<ul>{task.criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul></li>)}</ul>
             </article>
           ))}
           {progress.data && progress.data.success_criteria.length > 0 && <ul aria-label={t("successCriteria")}>{progress.data.success_criteria.map((criterion) => <li key={criterion.criterion_id}>{criterion.statement} · {t(`evidence.${criterion.status}`)}</li>)}</ul>}

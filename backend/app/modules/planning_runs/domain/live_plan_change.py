@@ -154,6 +154,7 @@ class LiveTaskProgress(Contract):
     estimated_effort_hours: int | None
     criteria: tuple[LiveCriterionProgress, ...]
     open_blocker_ids: tuple[UUID, ...] = ()
+    blocking_predecessor_ids: tuple[UUID, ...] = ()
 
 
 class LiveDeliverableProgress(Contract):
