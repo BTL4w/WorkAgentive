@@ -1,5 +1,6 @@
 import asyncio
 import os
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -139,13 +140,12 @@ async def test_naming_call_does_not_block_the_current_answer() -> None:
 
 def test_smaller_llm_model_accepts_legacy_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("APP_AI_SMALLER_LLM_MODEL", raising=False)
     monkeypatch.setenv("APP_AI_TITLE_MODEL", "legacy-title-model")
-    assert Settings(environment="test", _env_file=None).ai_smaller_llm_model == "legacy-title-model"
+    assert Settings(environment="test").ai_smaller_llm_model == "legacy-title-model"
 
     monkeypatch.setenv("APP_AI_SMALLER_LLM_MODEL", "configured-smaller-model")
-    assert (
-        Settings(environment="test", _env_file=None).ai_smaller_llm_model
-        == "configured-smaller-model"
-    )
+    assert Settings(environment="test").ai_smaller_llm_model == "configured-smaller-model"

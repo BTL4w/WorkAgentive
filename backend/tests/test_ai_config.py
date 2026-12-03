@@ -1,5 +1,6 @@
 """AI runtime configuration validation tests."""
 
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -51,14 +52,15 @@ def test_openrouter_selects_separate_main_credentials(monkeypatch: pytest.Monkey
 )
 def test_smaller_llm_builds_a_separate_model_with_the_selected_provider(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     provider: Literal["openai", "openrouter"],
     expected_model: str,
     expected_key: str,
 ) -> None:
     from app.core import smaller_llm
 
+    monkeypatch.chdir(tmp_path)
     settings = Settings(
-        _env_file=None,
         ai_provider=provider,
         ai_model="main-model",
         ai_smaller_llm_model="other/smaller-model" if provider == "openrouter" else "",
@@ -84,12 +86,15 @@ def test_smaller_llm_builds_a_separate_model_with_the_selected_provider(
 
 
 @pytest.mark.asyncio
-async def test_openrouter_without_a_smaller_model_uses_title_fallback() -> None:
+async def test_openrouter_without_a_smaller_model_uses_title_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     from app.core.smaller_llm import build_smaller_llm_gateway
     from work_management_ai.conversation_title import fallback_title, generate_title
 
+    monkeypatch.chdir(tmp_path)
     settings = Settings(
-        _env_file=None,
         ai_provider="openrouter",
         ai_model="main-model",
         ai_smaller_llm_model="",
