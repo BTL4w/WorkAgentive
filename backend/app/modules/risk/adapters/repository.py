@@ -66,8 +66,8 @@ class RiskRepository(SqlAlchemyBlockerRepository):
         super().__init__(session, actor)
         self.timezone = timezone
 
-    async def authenticate(self) -> None:
-        await super().authenticate()
+    async def authenticate(self, *, lock: bool = True) -> None:
+        await super().authenticate(lock=lock)
         manager = await self.session.scalar(
             text(
                 "SELECT EXISTS(SELECT 1 FROM memberships WHERE organization_id=:org "

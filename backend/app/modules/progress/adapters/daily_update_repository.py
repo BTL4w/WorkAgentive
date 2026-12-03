@@ -16,6 +16,7 @@ from app.core.execution_fence import assert_execution_fence
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.planning_runs.adapters.database_models import OutboxEventModel
 from app.modules.progress.adapters.daily_update_models import (
     DailyUpdateDraftModel,
@@ -53,14 +54,18 @@ class SqlAlchemyDailyUpdateRepository:
         self.session, self.actor = session, actor
         self.org = actor.organization_id
 
-    async def authenticate(self) -> None:
+    async def authenticate(self, *, lock: bool = True) -> None:
+        if lock and not await self.session.scalar(
+            text("SELECT public.lock_active_membership(:org,:member)"),
+            {"org": self.org, "member": self.actor.membership_id},
+        ):
+            raise DailyUpdateError("FORBIDDEN", 403)
         active = await self.session.scalar(
-            text(
-                "SELECT public.lock_active_membership(:org,:member) AND EXISTS "
-                "(SELECT 1 FROM memberships WHERE organization_id=:org AND "
-                "id=:member AND user_id=:user)"
-            ),
-            {"org": self.org, "member": self.actor.membership_id, "user": self.actor.user_id},
+            select(MembershipModel.is_active).where(
+                MembershipModel.organization_id == self.org,
+                MembershipModel.id == self.actor.membership_id,
+                MembershipModel.user_id == self.actor.user_id,
+            )
         )
         if active is not True:
             raise DailyUpdateError("FORBIDDEN", 403)
@@ -113,16 +118,15 @@ class SqlAlchemyDailyUpdateRepository:
             raise DailyUpdateError("RESOURCE_NOT_FOUND", 404)
         return task
 
-    async def draft(self, draft_id: UUID) -> DailyUpdateDraft:
-        row = await self.session.scalar(
-            select(DailyUpdateDraftModel)
-            .where(
-                DailyUpdateDraftModel.organization_id == self.org,
-                DailyUpdateDraftModel.id == draft_id,
-                DailyUpdateDraftModel.owner_membership_id == self.actor.membership_id,
-            )
-            .with_for_update()
+    async def draft(self, draft_id: UUID, *, lock: bool = True) -> DailyUpdateDraft:
+        query = select(DailyUpdateDraftModel).where(
+            DailyUpdateDraftModel.organization_id == self.org,
+            DailyUpdateDraftModel.id == draft_id,
+            DailyUpdateDraftModel.owner_membership_id == self.actor.membership_id,
         )
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        row = await self.session.scalar(query)
         if row is None:
             raise DailyUpdateError("RESOURCE_NOT_FOUND", 404)
         revision = await self.session.scalar(
@@ -251,15 +255,19 @@ class SqlAlchemyDailyUpdateRepository:
         command: ConfirmDailyUpdateCommand,
         assessment_available: bool = False,
     ) -> ConfirmedDailyUpdate:
-        # Match the planning lock order: project, then sorted Tasks, then work-log dates.
+        # Follow the planning lock order, then recheck the draft under its write lock.
         task_ids = sorted(i.task_id for i in draft.items)
         preliminary = [await self._task(task_id) for task_id in task_ids]
         for project_id in sorted({t.project_id for t in preliminary}):
             await self.session.scalar(
                 select(ProjectModel.id)
                 .where(ProjectModel.organization_id == self.org, ProjectModel.id == project_id)
-                .with_for_update()
+                .with_for_update(key_share=True)  # FOR NO KEY UPDATE
             )
+        await self.authenticate()
+        current_draft = await self.draft(draft.id)
+        if current_draft.version != draft.version or current_draft.confirmed_update_id:
+            raise DailyUpdateError("STALE_DRAFT")
         tasks = (
             await self.session.scalars(
                 select(TaskModel)

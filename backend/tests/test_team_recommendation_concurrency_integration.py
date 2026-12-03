@@ -16,7 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.core.config import Settings
 from app.core.database import create_database_engine
@@ -476,6 +476,87 @@ async def test_concurrent_approve_and_revise_preserve_one_exact_version_winner()
         else:
             assert current.json()["status"] == "PROPOSED"
             assert current.json()["version"] == 2
+
+
+async def wait_for_transaction_blocked_by(holder: AsyncConnection) -> None:
+    holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
+    async with asyncio.timeout(5):
+        while not await holder.scalar(  # noqa: ASYNC110
+            text(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks "
+                "WHERE NOT granted AND :holder=ANY(pg_blocking_pids(pid)))"
+            ),
+            {"holder": holder_pid},
+        ):
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke_actor", [False, True])
+async def test_approval_waits_for_project_before_locking_actor(revoke_actor: bool) -> None:
+    async with (
+        production_case() as case,
+        AsyncClient(transport=ASGITransport(app=case.app), base_url="http://test") as client,
+    ):
+        recommendation = await create_recommendation(case, client)
+        url = f"/api/v1/recommendations/{recommendation['recommendation_id']}/approve"
+        async with (
+            asyncio.TaskGroup() as concurrent,
+            case.app.state.database_engine.begin() as writer,
+        ):
+            await writer.execute(
+                text("SELECT id FROM projects WHERE id=:id FOR NO KEY UPDATE"),
+                {"id": case.project_id},
+            )
+            approval = concurrent.create_task(
+                client.post(url, headers=headers(1), json={"action": "approve"})
+            )
+            await wait_for_transaction_blocked_by(writer)
+            await writer.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await writer.execute(
+                text("SELECT id FROM memberships WHERE id=:id FOR NO KEY UPDATE"),
+                {"id": case.actor.membership_id},
+            )
+            if revoke_actor:
+                await writer.execute(
+                    text("UPDATE memberships SET is_active=false WHERE id=:id"),
+                    {"id": case.actor.membership_id},
+                )
+
+        response = approval.result()
+        assert response.status_code == (403 if revoke_actor else 200), response.text
+        if not revoke_actor:
+            assert response.json()["status"] == "APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_approval_allows_project_foreign_key_locks_while_waiting_for_actor() -> None:
+    async with (
+        production_case() as case,
+        AsyncClient(transport=ASGITransport(app=case.app), base_url="http://test") as client,
+    ):
+        recommendation = await create_recommendation(case, client)
+        url = f"/api/v1/recommendations/{recommendation['recommendation_id']}/approve"
+        async with (
+            asyncio.TaskGroup() as concurrent,
+            case.app.state.database_engine.begin() as writer,
+        ):
+            await writer.execute(
+                text("SELECT id FROM memberships WHERE id=:id FOR NO KEY UPDATE"),
+                {"id": case.actor.membership_id},
+            )
+            approval = concurrent.create_task(
+                client.post(url, headers=headers(1), json={"action": "approve"})
+            )
+            await wait_for_transaction_blocked_by(writer)
+            await writer.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await writer.execute(
+                text("SELECT id FROM projects WHERE id=:id FOR KEY SHARE"), {"id": case.project_id}
+            )
+
+        response = approval.result()
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "APPROVED"
 
 
 @pytest.mark.asyncio

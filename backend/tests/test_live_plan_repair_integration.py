@@ -14,7 +14,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.database import create_database_engine, create_session_factory
@@ -42,11 +42,18 @@ from app.modules.planning_runs.domain.models import (
     ProposalStaleError,
     ProposalValidationError,
 )
+from app.modules.progress.adapters.progress_repository import (
+    SqlAlchemyProgressRepository,
+    capture_project_baselines,
+)
+from app.modules.risk.adapters.repository import RiskTransactions
+from app.modules.risk.application.risk_service import RiskService
 from app.modules.work.planning.adapters.manual_repository import SqlAlchemyManualPlanningRepository
 from app.modules.work.planning.application.manual_service import MilestoneDateInvariantError
 from app.modules.work.planning.domain.dependencies import TaskDependencyDraft
 from app.modules.work.planning.domain.milestones import MilestonePatch
 from tests.test_planning_draft_api_integration import seed
+from tests.test_risk_api_integration import Model as RiskModel
 
 pytestmark = [
     pytest.mark.integration,
@@ -314,6 +321,145 @@ async def test_schedule_prepare_uses_assignment_project_before_membership_lock_o
             text("SELECT id FROM memberships WHERE id=:id FOR NO KEY UPDATE"),
             {"id": project.actor.membership_id},
         )
+
+
+async def wait_for_lock(holder: PostgreSQLPlanningRunTransaction, waiter_pid: int) -> None:
+    holder_pid = await holder.session.scalar(text("SELECT pg_backend_pid()"))
+    while not await holder.session.scalar(  # noqa: ASYNC110
+        text("SELECT :holder = ANY(pg_blocking_pids(:waiter))"),
+        {"holder": holder_pid, "waiter": waiter_pid},
+    ):
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_risk_replan_and_live_schedule_prepare_share_project_lock_order(
+    project: LiveProject,
+) -> None:
+    risks = RiskService(RiskTransactions(create_session_factory(project.engine)), RiskModel())
+    await risks.request_refresh(project.actor, project.target, str(uuid4()))
+    assert await risks.run_once(project.actor)
+    async with RiskTransactions(create_session_factory(project.engine))(project.actor) as repo:
+        context = await repo.read_context(project.target)
+    assert context.state == "READY"
+    binding: dict[str, object] = {
+        "task_id": project.target,
+        "risk_assessment_id": context.risk_assessment_id,
+        "fingerprint": context.fingerprint,
+        "observation_ids": [item.id for item in context.observations],
+        "affected_week_ids": context.affected_week_ids,
+    }
+
+    async with project.engine.begin() as risk_connection:
+        risk_pid = await risk_connection.scalar(text("SELECT pg_backend_pid()"))
+        assert isinstance(risk_pid, int)
+        service = ProposalService(
+            transaction_factory=PostgreSQLPlanningRunTransactionFactory(
+                async_sessionmaker(
+                    risk_connection,
+                    expire_on_commit=False,
+                    join_transaction_mode="create_savepoint",
+                )
+            ),
+            runtime=PlanningAIRuntime(),
+        )
+        async with (
+            asyncio.timeout(10),
+            asyncio.TaskGroup() as concurrent,
+            project.transaction() as live,
+        ):
+            await live.session.execute(
+                text("SELECT id FROM projects WHERE id=:id FOR UPDATE"), {"id": project.project}
+            )
+            risk_request = concurrent.create_task(
+                service.request_risk_revision(
+                    actor=project.actor,
+                    risk_context=binding,
+                    instruction="Review the remaining schedule",
+                    locale="en",
+                    request_id="risk-replan",
+                    idempotency_key="risk-replan",
+                )
+            )
+            # Let Risk reach its actual lock wait before Live requests Membership.
+            await wait_for_lock(live, risk_pid)
+            review = await live.repository.prepare_live_schedule_repair(
+                actor=project.actor,
+                project_id=project.project,
+                scope=ScheduleRepairScope(task_ids=(project.target,), week_ids=(project.week,)),
+                patch=(ScheduleTaskChange(task_id=project.target, due_date=date(2026, 12, 11)),),
+                request_id="live-prepare",
+                idempotency_key="live-prepare",
+            )
+            assert review.approval_id is not None
+        assert not risk_request.result().replayed
+
+
+@pytest.mark.asyncio
+async def test_weekly_progress_and_live_repair_share_project_lock_order(
+    project: LiveProject,
+) -> None:
+    async with project.transaction() as setup_tx:
+        await capture_project_baselines(setup_tx.session, project.actor, project.project)
+
+    async with project.transaction() as progress:
+        progress_pid = await progress.session.scalar(text("SELECT pg_backend_pid()"))
+        assert isinstance(progress_pid, int)
+        async with (
+            asyncio.timeout(10),
+            asyncio.TaskGroup() as concurrent,
+            project.transaction() as live,
+        ):
+            await live.session.execute(
+                text("SELECT id FROM projects WHERE id=:id FOR UPDATE"), {"id": project.project}
+            )
+            snapshot = concurrent.create_task(
+                SqlAlchemyProgressRepository(progress.session, project.actor).get(
+                    project.project, project.week
+                )
+            )
+            await wait_for_lock(live, progress_pid)
+            await LivePlanRepairRepository(live.session).lock_project(
+                project.actor, project.project
+            )
+        assert snapshot.result() is not None
+
+
+@pytest.mark.asyncio
+async def test_live_plan_lock_allows_report_project_foreign_key_check(project: LiveProject) -> None:
+    async with project.transaction() as live:
+        live_pid = await live.session.scalar(text("SELECT pg_backend_pid()"))
+        assert isinstance(live_pid, int)
+        async with (
+            asyncio.timeout(10),
+            asyncio.TaskGroup() as concurrent,
+            project.transaction() as report,
+        ):
+            await report.session.execute(
+                text("SELECT public.lock_active_membership(:org, :member)"),
+                {"org": project.actor.organization_id, "member": project.actor.membership_id},
+            )
+            lock = concurrent.create_task(
+                LivePlanRepairRepository(live.session).lock_project(project.actor, project.project)
+            )
+            await wait_for_lock(report, live_pid)
+            # A report's Project foreign key takes KEY SHARE while actor authorization is held.
+            await report.session.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            assert (
+                await report.session.scalar(
+                    text("SELECT id FROM projects WHERE id=:id FOR KEY SHARE"),
+                    {"id": project.project},
+                )
+                == project.project
+            )
+        assert lock.result().id == project.project
+        async with project.transaction() as report:
+            await report.session.execute(
+                text("SELECT id FROM projects WHERE id=:id FOR KEY SHARE"),
+                {"id": project.project},
+            )
+            await live.session.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await capture_project_baselines(live.session, project.actor, project.project)
 
 
 @pytest.mark.asyncio

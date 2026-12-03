@@ -48,7 +48,7 @@ class ScheduleService:
     async def draft(self, actor: AuthenticatedActor, draft_id: UUID) -> ScheduleDraft:
         try:
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 draft = await repo.preview_by_id(draft_id)
                 await repo.authorize(draft.command.project_id)
                 return draft
@@ -70,7 +70,7 @@ class ScheduleService:
         self, actor: AuthenticatedActor, command: ChatScheduleCommand, key: str
     ) -> tuple[UUID, ScheduleDraft | None, int]:
         async with self.transactions(actor) as repo:
-            await repo.authenticate()
+            await repo.authenticate(lock=False)
             project_id = await repo.find_project(command.project_reference)
             await repo.authorize(project_id)
             current = await repo.current(project_id)
@@ -137,7 +137,7 @@ class ScheduleService:
     async def get(self, actor: AuthenticatedActor, project_id: UUID) -> ScheduleView:
         try:
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 await repo.authorize(project_id)
                 current = await repo.current(project_id)
                 return ScheduleView(
@@ -153,7 +153,7 @@ class ScheduleService:
     ) -> ScheduleDraft:
         async def operation() -> ScheduleDraft:
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 await repo.authorize(command.project_id)
                 current = await repo.current(command.project_id)
                 if (current.version if current else 0) != expected_version:
@@ -202,7 +202,7 @@ class ScheduleService:
     ) -> DailySummarySchedule:
         async def operation() -> DailySummarySchedule:
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 draft = await repo.preview_by_id(draft_id)
                 await repo.authorize(draft.command.project_id)
                 allowed = {r.membership_id for r in await repo.recipients(draft.command.project_id)}
@@ -257,9 +257,10 @@ class ScheduleService:
     ) -> DailySummarySchedule:
         async def operation() -> DailySummarySchedule:
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 current = await repo.by_id(schedule_id)
                 await repo.authorize(current.project_id)
+                current = await repo.by_id(schedule_id)
                 fingerprint = digest(
                     {"id": str(schedule_id), "version": expected_version, "paused": paused}
                 )

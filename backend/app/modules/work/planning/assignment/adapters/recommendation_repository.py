@@ -18,10 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionm
 from app.core.execution_fence import assert_execution_fence
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
-from app.modules.organization.domain.roles import MembershipRole
 from app.modules.people_capacity.adapters.database_models import (
     PersonSkillModel,
     SkillEvidenceModel,
@@ -106,32 +106,26 @@ class SqlAlchemyRecommendationRepository:
         self._session = session
         self._requirements = SqlAlchemyTeamRequirementRepository(session)
 
-    async def _actor(self, actor: AuthenticatedActor, *, manage: bool) -> None:
-        await self._requirements.activate_tenant(actor)
+    async def _lock_active_membership(self, actor: AuthenticatedActor, membership_id: UUID) -> bool:
         active = await self._session.scalar(
             text("SELECT public.lock_active_membership(:organization_id, :membership_id)"),
-            {"organization_id": actor.organization_id, "membership_id": actor.membership_id},
+            {"organization_id": actor.organization_id, "membership_id": membership_id},
         )
-        if active is None:
+        return active is True
+
+    async def _validate_actor(self, actor: AuthenticatedActor, *, manage: bool) -> None:
+        scope = active_actor_scope(actor, manager=manage).where(
+            MembershipModel.user_id == actor.user_id,
+            MembershipModel.role == actor.role,
+        )
+        if not await self._session.scalar(select(scope)):
             raise RecommendationError("FORBIDDEN")
-        row = (
-            await self._session.execute(
-                select(MembershipModel, UserModel)
-                .join(UserModel, UserModel.id == MembershipModel.user_id)
-                .where(
-                    MembershipModel.organization_id == actor.organization_id,
-                    MembershipModel.id == actor.membership_id,
-                    MembershipModel.user_id == actor.user_id,
-                )
-            )
-        ).one_or_none()
-        if row is None:
+
+    async def _actor(self, actor: AuthenticatedActor, *, manage: bool) -> None:
+        await self._requirements.activate_tenant(actor)
+        if not await self._lock_active_membership(actor, actor.membership_id):
             raise RecommendationError("FORBIDDEN")
-        member, user = row
-        if not member.is_active or not user.is_active or member.role != actor.role:
-            raise RecommendationError("FORBIDDEN")
-        if manage and member.role not in {MembershipRole.MANAGER, MembershipRole.ADMIN}:
-            raise RecommendationError("FORBIDDEN")
+        await self._validate_actor(actor, manage=manage)
 
     async def _root(
         self, actor: AuthenticatedActor, recommendation_id: UUID, *, lock: bool = False
@@ -143,14 +137,16 @@ class SqlAlchemyRecommendationRepository:
         root = await self._session.scalar(query)
         if root is None:
             raise RecommendationError("RESOURCE_NOT_FOUND")
-        await self._requirements.authorize_project(
-            actor, root.project_id, lock=lock, require_manage=True
-        )
+        project_id = root.project_id
+        await self._requirements.authorize_project(actor, project_id, lock=lock)
         if lock:
             root = await self._session.scalar(
-                query.with_for_update().execution_options(populate_existing=True)
+                query.where(RecommendationModel.project_id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
-            assert root is not None
+            if root is None:
+                raise RecommendationError("RESOURCE_NOT_FOUND")
         return root
 
     async def _version(
@@ -516,7 +512,7 @@ class SqlAlchemyRecommendationRepository:
     async def execute(self, command: RecommendationCommand) -> RecommendationResult:
         actor = command.actor
         await self._requirements.activate_tenant(actor)
-        await self._actor(actor, manage=True)
+        await self._validate_actor(actor, manage=True)
         root = None
         if isinstance(command, CreateRecommendationCommand):
             project_id = command.project_id
@@ -530,6 +526,30 @@ class SqlAlchemyRecommendationRepository:
                 and command.expected_project_id != project_id
             ):
                 raise RecommendationError("RESOURCE_NOT_FOUND")
+
+        version_row = None
+        base = None
+        membership_ids = {actor.membership_id}
+        if (
+            isinstance(command, DecideRecommendationCommand)
+            and command.action == "approve"
+            and root is not None
+            and root.current_version == command.expected_version
+            and root.status == "PROPOSED"
+        ):
+            version_row = await self._version(actor, root, root.current_version)
+            base = _VERSION.validate_python(version_row.snapshot)
+            membership_ids.update(selection.membership_id for selection in base.selections)
+        # Approvals on different Projects can share actors and candidates.
+        candidates_active = True
+        for membership_id in sorted(membership_ids):
+            if await self._lock_active_membership(actor, membership_id):
+                continue
+            if membership_id == actor.membership_id:
+                raise RecommendationError("FORBIDDEN")
+            candidates_active = False
+        await self._validate_actor(actor, manage=True)
+
         record, replay = await self._claim(command)
         if replay is not None:
             return replay
@@ -584,8 +604,9 @@ class SqlAlchemyRecommendationRepository:
                 raise RecommendationError("RESOURCE_VERSION_MISMATCH", root.current_version)
             if root.status != "PROPOSED":
                 raise RecommendationError("RECOMMENDATION_NOT_PROPOSED")
-            version_row = await self._version(actor, root, root.current_version)
-            base = _VERSION.validate_python(version_row.snapshot)
+            if version_row is None or base is None:
+                version_row = await self._version(actor, root, root.current_version)
+                base = _VERSION.validate_python(version_row.snapshot)
             if isinstance(command, ReviseRecommendationCommand):
                 requirements = await self._confirmed(
                     actor,
@@ -622,19 +643,8 @@ class SqlAlchemyRecommendationRepository:
                         base.requirement_version,
                         base.policy_version,
                     )
-                    for membership_id in sorted({s.membership_id for s in base.selections}):
-                        active = await self._session.scalar(
-                            text(
-                                "SELECT public.lock_active_membership"
-                                "(:organization_id, :membership_id)"
-                            ),
-                            {
-                                "organization_id": actor.organization_id,
-                                "membership_id": membership_id,
-                            },
-                        )
-                        if active is None:
-                            raise RecommendationError("CANDIDATE_INELIGIBLE")
+                    if not candidates_active:
+                        raise RecommendationError("CANDIDATE_INELIGIBLE")
                     current = await self._preview(actor, project_id)
                     # Re-run every selection against current eligibility, not the persisted flags.
                     build_version(

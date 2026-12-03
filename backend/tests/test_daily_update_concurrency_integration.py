@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.database import create_database_engine, create_session_factory
@@ -34,6 +35,7 @@ class Case:
     service: DailyUpdateService
     actor: AuthenticatedActor
     tasks: tuple[UUID, UUID]
+    engine: AsyncEngine
 
 
 @pytest_asyncio.fixture
@@ -95,6 +97,7 @@ async def case():
         DailyUpdateService(SqlAlchemyDailyUpdateTransactions(create_session_factory(engine))),
         actor,
         tasks,
+        engine,
     )
     await engine.dispose()
 
@@ -125,6 +128,74 @@ async def submit(case: Case, draft_id: UUID):
         return 201, result
     except DailyUpdateError as e:
         return e.status, e.code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revise_while_waiting", [False, True])
+async def test_confirmation_waits_for_project_before_locking_membership(
+    case: Case, revise_while_waiting: bool
+):
+    draft = await case.service.create_draft(
+        case.actor, (item(case.tasks[0]),), str(uuid4()), "draft"
+    )
+    command = ConfirmDailyUpdateCommand(draft_id=draft.id, expected_draft_version=draft.version)
+    async with case.engine.connect() as confirmation:
+        pid = await confirmation.scalar(text("SELECT pg_backend_pid()"))
+        await confirmation.rollback()
+        service = DailyUpdateService(
+            SqlAlchemyDailyUpdateTransactions(
+                async_sessionmaker(confirmation, autoflush=False, expire_on_commit=False)
+            )
+        )
+
+        async def confirm():
+            try:
+                await service.confirm(case.actor, command, str(uuid4()), "confirm")
+                return "CONFIRMED"
+            except DailyUpdateError as error:
+                return error.code
+
+        async with asyncio.TaskGroup() as concurrent, case.engine.begin() as assignment:
+            await assignment.execute(
+                text(
+                    "SELECT p.id FROM projects p JOIN tasks t ON t.project_id=p.id "
+                    "WHERE t.id=:task FOR NO KEY UPDATE OF p"
+                ),
+                {"task": case.tasks[0]},
+            )
+            assignment_pid = await assignment.scalar(text("SELECT pg_backend_pid()"))
+            outcome = concurrent.create_task(confirm())
+            async with asyncio.timeout(5):
+                while not await assignment.scalar(  # noqa: ASYNC110
+                    text("SELECT :holder=ANY(pg_blocking_pids(:waiter))"),
+                    {"holder": assignment_pid, "waiter": pid},
+                ):
+                    await asyncio.sleep(0.01)
+            await assignment.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await assignment.execute(
+                text("SELECT id FROM memberships WHERE id=:id FOR NO KEY UPDATE"),
+                {"id": case.actor.membership_id},
+            )
+            if revise_while_waiting:
+                reviser = DailyUpdateService(
+                    SqlAlchemyDailyUpdateTransactions(
+                        async_sessionmaker(assignment, autoflush=False, expire_on_commit=False)
+                    )
+                )
+                revised = await reviser.revise_draft(
+                    case.actor,
+                    draft.id,
+                    draft.version,
+                    (item(case.tasks[1]),),
+                    str(uuid4()),
+                    "revise",
+                )
+                assert revised.version == 2
+
+    assert outcome.result() == ("STALE_DRAFT" if revise_while_waiting else "CONFIRMED")
+    assert len(await case.service.history(case.actor, case.tasks[0])) == int(
+        not revise_while_waiting
+    )
 
 
 @pytest.mark.asyncio

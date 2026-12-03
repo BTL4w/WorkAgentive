@@ -19,8 +19,8 @@ from app.modules.progress.domain.daily_updates import (
 
 
 class DailyUpdateRepository(Protocol):
-    async def authenticate(self) -> None: ...
-    async def draft(self, draft_id: UUID) -> DailyUpdateDraft: ...
+    async def authenticate(self, *, lock: bool = True) -> None: ...
+    async def draft(self, draft_id: UUID, *, lock: bool = True) -> DailyUpdateDraft: ...
     async def save_draft(
         self,
         items: tuple[DailyUpdateItemInput, ...],
@@ -151,11 +151,12 @@ class DailyUpdateService:
         try:
             self.validate_key(key)
             async with self.transactions(actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 replay = await repo.replay("daily_update.confirm", key, fingerprint)
                 if replay is not None:
+                    await repo.authenticate()
                     return ConfirmedDailyUpdate.model_validate(replay)
-                draft = await repo.draft(command.draft_id)
+                draft = await repo.draft(command.draft_id, lock=False)
                 if draft.version != command.expected_draft_version or draft.confirmed_update_id:
                     raise DailyUpdateError("STALE_DRAFT")
                 # Assessment availability is server-owned; client flags cannot turn it into a pass.

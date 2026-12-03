@@ -205,6 +205,8 @@ class SqlAlchemyTeamRequirementRepository:
         lock: bool = False,
         require_manage: bool = True,
     ) -> ProjectModel:
+        if lock:
+            await self._project(actor, project_id, require_manage=require_manage)
         return await self._project(actor, project_id, lock=lock, require_manage=require_manage)
 
     async def _project(
@@ -219,7 +221,8 @@ class SqlAlchemyTeamRequirementRepository:
             ProjectModel.organization_id == actor.organization_id, ProjectModel.id == project_id
         )
         if lock:
-            query = query.with_for_update()
+            # Serialize graph writers while permitting foreign keys to reference the Project.
+            query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
         model = await self._session.scalar(query)
         if model is None:
             raise TeamRequirementNotFoundError

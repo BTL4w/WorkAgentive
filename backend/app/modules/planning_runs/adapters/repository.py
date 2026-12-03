@@ -99,7 +99,11 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
-from app.modules.planning_runs.domain.risk_replanning import RiskPlanBinding, RiskPlanMetadata
+from app.modules.planning_runs.domain.risk_replanning import (
+    RISK_REPLAN_WORKFLOW_VERSION,
+    RiskPlanBinding,
+    RiskPlanMetadata,
+)
 from app.modules.progress.adapters.progress_repository import capture_project_baselines
 from app.modules.work.adapters.database_models import (
     IdempotencyRecordModel,
@@ -645,7 +649,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             select(active_actor_scope(actor, manager=True))
         ):
             raise PlanningRunForbiddenError
-        if decision_source is not None and "risk_replan" in decision_source.content:
+        is_risk = decision_source is not None and "risk_replan" in decision_source.content
+        if is_risk:
             await self.authenticate_risk_plan_actor(actor=actor)
 
         replay = await self._find_replay(
@@ -655,6 +660,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             request_fingerprint=request_fingerprint,
         )
         if replay is not None:
+            if is_risk:
+                await self.authenticate_risk_plan_actor(actor=actor, lock=True)
             return _decision_result(replay, replayed=True)
 
         workflow_id = await self._session.scalar(
@@ -701,6 +708,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             request_fingerprint=request_fingerprint,
         )
         if replay is not None:
+            if is_risk:
+                await self.authenticate_risk_plan_actor(actor=actor, lock=True)
             return _decision_result(replay, replayed=True)
         if approval_model.status != ApprovalStatus.PENDING.value:
             raise ApprovalStateConflictError
@@ -1058,6 +1067,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             )
             if workflow_version in LIVE_REPAIR_WORKFLOW_VERSIONS:
                 await LivePlanRepairRepository(self._session).lock_actor(actor)
+            elif workflow_version == RISK_REPLAN_WORKFLOW_VERSION:
+                await self.authenticate_risk_plan_actor(actor=actor, lock=True)
         approval = await self._session.scalar(
             select(ApprovalModel)
             .where(
@@ -1131,15 +1142,12 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         await self._session.flush()
         return True
 
-    async def authenticate_risk_plan_actor(self, *, actor: AuthenticatedActor) -> None:
-        from app.modules.planning_runs.domain.models import PlanningRunForbiddenError
-        from app.modules.progress.domain.blockers import BlockerError
-        from app.modules.risk.adapters.repository import RiskRepository
-
-        try:
-            await RiskRepository(self._session, actor, self._reporting_timezone).authenticate()
-        except BlockerError as error:
-            raise PlanningRunForbiddenError from error
+    async def authenticate_risk_plan_actor(
+        self, *, actor: AuthenticatedActor, lock: bool = False
+    ) -> None:
+        await RiskPlanPersistence(self._session, self._reporting_timezone).authenticate(
+            actor, lock=lock
+        )
 
     async def load_risk_plan(
         self, *, actor: AuthenticatedActor, binding: RiskPlanBinding
@@ -1163,16 +1171,21 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         }
 
     async def verify_risk_plan(
-        self, *, actor: AuthenticatedActor, metadata: RiskPlanMetadata
+        self, *, actor: AuthenticatedActor, run_id: UUID, metadata: RiskPlanMetadata
     ) -> None:
-        await self.authenticate_risk_plan_actor(actor=actor)
+        from app.modules.planning_runs.adapters.draft_repository import lock_planning_workflow
+
+        # Approval and revision preflight already take the workflow lock first.
+        await lock_planning_workflow(self._session, actor.organization_id, run_id)
         await RiskPlanPersistence(self._session, self._reporting_timezone).verify(actor, metadata)
 
     async def verify_risk_plan_content(
-        self, *, actor: AuthenticatedActor, content: dict[str, object]
+        self, *, actor: AuthenticatedActor, run_id: UUID, content: dict[str, object]
     ) -> None:
         await self.verify_risk_plan(
-            actor=actor, metadata=RiskPlanMetadata.model_validate(content["risk_replan"])
+            actor=actor,
+            run_id=run_id,
+            metadata=RiskPlanMetadata.model_validate(content["risk_replan"]),
         )
 
     async def get_risk_revision_job(
@@ -1261,7 +1274,9 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
                 metadata = RiskPlanMetadata.model_validate(item["metadata"])
                 if metadata.before.project_id != resource_id:
                     raise ProposalStaleError
-                await self.verify_risk_plan(actor=actor, metadata=metadata)
+                await RiskPlanPersistence(self._session, self._reporting_timezone).verify(
+                    actor, metadata
+                )
             elif resource_type == "PROJECT":
                 model = await self._session.scalar(
                     select(ProjectModel).where(

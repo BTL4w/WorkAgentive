@@ -408,21 +408,30 @@ class DigestRepository(ScheduleRepository):
         return row.id
 
     async def complete_delivery(self, id: UUID, at: datetime, worker_id: str) -> None:
-        # Discover the recipient without taking a job lock. All paths lock current
-        # authority before delivery rows, preventing claimant/completer inversion.
-        recipient = await self.session.scalar(
-            select(SummaryDeliveryModel.recipient_id).where(
-                SummaryDeliveryModel.organization_id == self.org, SummaryDeliveryModel.id == id
-            )
-        )
-        if recipient is None:
-            raise ScheduleError("LEASE_LOST")
-        for member_id in sorted({self.actor.membership_id, recipient}):
+        await self.authenticate(lock=False)
+        # Discover the Project before taking authority or delivery locks.
+        target = (
             await self.session.execute(
-                text("SELECT public.lock_active_membership(:org,:member)"),
-                {"org": self.org, "member": member_id},
+                select(
+                    SummaryDeliveryModel.recipient_id,
+                    SummaryDeliveryModel.snapshot_id,
+                    SummarySnapshotModel.project_id,
+                )
+                .join(
+                    SummarySnapshotModel,
+                    (SummarySnapshotModel.organization_id == SummaryDeliveryModel.organization_id)
+                    & (SummarySnapshotModel.id == SummaryDeliveryModel.snapshot_id),
+                )
+                .where(
+                    SummaryDeliveryModel.organization_id == self.org, SummaryDeliveryModel.id == id
+                )
             )
-        await self.authenticate()
+        ).one_or_none()
+        if target is None:
+            raise ScheduleError("LEASE_LOST")
+        recipient_id, snapshot_id, project_id = target
+        # Match claim and retry by taking authority locks before the delivery row.
+        await self.authorize(project_id, recipient_ids=(recipient_id,))
         row = await self.session.scalar(
             select(SummaryDeliveryModel)
             .where(SummaryDeliveryModel.organization_id == self.org, SummaryDeliveryModel.id == id)
@@ -430,6 +439,8 @@ class DigestRepository(ScheduleRepository):
         )
         if (
             row is None
+            or row.recipient_id != recipient_id
+            or row.snapshot_id != snapshot_id
             or row.state != "RUNNING"
             or row.worker_id != worker_id
             or not row.lease_until
@@ -439,7 +450,6 @@ class DigestRepository(ScheduleRepository):
         stored = await self.session.get(SummarySnapshotModel, row.snapshot_id)
         assert stored is not None
         snapshot = DailySummarySnapshot.model_validate(stored.payload)
-        await self.authorize(snapshot.project_id)
         schedule = await self.by_id(snapshot.schedule_id)
         if at >= snapshot.window.ends_at:
             row.state, row.worker_id, row.lease_until = "CANCELLED", None, None

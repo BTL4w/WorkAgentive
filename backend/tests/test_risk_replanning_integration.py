@@ -369,6 +369,33 @@ async def test_stale_risk_or_plan_cannot_apply_or_edit_and_rejection_is_audited(
 
 
 @pytest.mark.asyncio
+async def test_stale_risk_decision_cannot_supersede_after_manager_role_is_revoked(
+    harness: Harness,
+) -> None:
+    from app.modules.planning_runs.domain.models import PlanningRunForbiddenError
+
+    _, _, _, manager, _, transactions, _, _, _, _, proposal = await generated(harness)
+    assert proposal is not None and proposal.approval_id is not None
+    await harness.sql(
+        "UPDATE memberships SET role='EMPLOYEE' WHERE id=:id", {"id": manager.membership_id}
+    )
+
+    with pytest.raises(PlanningRunForbiddenError):
+        async with transactions(manager) as tx:
+            await tx.repository.mark_stale_decision_attempt(
+                actor=manager,
+                approval_id=proposal.approval_id,
+                expected_proposal_version=1,
+                request_id="revoked-manager",
+                idempotency_key="revoked-manager",
+            )
+
+    assert (
+        await harness.sql("SELECT status FROM approvals WHERE id=:id", {"id": proposal.approval_id})
+    ).scalar_one() == "PENDING"
+
+
+@pytest.mark.asyncio
 async def test_request_replay_role_tenant_and_binding_checks(harness: Harness):
     from app.modules.planning_runs.domain.models import (
         IdempotencyKeyReusedError,

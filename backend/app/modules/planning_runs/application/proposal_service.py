@@ -41,7 +41,11 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRun,
     WorkflowRunStateError,
 )
-from app.modules.planning_runs.domain.risk_replanning import RiskPlanBinding, base_content
+from app.modules.planning_runs.domain.risk_replanning import (
+    RISK_REPLAN_WORKFLOW_VERSION,
+    RiskPlanBinding,
+    base_content,
+)
 
 _WRITE_ROLES = frozenset({MembershipRole.ADMIN, MembershipRole.MANAGER})
 
@@ -208,7 +212,8 @@ class ProposalService:
                 replay_source = await repository.get_proposal_version(
                     actor=actor, proposal_id=proposal_id, version_number=expected_version
                 )
-                if replay_source is not None and "risk_replan" in replay_source.content:
+                is_risk = replay_source is not None and "risk_replan" in replay_source.content
+                if is_risk:
                     await repository.authenticate_risk_plan_actor(actor=actor)
                 replay = await repository.find_proposal_mutation_replay(
                     actor=actor,
@@ -217,6 +222,8 @@ class ProposalService:
                     request_fingerprint=request_fingerprint,
                 )
                 if replay is not None:
+                    if is_risk:
+                        await repository.authenticate_risk_plan_actor(actor=actor, lock=True)
                     return replay
                 proposal = await repository.get_proposal(actor=actor, proposal_id=proposal_id)
                 if proposal is None:
@@ -237,7 +244,9 @@ class ProposalService:
                 if "risk_replan" in previous.content:
                     if normalized.get("risk_replan") != previous.content["risk_replan"]:
                         raise ValueError("RISK_PLAN_BINDING_IMMUTABLE")
-                    await repository.verify_risk_plan_content(actor=actor, content=previous.content)
+                    await repository.verify_risk_plan_content(
+                        actor=actor, run_id=proposal.workflow_run_id, content=previous.content
+                    )
                 elif "risk_replan" in normalized:
                     raise ValueError("RISK_PLAN_BINDING_IMMUTABLE")
                 raw_tasks = normalized.get("tasks", [])
@@ -350,6 +359,7 @@ class ProposalService:
                     request_fingerprint=request_fingerprint,
                 )
                 if replay is not None:
+                    await tx.repository.authenticate_risk_plan_actor(actor=actor, lock=True)
                     return replay
                 metadata, _ = await tx.repository.load_risk_plan(actor=actor, binding=binding)
                 base_content(metadata.before)
@@ -358,7 +368,7 @@ class ProposalService:
                     project_id=metadata.before.project_id,
                     requested_by_membership_id=actor.membership_id,
                     workflow_name="risk_weekly_replanning",
-                    workflow_version="risk-replan.v1",
+                    workflow_version=RISK_REPLAN_WORKFLOW_VERSION,
                     verifier_version="risk-weekly-plan.v1",
                     input_goal_text=normalized,
                 )
@@ -448,14 +458,14 @@ class ProposalService:
                     actor=actor, proposal_id=proposal_id, version_number=expected_version
                 )
                 if previous is not None and "risk_replan" in previous.content:
-                    await transaction.repository.verify_risk_plan_content(
-                        actor=actor, content=previous.content
-                    )
                     proposal = await transaction.repository.get_proposal(
                         actor=actor, proposal_id=proposal_id
                     )
                     if proposal is None:
                         raise PlanningRunNotFoundError
+                    await transaction.repository.verify_risk_plan_content(
+                        actor=actor, run_id=proposal.workflow_run_id, content=previous.content
+                    )
                     checkpoint = await transaction.repository.get_latest_checkpoint(
                         actor=actor, run_id=proposal.workflow_run_id
                     )

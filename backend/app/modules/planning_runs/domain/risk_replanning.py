@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+RISK_REPLAN_WORKFLOW_VERSION = "risk-replan.v1"
+
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

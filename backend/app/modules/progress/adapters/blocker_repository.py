@@ -32,9 +32,9 @@ from app.modules.work.adapters.database_models import TaskModel
 
 
 class SqlAlchemyBlockerRepository(SqlAlchemyDailyUpdateRepository):
-    async def authenticate(self) -> None:
+    async def authenticate(self, *, lock: bool = True) -> None:
         try:
-            await super().authenticate()
+            await super().authenticate(lock=lock)
         except DailyUpdateError as exc:
             raise BlockerError(exc.code, exc.status) from exc
 

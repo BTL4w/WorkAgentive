@@ -47,15 +47,17 @@ class PlanningRunRepository(Protocol):
 
     async def fail_risk_revision_run(self, *, organization_id: UUID, run_id: UUID) -> bool: ...
 
-    async def authenticate_risk_plan_actor(self, *, actor: AuthenticatedActor) -> None: ...
+    async def authenticate_risk_plan_actor(
+        self, *, actor: AuthenticatedActor, lock: bool = False
+    ) -> None: ...
     async def load_risk_plan(
         self, *, actor: AuthenticatedActor, binding: RiskPlanBinding
     ) -> tuple[RiskPlanMetadata, dict[str, object]]: ...
     async def verify_risk_plan(
-        self, *, actor: AuthenticatedActor, metadata: RiskPlanMetadata
+        self, *, actor: AuthenticatedActor, run_id: UUID, metadata: RiskPlanMetadata
     ) -> None: ...
     async def verify_risk_plan_content(
-        self, *, actor: AuthenticatedActor, content: dict[str, object]
+        self, *, actor: AuthenticatedActor, run_id: UUID, content: dict[str, object]
     ) -> None: ...
     async def get_risk_revision_job(
         self, *, actor: AuthenticatedActor, run_id: UUID

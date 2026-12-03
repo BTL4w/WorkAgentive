@@ -104,7 +104,8 @@ class LivePlanRepairRepository:
             .where(
                 ProjectModel.organization_id == actor.organization_id, ProjectModel.id == project_id
             )
-            .with_for_update()
+            # Non-key plan edits still serialize with writers while report FKs can read the key.
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         if project is None:

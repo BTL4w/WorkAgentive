@@ -1334,7 +1334,7 @@ class ProposalRevalidationJobHandler:
                 raise RuntimeError("PROPOSAL_VERSION_UNAVAILABLE")
             if "risk_replan" in version.content:
                 await transaction.repository.verify_risk_plan_content(
-                    actor=actor, content=version.content
+                    actor=actor, run_id=run.id, content=version.content
                 )
             public_validation = PlanningAIRuntime().validate_proposal_deterministically(
                 version.content, active_membership_ids=frozenset()

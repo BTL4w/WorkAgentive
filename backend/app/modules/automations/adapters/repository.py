@@ -38,8 +38,8 @@ from .database_models import (
 
 
 class ScheduleRepository(SqlAlchemyDailyUpdateRepository):
-    async def authenticate(self) -> None:
-        await super().authenticate()
+    async def authenticate(self, *, lock: bool = True) -> None:
+        await super().authenticate(lock=lock)
         role = await self.session.scalar(
             select(MembershipModel.role).where(
                 MembershipModel.organization_id == self.org,
@@ -49,14 +49,24 @@ class ScheduleRepository(SqlAlchemyDailyUpdateRepository):
         if role not in {"MANAGER", "ADMIN"}:
             raise ScheduleError("FORBIDDEN", 403)
 
-    async def authorize(self, project_id: UUID) -> None:
+    async def authorize(self, project_id: UUID, *, recipient_ids: tuple[UUID, ...] = ()) -> None:
+        # Serialize Project-scoped work while allowing foreign-key checks to reference it.
         project = await self.session.scalar(
-            select(ProjectModel)
+            select(ProjectModel.id)
             .where(ProjectModel.organization_id == self.org, ProjectModel.id == project_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         if project is None:
             raise ScheduleError("RESOURCE_NOT_FOUND", 404)
+        # Delivery can lock both worker and recipient authority across projects.
+        for member_id in sorted({self.actor.membership_id, *recipient_ids}):
+            if member_id == self.actor.membership_id:
+                await self.authenticate()
+            else:
+                await self.session.execute(
+                    text("SELECT public.lock_active_membership(:org,:member)"),
+                    {"org": self.org, "member": member_id},
+                )
 
     async def recipients(self, project_id: UUID) -> tuple[Reporter, ...]:
         rows = await self.session.execute(
@@ -100,9 +110,9 @@ class ScheduleRepository(SqlAlchemyDailyUpdateRepository):
 
     async def by_id(self, schedule_id: UUID) -> DailySummarySchedule:
         row = await self.session.scalar(
-            select(ScheduleModel).where(
-                ScheduleModel.organization_id == self.org, ScheduleModel.id == schedule_id
-            )
+            select(ScheduleModel)
+            .where(ScheduleModel.organization_id == self.org, ScheduleModel.id == schedule_id)
+            .execution_options(populate_existing=True)
         )
         if row is None:
             raise ScheduleError("RESOURCE_NOT_FOUND", 404)

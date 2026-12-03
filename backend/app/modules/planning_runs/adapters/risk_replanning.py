@@ -7,10 +7,12 @@ from datetime import UTC, date, datetime
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
 from app.modules.planning_runs.application.approval_ports import CreatedBusinessIds
 from app.modules.planning_runs.application.ports import PlanningRunTransaction
@@ -26,6 +28,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRun,
 )
 from app.modules.planning_runs.domain.risk_replanning import (
+    RISK_REPLAN_WORKFLOW_VERSION,
     PlanSource,
     RiskPlanBinding,
     RiskPlanMetadata,
@@ -70,26 +73,38 @@ class RiskPlanPersistence:
         self.session = session
         self.timezone = timezone
 
+    async def authenticate(self, actor: AuthenticatedActor, *, lock: bool = False) -> None:
+        if lock and not await self.session.scalar(
+            select(func.lock_active_membership(actor.organization_id, actor.membership_id))
+        ):
+            raise PlanningRunForbiddenError
+        scope = active_actor_scope(actor, manager=True).where(
+            MembershipModel.user_id == actor.user_id
+        )
+        if not await self.session.scalar(select(scope)):
+            raise PlanningRunForbiddenError
+
     async def load(self, actor: AuthenticatedActor, binding: RiskPlanBinding) -> RiskPlanMetadata:
-        risk = RiskRepository(self.session, actor, self.timezone)
-        await risk.authenticate()
-        task = await self.session.scalar(
-            select(TaskModel).where(
+        await self.authenticate(actor)
+        project_id = await self.session.scalar(
+            select(TaskModel.project_id).where(
                 TaskModel.organization_id == actor.organization_id, TaskModel.id == binding.task_id
             )
         )
-        if task is None:
+        if project_id is None:
             raise PlanningRunNotFoundError
         project = await self.session.scalar(
             select(ProjectModel)
             .where(
                 ProjectModel.organization_id == actor.organization_id,
-                ProjectModel.id == task.project_id,
+                ProjectModel.id == project_id,
             )
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         if project is None:
             raise ProposalStaleError
+        # Live repair and assignment lock the project before actor memberships.
+        await self.authenticate(actor, lock=True)
         weeks = (
             await self.session.scalars(
                 select(ProjectWeekModel)
@@ -114,7 +129,9 @@ class RiskPlanPersistence:
                 .with_for_update()
             )
         ).all()
-        context = await risk.read_context(binding.task_id)
+        context = await RiskRepository(self.session, actor, self.timezone).read_context(
+            binding.task_id
+        )
         if (
             context.state != "READY"
             or context.scope != "MANAGER"
@@ -376,6 +393,8 @@ class RiskReplanningJobHandler:
                 )
                 if current != metadata:
                     raise ProposalStaleError
+            else:
+                await tx.repository.authenticate_risk_plan_actor(actor=actor, lock=True)
             await tx.commit()
         if existing is not None and not revision:
             return
@@ -424,7 +443,7 @@ class RiskReplanningJobHandler:
         if actor is None or actor.role not in {MembershipRole.MANAGER, MembershipRole.ADMIN}:
             raise PlanningRunForbiddenError
         async with self.transactions(actor) as tx:
-            await tx.repository.verify_risk_plan(actor=actor, metadata=metadata)
+            await tx.repository.verify_risk_plan(actor=actor, run_id=run.id, metadata=metadata)
             if revision:
                 await tx.repository.finalize_ai_revision_mutation(
                     actor=actor,
@@ -462,7 +481,7 @@ class RiskReplanningJobHandler:
                         "metadata": metadata.model_dump(mode="json"),
                     }
                 ],
-                workflow_version="risk-replan.v1",
+                workflow_version=RISK_REPLAN_WORKFLOW_VERSION,
                 prompt_version="risk-replan.v1",
                 schema_version="risk-weekly-plan.v1",
                 model_reference=response.model_ref,

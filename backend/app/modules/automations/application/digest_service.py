@@ -26,7 +26,7 @@ class DigestService:
     ) -> DailySummarySnapshot:
         try:
             async with self.transactions(scope.actor) as repo:
-                await repo.authenticate()
+                await repo.authenticate(lock=False)
                 schedule = await repo.schedule_for_window(window_id)
                 await repo.authorize(schedule.project_id)
                 schedule = await repo.schedule_for_window(window_id)

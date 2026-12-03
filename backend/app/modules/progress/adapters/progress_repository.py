@@ -7,12 +7,14 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, text, true
+from sqlalchemy import func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.planning_runs.adapters.database_models import OutboxEventModel
 from app.modules.progress.adapters.daily_update_models import (
     TaskActualProjectionModel,
@@ -21,6 +23,7 @@ from app.modules.progress.adapters.daily_update_models import (
 )
 from app.modules.progress.adapters.progress_models import WeeklyPlanBaselineModel
 from app.modules.progress.application.progress_ports import ProgressRepository
+from app.modules.progress.application.weekly_progress_service import ProgressForbiddenError
 from app.modules.progress.domain.weekly_progress import PlanBaseline, PlanEntry, TaskActual
 from app.modules.work.adapters.database_models import ProjectModel, TaskModel
 from app.modules.work.planning.adapters.database_models import ProjectWeekModel, TaskDependencyModel
@@ -67,7 +70,8 @@ async def capture_project_baselines(
     await session.scalar(
         select(ProjectModel.id)
         .where(ProjectModel.organization_id == actor.organization_id, ProjectModel.id == project_id)
-        .with_for_update()
+        # Preserve the writer lock without upgrading it against Project foreign keys.
+        .with_for_update(key_share=True)
     )
     week_scope = ProjectWeekModel.id.in_(week_ids) if week_ids is not None else true()
     weeks = (
@@ -315,26 +319,13 @@ class SqlAlchemyProgressRepository:
     async def get(
         self, project_id: UUID, week_id: UUID
     ) -> tuple[PlanBaseline, PlanBaseline, tuple[TaskActual, ...]] | None:
-        # Authenticate the current database role as well as the request actor.
-        permitted = await self.session.scalar(
-            text(
-                "SELECT public.lock_active_membership(:org, :member) AND EXISTS (SELECT 1 "
-                "FROM memberships WHERE organization_id=:org AND id=:member AND "
-                "user_id=:user AND role IN ('MANAGER','ADMIN'))"
-            ),
-            {
-                "org": self.actor.organization_id,
-                "member": self.actor.membership_id,
-                "user": self.actor.user_id,
-            },
+        actor = self.actor
+        scope = active_actor_scope(actor, manager=True).where(
+            MembershipModel.user_id == actor.user_id
         )
-        if permitted is not True:
-            from app.modules.progress.application.weekly_progress_service import (
-                ProgressForbiddenError,
-            )
-
+        if not await self.session.scalar(select(scope)):
             raise ProgressForbiddenError
-        # A shared project lock prevents mixing snapshot/status from separate plan revisions.
+        # Take the shared Project lock before Membership, in the same order as live writes.
         project = await self.session.scalar(
             select(ProjectModel.id)
             .where(
@@ -343,6 +334,10 @@ class SqlAlchemyProgressRepository:
             )
             .with_for_update(read=True)
         )
+        if not await self.session.scalar(
+            select(func.lock_active_membership(actor.organization_id, actor.membership_id))
+        ) or not await self.session.scalar(select(scope)):
+            raise ProgressForbiddenError
         if project is None:
             return None
         week = await self.session.scalar(
