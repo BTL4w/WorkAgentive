@@ -55,7 +55,9 @@ _NUMBERS = frozenset(
         "cost_usd",
     }
 )
-_BOOLS = frozenset({"requires_human_gate", "verifier_passed", "passed", "truncated"})
+_BOOLS = frozenset(
+    {"requires_human_gate", "verifier_passed", "passed", "truncated", "planning_review_opt_in"}
+)
 _CONTAINERS = frozenset(
     {
         "typed_input",
@@ -117,6 +119,9 @@ _ENUMS: dict[str, frozenset[str]] = {
         {"NEEDS_INPUT", "DRAFT_READY", "RESULT_READY", "ACTION_REVIEW_REQUIRED", "FAILED"}
     ),
     "decision": frozenset({"ASK_GOAL", "ASK_DECISIVE", "DRAFT", "CONFIRM_SCOPE", "UNSUPPORTED"}),
+    "planning_review_result": frozenset({"UNKNOWN", "NO_SUGGESTION", "SUGGESTED"}),
+    "planning_review_reason": frozenset({"HIGH_RISK_OPEN_BLOCKER"}),
+    "planning_review_source": frozenset({"RISK"}),
 }
 
 

@@ -936,26 +936,49 @@ async def test_prepare_and_apply_adaptive_review_atomically(
 async def test_adaptive_skills_lifecycle_through_partial_approval(
     locale: Literal["vi", "en"], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from app.modules.assistant.adapters.risk_tools import RiskBlockProjector, RiskToolAdapter
     from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
     from app.modules.identity.adapters.current_actor import CurrentActorResolver
     from app.modules.identity.application.current_actor_service import CurrentActorService
     from app.modules.planning_runs.adapters import adaptive_mock
     from app.modules.planning_runs.adapters.ai_runtime import build_planning_job_handlers
     from app.modules.planning_runs.adapters.live_plan_repair import LivePlanRepairRepository
+    from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
     from app.modules.planning_runs.application.job_service import JobService
     from app.modules.planning_runs.application.run_service import PlanningRunService
     from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection, AdaptivePreparation
     from app.modules.planning_runs.domain.models import ApprovalStateConflictError
     from app.modules.progress.domain.completion import CriterionAttestation
+    from app.modules.risk.adapters.repository import RiskTransactions
+    from app.modules.risk.application.read_service import RiskReadService
+    from app.modules.risk.application.risk_service import RiskService
+    from app.modules.risk.domain.assessments import RiskInputs, RiskJudgment, RiskObservation
     from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
     from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
     from app.modules.work.application.project_service import ProjectService
     from app.modules.work.application.task_service import TaskService
     from app.modules.work.domain.tasks import TaskStatus
+    from work_management_ai.agents.risk.contracts import RiskExplanation
+    from work_management_ai.runtime.contracts import (
+        ActorReference,
+        AgentBudget,
+        AgentHandoffV2,
+        AgentId,
+        AgentRunStatus,
+        ContextReference,
+        DelegationBrief,
+        GoalDirectedAgentResult,
+        WorkEvidenceResponseBlock,
+    )
     from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
     from work_management_ai.workflows.planning import adaptive_graph
     from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
     from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
+    from work_management_ai.workflows.planning.planning_review_signals import ReviewSignalResult
 
     objective = "Ra mắt khóa học thí điểm" if locale == "vi" else "Launch the pilot course"
     revised = "Ra mắt khóa học có phụ đề" if locale == "vi" else "Launch the captioned course"
@@ -1234,6 +1257,120 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
         assert progress.completion_assessment is not None
         assert progress.completion_assessment.status == "INCOMPLETE"
         assert progress.completion_assessment.deliverables[0].unfinished_task_ids == (live_task_id,)
+
+        class ReviewRisk:
+            async def assess(self, inputs: RiskInputs) -> tuple[RiskJudgment, str]:
+                blocker = next(fact for fact in inputs.facts if fact.kind == "BLOCKER")
+                return RiskJudgment(
+                    score=Decimal(85),
+                    rationale=criterion,
+                    observations=(RiskObservation(text=criterion, source_ids=(blocker.id,)),),
+                ), "test-review-risk"
+
+        risk_transactions = RiskTransactions(sessions)
+        risk = RiskService(risk_transactions, ReviewRisk())
+        await risk.request_refresh(actor, live_task_id, str(uuid4()))
+        assert await risk.run_once(actor)
+        reads = RiskReadService(risk_transactions)
+        context = await reads.read(actor, live_task_id)
+        pin = ContextReference(
+            reference_id=uuid4(),
+            organization_id=actor.organization_id,
+            resource_type="RISK_CONTEXT",
+            resource_id=live_task_id,
+            version=context.task_version,
+            fingerprint=context.fingerprint,
+            observed_at=datetime.now(UTC),
+        )
+        signals = PlanningRiskReviewSignals(transactions, "UTC")
+        task_service = TaskService(SqlAlchemyTaskTransactionFactory(sessions))
+        before_signal = await task_service.get_task(actor=actor, task_id=live_task_id)
+        observed = await signals.from_risk_reference(actor, pin, project_id=project_id)
+        assert observed.suggestion is not None
+        suggestion = observed.suggestion
+        assert suggestion.signal.blocker_source_id == f"blocker:{blocker_id}:v1"
+        assert await signals.from_risk_reference(actor, pin, project_id=project_id) == observed
+        assert await signals.evaluate_review_signal(actor, suggestion.signal) == suggestion
+        assert (
+            await signals.evaluate_review_signal(
+                replace(actor, organization_id=uuid4()), suggestion.signal
+            )
+            is None
+        )
+        assert (
+            await signals.evaluate_review_signal(
+                actor, suggestion.signal.model_copy(update={"project_id": uuid4()})
+            )
+            is None
+        )
+        assert await task_service.get_task(actor=actor, task_id=live_task_id) == before_signal
+
+        handoff = AgentHandoffV2(
+            orchestration_run_id=uuid4(),
+            parent_agent_run_id=uuid4(),
+            target_agent_id=AgentId.RISK,
+            target_agent_version="2.0.0",
+            actor=ActorReference(
+                organization_id=actor.organization_id, membership_id=actor.membership_id
+            ),
+            brief=DelegationBrief(objective=criterion, expected_result=criterion),
+            context_references=(),
+            source_turn_ref=uuid4(),
+            locale=locale,
+            timezone="UTC",
+            budget=AgentBudget(max_iterations=3, max_tool_calls=2, timeout_seconds=20),
+            step_id="review",
+            idempotency_key="review",
+        )
+        delivered = GoalDirectedAgentResult(
+            agent_id=AgentId.RISK,
+            agent_version=handoff.target_agent_version,
+            status=AgentRunStatus.COMPLETED,
+            resolved_action="risk.explain",
+            typed_output={
+                **context.model_dump(mode="json"),
+                "explanation": RiskExplanation(
+                    observation_explanations=(),
+                    limitations=(),
+                    recommendations=(),
+                    replan_requested=False,
+                ).model_dump(mode="json"),
+                "fallback": False,
+            },
+            evidence=(pin,),
+            stop_reason="COMPLETED",
+        )
+        disabled = RiskToolAdapter(actors=actors, tasks=task_service, reads=reads)
+        assert await disabled.with_planning_review(handoff, delivered) == delivered
+        no_suggestion = delivered.model_copy(
+            update={
+                "typed_output": {
+                    **delivered.typed_output,
+                    "planning_review": ReviewSignalResult(status="NO_SUGGESTION").model_dump(
+                        mode="json"
+                    ),
+                }
+            }
+        )
+        await disabled.revalidate_goal_result(handoff.actor, no_suggestion)
+        enabled = RiskToolAdapter(
+            actors=actors,
+            tasks=task_service,
+            reads=reads,
+            review_signals=signals,
+        )
+        enriched = await enabled.with_planning_review(handoff, delivered)
+        assert (
+            ReviewSignalResult.model_validate(enriched.typed_output["planning_review"]) == observed
+        )
+        assert not enriched.proposed_actions and enriched.requested_handoff is None
+        await enabled.revalidate_goal_result(handoff.actor, enriched)
+        block = WorkEvidenceResponseBlock(
+            summary=criterion, evidence=(suggestion.public_reference(),)
+        ).model_dump(mode="json")
+        projector = RiskBlockProjector(reads, signals)
+        assert await projector.project(actor, block) == block
+
         async with transactions(actor) as transaction:
             repair = await transaction.repository.prepare_live_schedule_repair(
                 actor=actor,
@@ -1271,7 +1408,11 @@ async def test_adaptive_skills_lifecycle_through_partial_approval(
             after_repair.completion_assessment.outline_source
             == progress.completion_assessment.outline_source
         )
-        task_service = TaskService(SqlAlchemyTaskTransactionFactory(sessions))
+        assert (
+            await signals.from_risk_reference(actor, pin, project_id=project_id)
+        ).status == "UNKNOWN"
+        assert not await signals.verify_reference(actor, suggestion.reference())
+        assert (await projector.project(actor, block))["kind"] == "safe_error"
         started = await task_service.transition_task(
             actor=actor,
             task_id=live_task_id,

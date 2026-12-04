@@ -550,12 +550,20 @@ async def _run_worker_with_tracing(
         ),
     )
     from app.modules.assistant.adapters.risk_tools import RiskBlockProjector, RiskToolAdapter
+    from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
     from app.modules.risk.application.read_service import RiskReadService
+    from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
 
+    risk_review_signals = (
+        PlanningRiskReviewSignals(planning_transaction_factory, settings.reporting_timezone)
+        if settings.planning_risk_review_signals_enabled
+        else None
+    )
     risk_backend = RiskToolAdapter(
         actors=actor_resolver,
         tasks=task_service,
         reads=RiskReadService(RiskTransactions(session_factory, settings.reporting_timezone)),
+        review_signals=risk_review_signals,
     )
     risk_tools = RecordingToolExecutor(
         transaction_factory=assistant_transaction_factory,
@@ -586,7 +594,8 @@ async def _run_worker_with_tracing(
         reports=chat_reports,
         contexts=status_contexts,
         previous=RiskBlockProjector(
-            RiskReadService(RiskTransactions(session_factory, settings.reporting_timezone))
+            RiskReadService(RiskTransactions(session_factory, settings.reporting_timezone)),
+            risk_review_signals,
         ),
     )
     from app.modules.assistant.adapters.planning_projection import PlanningBlockProjector
@@ -692,6 +701,10 @@ async def _run_worker_with_tracing(
     )
 
     async def verify_candidate_ref(actor: AuthenticatedActor, ref: ContextReference) -> bool:
+        if ref.resource_type == REVIEW_SIGNAL_RESOURCE:
+            return risk_review_signals is not None and await risk_review_signals.verify_reference(
+                actor, ref
+            )
         if ref.resource_type == "WORKLOAD":
             return await assignment_application.verify_workload_reference(
                 actor, ref, project_service

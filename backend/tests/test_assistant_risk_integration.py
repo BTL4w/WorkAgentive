@@ -2,6 +2,8 @@
 
 import json
 import os
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -15,10 +17,11 @@ from app.modules.assistant.adapters.risk_tools import RiskBlockProjector
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.application.event_service import AssistantEventService
 from app.modules.assistant.application.service import AssistantService, PlanningSnapshotPort
+from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
 from tests.test_daily_update_api_integration import seed_task
 from tests.test_evidence_api_integration import Harness, harness
-from tests.test_orchestrator_session_log_integration import Journal, journal
+from tests.test_orchestrator_session_log_integration import Journal, journal, turn_graph
 from tests.test_phase4_context_permissions import reader
 from tests.test_risk_api_integration import setup
 from work_management_ai.agents.orchestrator.contracts import (
@@ -209,6 +212,7 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
     from work_management_ai.runtime.contracts import (
         AgentHandoffV2,
         AgentRunStatus,
+        ContextReference,
         DelegationBrief,
         GoalDirectedAgentResult,
         InteractionOutcome,
@@ -276,6 +280,20 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
             },
         }
     )
+    pinned_task = ContextReference(
+        reference_id=uuid4(),
+        organization_id=manager.organization_id,
+        resource_type="task",
+        resource_id=task,
+        version=context.task_version,
+        observed_at=datetime.now(UTC),
+    )
+
+    class GoalAccess:
+        async def verify(self, handoff: AgentHandoffV2) -> None:
+            assert handoff.actor == manager_ref(manager)
+            assert handoff.context_references == (pinned_task,)
+
     value = (
         legacy
         if case == "legacy"
@@ -288,6 +306,7 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
                 "source_turn_ref": uuid4(),
                 "locale": "vi",
                 "timezone": "UTC",
+                "context_references": (pinned_task,) if case == "goal" else (),
                 "brief": DelegationBrief(
                     objective="Rủi ro của task Prepare là gì?", expected_result="Verified risk"
                 ),
@@ -295,9 +314,15 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
         )
     )
     result = await RiskHarness(
-        model_gateway=MockModelGateway(fixtures={"risk.vi.explain": output}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                "risk.vi.explain": output,
+                "risk.vi.resolve_task": {"task_title": "Prepare"},
+            }
+        ),
         tool_executor=tools,
         actor_resolver=CurrentAgentActorResolver(CurrentActors()),
+        goal_access=GoalAccess(),
     ).run(value)
     if case == "ambiguous":
         assert isinstance(result, GoalDirectedAgentResult)
@@ -319,6 +344,78 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="requires PostgreSQL")
+async def test_review_suggestion_is_published_once_across_turns(journal: Journal):
+    from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
+
+    _, sessions, actor, _, scope, _, _, job_id = journal
+    transactions = PostgreSQLAssistantTransactionFactory(sessions)
+    suggestion = {
+        "kind": "work_evidence",
+        "summary": "Review the approved plan.",
+        "evidence": [
+            {
+                "evidence_id": str(uuid4()),
+                "resource_type": REVIEW_SIGNAL_RESOURCE,
+                "resource_id": str(uuid4()),
+                "version": 1,
+            }
+        ],
+    }
+    first = AssistantJob.create(
+        id=job_id,
+        organization_id=actor.organization_id,
+        conversation_id=scope.conversation_id,
+        turn_id=scope.turn_id,
+        orchestration_run_id=scope.orchestration_run_id,
+        requester_membership_id=actor.membership_id,
+        payload={},
+    )
+    async with transactions(actor) as tx:
+        await tx.repository.append_assistant_blocks(
+            job=first, blocks=(suggestion,), dedupe_key="review-first"
+        )
+        await tx.commit()
+    async with transactions(actor) as tx:
+        snapshot = await tx.repository.get_conversation_snapshot(
+            actor=actor, conversation_id=scope.conversation_id
+        )
+        assert snapshot is not None
+        message, turn, run, job, event = turn_graph(conversation=snapshot.conversation, actor=actor)
+        await tx.repository.submit_message_mutation(
+            actor=actor,
+            message=replace(message, dedupe_key="message-review-second"),
+            turn=turn,
+            run=run,
+            job=job,
+            event=replace(event, dedupe_key="event-review-second"),
+            request_id="review-second",
+            idempotency_key="review-second",
+            request_fingerprint="review-second",
+        )
+        answer: dict[str, object] = {"kind": "text", "text": "The Risk assessment is available."}
+        await tx.repository.append_assistant_blocks(
+            job=job, blocks=(answer, suggestion), dedupe_key="review-second"
+        )
+        await tx.commit()
+    async with transactions(actor) as tx:
+        snapshot = await tx.repository.get_conversation_snapshot(
+            actor=actor, conversation_id=scope.conversation_id
+        )
+        assert snapshot is not None
+        assert snapshot.messages[-1].content_blocks == (answer,)
+        assert (
+            sum(
+                block == suggestion
+                for message in snapshot.messages
+                for block in message.content_blocks
+            )
+            == 1
+        )
+
+
 def manager_ref(actor: "AuthenticatedActor") -> "ActorReference":
     from work_management_ai.runtime.contracts import ActorReference
 
@@ -329,10 +426,14 @@ def manager_ref(actor: "AuthenticatedActor") -> "ActorReference":
 @pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="requires PostgreSQL")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replay", ["pending", "finalized"])
-@pytest.mark.parametrize("change", ["permission", "fingerprint", "missing_pin"])
+@pytest.mark.parametrize(
+    "change", ["permission", "fingerprint", "missing_pin", "approved_plan", "blocker_resolved"]
+)
 async def test_goal_risk_receipts_recheck_authorized_snapshot(
     journal: Journal, replay: str, change: str
 ) -> None:
+    from decimal import Decimal
+
     from app.modules.assistant.adapters.agent_runtime import CurrentAgentActorResolver
     from app.modules.assistant.adapters.delegation_tools import PostgreSQLGoalSpecialistRunner
     from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
@@ -341,10 +442,17 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
     from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
     from app.modules.identity.adapters.current_actor import CurrentActorResolver
     from app.modules.identity.application.current_actor_service import CurrentActorService
+    from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
+    from app.modules.planning_runs.adapters.transaction import (
+        PostgreSQLPlanningRunTransactionFactory,
+    )
     from app.modules.risk.adapters.repository import RiskTransactions
     from app.modules.risk.application.read_service import RiskReadService
+    from app.modules.risk.application.risk_service import RiskService
+    from app.modules.risk.domain.assessments import RiskInputs, RiskJudgment, RiskObservation
     from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
     from app.modules.work.application.task_service import TaskService
+    from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
     from tests.test_orchestrator_tool_pipeline_integration import Policy
     from work_management_ai.model_gateway.tool_contracts import ToolCall
     from work_management_ai.runtime.contracts import AgentHandoffV2
@@ -359,13 +467,17 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
     from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
     from work_management_ai.runtime.tool_registry import ToolRegistry, load_tool_manifest_resource
     from work_management_ai.runtime.triggers import ChatTurnTrigger, ExecutionScope
+    from work_management_ai.schemas.progressive_planning import DraftBinding
     from work_management_ai.tools.delegation.contracts import (
         DelegateAgentInputV2,
         DelegateAgentOutputV2,
     )
+    from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
+    from work_management_ai.workflows.planning.planning_review_signals import ReviewSignalResult
 
     engine, sessions, actor, invocation_store, scope, lease, _, _ = journal
-    project_id, task_id = uuid4(), uuid4()
+    project_id, task_id, blocker_id = uuid4(), uuid4(), uuid4()
+    enabled = change in {"approved_plan", "blocker_resolved"}
     async with engine.begin() as connection:
         await connection.execute(
             text(
@@ -388,6 +500,74 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
                 "project": project_id,
             },
         )
+        if enabled:
+            plan_item = uuid4()
+            approved = ApprovedPlanOutlineV1(
+                proposal_id=uuid4(),
+                proposal_version=1,
+                approval_id=uuid4(),
+                draft_binding=DraftBinding(
+                    draft_id=uuid4(),
+                    draft_version=1,
+                    fingerprint="a" * 64,
+                ),
+                review_fingerprint="b" * 64,
+                outline=SharedPlanOutline(
+                    objective="Release",
+                    scope_in=(),
+                    scope_out=(),
+                    success_criteria=(),
+                    deliverables=(),
+                    work_items=(),
+                    milestones=(),
+                    dependencies=(),
+                    review_checkpoints=(),
+                ),
+                remaining_item_ids=(),
+                task_ids_by_plan_item={plan_item: task_id},
+                milestone_ids_by_plan_item={},
+            )
+            await connection.execute(
+                text(
+                    "UPDATE projects SET approved_plan_outline=CAST(:outline AS JSONB) WHERE id=:id"
+                ),
+                {"id": project_id, "outline": approved.model_dump_json()},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO blockers (id,organization_id,task_id,created_by_membership_id,"
+                    "version,severity,status,archived,payload,created_at,updated_at) "
+                    "VALUES (:id,:org,:task,:member,1,'HIGH','OPEN',false,"
+                    "CAST(:payload AS JSONB),now(),now())"
+                ),
+                {
+                    "id": blocker_id,
+                    "org": actor.organization_id,
+                    "task": task_id,
+                    "member": actor.membership_id,
+                    "payload": '{"text":"Release review delayed"}',
+                },
+            )
+
+    class ReviewRisk:
+        async def assess(self, inputs: RiskInputs) -> tuple[RiskJudgment, str]:
+            blocker = next(fact for fact in inputs.facts if fact.kind == "BLOCKER")
+            return RiskJudgment(
+                score=Decimal(85),
+                rationale="Release review delayed",
+                observations=(
+                    RiskObservation(
+                        text="Release review delayed",
+                        source_ids=(blocker.id,),
+                    ),
+                ),
+            ), "test-review-risk"
+
+    risk_transactions = RiskTransactions(sessions)
+    if enabled:
+        service = RiskService(risk_transactions, ReviewRisk())
+        await service.request_refresh(actor, task_id, str(uuid4()))
+        assert await service.run_once(actor)
     registry, _ = build_agent_registry()
     registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
     pins = registry.specialist_pins(goal_directed=True)
@@ -407,12 +587,23 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
     )
     parent_id = await recorder.ensure_orchestrator_run()
     actors = CurrentActorResolver(CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions)))
-    reads = RiskReadService(RiskTransactions(sessions))
+    reads = RiskReadService(risk_transactions)
     risk_tools = RiskToolAdapter(
-        actors=actors, tasks=TaskService(SqlAlchemyTaskTransactionFactory(sessions)), reads=reads
+        actors=actors,
+        tasks=TaskService(SqlAlchemyTaskTransactionFactory(sessions)),
+        reads=reads,
+        review_signals=(
+            PlanningRiskReviewSignals(PostgreSQLPlanningRunTransactionFactory(sessions), "UTC")
+            if enabled
+            else None
+        ),
     )
     risk = RiskHarness(
-        model_gateway=MockModelGateway(fixtures={}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                "risk.en.resolve_task": {"task_title": "Release review"},
+            }
+        ),
         tool_executor=risk_tools,
         actor_resolver=CurrentAgentActorResolver(actors),
     )
@@ -484,7 +675,15 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
         assert (
             recovered is not None and recovered[1].typed_output["fingerprint"] == saved.fingerprint
         )
-        child_id, _ = recovered
+        child_id, recovered_result = recovered
+        if enabled:
+            review = ReviewSignalResult.model_validate(
+                recovered_result.typed_output["planning_review"]
+            )
+            assert review.status == "SUGGESTED"
+            assert review.suggestion is not None
+            assert review.suggestion.reference() in recovered_result.evidence
+            assert await runner.reconcile(handoff) == recovered
         wrong_member = handoff.model_copy(
             update={"actor": handoff.actor.model_copy(update={"membership_id": uuid4()})}
         )
@@ -512,6 +711,16 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
                         "id": task_id,
                     },
                 )
+            elif change == "approved_plan":
+                await connection.execute(
+                    text("UPDATE projects SET version=version+1 WHERE id=:id"),
+                    {"id": project_id},
+                )
+            elif change == "blocker_resolved":
+                await connection.execute(
+                    text("UPDATE blockers SET status='RESOLVED', version=version+1 WHERE id=:id"),
+                    {"id": blocker_id},
+                )
             else:
                 await connection.execute(
                     text(
@@ -519,7 +728,7 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
                     ),
                     {"id": child_id},
                 )
-        if change == "fingerprint":
+        if change in {"fingerprint", "blocker_resolved"}:
             current = await reads.read(actor, task_id)
             assert current.task_version == saved.task_version
             assert current.fingerprint != saved.fingerprint

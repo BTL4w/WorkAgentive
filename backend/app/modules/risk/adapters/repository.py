@@ -79,6 +79,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
             raise BlockerError("FORBIDDEN", 403)
 
     async def read_context(self, task_id: UUID) -> RiskReadContext:
+        context, _ = await self.read_context_source(task_id)
+        return context
+
+    async def read_context_source(self, task_id: UUID) -> tuple[RiskReadContext, datetime | None]:
         # Re-read DB membership; stale AuthenticatedActor.role never grants scope.
         await super().authenticate()
         task = await self.permitted_task(task_id)
@@ -230,7 +234,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
         fingerprint = hashlib.sha256(
             json.dumps(value.model_dump(mode="json"), sort_keys=True).encode()
         ).hexdigest()
-        return value.model_copy(update={"fingerprint": fingerprint})
+        return (
+            value.model_copy(update={"fingerprint": fingerprint}),
+            result.evaluated_at if result is not None else None,
+        )
 
     async def audit(
         self,

@@ -4,11 +4,14 @@ from typing import Any, Protocol, cast
 from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
 from app.modules.risk.application.read_service import RiskReadService
 from app.modules.work.application.task_service import TaskService
 from work_management_ai.agents.risk.contracts import RiskCardContent, RiskExplanationInput
 from work_management_ai.runtime.contracts import (
     ActorReference,
+    AgentHandoffV2,
+    AgentRunStatus,
     GoalDirectedAgentResult,
     JsonValue,
     ToolExecutionRequest,
@@ -16,6 +19,10 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.tools.risk.contracts import RiskToolInput
+from work_management_ai.workflows.planning.planning_review_signals import (
+    REVIEW_SIGNAL_RESOURCE,
+    ReviewSignalResult,
+)
 
 
 class ActorResolver(Protocol):
@@ -25,8 +32,16 @@ class ActorResolver(Protocol):
 
 
 class RiskToolAdapter:
-    def __init__(self, *, actors: ActorResolver, tasks: TaskService, reads: RiskReadService):
+    def __init__(
+        self,
+        *,
+        actors: ActorResolver,
+        tasks: TaskService,
+        reads: RiskReadService,
+        review_signals: PlanningRiskReviewSignals | None = None,
+    ):
         self.actors, self.tasks, self.reads = actors, tasks, reads
+        self.review_signals = review_signals
 
     async def _resolve_actor(self, reference: ActorReference) -> AuthenticatedActor:
         actor = await self.actors.resolve(
@@ -40,12 +55,52 @@ class RiskToolAdapter:
             raise ValueError("ACTOR_UNAVAILABLE")
         return actor
 
+    async def with_planning_review(
+        self, handoff: AgentHandoffV2, result: GoalDirectedAgentResult
+    ) -> GoalDirectedAgentResult:
+        signals = self.review_signals
+        if (
+            signals is None
+            or result.status is not AgentRunStatus.COMPLETED
+            or result.resolved_action != "risk.explain"
+            or result.typed_output.get("scope") != "MANAGER"
+        ):
+            return result
+        (pin,) = result.evidence
+        actor = await self._resolve_actor(handoff.actor)
+        projects = {
+            ref.resource_id
+            for ref in handoff.context_references
+            if ref.resource_type.casefold() == "project"
+        }
+        review = (
+            await signals.from_risk_reference(actor, pin, project_id=next(iter(projects), None))
+            if len(projects) <= 1
+            else ReviewSignalResult(status="UNKNOWN")
+        )
+        evidence = (
+            (*result.evidence, review.suggestion.reference())
+            if review.suggestion
+            else result.evidence
+        )
+        return result.model_copy(
+            update={
+                "typed_output": {
+                    **result.typed_output,
+                    "planning_review": review.model_dump(mode="json"),
+                },
+                "evidence": evidence,
+            }
+        )
+
     async def revalidate_goal_result(
         self, reference: ActorReference, result: GoalDirectedAgentResult
     ) -> None:
         try:
-            card = RiskCardContent.model_validate(result.typed_output)
-            (pin,) = result.evidence
+            raw = dict(result.typed_output)
+            review_raw = raw.pop("planning_review", None)
+            card = RiskCardContent.model_validate(raw)
+            pin, *suggestion_refs = result.evidence
             if (
                 result.resolved_action != "risk.explain"
                 or pin.organization_id != reference.organization_id
@@ -63,6 +118,25 @@ class RiskToolAdapter:
             )
             if saved != RiskExplanationInput.model_validate(current.model_dump()):
                 raise ValueError("RISK_CONTEXT_MISMATCH")
+            if review_raw is None:
+                if suggestion_refs:
+                    raise ValueError("PLANNING_REVIEW_SIGNAL_MISMATCH")
+                return
+            review = ReviewSignalResult.model_validate(review_raw)
+            suggestion = review.suggestion
+            if suggestion is None and not suggestion_refs:
+                return
+            signals = self.review_signals
+            if signals is None:
+                raise ValueError("PLANNING_REVIEW_SIGNAL_UNAVAILABLE")
+            if (
+                suggestion is None
+                or suggestion_refs != [suggestion.reference()]
+                or suggestion.signal.task_id != pin.resource_id
+                or suggestion.signal.evidence_fingerprint != pin.fingerprint
+                or await signals.evaluate_review_signal(actor, suggestion.signal) != suggestion
+            ):
+                raise ValueError("PLANNING_REVIEW_SIGNAL_STALE")
         except Exception:
             raise ToolPolicyError("RISK_CONTEXT_UNAVAILABLE", stop_segment=True) from None
 
@@ -103,8 +177,11 @@ class RiskToolAdapter:
 
 
 class RiskBlockProjector:
-    def __init__(self, reads: RiskReadService):
+    def __init__(
+        self, reads: RiskReadService, review_signals: PlanningRiskReviewSignals | None = None
+    ):
         self.reads = reads
+        self.review_signals = review_signals
 
     async def project(self, actor: AuthenticatedActor, value: Any) -> Any:
         if isinstance(value, list | tuple):
@@ -119,6 +196,16 @@ class RiskBlockProjector:
                         await self.reads.read(
                             actor, UUID(ref["resource_id"]), ref["evidence_id"].rsplit(":", 1)[1]
                         )
+                    if ref.get("resource_type") == REVIEW_SIGNAL_RESOURCE and (
+                        self.review_signals is None
+                        or not await self.review_signals.is_current(
+                            actor,
+                            UUID(ref["resource_id"]),
+                            ref.get("version"),
+                            UUID(ref["evidence_id"]),
+                        )
+                    ):
+                        raise ValueError("PLANNING_REVIEW_SIGNAL_STALE")
             except Exception:
                 return dict(
                     kind="safe_error",

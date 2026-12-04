@@ -185,6 +185,8 @@ class PostgreSQLGoalSpecialistRunner:
         result = await self._harness.run(handoff)
         if not isinstance(result, GoalDirectedAgentResult):
             raise ToolPolicyError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
+        if handoff.target_agent_id is AgentId.RISK and self._risk_tools is not None:
+            result = await self._risk_tools.with_planning_review(handoff, result)
         if handoff.target_agent_id is AgentId.ASSIGNMENT:
             assert self._assignment_receipts is not None
             result = await self._assignment_receipts.verify_goal(handoff, result)

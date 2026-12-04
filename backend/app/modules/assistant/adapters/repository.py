@@ -71,6 +71,7 @@ from app.modules.work.planning.assignment.adapters.database_models import TeamRe
 from work_management_ai.agents.orchestrator.contracts import PendingFollowup
 from work_management_ai.runtime.context_exploration import ContextUseAccessPort
 from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
 
 _IDEMPOTENCY_TTL = timedelta(hours=24)
 
@@ -2179,6 +2180,51 @@ class PostgreSQLAssistantRepository:
         if result.rowcount != 1:  # type: ignore[attr-defined]
             raise AssistantDomainLookupError("ORCHESTRATION_RUN_NOT_FOUND")
 
+    async def _unpublished_assistant_blocks(
+        self, job: AssistantJob, blocks: tuple[dict[str, object], ...]
+    ) -> list[dict[str, object]]:
+        unpublished: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for block in blocks:
+            evidence = block.get("evidence")
+            if block.get("kind") == "work_evidence" and isinstance(evidence, list):
+                refs = cast(list[object], evidence)
+                if len(refs) == 1 and isinstance(refs[0], dict):
+                    ref = cast(dict[str, object], refs[0])
+                    evidence_id = ref.get("evidence_id")
+                    if ref.get("resource_type") == REVIEW_SIGNAL_RESOURCE and isinstance(
+                        evidence_id, str
+                    ):
+                        if evidence_id in seen:
+                            continue
+                        seen.add(evidence_id)
+                        existing = await self._session.scalar(
+                            select(AssistantMessageModel.id)
+                            .where(
+                                AssistantMessageModel.organization_id == job.organization_id,
+                                AssistantMessageModel.conversation_id == job.conversation_id,
+                                AssistantMessageModel.role == MessageRole.ASSISTANT.value,
+                                AssistantMessageModel.content_blocks.contains(
+                                    [
+                                        {
+                                            "kind": "work_evidence",
+                                            "evidence": [
+                                                {
+                                                    "resource_type": REVIEW_SIGNAL_RESOURCE,
+                                                    "evidence_id": evidence_id,
+                                                }
+                                            ],
+                                        }
+                                    ]
+                                ),
+                            )
+                            .limit(1)
+                        )
+                        if existing is not None:
+                            continue
+            unpublished.append(block)
+        return unpublished
+
     async def append_assistant_blocks(
         self,
         *,
@@ -2205,6 +2251,10 @@ class PostgreSQLAssistantRepository:
         )
         if conversation is None:
             raise AssistantDomainLookupError("ASSISTANT_CONVERSATION_NOT_FOUND")
+        # The conversation lock serializes review-signal publication across turns.
+        unpublished = await self._unpublished_assistant_blocks(job, blocks)
+        if not unpublished:
+            return
         now = datetime.now(UTC)
         sequence = conversation.last_message_sequence + 1
         event_sequence = conversation.last_event_sequence + 1
@@ -2216,7 +2266,7 @@ class PostgreSQLAssistantRepository:
                 conversation_id=job.conversation_id,
                 sequence=sequence,
                 role=MessageRole.ASSISTANT.value,
-                content_blocks=list(blocks),
+                content_blocks=unpublished,
                 created_by_membership_id=None,
                 turn_id=job.turn_id,
                 dedupe_key=dedupe_key,

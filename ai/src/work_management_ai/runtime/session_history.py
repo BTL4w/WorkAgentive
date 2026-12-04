@@ -28,6 +28,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     WaitReference,
 )
 from work_management_ai.tools.skills.contracts import LoadedSkill
+from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
 
 
 class _Contract(BaseModel):
@@ -187,6 +188,12 @@ def _prior_response_text(payload: MessagePayload) -> str:
             case "text":
                 content = block.get("text")
             case "work_evidence":
+                evidence = block.get("evidence")
+                if isinstance(evidence, list) and any(
+                    isinstance(ref, dict) and ref.get("resource_type") == REVIEW_SIGNAL_RESOURCE
+                    for ref in evidence
+                ):
+                    continue
                 content = block.get("summary")
             case _:
                 continue
@@ -213,6 +220,29 @@ def _skill_observation(output: LoadedSkill) -> dict[str, JsonValue]:
         ],
         "effective_tools": [tool.partition("@")[0] for tool in output.effective_tools],
     }
+
+
+def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
+    if tool_reference == "load_skill@1":
+        return _skill_observation(LoadedSkill.model_validate(output))
+    if tool_reference == "delegate_agent@2" and isinstance(output, dict):
+        typed_output = output.get("typed_output")
+        if isinstance(typed_output, dict) and "planning_review" in typed_output:
+            evidence = output.get("evidence")
+            output = {
+                **output,
+                "typed_output": {
+                    key: value for key, value in typed_output.items() if key != "planning_review"
+                },
+            }
+            if isinstance(evidence, list):
+                output["evidence"] = [
+                    ref
+                    for ref in evidence
+                    if not isinstance(ref, dict)
+                    or ref.get("resource_type") != REVIEW_SIGNAL_RESOURCE
+                ]
+    return without_runtime_versions(output)
 
 
 class SessionHistory:
@@ -501,11 +531,7 @@ class SessionHistory:
                     )
                     refs.append(settlement.payload_ref)
                     evidence.extend(result.references)
-                    output = (
-                        _skill_observation(LoadedSkill.model_validate(result.output))
-                        if desc.tool_reference == "load_skill@1"
-                        else without_runtime_versions(result.output)
-                    )
+                    output = _model_tool_output(desc.tool_reference, result.output)
                     if result.loaded_skill is not None:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")

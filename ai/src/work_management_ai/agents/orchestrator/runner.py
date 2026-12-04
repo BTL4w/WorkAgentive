@@ -61,6 +61,7 @@ from work_management_ai.runtime.contracts import (
     ResponseBlock,
     SafeErrorResponseBlock,
     TextResponseBlock,
+    WorkEvidenceResponseBlock,
 )
 from work_management_ai.runtime.delegation import DelegationError, filtered_delegate_v2_tool_schema
 from work_management_ai.runtime.run_budget import (
@@ -97,6 +98,10 @@ from work_management_ai.runtime.tool_loop_contracts import (
 from work_management_ai.runtime.tool_pipeline import ToolPipeline
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+from work_management_ai.workflows.planning.planning_review_signals import (
+    REVIEW_SIGNAL_RESOURCE,
+    ReviewSignalResult,
+)
 
 _CONTEXT_READ_TOOLS = frozenset(
     {"explore_projects@1", "read_project_context@1", "read_actor_context@1"}
@@ -220,6 +225,21 @@ class _SegmentRun:
 
 def _collect_delegation_evidence(run: _SegmentRun, result: DelegateAgentOutputV2) -> None:
     run.observed_evidence.extend(result.evidence)
+    review = result.typed_output.get("planning_review")
+    if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
+        suggestion = ReviewSignalResult.model_validate(review).suggestion
+        if suggestion is not None and suggestion.reference() in result.evidence:
+            block = WorkEvidenceResponseBlock(
+                summary=(
+                    "Nên rà soát kế hoạch đã duyệt vì công việc có rủi ro cao "
+                    "và còn blocker nghiêm trọng."
+                    if run.value.locale == "vi"
+                    else "Review the approved plan. A high-risk Task has a serious open blocker."
+                ),
+                evidence=(suggestion.public_reference(),),
+            )
+            if block not in run.verified_blocks:
+                run.verified_blocks.append(block)
     if result.interaction_outcome is InteractionOutcome.DRAFT_READY or (
         result.draft_id is not None and result.draft_version is not None
     ):
@@ -1133,17 +1153,40 @@ class _GraphHandlers:
                 "fallback_stop_reason": "FINAL_VERIFICATION_FAILED",
                 "route": "fallback",
             }
+        review_refs = tuple(
+            dict.fromkeys(
+                ref
+                for ref in self._run.observed_evidence
+                if ref.resource_type == REVIEW_SIGNAL_RESOURCE
+            )
+        )
+        if review_refs:
+            current = await self._orch.access.revalidate(self._run.scope, review_refs)
+            if not current.allowed or not current.fresh:
+                await self._run.abort_preview()
+                return {
+                    "fallback_code": "CONTEXT_STALE",
+                    "fallback_stop_reason": "CONTEXT_STALE",
+                    "route": "fallback",
+                }
         artifacts = ObservedArtifactState(
             draft_available=self._run.draft_available,
             proposal_pending=self._run.proposal_pending,
             applied_write=self._run.applied_write,
             verified_blocks=tuple(self._run.verified_blocks),
         )
+        model_evidence = tuple(
+            dict.fromkeys(
+                ref
+                for ref in (*self._run.observed_evidence, *self._run.history_evidence)
+                if ref.resource_type != REVIEW_SIGNAL_RESOURCE
+            )
+        )
         try:
             published = verify_final_candidate(
                 candidate,
                 scope=self._run.scope,
-                observed_evidence=(*self._run.observed_evidence, *self._run.history_evidence),
+                observed_evidence=model_evidence,
                 observed_call_ids=tuple(self._run.observed_call_ids),
                 observed_artifacts=artifacts,
                 model_refs=tuple(self._run.model_refs),
@@ -1175,9 +1218,7 @@ class _GraphHandlers:
             MessagePayload(
                 role="assistant",
                 text=candidate.summary,
-                references=tuple(
-                    dict.fromkeys((*self._run.observed_evidence, *self._run.history_evidence))
-                ),
+                references=model_evidence,
                 verified_publication=published.model_dump(mode="json"),
             ).model_dump(mode="json"),
             classification="RAW_CONTEXT",

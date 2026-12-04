@@ -11,6 +11,7 @@ from .adaptive_planning import evaluate_adaptive_matrix, measure_adaptive_postgr
 from .orchestrator_tool_loop import evaluate_tool_loop
 from .phase5_cases import load_cases
 from .phase5_reporting import MockReportingEvaluationGateway, run_reporting_suite
+from .planning_review_signals import evaluate_planning_review_signals
 from .progressive_planning import evaluate_default_suite
 
 LEGACY_SUITES = (
@@ -70,6 +71,10 @@ def main() -> int:
         )
     )
     reports["adaptive_planning"] = adaptive.model_dump(mode="json")
+    reports["planning_review_signals"] = {
+        name: metrics.model_dump(mode="json")
+        for name, metrics in evaluate_planning_review_signals().items()
+    }
     gates["adaptive_planning_p0"] = adaptive.promotion_status == "PASS"
     passed = evaluate_core_gate(gates)
     print(
@@ -81,6 +86,7 @@ def main() -> int:
                 "limitations": [
                     "PHASE4_COMBINED_OVERLAPS_DAILY_AND_RISK_COUNTS",
                     "MOCK_PASS_IS_NOT_HOSTED_ACCURACY",
+                    "PLANNING_REVIEW_SIGNALS_SYNTHETIC_POLICY_ONLY",
                 ],
             },
             sort_keys=True,

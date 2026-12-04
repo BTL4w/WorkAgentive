@@ -367,6 +367,7 @@ def create_app(
         SqlAlchemyProgressTransactionFactory(create_session_factory(database_engine))
     )
     from app.modules.assistant.adapters.risk_tools import RiskBlockProjector
+    from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
     from app.modules.progress.adapters.blocker_repository import SqlAlchemyBlockerTransactions
     from app.modules.risk.adapters.model_assessment import GatewayRiskAssessment
     from app.modules.risk.adapters.repository import RiskTransactions
@@ -379,7 +380,13 @@ def create_app(
             RiskTransactions(
                 create_session_factory(database_engine), resolved_settings.reporting_timezone
             )
+        ),
+        PlanningRiskReviewSignals(
+            PostgreSQLPlanningRunTransactionFactory(create_session_factory(database_engine)),
+            resolved_settings.reporting_timezone,
         )
+        if resolved_settings.planning_risk_review_signals_enabled
+        else None,
     )
     resolved_assistant_service.block_projector = risk_projector
     resolved_assistant_event_service.block_projector = risk_projector

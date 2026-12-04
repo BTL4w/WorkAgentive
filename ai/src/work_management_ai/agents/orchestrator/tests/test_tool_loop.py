@@ -975,6 +975,132 @@ def test_conversation_prompt_separates_public_identity_from_agent_role(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stale_at_delivery", [False, True])
+async def test_risk_review_signal_is_deduplicated_and_revalidated_at_delivery(
+    stale_at_delivery: bool,
+) -> None:
+    from work_management_ai.runtime.contracts import WorkEvidenceResponseBlock
+    from work_management_ai.workflows.planning.planning_assessment import (
+        AssessedOutlineSource,
+        PlanningEvidenceSource,
+    )
+    from work_management_ai.workflows.planning.planning_review_signals import (
+        PlanningReviewSignal,
+        ReviewSignalResult,
+        ReviewSuggestion,
+    )
+
+    scope = RunScope(
+        organization_id=uuid4(),
+        membership_id=uuid4(),
+        conversation_id=uuid4(),
+        turn_id=uuid4(),
+        orchestration_run_id=uuid4(),
+    )
+    suggestion = ReviewSuggestion(
+        suggestion_id=uuid4(),
+        signal=PlanningReviewSignal(
+            organization_id=scope.organization_id,
+            project_id=uuid4(),
+            project_version=1,
+            outline_source=AssessedOutlineSource(
+                proposal_id=uuid4(),
+                proposal_version=1,
+                approval_id=uuid4(),
+            ),
+            task_id=uuid4(),
+            task_version=2,
+            evidence=PlanningEvidenceSource(
+                resource_type="RISK_ASSESSMENT",
+                resource_id=uuid4(),
+                resource_version=1,
+                observed_at=_NOW,
+            ),
+            evidence_fingerprint="a" * 64,
+            blocker_source_id="blocker:open:v1",
+        ),
+    )
+    ref = suggestion.reference()
+
+    async def delegate(_: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2) and args.agent_id is AgentId.RISK
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.RISK,
+                agent_version="2.0.0",
+                resolved_action="risk.explain",
+                child_agent_run_id=uuid4(),
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                summary="Risk was read",
+                evidence=(ref,),
+                stop_reason="COMPLETED",
+                typed_output={
+                    "planning_review": ReviewSignalResult(
+                        status="SUGGESTED",
+                        suggestion=suggestion,
+                    ).model_dump(mode="json")
+                },
+            ),
+            evidence=(ref,),
+        )
+
+    def call(index: int) -> dict[str, object]:
+        return {
+            "tool_call": {
+                "call_id": f"risk-{index}",
+                "name": "delegate_agent",
+                "arguments": {
+                    "agent_id": "risk",
+                    "objective": f"Read risk {index}",
+                    "expected_result": "Verified assessment",
+                },
+            }
+        }
+
+    orch, value, _, lease, gateway, _, _, _ = _make_harness(
+        responses=(call(1), call(2), _answer_fixture("Assessment available.")),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        specialists=((AgentId.RISK, "Read risk evidence"),),
+        locale="en",
+        scope=scope,
+    )
+    revalidated: list[ContextReference] = []
+
+    class Access(_AllowContextAccess):
+        async def revalidate(self, scope: RunScope, refs: tuple[Any, ...]) -> RevalidatedContext:
+            if ref in refs and len(gateway.step_requests) == 3:
+                revalidated.append(ref)
+                if stale_at_delivery:
+                    return RevalidatedContext(allowed=True, fresh=False, references=refs)
+            return await super().revalidate(scope, refs)
+
+    orch.access = Access()
+    output = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    gateway.assert_complete()
+    model_context = " ".join(
+        str(item.content)
+        for request in gateway.step_requests
+        for item in request.items
+        if item.kind == "tool_result"
+    )
+    assert "Risk was read" in model_context
+    assert "planning_review" not in model_context
+    assert str(ref.reference_id) not in model_context
+    assert isinstance(output, PublishedResponse)
+    assert revalidated == [ref]
+    evidence_blocks = [
+        block for block in output.output.blocks if isinstance(block, WorkEvidenceResponseBlock)
+    ]
+    if stale_at_delivery:
+        assert output.output.stop_reason == "CONTEXT_STALE"
+        assert not evidence_blocks
+    else:
+        assert len(evidence_blocks) == 1
+        assert evidence_blocks[0].evidence == (suggestion.public_reference(),)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("has_verified_context", [False, True])
 async def test_planning_handoff_skips_unnecessary_reads(has_verified_context: bool) -> None:
     explore_calls = 0
