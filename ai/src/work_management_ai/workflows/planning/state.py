@@ -2,7 +2,8 @@
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, is_dataclass
-from typing import Literal, TypedDict, cast
+from datetime import date
+from typing import Literal, NotRequired, TypedDict, cast
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -39,11 +40,15 @@ class PlanningState(TypedDict):
     locale: PlanningLocale
     stage: str
     user_brief: str
+    brief_date: NotRequired[date | None]
     context_reference_ids: tuple[str, ...]
     understanding: str | None
     assumptions: tuple[str, ...]
     manager_answers: tuple[str, ...]
+    manager_answer_dates: NotRequired[tuple[date | None, ...]]
+    answered_questions: NotRequired[tuple[str, ...]]
     pending_questions: tuple[str, ...]
+    confirmed_start_date: NotRequired[date]
     proposal: PlanningModelOutput | None
     proposal_id: UUID | None
     proposal_version: int | None
@@ -66,6 +71,7 @@ def create_planning_state(
     actor_role: PlanningActorRole,
     locale: PlanningLocale,
     user_brief: str,
+    brief_date: date | None = None,
 ) -> PlanningState:
     """Create a complete initial state with stable version metadata."""
 
@@ -77,6 +83,7 @@ def create_planning_state(
         locale=locale,
         stage="RECEIVED",
         user_brief=user_brief,
+        brief_date=brief_date,
         context_reference_ids=(),
         understanding=None,
         assumptions=(),
@@ -133,7 +140,7 @@ def _unique_tasks(
 
 
 def _json_value(value: object) -> object:
-    if isinstance(value, UUID):
+    if isinstance(value, UUID | date):
         return str(value)
     if isinstance(value, BaseModel):
         return cast(object, value.model_dump(mode="json"))

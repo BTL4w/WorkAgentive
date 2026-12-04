@@ -133,8 +133,8 @@ class PlanningCardActionHandler:
         if card.kind == "PLANNING_INPUT":
             if not adaptive and card.schema_version != "2.0":
                 return None
-            if not adaptive or card.schema_version != "2.0" or card.expected_version is None:
-                raise ValueError("missing adaptive question binding")
+            if card.schema_version != "2.0" or card.expected_version is None:
+                raise ValueError("missing question binding")
             return BoundPlanningCardAction(
                 run.id,
                 run.workflow_version,

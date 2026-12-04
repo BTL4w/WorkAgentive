@@ -113,6 +113,7 @@ class BufferedAnswerPreview:
         self._offset = 0
         self._expires_at: datetime | None = None
         self._buffer: dict[int, list[str]] = {}
+        self._published_text: list[str] = []
         self._closed = False
         self._lock = asyncio.Lock()
         self._timer: asyncio.Task[None] | None = None
@@ -145,6 +146,8 @@ class BufferedAnswerPreview:
         )
         if sent:
             self._offset += 1
+            if kind == "append" and block_index == 0 and text is not None:
+                self._published_text.append(text)
         else:
             self._closed = True
 
@@ -186,6 +189,7 @@ class BufferedAnswerPreview:
     async def abort(self) -> None:
         async with self._lock:
             self._buffer.clear()
+            self._published_text.clear()
             if self._timer is not None and self._timer is not asyncio.current_task():
                 self._timer.cancel()
             previous, self._closed = self._closed, True
@@ -196,3 +200,13 @@ class BufferedAnswerPreview:
                 and self._expires_at > datetime.now(UTC)
             ):
                 await self._publish("abort")
+
+    async def keep_text(self) -> str | None:
+        await self.flush()
+        async with self._lock:
+            if self._closed:
+                return None
+            self._closed = True
+            if self._timer is not None:
+                self._timer.cancel()
+            return "".join(self._published_text) or None

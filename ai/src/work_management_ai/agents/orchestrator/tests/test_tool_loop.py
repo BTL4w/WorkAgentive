@@ -23,6 +23,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     evaluate_orchestrator_tool_loop,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    PREVIOUS_PROMPT_VERSION,
     PROMPT_VERSION,
     build_conversation_prompt,
 )
@@ -892,7 +893,26 @@ async def test_actual_driver_handles_narrow_explore_scenarios(scenario: str) -> 
 
 @pytest.mark.asyncio
 async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
+    from work_management_ai.model_gateway.answer_preview import current_answer_preview
+
     wf_id = uuid4()
+    progress = "I'll help you plan the training."
+    preview_actions: list[str] = []
+
+    class Preview:
+        async def append(self, block_index: int, text: str) -> None:
+            assert block_index == 0 and text == progress
+            preview_actions.append("append")
+
+        async def flush(self) -> None:
+            pass
+
+        async def abort(self) -> None:
+            preview_actions.append("abort")
+
+        async def keep_text(self) -> str | None:
+            preview_actions.append("keep")
+            return progress
 
     async def _workflow_delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
         assert isinstance(args, DelegateAgentInputV2) and args.agent_id is AgentId.PLANNING
@@ -925,12 +945,26 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
         backends={"delegate_agent@2": _SimpleToolBackend(_workflow_delegate)},
         message="Lập kế hoạch đào tạo AI cho 20 nhân viên",
     )
+
+    class StreamingGateway:
+        async def generate_step[OutputT: BaseModel](
+            self, request: ToolModelRequest[OutputT]
+        ) -> ToolModelResponse[OutputT]:
+            preview = current_answer_preview(request.response_schema)
+            assert preview is not None
+            await preview.append(0, progress)
+            return await gw.generate_step(request)
+
+    orch.gateway = StreamingGateway()
+    orch.preview_factory = Preview
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
 
     gw.assert_complete()
     assert isinstance(result, SuspendedWorkflow)
     assert result.wait_ref.kind == "WORKFLOW_RESULT"
     assert result.wait_ref.resource_id == wf_id
+    assert preview_actions == ["append", "keep"]
+    assert result.progress_note == TextResponseBlock(text=progress)
     assert len(gw.step_requests) == 1
     saved = await store.load_checkpoint(scope)
     assert saved is not None and saved.pending_wait == result.wait_ref
@@ -938,7 +972,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v11"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v12"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -947,6 +981,15 @@ def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert "# Orchestrator" in content.splitlines()
     for internal_detail in ("ExecutionPlan", PROMPT_VERSION, "Available skills", "load_skill"):
         assert internal_detail not in content
+
+
+def test_conversation_prompt_distinguishes_writing_a_prompt_from_starting_a_plan() -> None:
+    content = str(build_conversation_prompt(skills=()).content)
+    assert "If the user asks for a prompt to copy or paste, give them that prompt" in content
+    assert "Planning can start a new proposal from the brief without an existing Project" in content
+    assert "Do not deny a user-reported UI event" in content
+    previous = build_conversation_prompt(skills=(), prompt_version=PREVIOUS_PROMPT_VERSION)
+    assert "## Requests about prompts, planning, and chat behavior" not in str(previous.content)
 
 
 @pytest.mark.parametrize("tools_available", [True, False])
@@ -2127,6 +2170,9 @@ async def test_verifier_aborts_rejected_preview_before_repair() -> None:
 
         async def abort(self) -> None:
             transitions.append("abort")
+
+        async def keep_text(self) -> str | None:
+            raise AssertionError("a rejected preview cannot be kept")
 
     responses = (
         _answer_fixture("Unverified", artifact_state="APPLIED"),

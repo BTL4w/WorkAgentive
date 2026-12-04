@@ -3,6 +3,7 @@
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal, cast
 from uuid import UUID
 
@@ -18,9 +19,21 @@ from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
 )
 from work_management_ai.model_gateway.errors import ModelGatewayError, ModelInvalidOutputError
-from work_management_ai.prompts.planning import build_planning_messages, build_revision_messages
-from work_management_ai.schemas.planning import PlanningModelOutput
+from work_management_ai.prompts.planning import (
+    build_planning_intake_messages,
+    build_planning_messages,
+    build_revision_messages,
+)
+from work_management_ai.schemas.planning import (
+    PlanningGenerationDecision,
+    PlanningIntake,
+    PlanningModelOutput,
+)
 from work_management_ai.tracing import NoopTracePort, TraceMetadata, TracePort, record_safely
+from work_management_ai.workflows.planning.calendar_evidence import (
+    mentioned_calendar_dates,
+    start_date_question,
+)
 from work_management_ai.workflows.planning.context import (
     PermittedPlanningContext,
     PlanningContextPort,
@@ -37,6 +50,7 @@ from work_management_ai.workflows.planning.ports import (
     ProgressivePlanningPersistencePort,
 )
 from work_management_ai.workflows.planning.state import (
+    PlanningLocale,
     PlanningRevisionError,
     PlanningState,
     ProgressivePlanningResult,
@@ -137,23 +151,17 @@ class PlanningGraph:
         self,
         persisted_state: dict[str, object],
         manager_value: str,
+        *,
+        answered_on: date | None = None,
     ) -> PlanningGraphResult:
         """Resume a manager-input interrupt from a persisted typed checkpoint."""
 
         state = TypeAdapter(PlanningState).validate_python(persisted_state)
         if state["stage"] != "NEEDS_INPUT" or not state["pending_questions"]:
             raise ValueError("checkpoint is not awaiting manager input")
-        answer = manager_value.strip()
-        if not answer:
-            raise ValueError("manager input must not be blank")
         restored = cast(
             PlanningState,
-            {
-                **state,
-                "stage": "UNDERSTANDING",
-                "manager_answers": (*state["manager_answers"], answer),
-                "pending_questions": state["pending_questions"][1:],
-            },
+            {**state, **self._manager_answer_updates(state, manager_value, answered_on)},
         )
         config: RunnableConfig = {"configurable": {"thread_id": self.thread_id(state["run_id"])}}
         await self._compiled.aupdate_state(
@@ -226,7 +234,11 @@ class PlanningGraph:
         builder.add_conditional_edges(
             "planning_agent",
             self._route_after_planning,
-            {"input": "await_manager_input", "generate": "generate_structured_plan"},
+            {
+                "input": "await_manager_input",
+                "generate": "generate_structured_plan",
+                "fallback": "manual_fallback",
+            },
         )
         builder.add_edge("await_manager_input", "planning_agent")
         builder.add_edge("generate_structured_plan", "validate_schema")
@@ -234,6 +246,7 @@ class PlanningGraph:
             "validate_schema",
             self._route_after_schema,
             {
+                "input": "await_manager_input",
                 "repair": "generate_structured_plan",
                 "verify": "deterministic_verifier",
                 "fallback": "manual_fallback",
@@ -242,7 +255,11 @@ class PlanningGraph:
         builder.add_conditional_edges(
             "deterministic_verifier",
             self._route_after_verifier,
-            {"revise": "generate_structured_plan", "persist": "persist_proposal"},
+            {
+                "revise": "generate_structured_plan",
+                "persist": "persist_proposal",
+                "fallback": "manual_fallback",
+            },
         )
         builder.add_edge("persist_proposal", "await_manager_decision")
         builder.add_edge("await_manager_decision", END)
@@ -273,17 +290,53 @@ class PlanningGraph:
         return updates
 
     async def _planning_agent(self, state: PlanningState) -> dict[str, object]:
-        unanswered = state["pending_questions"]
-        if unanswered:
-            updates: dict[str, object] = {
-                "stage": "NEEDS_INPUT",
-                "understanding": state["user_brief"].strip(),
-            }
+        updates: dict[str, object] = {"understanding": state["user_brief"].strip()}
+        if state["pending_questions"]:
+            updates["stage"] = "NEEDS_INPUT"
         else:
-            updates = {
-                "stage": "GENERATING",
-                "understanding": state["user_brief"].strip(),
-            }
+            answers = state["manager_answers"]
+            questions = state.get("answered_questions", ("",) * len(answers))
+            answer_dates = state.get("manager_answer_dates", (None,) * len(answers))
+            calendar_dates = tuple(
+                tuple(sorted(mentioned_calendar_dates(source, state["locale"], reference_date=day)))
+                for source, day in zip(
+                    (state["user_brief"], *answers),
+                    (state.get("brief_date"), *answer_dates),
+                    strict=True,
+                )
+            )
+            try:
+                intake = await self._model_gateway.generate_structured(
+                    StructuredModelRequest(
+                        invocation_key=f"planning.{state['locale']}.intake",
+                        messages=build_planning_intake_messages(
+                            locale=state["locale"],
+                            user_brief=state["user_brief"],
+                            clarifications=tuple(zip(questions, answers, strict=True)),
+                            calendar_dates=calendar_dates,
+                            confirmed_start_date=state.get("confirmed_start_date"),
+                        ),
+                        output_schema=PlanningIntake,
+                        timeout_seconds=30,
+                    )
+                )
+            except ModelGatewayError:
+                updates.update(
+                    stage="MANUAL_FALLBACK",
+                    validation_result=_single_error("PLANNING_INTAKE_UNAVAILABLE"),
+                )
+            else:
+                start = intake.parsed.start_date
+                if start is not None and any(start in dates for dates in calendar_dates):
+                    updates["confirmed_start_date"] = start
+                question = intake.parsed.question
+                if question is None and "confirmed_start_date" in updates:
+                    updates["stage"] = "GENERATING"
+                else:
+                    updates.update(
+                        stage="NEEDS_INPUT",
+                        pending_questions=(question or start_date_question(state["locale"]),),
+                    )
         await self._record_node(state, "planning_agent", updates)
         return updates
 
@@ -300,10 +353,29 @@ class PlanningGraph:
                 }
             ),
         )
+        return self._manager_answer_updates(state, answer)
+
+    @staticmethod
+    def _manager_answer_updates(
+        state: PlanningState, answer: str, answered_on: date | None = None
+    ) -> dict[str, object]:
+        answer = answer.strip()
+        if not answer:
+            raise ValueError("manager input must not be blank")
+        answers = state["manager_answers"]
+        questions = state.get("answered_questions", ("",) * len(answers))
         return {
             "stage": "UNDERSTANDING",
-            "manager_answers": (*state["manager_answers"], answer),
+            "manager_answers": (*answers, answer),
+            "manager_answer_dates": (
+                *state.get("manager_answer_dates", (None,) * len(answers)),
+                answered_on,
+            ),
+            "answered_questions": (*questions, state["pending_questions"][0]),
             "pending_questions": state["pending_questions"][1:],
+            "schema_repair_count": 0,
+            "verifier_revision_count": 0,
+            "validation_result": None,
         }
 
     async def _generate_structured_plan(self, state: PlanningState) -> dict[str, object]:
@@ -327,26 +399,16 @@ class PlanningGraph:
                 manager_answers=state["manager_answers"],
                 mode=mode,
                 validation_codes=validation_codes,
+                start_date=state.get("confirmed_start_date"),
+                answered_questions=state.get("answered_questions", ()),
             ),
-            output_schema=PlanningModelOutput,
+            output_schema=PlanningGenerationDecision,
             timeout_seconds=120,
         )
+        updates: dict[str, object]
         try:
             response = await self._model_gateway.generate_structured(request)
-            proposal = response.parsed.model_copy(
-                update={
-                    "tasks": [
-                        task.model_copy(update={"assignee_membership_id": None})
-                        for task in response.parsed.tasks
-                    ]
-                }
-            )
-            updates: dict[str, object] = {
-                "stage": "SCHEMA_VALIDATING",
-                "proposal": proposal,
-                "schema_error_code": None,
-                "model_reference": response.model_ref,
-            }
+            updates = self._generation_updates(state["locale"], response.parsed, response.model_ref)
         except ModelInvalidOutputError:
             updates = {
                 "stage": "SCHEMA_VALIDATING",
@@ -362,7 +424,46 @@ class PlanningGraph:
         await self._record_node(state, "generate_structured_plan", updates)
         return updates
 
+    @staticmethod
+    def _generation_updates(
+        locale: PlanningLocale, decision: PlanningGenerationDecision, model_ref: str
+    ) -> dict[str, object]:
+        proposal, question = decision.proposal, decision.question
+        if proposal is not None and proposal.assumptions:
+            choices = "\n".join(f"- {item.description[:120]}" for item in proposal.assumptions[:3])
+            ask = (
+                "Bạn muốn xác nhận hay điều chỉnh những điều kiện này trước khi mình xếp lịch?"
+                if locale == "vi"
+                else "Would you confirm or change these conditions before I schedule the plan?"
+            )
+            question = f"{ask}\n\n{choices}"
+        if question is not None:
+            return {
+                "stage": "NEEDS_INPUT",
+                "pending_questions": (question,),
+                "proposal": None,
+                "schema_error_code": None,
+                "model_reference": model_ref,
+            }
+        if proposal is None:
+            raise RuntimeError("a proposal is required when no question is returned")
+        return {
+            "stage": "SCHEMA_VALIDATING",
+            "proposal": proposal.model_copy(
+                update={
+                    "tasks": [
+                        task.model_copy(update={"assignee_membership_id": None})
+                        for task in proposal.tasks
+                    ]
+                }
+            ),
+            "schema_error_code": None,
+            "model_reference": model_ref,
+        }
+
     async def _validate_schema(self, state: PlanningState) -> dict[str, object]:
+        if state["stage"] == "NEEDS_INPUT":
+            return {}
         if state["proposal"] is not None:
             updates: dict[str, object] = {"stage": "VERIFYING"}
         elif (
@@ -386,7 +487,7 @@ class PlanningGraph:
             raise RuntimeError("schema-validated proposal is required")
         validation = verify_plan(
             proposal,
-            PlanningVerificationContext(),
+            PlanningVerificationContext(confirmed_start_date=state.get("confirmed_start_date")),
         )
         repairable_errors = validation.errors
         if repairable_errors and not state["verifier_revision_count"]:
@@ -396,6 +497,8 @@ class PlanningGraph:
                 "verifier_revision_count": 1,
                 "proposal": None,
             }
+        elif any(item.code == "CONFIRMED_START_DATE_MISMATCH" for item in validation.errors):
+            updates = {"stage": "MANUAL_FALLBACK", "validation_result": validation}
         else:
             updates = {
                 "stage": "PERSISTING_PROPOSAL",
@@ -525,13 +628,19 @@ class PlanningGraph:
         return "context" if state["stage"] == "POLICY_CHECKED" else "terminal"
 
     @staticmethod
-    async def _route_after_planning(state: PlanningState) -> Literal["input", "generate"]:
-        return "input" if state["stage"] == "NEEDS_INPUT" else "generate"
+    async def _route_after_planning(
+        state: PlanningState,
+    ) -> Literal["input", "generate", "fallback"]:
+        if state["stage"] == "NEEDS_INPUT":
+            return "input"
+        return "generate" if state["stage"] == "GENERATING" else "fallback"
 
     @staticmethod
     async def _route_after_schema(
         state: PlanningState,
-    ) -> Literal["repair", "verify", "fallback"]:
+    ) -> Literal["input", "repair", "verify", "fallback"]:
+        if state["stage"] == "NEEDS_INPUT":
+            return "input"
         if state["stage"] == "VERIFYING":
             return "verify"
         if state["stage"] == "GENERATING":
@@ -539,8 +648,12 @@ class PlanningGraph:
         return "fallback"
 
     @staticmethod
-    async def _route_after_verifier(state: PlanningState) -> Literal["revise", "persist"]:
-        return "revise" if state["stage"] == "GENERATING" else "persist"
+    async def _route_after_verifier(
+        state: PlanningState,
+    ) -> Literal["revise", "persist", "fallback"]:
+        if state["stage"] == "GENERATING":
+            return "revise"
+        return "persist" if state["stage"] == "PERSISTING_PROPOSAL" else "fallback"
 
     @staticmethod
     def _result(raw: object) -> PlanningGraphResult:

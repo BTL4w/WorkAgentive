@@ -28,6 +28,7 @@ from work_management_ai.runtime.contracts import (
     ProposedAction,
     ResolvedActorContext,
     RiskLevel,
+    SourceTurnTextPort,
     ToolExecutionRequest,
     ToolExecutionResult,
     ToolExecutorPort,
@@ -173,11 +174,13 @@ def _harness(
     actor: ResolvedActorContext,
     fixtures: dict[str, object],
     tool_executor: ToolExecutorPort,
+    source_turns: SourceTurnTextPort | None = None,
 ) -> PlanningAgentHarness:
     return PlanningAgentHarness(
         model_gateway=MockModelGateway(fixtures=fixtures),
         tool_executor=tool_executor,
         actor_resolver=StaticActorResolver(actor),
+        source_turns=source_turns,
     )
 
 
@@ -224,6 +227,13 @@ async def test_planning_goal_resolves_action_with_verified_bindings(
     choice: str,
     expected_status: AgentRunStatus,
 ) -> None:
+    source_text = "Prepare a two-week plan for the new customer launch."
+
+    class SourceTurn:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            assert handoff.brief.objective == "Plan the launch starting 2024-01-01"
+            return source_text
+
     actor = _actor(role)
     assignment = _handoff(actor, operation=PlanningOperation.CREATE)
     handoff = AgentHandoffV2.model_validate(
@@ -235,7 +245,9 @@ async def test_planning_goal_resolves_action_with_verified_bindings(
             "locale": "en",
             "timezone": "UTC",
             "source_turn_ref": uuid4(),
-            "brief": DelegationBrief(objective="Plan the launch", expected_result="Project draft"),
+            "brief": DelegationBrief(
+                objective="Plan the launch starting 2024-01-01", expected_result="Project draft"
+            ),
         }
     )
     output = _output(PlanningOperation.CREATE).model_copy(
@@ -252,6 +264,7 @@ async def test_planning_goal_resolves_action_with_verified_bindings(
         actor=actor,
         fixtures={"planning_agent.en.goal_intake": {"operation": choice}},
         tool_executor=PlanningRunToolAdapter(application=app),
+        source_turns=SourceTurn(),
     )
     result = await harness.run(handoff)
     assert isinstance(result, GoalDirectedAgentResult)
@@ -259,6 +272,7 @@ async def test_planning_goal_resolves_action_with_verified_bindings(
     if expected_status is AgentRunStatus.COMPLETED:
         assert result.resolved_action == "planning.create"
         assert len(app.calls) == 1 and app.calls[0][1].progressive
+        assert app.calls[0][1].brief == source_text
     else:
         assert not app.calls
         if expected_status is AgentRunStatus.AWAITING_INPUT:

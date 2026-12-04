@@ -1,14 +1,30 @@
 """Typed structured output for the Phase 2 planning model."""
 
 from datetime import date
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+
+_QuestionText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
 
 
 class PlanningSchema(BaseModel):
     """Reject provider fields that are not part of the approved contract."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class PlanningIntake(PlanningSchema):
+    question: _QuestionText | None
+    start_date: date | None
+
+    @model_validator(mode="after")
+    def check_outcome(self) -> Self:
+        if self.question is None and self.start_date is None:
+            raise ValueError("provide a blocking question or a confirmed start date")
+        return self
 
 
 class ProposedProject(PlanningSchema):
@@ -75,3 +91,14 @@ class PlanningModelOutput(PlanningSchema):
     tasks: list[ProposedTask]
     dependencies: list[ProposedDependency]
     assumptions: list[ProposedAssumption]
+
+
+class PlanningGenerationDecision(PlanningSchema):
+    question: _QuestionText | None
+    proposal: PlanningModelOutput | None
+
+    @model_validator(mode="after")
+    def check_outcome(self) -> Self:
+        if (self.question is None) == (self.proposal is None):
+            raise ValueError("provide one blocking question or a proposal")
+        return self

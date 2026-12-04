@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -46,8 +47,9 @@ from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 from work_management_ai.observability.langsmith_adapter import LangSmithTraceAdapter
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway, ChildJobClaim
-from work_management_ai.schemas.planning import PlanningModelOutput
+from work_management_ai.schemas.planning import PlanningGenerationDecision, PlanningModelOutput
 from work_management_ai.tracing import trace_session
+from work_management_ai.workflows.planning.calendar_evidence import start_date_question
 from work_management_ai.workflows.planning.context import (
     PermittedPlanningContext,
     PlanningContextRequest,
@@ -64,6 +66,7 @@ from work_management_ai.workflows.planning.state import (
     PLANNING_SCHEMA_VERSION,
     PLANNING_WORKFLOW_VERSION,
     PlanningLocale,
+    checkpoint_state,
     create_planning_state,
 )
 from work_management_ai.workflows.planning.verifier import (
@@ -145,34 +148,36 @@ class _DisabledModelGateway:
         raise ModelUnavailableError("model provider is disabled")
 
 
-def _mock_plan() -> dict[str, object]:
+def _mock_plan(start_date: date = date(2026, 9, 1)) -> dict[str, object]:
+    start = start_date.isoformat()
+    due = (start_date + timedelta(days=6)).isoformat()
     return {
         "project": {
             "title": "Proposed project",
             "description": "Deterministic Phase 2 acceptance plan",
-            "start_date": "2026-09-01",
-            "due_date": "2026-09-07",
+            "start_date": start,
+            "due_date": due,
         },
         "goal": {
             "title": "Proposed goal",
             "description": None,
             "expected_outcomes": ["Manager-reviewed outcome"],
-            "target_date": "2026-09-07",
+            "target_date": due,
         },
         "milestones": [
             {
                 "ref": "m1",
                 "title": "Launch readiness",
                 "description": "The launch package is reviewed and ready.",
-                "due_date": "2026-09-07",
+                "due_date": due,
             }
         ],
         "project_weeks": [
             {
                 "ref": "w1",
                 "week_number": 1,
-                "start_date": "2026-09-01",
-                "end_date": "2026-09-07",
+                "start_date": start,
+                "end_date": due,
                 "objective": "Prepare and verify the launch package",
             }
         ],
@@ -183,7 +188,7 @@ def _mock_plan() -> dict[str, object]:
                 "milestone_ref": "m1",
                 "title": "Prepare launch package",
                 "description": None,
-                "due_date": "2026-09-04",
+                "due_date": (start_date + timedelta(days=3)).isoformat(),
                 "assignee_membership_id": None,
                 "required_skill_labels": ["Project Management"],
                 "estimated_effort_hours": 8,
@@ -195,7 +200,7 @@ def _mock_plan() -> dict[str, object]:
                 "milestone_ref": "m1",
                 "title": "Verify launch readiness",
                 "description": None,
-                "due_date": "2026-09-07",
+                "due_date": due,
                 "assignee_membership_id": None,
                 "required_skill_labels": ["Manual Testing"],
                 "estimated_effort_hours": 4,
@@ -217,9 +222,11 @@ class _Phase2MockModelGateway:
 
     def __init__(self) -> None:
         fixture = _mock_plan()
+        proposal: dict[str, object] = {**fixture, "assumptions": []}
+        decision: dict[str, object] = {"question": None, "proposal": proposal}
         self._planning = MockModelGateway(
             fixtures={
-                f"planning.{locale}.{mode}": fixture
+                f"planning.{locale}.{mode}": decision
                 for locale in ("vi", "en")
                 for mode in ("generate", "repair", "revision")
             }
@@ -293,13 +300,46 @@ class _Phase2MockModelGateway:
                 fixtures={request.invocation_key: fixture}, model_ref="mock:progressive-planning-v1"
             ).generate_structured(request)
         if request.invocation_key.startswith("planning."):
-            return await self._planning.generate_structured(request)
+            return await self._generate_legacy_plan(request)
         fixture = self._agent_fixture(request)
         try:
             parsed = request.output_schema.model_validate(fixture)
         except (TypeError, ValidationError, ValueError) as error:
             raise ModelInvalidOutputError("mock fixture failed schema validation") from error
         return StructuredModelResponse(parsed=parsed, model_ref="mock:phase2-assistant-v1")
+
+    async def _generate_legacy_plan[StructuredOutputT: BaseModel](
+        self, request: StructuredModelRequest[StructuredOutputT]
+    ) -> StructuredModelResponse[StructuredOutputT]:
+        fixture: dict[str, object]
+        if request.invocation_key.endswith(".intake"):
+            payload = self._payload(request)
+            locale = "vi" if ".vi." in request.invocation_key else "en"
+            dates_by_message = cast(list[list[str]], payload.get("calendar_dates", []))
+            dates = {value for message in dates_by_message for value in message}
+            known = next(iter(dates)) if len(dates) == 1 else None
+            fixture = {
+                "question": None if known else start_date_question(locale),
+                "start_date": known,
+            }
+        elif len(request.messages) == 3 and request.messages[1].content.startswith(
+            "[TRUSTED_STRUCTURED_CONTEXT]\n"
+        ):
+            context = cast(
+                dict[str, object], json.loads(request.messages[1].content.split("\n", 1)[1])
+            )
+            start = context.get("confirmed_start_date")
+            if not isinstance(start, str):
+                return await self._planning.generate_structured(request)
+            fixture = {
+                "question": None,
+                "proposal": {**_mock_plan(date.fromisoformat(start)), "assumptions": []},
+            }
+        else:
+            return await self._planning.generate_structured(request)
+        return await MockModelGateway(
+            fixtures={request.invocation_key: fixture}
+        ).generate_structured(request)
 
     @staticmethod
     def _payload[StructuredOutputT: BaseModel](
@@ -950,6 +990,8 @@ class WorkflowRecordingModelGateway:
                             if request.invocation_key.startswith("planning.progressive.")
                             else "planning-draft.v2"
                             if request.invocation_key.startswith("planning.adaptive.")
+                            else "planning-generation-decision.v1"
+                            if request.output_schema is PlanningGenerationDecision
                             else PLANNING_SCHEMA_VERSION
                         ),
                         invocation_key=request.invocation_key,
@@ -999,13 +1041,34 @@ class _PlanningContextAdapter:
 
 class _PlanningPersistenceAdapter:
     def __init__(
-        self, transaction_factory: PlanningTransactionFactory, actor: AuthenticatedActor
+        self,
+        transaction_factory: PlanningTransactionFactory,
+        actor: AuthenticatedActor,
+        execution_version: int | None = None,
     ) -> None:
         self._transactions = transaction_factory
         self._actor = actor
+        self._execution_version = execution_version
+
+    async def _guard_write(self, transaction: PlanningRunTransaction, run_id: UUID) -> None:
+        if self._execution_version is None:
+            return
+        run = await transaction.repository.get_workflow_run(
+            actor=self._actor, run_id=run_id, for_update=True
+        )
+        if (
+            run is None
+            or run.version != self._execution_version
+            or run.status is not WorkflowRunStatus.RUNNING
+            or run.error_message == "CONTEXT_EXPIRED"
+        ):
+            raise RuntimeError("PLANNING_EXECUTION_SUPERSEDED")
 
     async def save_checkpoint(self, checkpoint: PlanningCheckpoint) -> None:
+        if checkpoint.node == "await_manager_input":
+            return  # The handler commits the question, checkpoint, and status together.
         async with self._transactions(self._actor) as transaction:
+            await self._guard_write(transaction, checkpoint.run_id)
             latest = await transaction.repository.get_latest_checkpoint(
                 actor=self._actor, run_id=checkpoint.run_id
             )
@@ -1024,8 +1087,12 @@ class _PlanningPersistenceAdapter:
             await transaction.commit()
 
     async def append_progress(self, event: PlanningProgressEvent) -> None:
+        if event.stage == "NEEDS_INPUT":
+            # The handler publishes the question once the workflow is ready to accept an answer.
+            return
         payload = {**event.public_payload, "stage": event.stage}
         async with self._transactions(self._actor) as transaction:
+            await self._guard_write(transaction, event.run_id)
             existing = await transaction.repository.list_events(
                 actor=self._actor, run_id=event.run_id
             )
@@ -1049,6 +1116,7 @@ class _PlanningPersistenceAdapter:
 
     async def persist_proposal(self, draft: PlanningProposalDraft) -> PersistedProposalReference:
         async with self._transactions(self._actor) as transaction:
+            await self._guard_write(transaction, draft.run_id)
             existing = await transaction.repository.get_proposal_by_run_id(
                 actor=self._actor, run_id=draft.run_id
             )
@@ -1199,6 +1267,33 @@ class PlanningJobHandler:
 
         if run.workflow_version not in {"1.0.0", PLANNING_WORKFLOW_VERSION}:
             raise RuntimeError("UNSUPPORTED_PLANNING_WORKFLOW_VERSION")
+        # A start job only owns the initial QUEUED version and its RUNNING successor.
+        if job.job_type == "planning.start" and (
+            run.status not in {WorkflowRunStatus.QUEUED, WorkflowRunStatus.RUNNING}
+            or run.version > 2
+        ):
+            return
+        if job.job_type == "planning.resume":
+            expected_version = job.payload.get("workflow_run_version", run.version)
+            if run.status is not WorkflowRunStatus.RUNNING or expected_version != run.version:
+                return
+        if job.attempt_count > 1 and run.status is WorkflowRunStatus.RUNNING:
+            async with self._transactions(actor) as transaction:
+                proposal = await transaction.repository.get_proposal_by_run_id(
+                    actor=actor, run_id=run.id
+                )
+                if proposal is not None:
+                    await transaction.repository.update_workflow_run(
+                        actor=actor, run=run.mark_waiting_for_decision()
+                    )
+                    await transaction.commit()
+                    return
+        if job.job_type == "planning.start" and run.status is WorkflowRunStatus.QUEUED:
+            async with self._transactions(actor) as transaction:
+                run = await transaction.repository.update_workflow_run(
+                    actor=actor, run=run.mark_running()
+                )
+                await transaction.commit()
 
         guard_run_id = run.id
 
@@ -1221,17 +1316,12 @@ class PlanningJobHandler:
             context_port=_PlanningContextAdapter(
                 self._transactions, run, self._retrieval_context, actor
             ),
-            persistence_port=_PlanningPersistenceAdapter(self._transactions, actor),
+            persistence_port=_PlanningPersistenceAdapter(self._transactions, actor, run.version),
             trace_port=self._trace_adapter,
         )
         result: PlanningGraphResult
+        message_date = job.created_at.astimezone(ZoneInfo(self._settings.reporting_timezone)).date()
         if job.job_type == "planning.start":
-            if run.status is WorkflowRunStatus.QUEUED:
-                async with self._transactions(actor) as transaction:
-                    run = await transaction.repository.update_workflow_run(
-                        actor=actor, run=run.mark_running()
-                    )
-                    await transaction.commit()
             result = await graph.run(
                 create_planning_state(
                     run_id=run.id,
@@ -1240,19 +1330,28 @@ class PlanningJobHandler:
                     actor_role=actor.role.value,
                     locale=cast(PlanningLocale, str(job.payload.get("locale", "en"))),
                     user_brief=run.input_goal_text,
+                    brief_date=message_date,
                 )
             )
         elif job.job_type == "planning.resume":
+            sequence = job.payload.get("checkpoint_sequence")
+            if type(sequence) is not int or sequence < 1:
+                raise RuntimeError("manager-input checkpoint is unavailable")
             async with self._transactions(actor) as transaction:
                 checkpoint = await transaction.repository.get_latest_checkpoint(
-                    actor=actor, run_id=run.id
+                    actor=actor, run_id=run.id, at_or_before_sequence=sequence
                 )
                 await transaction.commit()
-            if checkpoint is None or checkpoint.node != "await_manager_input":
+            if (
+                checkpoint is None
+                or checkpoint.sequence != sequence
+                or checkpoint.node != "await_manager_input"
+            ):
                 raise RuntimeError("manager-input checkpoint is unavailable")
             result = await graph.resume_from_checkpoint(
                 checkpoint.state,
                 str(job.payload.get("manager_message", "")),
+                answered_on=message_date,
             )
         else:
             raise RuntimeError("unsupported planning job type")
@@ -1275,8 +1374,39 @@ class PlanningJobHandler:
         else:
             return
         async with self._transactions(actor) as transaction:
+            if updated.status is WorkflowRunStatus.NEEDS_INPUT:
+                current = await transaction.repository.get_workflow_run(
+                    actor=actor, run_id=run.id, for_update=True
+                )
+                if current is None or current.version != run.version:
+                    return
+                if await transaction.repository.get_proposal_by_run_id(actor=actor, run_id=run.id):
+                    updated = run.mark_waiting_for_decision()
             await transaction.repository.update_workflow_run(actor=actor, run=updated)
-            if failure_code is not None:
+            if updated.status is WorkflowRunStatus.NEEDS_INPUT and result.interrupt is not None:
+                latest = await transaction.repository.get_latest_checkpoint(
+                    actor=actor, run_id=run.id
+                )
+                await transaction.repository.save_checkpoint(
+                    checkpoint=WorkflowCheckpoint(
+                        id=uuid4(),
+                        organization_id=run.organization_id,
+                        workflow_run_id=run.id,
+                        node="await_manager_input",
+                        sequence=latest.sequence + 1 if latest else 1,
+                        state=checkpoint_state(result.state),
+                    )
+                )
+                await transaction.repository.append_event(
+                    actor=actor,
+                    run_id=run.id,
+                    event_type="workflow.needs_input",
+                    public_payload={
+                        "question": result.interrupt.payload["question"],
+                        "workflow_run_version": updated.version,
+                    },
+                )
+            elif failure_code is not None:
                 await transaction.repository.append_event(
                     actor=actor,
                     run_id=run.id,

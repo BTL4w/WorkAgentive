@@ -59,7 +59,10 @@ from work_management_ai.agents.orchestrator.contracts import (
 from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
-from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMPT_VERSION
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    PROMPT_VERSION,
+    SUPPORTED_PROMPT_VERSIONS,
+)
 from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     OrchestratorOutputV2,
@@ -228,7 +231,9 @@ class DriverAdmission:
         self._settings = settings
         self._artifacts = artifacts
 
-    def _pin(self, *, planning_version: str | None = None) -> PinnedDriver:
+    def _pin(
+        self, *, planning_version: str | None = None, prompt_version: str = PROMPT_VERSION
+    ) -> PinnedDriver:
         provider = self._settings.ai_provider
         if provider == "disabled":
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
@@ -256,7 +261,7 @@ class DriverAdmission:
             driver_version=_DRIVER_VERSION,
             agent_version=agent.manifest.agent.version,
             manifest_fingerprint=agent.fingerprint,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version,
             workflow_id=agent.manifest.runtime.workflow,
             model_provider=provider,
             model_ref=self._settings.ai_model or "mock",
@@ -267,8 +272,9 @@ class DriverAdmission:
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
-        if pin != self._pin() and not any(
-            pin == self._pin(planning_version=version) for version in ADAPTIVE_PLANNING_MANIFESTS
+        if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or not any(
+            pin == self._pin(planning_version=version, prompt_version=pin.prompt_version)
+            for version in (None, *ADAPTIVE_PLANNING_MANIFESTS)
         ):
             raise SessionError("DRIVER_PIN_MISMATCH")
         return pin
@@ -622,6 +628,7 @@ class ToolLoopTurnExecutor:
             projector=projector,
             observation_sink=observed.observations,
             driver_version=pin.driver_version,
+            prompt_version=pin.prompt_version,
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
             preview_factory=preview_factory,
@@ -726,11 +733,13 @@ class ToolLoopTurnExecutor:
                     finally:
                         heartbeat.cancel()
         if isinstance(result, PublishedResponse):
+            message_kind = "result"
             blocks = await self._public_blocks(actor, result)
             if proposal is None and planning_block is None:
                 await recorder.finish_orchestrator_run(root_id, result.output)
         else:
-            blocks = ()
+            message_kind = "progress"
+            blocks = (result.progress_note.model_dump(mode="json"),) if result.progress_note else ()
         async with self._transactions(actor) as transaction:
             if wake is not None and (proposal is not None or planning_block is not None):
                 workflow_id = proposal.workflow_id if proposal else wake.wait.reference.resource_id
@@ -752,11 +761,11 @@ class ToolLoopTurnExecutor:
                     result.output,
                     {**result.output.model_dump(mode="json"), "blocks": list(blocks)},
                 )
-            if isinstance(result, PublishedResponse):
+            if blocks:
                 await transaction.repository.append_assistant_blocks(
                     job=job,
                     blocks=blocks,
-                    dedupe_key=f"candidate:{job.id}:result",
+                    dedupe_key=f"candidate:{job.id}:{message_kind}",
                 )
             if result.wait_ref is not None:
                 await PostgreSQLContinuations(transaction.session).open_wait(

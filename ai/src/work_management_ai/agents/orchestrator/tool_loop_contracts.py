@@ -6,7 +6,11 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
-from work_management_ai.runtime.contracts import ActivityResponseBlock, ResponseBlock
+from work_management_ai.runtime.contracts import (
+    ActivityResponseBlock,
+    ResponseBlock,
+    TextResponseBlock,
+)
 from work_management_ai.runtime.tool_loop_contracts import WaitReference
 
 
@@ -191,6 +195,7 @@ class SuspendedWorkflow(_Contract):
     wait_ref: WaitReference
     public_activity: tuple[ActivityResponseBlock, ...]
     log_cursor: int = Field(ge=0, strict=True)
+    progress_note: TextResponseBlock | None = None
 
     @model_validator(mode="after")
     def workflow_wait_only(self) -> Self:

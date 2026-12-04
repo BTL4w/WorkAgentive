@@ -184,6 +184,7 @@ class PlanningRunRepository(Protocol):
         *,
         actor: AuthenticatedActor,
         run_id: UUID,
+        for_update: bool = False,
     ) -> WorkflowRun | None: ...
 
     async def assert_execution_context(self, *, organization_id: UUID, run_id: UUID) -> None: ...
@@ -213,6 +214,7 @@ class PlanningRunRepository(Protocol):
         actor: AuthenticatedActor,
         run_id: UUID,
         include_state: bool = True,
+        at_or_before_sequence: int | None = None,
     ) -> WorkflowCheckpoint | None: ...
 
     async def create_proposal(

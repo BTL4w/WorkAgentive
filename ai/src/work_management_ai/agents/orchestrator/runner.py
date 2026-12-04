@@ -294,6 +294,7 @@ def _wait_result(
     model_refs: tuple[str, ...],
     call_ids: tuple[str, ...],
     locale: str,
+    progress_note: TextResponseBlock | None = None,
 ) -> OrchestratorExecutionResult:
     if wait_ref.kind == "WORKFLOW_RESULT":
         return SuspendedWorkflow(
@@ -305,6 +306,7 @@ def _wait_result(
                 ),
             ),
             log_cursor=log_cursor,
+            progress_note=progress_note,
         )
     if wait_ref.kind == "HUMAN_DECISION":
         text = (
@@ -357,6 +359,7 @@ class OrchestratorRunner:
         projector: ExplorationProjector | None = None,
         observation_sink: dict[UUID, ContextReadObservation] | None = None,
         driver_version: str = "tool_loop.v2",
+        prompt_version: str = PROMPT_VERSION,
         history_limits: HistoryLimits | None = None,
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
@@ -375,6 +378,7 @@ class OrchestratorRunner:
         self.projector = projector
         self.observation_sink = observation_sink
         self.driver_version = driver_version
+        self.prompt_version = prompt_version
         self.history_limits = history_limits or HistoryLimits()
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
@@ -506,7 +510,7 @@ class OrchestratorRunner:
             initial_state = ToolLoopCheckpoint(
                 scope=scope,
                 driver_version=self.driver_version,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=self.prompt_version,
                 catalog_fingerprint=catalog_fp,
                 agent_version=self.catalog.agent.manifest.agent.version,
                 manifest_fingerprint=self.catalog.agent.fingerprint,
@@ -579,7 +583,7 @@ class OrchestratorRunner:
         if (
             existing.scope != scope
             or existing.driver_version != self.driver_version
-            or existing.prompt_version != PROMPT_VERSION
+            or existing.prompt_version != self.prompt_version
             or existing.model_ref != self.model_ref
             or existing.agent_version != self.catalog.agent.manifest.agent.version
             or existing.manifest_fingerprint != self.catalog.agent.fingerprint
@@ -859,6 +863,7 @@ class _GraphHandlers:
                 specialist_agents=specialists,
                 tools_available=bool(schemas),
                 repair_hint=state["repair_hint"],
+                prompt_version=self._orch.prompt_version,
             ),
             *projected.items,
         )
@@ -957,15 +962,16 @@ class _GraphHandlers:
         if response.model_ref not in self._run.model_refs:
             self._run.model_refs.append(response.model_ref)
 
-        # Commentary alongside a tool call is never final output.
         if response.tool_call is not None:
-            await self._run.abort_preview()
+            call = response.tool_call
+            if call.name != "delegate_agent" or call.arguments.get("agent_id") != AgentId.PLANNING:
+                await self._run.abort_preview()
             return {
                 "step": step,
                 "repair_attempts": 0,
                 "transient_retries": 0,
                 "repair_hint": None,
-                "pending_call": response.tool_call,
+                "pending_call": call,
                 "route": "execute_tool",
             }
         assert response.final is not None
@@ -1047,6 +1053,12 @@ class _GraphHandlers:
             )
             self._run.checkpoint = updated
             await self._orch.store.checkpoint(self._run.scope, updated, lease=self._run.lease)
+            progress_note = None
+            if outcome.wait_ref.kind == "WORKFLOW_RESULT" and self._run.preview is not None:
+                text = await self._run.preview.keep_text()
+                self._run.preview = None
+                if text and text.strip():
+                    progress_note = TextResponseBlock(text=text)
             return {
                 "result": _wait_result(
                     wait_ref=outcome.wait_ref,
@@ -1054,10 +1066,12 @@ class _GraphHandlers:
                     model_refs=tuple(self._run.model_refs),
                     call_ids=tuple(self._run.observed_call_ids),
                     locale=self._run.value.locale,
+                    progress_note=progress_note,
                 ),
                 "route": "done",
             }
 
+        await self._run.abort_preview()
         if isinstance(outcome, RejectedToolResult):
             if outcome.stop_segment:
                 return {

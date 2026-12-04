@@ -1803,12 +1803,15 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         *,
         actor: AuthenticatedActor,
         run_id: UUID,
+        for_update: bool = False,
     ) -> WorkflowRun | None:
         stmt = select(WorkflowRunModel).where(
             WorkflowRunModel.id == run_id,
             WorkflowRunModel.organization_id == actor.organization_id,
             active_actor_scope(actor),
         )
+        if for_update:
+            stmt = stmt.with_for_update()
         result = await self._session.execute(stmt)
         model = result.scalar_one_or_none()
         if model is None:
@@ -2641,6 +2644,7 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
         actor: AuthenticatedActor,
         run_id: UUID,
         include_state: bool = True,
+        at_or_before_sequence: int | None = None,
     ) -> WorkflowCheckpoint | None:
         if include_state:
             await assert_context_live(self._session, actor.organization_id, "workflow_runs", run_id)
@@ -2653,6 +2657,8 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             .order_by(WorkflowCheckpointModel.sequence.desc())
             .limit(1)
         )
+        if at_or_before_sequence is not None:
+            stmt = stmt.where(WorkflowCheckpointModel.sequence <= at_or_before_sequence)
         result = await self._session.execute(stmt)
         model = result.scalar_one_or_none()
         if model is None:

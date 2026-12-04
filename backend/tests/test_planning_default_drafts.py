@@ -145,7 +145,8 @@ async def test_planning_requires_a_real_goal_before_creating_a_draft(
         "Organize a workshop",
     ],
 )
-async def test_legacy_short_request_produces_proposal_without_clarification(message: str) -> None:
+async def test_short_dated_request_produces_proposal_without_clarification(message: str) -> None:
+    message = f"{message}, 2026-09-01"
     run = WorkflowRun.create(
         organization_id=uuid4(),
         project_id=None,

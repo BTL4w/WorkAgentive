@@ -76,6 +76,10 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     )
     assert rollback.select(actor, verified_action=False, continuation_source=None) is None
     assert rollback.resolve_saved(pin) == pin
+    previous_prompt = pin.model_copy(update={"prompt_version": "orchestrator-tool-loop.v11"})
+    assert rollback.resolve_saved(previous_prompt) == previous_prompt
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        rollback.resolve_saved(pin.model_copy(update={"prompt_version": "unknown-prompt"}))
     for pin_name, pins in (
         ("tool_versions", pin.tool_versions),
         ("specialist_versions", pin.specialist_versions),

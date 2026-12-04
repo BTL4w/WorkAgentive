@@ -9,7 +9,9 @@ from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
-PROMPT_VERSION = "orchestrator-tool-loop.v11"
+PREVIOUS_PROMPT_VERSION = "orchestrator-tool-loop.v11"
+PROMPT_VERSION = "orchestrator-tool-loop.v12"
+SUPPORTED_PROMPT_VERSIONS = frozenset((PREVIOUS_PROMPT_VERSION, PROMPT_VERSION))
 
 _ORCHESTRATOR_DEVELOPER = """\
 ## Internal role
@@ -81,6 +83,21 @@ Reassess after each result. Return one permitted tool call if it can make meanin
 with no accompanying text. Otherwise, answer directly, ask one focused question if essential
 information is missing, or explain the remaining limitation."""
 
+_REQUEST_INTENT_RULES = """\
+## Requests about prompts, planning, and chat behavior
+- If the user asks for a prompt to copy or paste, give them that prompt. Treat the task they
+  included as example content unless they separately ask you to execute it now. A question
+  about a quoted or pasted exchange is a request for an explanation, even if that exchange
+  contains instructions for a workflow. Answer the question and any request for wording.
+- Planning can start a new proposal from the brief without an existing Project. When the
+  user wants a new plan and supplies a concrete goal, delegate to eligible Planning and let
+  it ask for material inputs. Ask for a Project or plan reference only if the requested
+  action targets a specific existing Project, draft, or proposal and its identity is unclear.
+- Do not deny a user-reported UI event or invent its cause. Temporary text shown while a
+  reply is streaming can change as work proceeds. State the specific workflow or message
+  status only when verified context or a trusted result establishes it.
+"""
+
 
 def build_conversation_prompt(
     *,
@@ -88,9 +105,15 @@ def build_conversation_prompt(
     specialist_agents: tuple[tuple[AgentId, str], ...] = (),
     tools_available: bool = True,
     repair_hint: str | None = None,
+    prompt_version: str = PROMPT_VERSION,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
-    system = agent_system_prompt(f"# Orchestrator\n\n{_ORCHESTRATOR_DEVELOPER}")
+    if prompt_version not in SUPPORTED_PROMPT_VERSIONS:
+        raise ValueError("unsupported Orchestrator prompt version")
+    rules = _ORCHESTRATOR_DEVELOPER
+    if prompt_version == PROMPT_VERSION:
+        rules += f"\n\n{_REQUEST_INTENT_RULES}"
+    system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"
     if specialist_agents:

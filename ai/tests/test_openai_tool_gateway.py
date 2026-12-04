@@ -673,10 +673,13 @@ class Preview:
     async def abort(self) -> None:
         self.aborted = True
 
+    async def keep_text(self) -> str | None:
+        raise AssertionError("the gateway cannot commit preview text")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_selected", [False, True])
-async def test_markdown_stream_uses_preview_with_tools_and_aborts_on_tool_calls(
+async def test_markdown_stream_stops_preview_at_tool_calls_without_retracting_the_prefix(
     tool_selected: bool,
 ) -> None:
     from collections.abc import AsyncIterator
@@ -741,7 +744,7 @@ async def test_markdown_stream_uses_preview_with_tools_and_aborts_on_tool_calls(
         assert result.tool_call and result.tool_call.name == "automation__preview"
         assert result.final is None
         assert result.commentary is None
-        assert preview.aborted
+        assert not preview.aborted
         assert preview.parts == [(0, "**Chào Lâm!**")]
     else:
         assert result.final and result.final.blocks[0].text == (

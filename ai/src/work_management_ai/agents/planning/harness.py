@@ -89,6 +89,7 @@ class PlanningAgentHarness:
         self._tool_executor = tool_executor
         self._actor_resolver = actor_resolver
         self._goal_access = goal_access
+        self._source_turns = source_turns
         self._manifest = load_yaml_resource(_AGENT_PACKAGE, "agent.yaml", AgentManifest)
         self._goal_manifest = load_yaml_resource(
             _AGENT_PACKAGE, "agent.v2.yaml", GoalDirectedAgentManifest
@@ -229,6 +230,13 @@ class PlanningAgentHarness:
             )
             if goal.context_references and self._goal_access is not None:
                 await self._goal_access.verify(goal)
+            if value.operation is PlanningOperation.CREATE:
+                if self._source_turns is None:
+                    raise ValueError("PLANNING_SOURCE_TURN_UNAVAILABLE")
+                source_text = await self._source_turns.read(goal)
+                value = PlanningAgentInput.model_validate(
+                    {**value.model_dump(), "brief": source_text, "manager_instruction": None}
+                )
         except ValueError:
             return GoalDirectedAgentResult(
                 agent_id=AgentId.PLANNING,

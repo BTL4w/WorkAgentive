@@ -237,6 +237,18 @@ available with AI disabled. The worker is still needed for background in-app
 summary delivery. Mock results verify workflow behavior; they do not measure
 hosted-model quality.
 
+Before creating a dated proposal, Planning checks the goal and asks for a
+calendar start date when the brief does not establish one. The answer in chat
+resumes the same request. The workflow checks the start date against the user's
+text and verifies that it matches the Project and its first Week.
+Planning also asks about material gaps in the schedule or prerequisites before
+submitting a new proposal for approval. Task effort remains an estimate.
+The Assistant can start a new proposal from a brief before a Project exists.
+When asked for a prompt to paste, it returns the wording for the requested task.
+When live preview is enabled, the assistant keeps the streamed introduction in
+the conversation when Planning accepts a workflow. The question or proposal
+appears separately when Planning returns it.
+
 ## Local authentication API
 
 After `make` has started the application, log in and store the HttpOnly session

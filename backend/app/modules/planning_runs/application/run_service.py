@@ -351,6 +351,7 @@ class PlanningRunService:
                     payload={
                         "instruction": "RESUME_MANAGER_INPUT",
                         "checkpoint_sequence": checkpoint.sequence,
+                        "workflow_run_version": updated_run.version,
                         "manager_message": normalized,
                         "draft_id": str(draft_id) if draft_id else None,
                         "expected_draft_version": expected_draft_version,

@@ -18,6 +18,7 @@ from app.modules.assistant.adapters.agent_runtime import (
 from app.modules.assistant.adapters.child_job_receipts import PostgreSQLChildJobReceipts
 from app.modules.assistant.adapters.delegation_tools import (
     BackendDelegationTool,
+    PostgreSQLGoalSourceTurnReader,
     PostgreSQLGoalSpecialistRunner,
     PostgreSQLWorkflowWaitVerifier,
 )
@@ -309,6 +310,9 @@ async def test_uses_canonical_child_job_for_dispatch_and_replay(
         ),
         actor_resolver=CurrentAgentActorResolver(actors),
         goal_access=PlanningAccess(),
+        source_turns=PostgreSQLGoalSourceTurnReader(
+            session_factory=sessions, actor=actor, scope=scope
+        ),
     )
     if agent_id is AgentId.REPORTING:
         project_id = uuid4()

@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 from typing import cast
 from uuid import UUID
@@ -43,10 +44,22 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
 
 def load_fixture(locale: str) -> dict[str, object]:
-    return cast(
+    fixture = cast(
         dict[str, object],
         json.loads((FIXTURE_DIR / f"planning_{locale}.json").read_text()),
     )
+    fixture["assumptions"] = []
+    return fixture
+
+
+def generation_fixtures(fixtures: dict[str, object]) -> dict[str, object]:
+    return {
+        key: {"question": None, "proposal": value}
+        if key.endswith((".generate", ".repair", ".revision"))
+        and not (isinstance(value, dict) and "question" in value)
+        else value
+        for key, value in fixtures.items()
+    }
 
 
 class FakeContextPort:
@@ -105,7 +118,9 @@ class RecordingMockModelGateway(MockModelGateway):
         return await super().generate_structured(request)
 
 
-def new_state(*, locale: PlanningLocale = "en", brief: str = "Plan a customer conference"):
+def new_state(
+    *, locale: PlanningLocale = "en", brief: str = "Plan a customer conference starting 2026-08-10"
+):
     return create_planning_state(
         run_id=RUN_ID,
         organization_id=ORG_ID,
@@ -125,12 +140,21 @@ def graph_with(
     context = FakeContextPort(required_questions=required_questions)
     persistence = FakePersistencePort()
     graph = PlanningGraph(
-        model_gateway=MockModelGateway(fixtures=fixtures),
+        model_gateway=MockModelGateway(
+            fixtures={**intake_fixtures(), **generation_fixtures(fixtures)}
+        ),
         context_port=context,
         persistence_port=persistence,
         trace_port=trace_port,
     )
     return graph, context, persistence
+
+
+def intake_fixtures() -> dict[str, object]:
+    return {
+        f"planning.{locale}.intake": {"question": None, "start_date": "2026-08-10"}
+        for locale in ("vi", "en")
+    }
 
 
 def test_prompt_keeps_manager_text_out_of_trusted_context() -> None:
@@ -167,6 +191,160 @@ async def test_missing_information_interrupt_resumes_to_proposal_interrupt() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["10/08/2026", "bắt đầu từ ngày 10 tháng 8 tuần sau"])
+async def test_training_brief_waits_for_start_date_and_resumes_from_checkpoint(answer: str) -> None:
+    brief = (
+        "Tôi muốn 4 nhân viên Support mới học cách nhận, phân loại và chuyển tiếp ticket. "
+        "Cuối tuần thứ hai, ít nhất 3/4 người phải tự xử lý đúng một ticket mẫu trong 15 phút."
+    )
+    question = "Bạn muốn bắt đầu khóa đào tạo vào ngày nào để mình xếp lịch hai tuần?"
+    graph, context, persistence = graph_with(
+        {
+            "planning.vi.intake": {"question": question, "start_date": None},
+            "planning.vi.generate": load_fixture("vi"),
+        }
+    )
+
+    result = await graph.run(new_state(locale="vi", brief=brief))
+
+    assert result.interrupt is not None
+    assert result.interrupt.kind == "MANAGER_INPUT_REQUIRED"
+    assert result.interrupt.payload["question"] == question
+    assert not persistence.proposals
+    checkpoint = next(
+        item for item in persistence.checkpoints.values() if item.node == "await_manager_input"
+    )
+    restarted_graph = PlanningGraph(
+        model_gateway=MockModelGateway(
+            fixtures={
+                "planning.vi.intake": {"question": None, "start_date": "2026-08-10"},
+                **generation_fixtures({"planning.vi.generate": load_fixture("vi")}),
+            }
+        ),
+        context_port=context,
+        persistence_port=persistence,
+    )
+
+    resumed = await restarted_graph.resume_from_checkpoint(
+        checkpoint.state, answer, answered_on=date(2026, 8, 7)
+    )
+
+    assert resumed.interrupt is not None
+    assert resumed.interrupt.kind == "MANAGER_DECISION_REQUIRED"
+    assert resumed.state["user_brief"] == brief
+    assert resumed.state["manager_answers"] == (answer,)
+    proposal = next(iter(persistence.proposals.values())).content
+    assert proposal.project.start_date is not None
+    assert proposal.project.start_date.isoformat() == "2026-08-10"
+    assert proposal.project_weeks[0].start_date == proposal.project.start_date
+
+
+@pytest.mark.asyncio
+async def test_vietnamese_next_week_date_is_grounded_in_message_date() -> None:
+    question = "Nhóm sẽ học vào những ngày nào?"
+    graph, _, _ = graph_with(
+        {
+            "planning.vi.intake": {"question": question, "start_date": "2026-12-07"},
+        }
+    )
+    state = new_state(locale="vi", brief="Đào tạo Support bắt đầu ngày 7 tháng 12 tuần sau.")
+    state["brief_date"] = date(2026, 12, 4)
+
+    result = await graph.run(state)
+
+    assert result.state.get("confirmed_start_date") == date(2026, 12, 7)
+    assert result.interrupt is not None
+    assert result.interrupt.payload["question"] == question
+
+
+@pytest.mark.asyncio
+async def test_generation_can_pause_for_missing_calendar_or_materials() -> None:
+    question = "Nhóm học vào những ngày nào và đã có quy trình cùng ticket mẫu chưa?"
+    graph, context, persistence = graph_with(
+        {"planning.vi.generate": {"question": question, "proposal": None}}
+    )
+
+    result = await graph.run(new_state(locale="vi"))
+
+    assert result.interrupt is not None
+    assert result.interrupt.kind == "MANAGER_INPUT_REQUIRED"
+    assert result.interrupt.payload["question"] == question
+    assert not persistence.proposals
+    checkpoint = next(
+        item for item in persistence.checkpoints.values() if item.node == "await_manager_input"
+    )
+    restarted = PlanningGraph(
+        model_gateway=MockModelGateway(
+            fixtures={
+                **intake_fixtures(),
+                **generation_fixtures({"planning.vi.generate": load_fixture("vi")}),
+            },
+        ),
+        context_port=context,
+        persistence_port=persistence,
+    )
+
+    resumed = await restarted.resume_from_checkpoint(
+        checkpoint.state, "Học thứ Hai đến thứ Sáu và đã có quy trình, ticket mẫu."
+    )
+
+    assert resumed.interrupt is not None
+    assert resumed.interrupt.kind == "MANAGER_DECISION_REQUIRED"
+    assert len(persistence.proposals) == 1
+
+
+@pytest.mark.asyncio
+async def test_generation_does_not_publish_proposal_with_unresolved_assumptions() -> None:
+    plan = load_fixture("vi")
+    plan["assumptions"] = [
+        {"description": "Nhóm có thể học vào cuối tuần.", "source": "Lịch chưa xác nhận."}
+    ]
+    graph, _, persistence = graph_with({"planning.vi.generate": plan})
+
+    result = await graph.run(new_state(locale="vi"))
+
+    assert result.interrupt is not None
+    assert result.interrupt.kind == "MANAGER_INPUT_REQUIRED"
+    assert "cuối tuần" in str(result.interrupt.payload["question"])
+    assert not persistence.proposals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brief", ["Plan a two-week training", "Start training on 07/12/2026"])
+async def test_model_cannot_confirm_a_date_absent_from_user_evidence(brief: str) -> None:
+    graph, _, persistence = graph_with(
+        {"planning.vi.generate": load_fixture("vi")},
+    )
+
+    result = await graph.run(new_state(locale="vi", brief=brief))
+
+    assert result.interrupt is not None
+    assert result.interrupt.kind == "MANAGER_INPUT_REQUIRED"
+    assert not persistence.proposals
+
+
+@pytest.mark.asyncio
+async def test_generation_cannot_publish_a_schedule_that_ignores_the_confirmed_date() -> None:
+    fixture = load_fixture("en")
+    graph, _, persistence = graph_with(
+        {
+            "planning.en.intake": {"question": None, "start_date": "2026-12-07"},
+            "planning.en.generate": fixture,
+            "planning.en.revision": fixture,
+        }
+    )
+
+    result = await graph.run(new_state(brief="Plan a customer conference starting 2026-12-07"))
+
+    assert result.state["stage"] == "MANUAL_FALLBACK"
+    assert result.state["verifier_revision_count"] == 1
+    validation = result.state["validation_result"]
+    assert validation is not None
+    assert {item.path for item in validation.errors} == {"project.start_date", "project_weeks"}
+    assert not persistence.proposals
+
+
+@pytest.mark.asyncio
 async def test_new_graph_instance_resumes_from_persisted_manager_input_checkpoint() -> None:
     first_graph, _, persistence = graph_with(
         {"planning.en.generate": load_fixture("en")},
@@ -178,7 +356,12 @@ async def test_new_graph_instance_resumes_from_persisted_manager_input_checkpoin
     )
     second_context = FakeContextPort(required_questions=("What is the budget?",))
     second_graph = PlanningGraph(
-        model_gateway=MockModelGateway(fixtures={"planning.en.generate": load_fixture("en")}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                **intake_fixtures(),
+                **generation_fixtures({"planning.en.generate": load_fixture("en")}),
+            }
+        ),
         context_port=second_context,
         persistence_port=persistence,
     )
@@ -211,7 +394,12 @@ async def test_valid_bilingual_request_reaches_proposal_interrupt(
 
 @pytest.mark.asyncio
 async def test_initial_plan_generation_uses_full_workflow_timeout_budget() -> None:
-    gateway = RecordingMockModelGateway(fixtures={"planning.vi.generate": load_fixture("vi")})
+    gateway = RecordingMockModelGateway(
+        fixtures={
+            **intake_fixtures(),
+            **generation_fixtures({"planning.vi.generate": load_fixture("vi")}),
+        }
+    )
     graph = PlanningGraph(
         model_gateway=gateway,
         context_port=FakeContextPort(),
@@ -220,7 +408,7 @@ async def test_initial_plan_generation_uses_full_workflow_timeout_budget() -> No
 
     await graph.run(new_state(locale="vi"))
 
-    assert gateway.timeout_seconds == [120]
+    assert gateway.timeout_seconds == [30, 120]
 
 
 @pytest.mark.asyncio
@@ -295,7 +483,7 @@ async def test_planning_brief_can_mention_workload_without_routing_to_assignment
     graph, _, persistence = graph_with({"planning.en.generate": load_fixture("en")})
 
     result = await graph.run(
-        new_state(brief="Plan a customer conference within our workload capacity")
+        new_state(brief="Plan a customer conference starting 2026-08-10 within workload capacity")
     )
 
     assert result.interrupt is not None

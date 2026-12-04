@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 from work_management_ai.schemas.planning import PlanningModelOutput
@@ -17,7 +18,7 @@ MAX_ACCEPTANCE_CRITERIA_PER_TASK = 20
 class PlanningVerificationContext:
     """Permitted facts used by deterministic verification."""
 
-    # Intentionally empty: weekly planning must not load Employee context.
+    confirmed_start_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +49,6 @@ def verify_plan(
 ) -> PlanningValidationResult:
     """Verify business invariants without invoking a model."""
 
-    del context
     errors: list[PlanningValidationItem] = []
     warnings: list[PlanningValidationItem] = []
 
@@ -102,6 +102,11 @@ def verify_plan(
         error("project_weeks", "PROJECT_WEEK_REF_DUPLICATE")
 
     ordered_weeks = sorted(plan.project_weeks, key=lambda week: week.week_number)
+    if context.confirmed_start_date is not None:
+        if plan.project.start_date != context.confirmed_start_date:
+            error("project.start_date", "CONFIRMED_START_DATE_MISMATCH")
+        if not ordered_weeks or ordered_weeks[0].start_date != context.confirmed_start_date:
+            error("project_weeks", "CONFIRMED_START_DATE_MISMATCH")
     if [week.week_number for week in ordered_weeks] != list(range(1, len(ordered_weeks) + 1)):
         error("project_weeks", "PROJECT_WEEK_NUMBER_SEQUENCE")
     for index, week in enumerate(ordered_weeks):

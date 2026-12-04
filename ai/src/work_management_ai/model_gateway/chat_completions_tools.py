@@ -256,14 +256,16 @@ async def _stream_final(
             if not preview_active:
                 continue
             if (
-                chunk.tool_call_chunks
-                or chunk.tool_calls
-                or chunk.invalid_tool_calls
+                chunk.invalid_tool_calls
                 or chunk.additional_kwargs.get("refusal")
-                or finish_reason not in (None, "stop")
+                or finish_reason not in (None, "stop", "tool_calls")
                 or not isinstance(chunk.content, str)
             ):
                 await preview.abort()
+                preview_active = False
+                continue
+            if chunk.tool_call_chunks or chunk.tool_calls or finish_reason == "tool_calls":
+                # The runner decides whether the text preceding this call belongs in chat.
                 preview_active = False
                 continue
             if not chunk.content:

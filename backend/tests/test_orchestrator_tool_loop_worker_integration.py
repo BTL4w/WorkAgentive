@@ -1,11 +1,13 @@
 """Candidate admission and durable worker execution against PostgreSQL."""
 
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -238,6 +240,36 @@ async def test_adaptive_candidate_binds_question_after_worker_wake(
     await run_candidate_turn(planning=True, adaptive=True, clarification=True)
 
 
+async def test_scheduled_proposal_waits_for_dates_and_material_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_planning_graph import load_fixture
+
+    from app.modules.planning_runs.adapters import ai_runtime
+
+    gateway = MockModelGateway(
+        fixtures={},
+        sequence_fixtures={
+            "planning.en.intake": (
+                {"question": "When should the two weeks of training start?", "start_date": None},
+                {"question": None, "start_date": "2026-08-10"},
+                {"question": None, "start_date": "2026-08-10"},
+            ),
+            "planning.en.generate": (
+                {"question": "Which days can the team train?", "proposal": None},
+                {"question": None, "proposal": load_fixture("en")},
+            ),
+        },
+    )
+
+    def build_gateway(_: Settings) -> MockModelGateway:
+        return gateway
+
+    monkeypatch.setattr(ai_runtime, "build_model_gateway", build_gateway)
+    await run_candidate_turn(planning=True, clarification=True)
+    gateway.assert_complete()
+
+
 async def run_candidate_turn(
     *,
     planning: bool,
@@ -264,15 +296,29 @@ async def run_candidate_turn(
         build_candidate_artifacts,
         register_candidate_specialists,
     )
+    from app.modules.assistant.application.answer_preview import (
+        AnswerPreviewFrame,
+        AnswerPreviewScope,
+    )
     from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
     from app.modules.planning_runs.application.draft_service import PlanningDraftService
+    from work_management_ai.model_gateway.answer_preview import current_answer_preview
+    from work_management_ai.model_gateway.tool_contracts import ToolModelRequest, ToolModelResponse
 
+    scheduled_clarification = clarification and not adaptive
+    preamble = "I'll help you plan the training."
+    planning_brief = (
+        "I want four new Support employees to learn to receive, classify, and route tickets. "
+        "By the end of week two, at least three must handle a sample correctly within 15 minutes."
+        if scheduled_clarification
+        else "Plan a customer launch this week"
+    )
     organization_id, membership_id = uuid4(), uuid4()
     settings = Settings(
         environment="test",
         ai_provider="mock",
         ai_model="native-test",
-        progressive_planning_enabled=True,
+        progressive_planning_enabled=not scheduled_clarification,
         adaptive_planning_enabled=adaptive,
         adaptive_planning_skills_enabled=skills,
         orchestrator_driver="tool_loop",
@@ -316,7 +362,7 @@ async def run_candidate_turn(
         submitted = await service.post_message(
             actor=actor,
             conversation_id=conversation.conversation.id,
-            message="Plan a customer launch this week" if planning else "Hello",
+            message=planning_brief if planning else "Hello",
             locale="en",
             card_action=None,
             if_match_version=None,
@@ -349,7 +395,9 @@ async def run_candidate_turn(
                         "name": "delegate_agent",
                         "arguments": {
                             "agent_id": "planning",
-                            "objective": "Plan a customer launch this week",
+                            "objective": "Create a Support training plan starting 2024-01-01"
+                            if scheduled_clarification
+                            else planning_brief,
                             "context_ref_ids": [],
                             "constraints": [],
                             "expected_result": "Draft",
@@ -372,8 +420,35 @@ async def run_candidate_turn(
                 key: ModelUsage(input_tokens=10, output_tokens=7),
                 "planning_agent.en.goal_intake": ModelUsage(input_tokens=8, output_tokens=4),
             },
-            tool_sequence_fixtures={key: steps[:1] if adaptive else steps},
+            tool_sequence_fixtures={
+                key: steps[:1] if adaptive or scheduled_clarification else steps
+            },
         )
+
+        class StreamingGateway:
+            async def generate_step[OutputT: BaseModel](
+                self, request: ToolModelRequest[OutputT]
+            ) -> ToolModelResponse[OutputT]:
+                preview = current_answer_preview(request.response_schema)
+                assert preview is not None
+                await preview.append(0, "I'll help you")
+                await preview.append(0, " plan the training.")
+                return await gateway.generate_step(request)
+
+        class PreviewPort:
+            def __init__(self) -> None:
+                self.frames: list[AnswerPreviewFrame] = []
+
+            async def publish(self, frame: AnswerPreviewFrame) -> bool:
+                self.frames.append(frame)
+                return True
+
+            def subscribe(
+                self, scope: AnswerPreviewScope
+            ) -> AbstractAsyncContextManager[AsyncIterator[AnswerPreviewFrame]]:
+                raise AssertionError(f"unexpected preview subscription for {scope}")
+
+        preview_port = PreviewPort()
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
         planning_pin = next(
@@ -393,7 +468,9 @@ async def run_candidate_turn(
             if pin.reference == "planning"
         )
         planning_transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
-        planning_runtime = PlanningAIRuntime(progressive_enabled=True, adaptive_enabled=adaptive)
+        planning_runtime = PlanningAIRuntime(
+            progressive_enabled=settings.progressive_planning_enabled, adaptive_enabled=adaptive
+        )
         planning_runs = PlanningRunService(
             transaction_factory=planning_transactions, runtime=planning_runtime
         )
@@ -487,9 +564,10 @@ async def run_candidate_turn(
                 artifacts,
             ),
             artifacts=artifacts,
-            gateway=gateway,
+            gateway=StreamingGateway() if scheduled_clarification else gateway,
             backend_factory=backends,
             specialist_registry=registry,
+            answer_preview=preview_port if scheduled_clarification else None,
             planning_cards=PlanningCardActionHandler(
                 transactions=transactions,
                 runs=planning_runs,
@@ -520,6 +598,14 @@ async def run_candidate_turn(
         )
         if unexpected:
             raise unexpected[0]
+        planning_worker = JobService(
+            transaction_factory=planning_transactions,
+            handlers=build_planning_job_handlers(
+                settings, planning_transactions, actors, candidate_sessions=sessions
+            ),
+            organization_scopes={organization_id},
+        )
+        projection = AssistantProjectionService(transaction_factory=transactions)
         if planning:
             async with engine.connect() as connection:
                 waiting = (
@@ -529,6 +615,19 @@ async def run_candidate_turn(
                     )
                 ).one()
             assert waiting.status == "RUNNING", waiting
+            if scheduled_clarification:
+                assert [frame.kind for frame in preview_port.frames] == ["append", "append"]
+                assert "".join(frame.text or "" for frame in preview_port.frames) == preamble
+                snapshot = await service.get_conversation(
+                    actor=actor, conversation_id=conversation.conversation.id
+                )
+                assert [
+                    block["text"]
+                    for message in snapshot.messages
+                    if message.role == "ASSISTANT"
+                    for block in message.content_blocks
+                    if block.get("kind") == "text"
+                ] == [preamble]
             assert len(gateway.step_requests) == 1 + lost_model_response
             delegate_schema = next(
                 tool
@@ -554,15 +653,7 @@ async def run_candidate_turn(
                         {"org": organization_id},
                     )
                 assert started_version == "2.2.0"
-            planning_worker = JobService(
-                transaction_factory=planning_transactions,
-                handlers=build_planning_job_handlers(
-                    settings, planning_transactions, actors, candidate_sessions=sessions
-                ),
-                organization_scopes={organization_id},
-            )
             assert await planning_worker.run_once("planning-test", organization_id)
-            projection = AssistantProjectionService(transaction_factory=transactions)
             assert await projection.project_once(organization_id=organization_id)
             wake_worker = AssistantJobService(
                 transaction_factory=transactions,
@@ -577,7 +668,9 @@ async def run_candidate_turn(
             )
             if unexpected:
                 raise unexpected[0]
-            assert len(gateway.step_requests) == (1 if adaptive else 2) + lost_model_response
+            assert len(gateway.step_requests) == (
+                1 if adaptive or scheduled_clarification else 2
+            ) + (lost_model_response)
         if clarification:
             snapshot = await service.get_conversation(
                 actor=actor, conversation_id=conversation.conversation.id
@@ -588,16 +681,31 @@ async def run_candidate_turn(
                 for block in message.content_blocks
                 if block.get("kind") == "question"
             )
-            assert question["question"] == "Who is the first audience?"
+            assert question["question"] == (
+                "When should the two weeks of training start?"
+                if scheduled_clarification
+                else "Who is the first audience?"
+            )
             context = question["response_context"]
             assert isinstance(context, dict)
             context = cast(dict[str, object], context)
             question_version = context["workflow_run_version"]
             assert type(question_version) is int
+            if scheduled_clarification:
+                assert all(
+                    block.get("kind") != "proposal"
+                    for message in snapshot.messages
+                    for block in message.content_blocks
+                )
+            answer = (
+                "Start on August 10, 2026."
+                if scheduled_clarification
+                else "The first audience is new customers."
+            )
             resume = await service.post_message(
                 actor=actor,
                 conversation_id=conversation.conversation.id,
-                message="The first audience is new customers.",
+                message=answer,
                 locale="en",
                 card_action={
                     "kind": "PLANNING_INPUT",
@@ -620,12 +728,88 @@ async def run_candidate_turn(
                     {"org": organization_id},
                 )
                 assert workflow_job is not None
-                assert workflow_job["manager_message"] == "The first audience is new customers."
+                assert workflow_job["manager_message"] == answer
                 status = await connection.scalar(
                     text("SELECT status FROM orchestration_runs WHERE id=:id"),
                     {"id": resume.run.id},
                 )
                 assert status == "AWAITING_HUMAN"
+            if scheduled_clarification:
+                async with engine.begin() as connection:
+                    workflow_id = UUID(str(context["workflow_run_id"]))
+                    persisted_brief = await connection.scalar(
+                        text("SELECT input_goal_text FROM workflow_runs WHERE id=:workflow"),
+                        {"workflow": workflow_id},
+                    )
+                    assert persisted_brief == planning_brief
+                    await connection.execute(
+                        text(
+                            "INSERT INTO workflow_checkpoints "
+                            "(id, organization_id, workflow_run_id, node, sequence, state) "
+                            "SELECT :id, organization_id, workflow_run_id, 'planning_agent', "
+                            "sequence+1, state FROM workflow_checkpoints "
+                            "WHERE organization_id=:org AND workflow_run_id=:workflow "
+                            "ORDER BY sequence DESC LIMIT 1"
+                        ),
+                        {
+                            "id": uuid4(),
+                            "org": organization_id,
+                            "workflow": workflow_id,
+                        },
+                    )
+                assert await planning_worker.run_once("planning-test", organization_id)
+                assert await projection.project_once(organization_id=organization_id)
+                snapshot = await service.get_conversation(
+                    actor=actor, conversation_id=conversation.conversation.id
+                )
+                (follow_up,) = (
+                    block
+                    for message in snapshot.messages
+                    for block in message.content_blocks
+                    if block.get("kind") == "question"
+                    and block.get("question") == "Which days can the team train?"
+                )
+                assert all(
+                    block.get("kind") != "proposal"
+                    for message in snapshot.messages
+                    for block in message.content_blocks
+                )
+                follow_up_context = cast(dict[str, object], follow_up["response_context"])
+                assert follow_up_context["workflow_run_id"] == str(workflow_id)
+                follow_up_version = follow_up_context["workflow_run_version"]
+                assert type(follow_up_version) is int and follow_up_version > question_version
+                await service.post_message(
+                    actor=actor,
+                    conversation_id=conversation.conversation.id,
+                    message="Monday to Friday.",
+                    locale="en",
+                    card_action={
+                        "kind": "PLANNING_INPUT",
+                        "schema_version": "2.0",
+                        "workflow_run_id": str(workflow_id),
+                    },
+                    if_match_version=follow_up_version,
+                    request_id="calendar-answer",
+                    idempotency_key="calendar-answer",
+                )
+                assert await worker.run_once(
+                    worker_id="answer-test", organization_id=organization_id
+                )
+                if unexpected:
+                    raise unexpected[0]
+                assert await planning_worker.run_once("planning-test", organization_id)
+                assert await projection.project_once(organization_id=organization_id)
+                snapshot = await service.get_conversation(
+                    actor=actor, conversation_id=conversation.conversation.id
+                )
+                (proposal,) = (
+                    block
+                    for message in snapshot.messages
+                    for block in message.content_blocks
+                    if block.get("kind") == "proposal"
+                )
+                assert proposal["workflow_run_id"] == context["workflow_run_id"]
+                assert proposal["state"] == "READY_FOR_DECISION"
         gateway.assert_complete()
         async with engine.connect() as connection:
             result = await connection.scalar(

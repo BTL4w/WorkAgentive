@@ -36,7 +36,7 @@ for (const locale of ["vi", "en"] as const) {
     await login(page, "manager@example.test", locale);
     const before = (await (await page.request.get("/api/v1/projects?page_size=100")).json()).items;
     await page.getByRole("navigation").getByRole("button", { name: l("assistant.conversations.new"), exact: true }).click();
-    await send(page, locale, locale === "vi" ? "Lập kế hoạch ra mắt sản phẩm trong quý tới" : "Create a project plan for a product launch next quarter");
+    await send(page, locale, locale === "vi" ? "Lập kế hoạch ra mắt sản phẩm bắt đầu ngày 2026-09-01" : "Create a product launch plan starting 2026-09-01");
     await expect(page.getByText("Proposal v1", { exact: true })).toBeVisible();
     const unapproved = (await (await page.request.get("/api/v1/projects?page_size=100")).json()).items;
     expect(unapproved.map((p: {id: string}) => p.id)).toEqual(before.map((p: {id: string}) => p.id));

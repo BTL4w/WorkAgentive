@@ -527,7 +527,7 @@ async def test_postgres_create_run_is_atomic_idempotent_audited_and_tenant_scope
                 json={"email": manager_email, "password": password},
             )
             assert login.status_code == 200
-            body = {"message": "Plan a customer conference", "locale": "en"}
+            body = {"message": "Plan a customer conference starting 2026-09-01", "locale": "en"}
             created = await client.post(
                 "/api/v1/ai/planning-runs",
                 json=body,
@@ -610,8 +610,8 @@ async def test_postgres_create_run_is_atomic_idempotent_audited_and_tenant_scope
         assert revalidated.json()["current_proposal"]["version"] == 2
         assert revalidated.json()["current_proposal"]["status"] == "READY_FOR_DECISION"
         assert short_created.status_code == 202
-        assert short_result.json()["status"] == "WAITING_FOR_DECISION"
-        assert short_result.json()["current_proposal"] is not None
+        assert short_result.json()["status"] == "NEEDS_INPUT"
+        assert short_result.json()["current_proposal"] is None
         assert foreign.status_code == 404
         assert foreign_proposal_read.status_code == 404
         assert employee.status_code == 403

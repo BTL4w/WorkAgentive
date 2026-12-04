@@ -75,6 +75,9 @@ test("Assistant enforces Employee scope and completes one approval-gated Manager
   await signIn(page, "manager@example.test");
   await openNewConversation(page);
   await send(page, "Lập kế hoạch ra mắt sản phẩm trong quý tới");
+  await expect(page.getByText("Bạn muốn dự án bắt đầu vào ngày nào để mình xếp lịch?")).toBeVisible();
+  await expect(page.getByText("Proposal v1", { exact: true })).toHaveCount(0);
+  await send(page, "Bắt đầu ngày 2026-09-01");
 
   await expect(page.getByText("Proposal v1", { exact: true })).toBeVisible();
   await expect(page.getByText("Chờ bạn phê duyệt")).toBeVisible();
@@ -155,7 +158,7 @@ test("Assistant enforces Employee scope and completes one approval-gated Manager
   await expect(page.getByRole("heading", { name: "Kết quả quyết định" })).toHaveCount(1);
 
   await openNewConversation(page);
-  await send(page, "Lập một kế hoạch khác để tôi cân nhắc");
+  await send(page, "Lập một kế hoạch ra mắt khác bắt đầu ngày 2026-09-01 để tôi cân nhắc");
   await expect(page.getByText("Proposal v1", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Từ chối" }).click();
   await expect(page.getByRole("heading", { name: "Kết quả quyết định" })).toBeVisible();
@@ -178,7 +181,7 @@ test("combined Project and team request checkpoints approval before recommending
   }
   await expect(page.getByRole("button", { name: "Sửa Manual Testing của Bùi Thảo Nguyên" })).toBeVisible();
   await openNewConversation(page);
-  await send(page, "Lập kế hoạch dự án và đề xuất đội ngũ thực hiện");
+  await send(page, "Lập kế hoạch dự án bắt đầu ngày 2026-09-01 và đề xuất đội ngũ thực hiện");
 
   await expect(page.getByText("Proposal v1", { exact: true })).toBeVisible();
   await expect(page.locator(".assistant-team-recommendation")).toHaveCount(0);

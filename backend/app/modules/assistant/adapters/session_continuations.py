@@ -894,10 +894,15 @@ class PostgreSQLContinuations:
                         ),
                     )
                     outcome = await self._workflow_outcome(actor, row, linked)
-                    if (
-                        row.kind == "WORKFLOW_RESULT"
-                        and agent.agent_version in ADAPTIVE_PLANNING_MANIFESTS
-                        and outcome in {"DRAFT_AVAILABLE", "NEEDS_INPUT"}
+                    if row.kind == "WORKFLOW_RESULT" and (
+                        (
+                            outcome == "NEEDS_INPUT"
+                            and type(event.public_payload.get("workflow_run_version")) is int
+                        )
+                        or (
+                            outcome == "DRAFT_AVAILABLE"
+                            and agent.agent_version in ADAPTIVE_PLANNING_MANIFESTS
+                        )
                     ):
                         blocks, _, _ = AssistantProjectionService.map_workflow_event(linked)
                         block_type = (
