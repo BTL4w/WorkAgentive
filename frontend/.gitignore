@@ -4,6 +4,8 @@
 # Next.js build output
 /.next
 /.next-e2e
+/.next-e2e-t8/
+/.next-t8-check/
 /out
 
 # tests
