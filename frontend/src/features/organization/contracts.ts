@@ -7,13 +7,20 @@ const setupStatusSchema = z.enum(["PENDING", "COMPLETED"]);
 const currencySchema = z.enum(["VND", "USD"]);
 const timeSchema = z.iso.time({ precision: -1 });
 
+export const organizationTypes = [
+  "company", "university", "research_institution", "nonprofit", "government", "independent_team", "other",
+] as const;
+export type OrganizationType = typeof organizationTypes[number];
+
 export const sizeRanges = ["1_10", "11_50", "51_200", "201_500", "501_1000", "1001_PLUS"] as const;
 export const dateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] as const;
 
 const workspaceSchema = z.object({ id: z.uuid(), name: z.string() });
 const organizationSchema = z.object({ id: z.uuid(), name: z.string(), slug: z.string() });
 const profileSchema = z.object({
-  industry: z.string(),
+  organization_type: z.enum(organizationTypes).nullable(),
+  industries: z.array(z.string()),
+  business_activities: z.array(z.string()),
   description: z.string().nullable(),
   size_range: z.enum(sizeRanges).nullable(),
   website: z.string().nullable(),
@@ -94,11 +101,19 @@ export type CurrentOrganization = z.infer<typeof currentOrganizationSchema>;
 export type OrganizationSetupSnapshot = z.infer<typeof organizationSetupSchema>;
 export type CalendarException = z.infer<typeof exceptionSchema>;
 
-export type SaveOrganizationSetup = {
+export type OrganizationSetupDraft = {
   expected_revision: number;
+  organization_name: string;
   profile: z.infer<typeof profileSchema>;
   workspace_name: string;
   localization: z.infer<typeof localizationSchema>;
   calendar: z.infer<typeof calendarSchema>;
   calendar_exceptions: CalendarException[];
 };
+
+export type SaveOrganizationSetup = Omit<OrganizationSetupDraft, "organization_name">;
+
+export type UpdateOrganizationSetup = Pick<OrganizationSetupDraft, "expected_revision"> &
+  Partial<Omit<OrganizationSetupDraft, "expected_revision" | "profile">> & {
+    profile?: Partial<OrganizationSetupDraft["profile"]>;
+  };

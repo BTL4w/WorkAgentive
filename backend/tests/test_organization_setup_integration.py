@@ -192,23 +192,120 @@ async def test_pending_setup_is_readable_by_members_and_writable_only_by_admin(
         assert invalid.status_code == 422
         assert invalid.json()["error"]["field_errors"][0]["field"] == field
 
-    response = await clients["admin"].put(_SETUP, json=_setup_payload())
+    response = await clients["admin"].put(
+        _SETUP, json={**_setup_payload(), "organization_name": "Innotech Operations"}
+    )
     assert response.status_code == 200, response.text
     form = response.json()
     assert form["revision"] == 2
     assert form["calendar"]["working_days"] == [1, 2, 3, 4, 5]
     assert form["calendar"]["working_hours_start"] == "08:00"
     assert form["calendar"]["standard_daily_minutes"] == 480
+    assert form["organization"]["name"] == "Innotech Operations"
     assert form["organization"]["website"] == "https://example.test/"
     assert len(form["calendar_exceptions"]) == 2
     for role in ("admin", "manager", "employee"):
         current = await clients[role].get(_CURRENT)
         assert current.status_code == 200
+        assert current.json()["organization"]["name"] == "Innotech Operations"
         assert current.json()["timezone"] == "Asia/Ho_Chi_Minh"
         assert current.json()["workspace"]["name"] == "Delivery"
         assert current.json()["setup_status"] == "COMPLETED"
         assert current.json()["revision"] == 2
         assert "description" not in current.json()["organization"]
+
+
+@pytest.mark.asyncio
+async def test_setup_renames_organization_once_and_preserves_slug_and_legacy_saves(
+    setup_org: SetupFixture,
+) -> None:
+    admin = setup_org.clients["admin"]
+    manager = setup_org.clients["manager"]
+    initial = await admin.put(_SETUP, json=_setup_payload())
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["organization"]["name"] == "Innotech"
+
+    renamed = {**_setup_payload(revision=2), "organization_name": "  Innotech Việt Nam  "}
+    assert (await manager.put(_SETUP, json=renamed)).status_code == 403
+    saved = await admin.put(_SETUP, json=renamed)
+    assert saved.status_code == 200, saved.text
+    form = saved.json()
+    assert form["revision"] == 3
+    assert form["organization"]["name"] == "Innotech Việt Nam"
+    assert form["organization"]["slug"] == initial.json()["organization"]["slug"]
+    assert form["setup_completed_at"] == initial.json()["setup_completed_at"]
+    assert (await admin.put(_SETUP, json=renamed)).json() == form
+
+    conflicting = await admin.put(_SETUP, json={**renamed, "organization_name": "Another name"})
+    assert conflicting.status_code == 409, conflicting.text
+    assert conflicting.json()["error"]["details"] == {"current_revision": 3}
+    legacy = await admin.put(_SETUP, json=_setup_payload(revision=3, workspace="Engineering"))
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["revision"] == 4
+    assert legacy.json()["organization"]["name"] == "Innotech Việt Nam"
+    assert (await manager.get(_CURRENT)).json()["organization"]["name"] == "Innotech Việt Nam"
+
+    async with setup_org.engine.connect() as conn:
+        audit = (
+            await conn.execute(
+                text("""
+                    SELECT before_data, after_data FROM audit_events
+                    WHERE organization_id = :org AND action = 'organization.setup.save'
+                    ORDER BY (after_data->>'revision')::integer
+                """),
+                {"org": setup_org.org},
+            )
+        ).all()
+    assert len(audit) == 3
+    assert audit[1].before_data == {"revision": 2}
+    assert audit[1].after_data == {"revision": 3, "changed_groups": ["organization_name"]}
+    assert audit[2].after_data == {"revision": 4, "changed_groups": ["workspace"]}
+
+
+@pytest.mark.asyncio
+async def test_runtime_rename_is_limited_to_the_scoped_active_admin(
+    setup_org: SetupFixture,
+) -> None:
+    foreign_org = uuid4()
+    admin = setup_org.accounts["admin"]
+    other_admin = setup_org.accounts["other"]
+    manager = setup_org.accounts["manager"]
+    async with setup_org.engine.connect() as conn:
+        await conn.execute(
+            text("INSERT INTO organizations (id, slug, name) VALUES (:org, :slug, 'Foreign')"),
+            {"org": foreign_org, "slug": f"foreign-{foreign_org.hex}"},
+        )
+        await conn.execute(
+            text("UPDATE users SET is_active = false WHERE id = :id"), {"id": other_admin.user}
+        )
+        await conn.execute(text("SET LOCAL ROLE app_runtime"))
+        assert not await conn.scalar(
+            text("SELECT has_column_privilege('public.organizations', 'name', 'UPDATE')")
+        )
+        for org, member in (
+            (setup_org.org, None),
+            (setup_org.org, manager.membership),
+            (setup_org.org, other_admin.membership),
+            (foreign_org, admin.membership),
+        ):
+            await conn.execute(
+                text("""
+                    SELECT set_config('app.organization_id', :org, true),
+                           set_config('app.membership_id', :member, true)
+                """),
+                {"org": str(org), "member": str(member) if member else ""},
+            )
+            assert (
+                await conn.scalar(
+                    text("SELECT public.rename_current_organization('Changed', clock_timestamp())")
+                )
+                is False
+            )
+        names = await conn.execute(
+            text("SELECT name FROM organizations WHERE id IN (:org, :foreign_org)"),
+            {"org": setup_org.org, "foreign_org": foreign_org},
+        )
+        assert set(names.scalars()) == {"Innotech", "Foreign"}
 
 
 @pytest.mark.asyncio
@@ -246,6 +343,170 @@ async def test_concurrent_setup_and_identical_retry(setup_org: SetupFixture) -> 
         assert audit.after_data["revision"] == 2
         assert "profile" in audit.after_data["changed_groups"]
         assert "Private description" not in str(audit.after_data)
+
+
+@pytest.mark.asyncio
+async def test_patch_saves_profile_progress_with_authorization_revision_and_audit(
+    setup_org: SetupFixture,
+) -> None:
+    admin = setup_org.clients["admin"]
+    command = {
+        "expected_revision": 1,
+        "organization_name": "Innotech Research",
+        "workspace_name": "Engineering",
+        "profile": {
+            "organization_type": "research_institution",
+            "industries": ["  Công   nghệ ", "CO\u0302NG NGHỆ", "Giáo dục"],
+            "business_activities": [" Applied\tResearch ", "applied research", "Software"],
+            "website": "https://example.test",
+        },
+    }
+    for role in ("manager", "employee"):
+        assert (await setup_org.clients[role].patch(_SETUP, json=command)).status_code == 403
+    response = await admin.patch(_SETUP, json=command)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["organization"]["name"] == "Innotech Research"
+    assert saved["workspace"]["name"] == "Engineering"
+    assert saved["organization"]["organization_type"] == "research_institution"
+    assert saved["organization"]["industries"] == ["Công nghệ", "Giáo dục"]
+    assert saved["organization"]["industry"] == "Công nghệ"
+    assert saved["organization"]["business_activities"] == ["Applied Research", "Software"]
+    assert saved["organization"]["website"] == "https://example.test/"
+    assert saved["revision"] == 2
+    assert saved["setup_status"] == "PENDING"
+    for field in ("calendar", "localization", "setup_completed_at"):
+        assert saved[field] is None
+    assert (await admin.get(_SETUP)).json() == saved
+    assert (await admin.patch(_SETUP, json=command)).json() == saved
+    stale = await admin.patch(_SETUP, json={**command, "workspace_name": "Stale"})
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["details"] == {"current_revision": 2}
+
+    async with setup_org.engine.connect() as conn:
+        audit = (
+            await conn.execute(
+                text("""
+                    SELECT before_data, after_data FROM audit_events
+                    WHERE organization_id = :org AND action = 'organization.setup.save'
+                """),
+                {"org": setup_org.org},
+            )
+        ).one()
+        assert audit.before_data == {"revision": 1}
+        assert audit.after_data == {
+            "revision": 2,
+            "changed_groups": ["organization_name", "profile", "workspace"],
+        }
+        assert (
+            await conn.scalar(
+                text("SELECT industry FROM organization_profiles WHERE organization_id = :org"),
+                {"org": setup_org.org},
+            )
+            == "Công nghệ"
+        )
+
+    clear = await admin.patch(
+        _SETUP,
+        json={
+            "expected_revision": 2,
+            "profile": {"organization_type": None, "industries": [], "website": None},
+        },
+    )
+    assert clear.status_code == 200, clear.text
+    org = clear.json()["organization"]
+    assert org["organization_type"] is org["industry"] is org["website"] is None
+    assert org["industries"] == []
+    assert org["business_activities"] == ["Applied Research", "Software"]
+
+
+@pytest.mark.asyncio
+async def test_patch_requires_both_schedules_for_first_confirmation(
+    setup_org: SetupFixture,
+) -> None:
+    admin = setup_org.clients["admin"]
+    pending = await admin.patch(
+        _SETUP, json={"expected_revision": 1, "profile": {"description": "Organization context"}}
+    )
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["revision"] == 2
+    schedule = _setup_payload()
+    # Chromium can send this IANA link for the Asia/Ho_Chi_Minh timezone.
+    schedule["localization"]["timezone"] = "Asia/Saigon"
+    for field, missing in (
+        ("calendar", "localization"),
+        ("localization", "calendar"),
+        ("calendar_exceptions", "calendar_exceptions"),
+    ):
+        response = await admin.patch(_SETUP, json={"expected_revision": 2, field: schedule[field]})
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["field_errors"][0]["field"] == missing
+    assert (await admin.get(_SETUP)).json() == pending.json()
+
+    confirm = {
+        "expected_revision": 2,
+        **{field: schedule[field] for field in ("localization", "calendar", "calendar_exceptions")},
+    }
+    response = await admin.patch(_SETUP, json=confirm)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["setup_status"] == "COMPLETED"
+    assert saved["localization"]["timezone"] == "Asia/Saigon"
+    assert saved["setup_completed_at"] is not None
+    assert saved["organization"]["description"] == "Organization context"
+    assert saved["organization"]["industries"] == []
+    assert len(saved["calendar_exceptions"]) == 2
+    assert (await admin.patch(_SETUP, json=confirm)).json() == saved
+
+    response = await admin.patch(
+        _SETUP,
+        json={
+            "expected_revision": 3,
+            "localization": {**schedule["localization"], "currency": "USD"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["localization"]["currency"] == "USD"
+    assert response.json()["calendar"] == saved["calendar"]
+    assert response.json()["setup_completed_at"] == saved["setup_completed_at"]
+    response = await admin.patch(_SETUP, json={"expected_revision": 4, "calendar_exceptions": []})
+    assert response.status_code == 200, response.text
+    assert response.json()["calendar_exceptions"] == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_put_preserves_progress_and_other_labels(setup_org: SetupFixture) -> None:
+    admin = setup_org.clients["admin"]
+    initial = await admin.patch(
+        _SETUP,
+        json={
+            "expected_revision": 1,
+            "profile": {
+                "organization_type": "company",
+                "industries": ["Công nghệ thông tin", "Education", "Consulting"],
+                "business_activities": ["Software"],
+            },
+        },
+    )
+    assert initial.status_code == 200, initial.text
+    assert (await admin.put(_SETUP, json=_setup_payload())).status_code == 409
+    result = await admin.put(_SETUP, json=_setup_payload(revision=2))
+    assert result.status_code == 200, result.text
+    org = result.json()["organization"]
+    assert org["organization_type"] == "company"
+    assert org["business_activities"] == ["Software"]
+    assert org["industries"] == ["Công nghệ thông tin", "Education", "Consulting"]
+    stale = await admin.patch(_SETUP, json={"expected_revision": 2, "workspace_name": "Stale"})
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["details"] == {"current_revision": 3}
+
+    changed = _setup_payload(revision=3)
+    changed["profile"]["industry"] = "consulting"
+    response = await admin.put(_SETUP, json=changed)
+    assert response.status_code == 200, response.text
+    assert response.json()["organization"]["industries"] == ["consulting", "Education"]
+    assert response.json()["organization"]["industry"] == "consulting"
+    assert (await admin.put(_SETUP, json=changed)).json() == response.json()
 
 
 @pytest.mark.asyncio
@@ -291,6 +552,11 @@ async def test_setup_rejects_invalid_values_before_writing(setup_org: SetupFixtu
         response = await client.put(_SETUP, json=command)
         assert response.status_code == 422, response.text
         assert response.json()["error"]["field_errors"][0]["field"] == f"{group}.{field}"
+    for value in (None, 3, "  ", "a" * 256, "organization\x00name"):
+        response = await client.put(_SETUP, json={**_setup_payload(), "organization_name": value})
+        assert response.status_code == 422, response.text
+        errors = response.json()["error"]["field_errors"]
+        assert errors[0]["field"] == "organization_name"
     current = (await client.get(_CURRENT)).json()
     assert current["revision"] == 1
     assert current["setup_status"] == "PENDING"

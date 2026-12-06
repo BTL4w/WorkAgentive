@@ -5,7 +5,7 @@ import {
   organizationSetupSchema,
   type CurrentOrganization,
   type OrganizationSetupSnapshot,
-  type SaveOrganizationSetup,
+  type UpdateOrganizationSetup,
 } from "./contracts";
 
 const currentPath = "/api/v1/organization/current";
@@ -19,10 +19,10 @@ export function getOrganizationSetup(): Promise<OrganizationSetupSnapshot> {
   return requestJson(setupPath, { schema: organizationSetupSchema });
 }
 
-export function saveOrganizationSetup(input: SaveOrganizationSetup): Promise<OrganizationSetupSnapshot> {
+export function updateOrganizationSetup(input: UpdateOrganizationSetup): Promise<OrganizationSetupSnapshot> {
   return requestJson(setupPath, {
     init: {
-      method: "PUT",
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     },

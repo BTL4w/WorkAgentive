@@ -85,6 +85,7 @@ export function ConversationList({
     }
     function onKeyDown(event: KeyboardEvent) {
       if (!media.matches) return;
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       if (event.key === "Escape") {
         if (event.target instanceof HTMLElement && event.target.closest('[data-conversation-controls="open"]')) return;
         event.preventDefault();

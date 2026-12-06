@@ -3040,6 +3040,7 @@ summary:focus-visible {
     z-index: 40;
     width: min(286px, 86vw);
     height: 100dvh;
+    overflow-y: auto;
     border-right: 1px solid var(--border);
     padding: 14px 12px;
     box-shadow: var(--shadow-md);

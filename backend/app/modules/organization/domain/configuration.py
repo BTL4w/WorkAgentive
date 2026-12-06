@@ -1,8 +1,10 @@
 """Validated organization configuration and revisioned read snapshots."""
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Annotated, Literal, Self
+from unicodedata import normalize
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,6 +16,7 @@ from pydantic import (
     Field,
     HttpUrl,
     PlainSerializer,
+    computed_field,
     field_validator,
     model_validator,
 )
@@ -21,9 +24,18 @@ from pydantic import (
 type OrganizationStatus = Literal["ACTIVE", "INACTIVE"]
 type SetupStatus = Literal["PENDING", "COMPLETED"]
 type ConfigurationGroup = Literal[
-    "profile", "workspace", "localization", "calendar", "calendar_exceptions"
+    "organization_name", "profile", "workspace", "localization", "calendar", "calendar_exceptions"
 ]
 type Currency = Literal["USD", "VND"]
+type OrganizationType = Literal[
+    "company",
+    "university",
+    "research_institution",
+    "nonprofit",
+    "government",
+    "independent_team",
+    "other",
+]
 SUPPORTED_CURRENCIES: tuple[Currency, ...] = ("VND", "USD")
 _TEXT = r"^[^\x00]*$"
 _WEEKDAY = Annotated[int, Field(strict=True, ge=1, le=7)]
@@ -31,6 +43,23 @@ _WEEKDAY = Annotated[int, Field(strict=True, ge=1, le=7)]
 
 def _blank_as_none(value: object) -> object:
     return None if isinstance(value, str) and not value.strip() else value
+
+
+def _clean_profile_label(value: object) -> object:
+    if isinstance(value, str):
+        return normalize("NFC", " ".join(value.split()))
+    return value
+
+
+def _profile_label_key(label: str) -> str:
+    return " ".join(normalize("NFKC", label).casefold().split())
+
+
+def _unique_profile_labels(labels: tuple[str, ...]) -> tuple[str, ...]:
+    unique: dict[str, str] = {}
+    for label in labels:
+        unique.setdefault(_profile_label_key(label), label)
+    return tuple(unique.values())
 
 
 def _https_url(value: HttpUrl) -> HttpUrl:
@@ -93,6 +122,10 @@ type _MinuteTime = Annotated[
 ]
 type _LocalDate = Annotated[date, BeforeValidator(_local_date)]
 type _OptionalWebURL = Annotated[HttpUrl, AfterValidator(_https_url)] | None
+type _ProfileLabel = Annotated[
+    str, Field(min_length=1, max_length=120, pattern=_TEXT), BeforeValidator(_clean_profile_label)
+]
+type _ProfileLabels = Annotated[tuple[_ProfileLabel, ...], AfterValidator(_unique_profile_labels)]
 
 
 class _ProfileFields(_ConfigurationValue):
@@ -108,11 +141,27 @@ class OrganizationProfileInput(_ProfileFields):
     industry: Annotated[str, Field(min_length=1, max_length=120, pattern=_TEXT)]
 
 
-class OrganizationIdentity(_ProfileFields):
+class OrganizationProfilePatch(_ProfileFields):
+    organization_type: OrganizationType | None = None
+    industries: _ProfileLabels = ()
+    business_activities: _ProfileLabels = ()
+
+
+class OrganizationProfile(_ProfileFields):
+    organization_type: OrganizationType | None
+    industries: tuple[str, ...]
+    business_activities: tuple[str, ...]
+
+    @computed_field
+    @property
+    def industry(self) -> str | None:
+        return self.industries[0] if self.industries else None
+
+
+class OrganizationIdentity(OrganizationProfile):
     id: UUID
     name: str
     slug: str
-    industry: str | None
     status: OrganizationStatus
     created_at: datetime
     updated_at: datetime
@@ -205,22 +254,81 @@ class CalendarException(_ConfigurationValue):
         return self
 
 
+def _sort_unique_exceptions(value: tuple[CalendarException, ...]) -> tuple[CalendarException, ...]:
+    if len({day.local_date for day in value}) != len(value):
+        raise ValueError("Each exception date must be unique")
+    return tuple(sorted(value, key=lambda day: day.local_date))
+
+
+type _CalendarExceptions = Annotated[
+    tuple[CalendarException, ...], Field(max_length=366), AfterValidator(_sort_unique_exceptions)
+]
+
+
+def _require_patch_value(value: object) -> object:
+    if value is None:
+        raise ValueError("Supply a value or omit the field")
+    return value
+
+
+type _OrganizationName = Annotated[str, Field(min_length=1, max_length=255, pattern=_TEXT)]
+type _WorkspaceName = Annotated[str, Field(min_length=1, max_length=120, pattern=_TEXT)]
+type _OptionalOrganizationName = Annotated[
+    _OrganizationName | None,
+    BeforeValidator(_require_patch_value, json_schema_input_type=_OrganizationName),
+]
+
+
 class SaveOrganizationSetup(_ConfigurationValue):
     expected_revision: Annotated[int, Field(strict=True, gt=0)]
     profile: OrganizationProfileInput
-    workspace_name: Annotated[str, Field(min_length=1, max_length=120, pattern=_TEXT)]
+    organization_name: _OptionalOrganizationName = Field(default_factory=lambda: None)
+    workspace_name: _WorkspaceName
     localization: Localization
     calendar: WorkingCalendar
-    calendar_exceptions: Annotated[tuple[CalendarException, ...], Field(max_length=366)]
+    calendar_exceptions: _CalendarExceptions
 
-    @field_validator("calendar_exceptions")
-    @classmethod
-    def sort_unique_exceptions(
-        cls, value: tuple[CalendarException, ...]
-    ) -> tuple[CalendarException, ...]:
-        if len({day.local_date for day in value}) != len(value):
-            raise ValueError("Each exception date must be unique")
-        return tuple(sorted(value, key=lambda day: day.local_date))
+
+class PatchOrganizationSetup(_ConfigurationValue):
+    expected_revision: Annotated[int, Field(strict=True, gt=0)]
+    organization_name: _OptionalOrganizationName = Field(default_factory=lambda: None)
+    workspace_name: Annotated[
+        _WorkspaceName | None,
+        BeforeValidator(_require_patch_value, json_schema_input_type=_WorkspaceName),
+    ] = Field(default_factory=lambda: None)
+    profile: Annotated[
+        OrganizationProfilePatch | None,
+        BeforeValidator(_require_patch_value, json_schema_input_type=OrganizationProfilePatch),
+    ] = Field(default_factory=lambda: None)
+    localization: Annotated[
+        Localization | None,
+        BeforeValidator(_require_patch_value, json_schema_input_type=Localization),
+    ] = Field(default_factory=lambda: None)
+    calendar: Annotated[
+        WorkingCalendar | None,
+        BeforeValidator(_require_patch_value, json_schema_input_type=WorkingCalendar),
+    ] = Field(default_factory=lambda: None)
+    calendar_exceptions: Annotated[
+        _CalendarExceptions | None,
+        BeforeValidator(_require_patch_value, json_schema_input_type=_CalendarExceptions),
+    ] = Field(default_factory=lambda: None)
+
+
+class InvalidOrganizationSetup(Exception):
+    def __init__(self, field: str, code: str) -> None:
+        super().__init__(code)
+        self.field = field
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ResolvedOrganizationSetup:
+    organization_name: str
+    workspace_name: str
+    profile: OrganizationProfile
+    localization: Localization | None
+    calendar: WorkingCalendar | None
+    calendar_exceptions: tuple[CalendarException, ...]
 
 
 class HolidayCatalogEntry(_ConfigurationValue):
@@ -253,10 +361,45 @@ class OrganizationSetupSnapshot(OrganizationConfigurationSnapshot):
     calendar_exceptions: tuple[CalendarException, ...]
     holiday_catalog: tuple[HolidayCatalogEntry, ...]
 
-    def changed_groups(self, command: SaveOrganizationSetup) -> tuple[ConfigurationGroup, ...]:
-        fields = set(OrganizationProfileInput.model_fields)
+    def resolve_setup(
+        self, command: SaveOrganizationSetup | PatchOrganizationSetup
+    ) -> ResolvedOrganizationSetup:
+        localization = command.localization or self.localization
+        calendar = command.calendar or self.calendar
+        if calendar is not None and localization is None:
+            raise InvalidOrganizationSetup("localization", "SETUP_SCHEDULE_INCOMPLETE")
+        if localization is not None and calendar is None:
+            raise InvalidOrganizationSetup("calendar", "SETUP_SCHEDULE_INCOMPLETE")
+        if calendar is None and command.calendar_exceptions is not None:
+            raise InvalidOrganizationSetup("calendar_exceptions", "SETUP_SCHEDULE_INCOMPLETE")
+
+        profile = self.organization.model_dump(include=set(OrganizationProfile.model_fields))
+        if isinstance(command, SaveOrganizationSetup):
+            profile.update(command.profile.model_dump(exclude={"industry"}))
+            if self.organization.industry != command.profile.industry:
+                profile["industries"] = _unique_profile_labels(
+                    (command.profile.industry, *self.organization.industries[1:])
+                )
+        elif command.profile is not None:
+            profile.update(command.profile.model_dump(exclude_unset=True))
+
+        return ResolvedOrganizationSetup(
+            organization_name=command.organization_name or self.organization.name,
+            workspace_name=command.workspace_name or self.workspace.name,
+            profile=OrganizationProfile.model_validate(profile),
+            localization=localization,
+            calendar=calendar,
+            calendar_exceptions=self.calendar_exceptions
+            if command.calendar_exceptions is None
+            else command.calendar_exceptions,
+        )
+
+    def changed_groups(self, command: ResolvedOrganizationSetup) -> tuple[ConfigurationGroup, ...]:
+        fields = set(OrganizationProfile.model_fields)
         changes: dict[ConfigurationGroup, bool] = {
-            "profile": self.organization.model_dump(include=fields) != command.profile.model_dump(),
+            "organization_name": self.organization.name != command.organization_name,
+            "profile": self.organization.model_dump(include=fields)
+            != command.profile.model_dump(include=fields),
             "workspace": self.workspace.name != command.workspace_name,
             "localization": self.localization != command.localization,
             "calendar": self.calendar != command.calendar,

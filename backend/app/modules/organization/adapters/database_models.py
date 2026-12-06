@@ -68,6 +68,11 @@ class OrganizationProfileModel(Base):
             "size_range IN ('1_10', '11_50', '51_200', '201_500', '501_1000', '1001_PLUS')",
             name="size_range",
         ),
+        CheckConstraint(
+            "organization_type IN ('company', 'university', 'research_institution', "
+            "'nonprofit', 'government', 'independent_team', 'other')",
+            name="organization_type",
+        ),
     )
 
     organization_id: Mapped[UUID] = mapped_column(
@@ -75,6 +80,11 @@ class OrganizationProfileModel(Base):
     )
     description: Mapped[str | None] = mapped_column(String(2000))
     industry: Mapped[str | None] = mapped_column(String(120))
+    organization_type: Mapped[str | None] = mapped_column(String(24))
+    industries: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'::text[]"))
+    business_activities: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'::text[]")
+    )
     size_range: Mapped[str | None] = mapped_column(String(10))
     logo_url: Mapped[str | None] = mapped_column(String(2048))
     website: Mapped[str | None] = mapped_column(String(2048))

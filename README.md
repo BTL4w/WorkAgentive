@@ -278,6 +278,22 @@ The browser-facing login page is `http://localhost:3000/login`. Browser API call
 use the same-origin `/api/v1` path, which Next.js proxies to FastAPI. Configure a
 different backend origin with `API_ORIGIN` when necessary.
 
+## Organization settings
+
+Administrators can open **Organization Settings** from the Workspace account area
+at any time. Workspace access starts at sign-in. The profile supports an optional
+organization type, multiple business domains and main activities, and optional
+description, size, website, and HTTPS logo URL. Business domains and activities
+accept both suggested and custom labels.
+
+The first confirmation saves the suggested or edited region and work calendar
+together. Profile edits can be saved independently. Administrators can read the
+full configuration at `GET /api/v1/organization/current/setup` and update selected
+groups at `PATCH /api/v1/organization/current/setup` with the current
+`expected_revision`. Migration `0057c_organization_profile` copies legacy
+`industry` values into `industries` and synchronizes writes from legacy API
+processes during an upgrade. The legacy `PUT` contract remains available.
+
 ## Project API
 
 With a Manager or Admin session in the cookie jar, create and inspect a Project:

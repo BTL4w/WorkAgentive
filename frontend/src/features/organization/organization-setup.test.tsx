@@ -1,329 +1,276 @@
-import { focusManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import OrganizationPage from "@/app/organization/page";
 import HomePage from "@/app/page";
-import LoginPage from "@/app/login/page";
 import type { MeResponse } from "@/shared/api/contracts";
-import { getMessages } from "@/shared/i18n/messages";
 import { authError, jsonResponse, managerActor, renderWithAppProviders } from "@/test/render";
 
-import type { CalendarException, CurrentOrganization, OrganizationSetupSnapshot } from "./contracts";
+import type { OrganizationSetupSnapshot, UpdateOrganizationSetup } from "./contracts";
+import { OrganizationProfilePage } from "./organization-profile-page";
+import { defaultHours, emptyException, rebaseSetupDraft, setupDraft, suggestedLocalization } from "./setup-draft";
 
-const navigation = vi.hoisted(() => ({ replace: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
+const replace = vi.hoisted(() => vi.fn());
+function subscribe(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace }),
+  useSearchParams: () => new URLSearchParams(useSyncExternalStore(subscribe, () => location.search, () => "")),
+}));
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...props }: { href: string; children: ReactNode }) => (
+    <a href={href} {...props} onClick={(event) => {
+      event.preventDefault();
+      window.history.pushState({}, "", href);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }}>{children}</a>
+  ),
+}));
 
 const currentPath = "/api/v1/organization/current";
 const setupPath = `${currentPath}/setup`;
-const timestamp = "2026-12-06T05:00:00Z";
+const date = "2026-12-06T05:00:00Z";
 const organization = {
   id: managerActor.membership.organization_id,
   name: "Demo Organization",
   slug: "demo-organization",
+  organization_type: null,
+  industry: "Công nghệ",
+  industries: ["Công nghệ"],
+  business_activities: [],
+  description: null,
+  size_range: null,
+  website: null,
+  logo_url: null,
+  status: "ACTIVE" as const,
+  created_at: date,
+  updated_at: date,
 };
-const workspace = { id: "44444444-4444-4444-8444-444444444444", name: "Demo Workspace" };
-const serverException: CalendarException = {
-  local_date: "2027-01-09", kind: "NON_WORKING", label: "Concurrent day off",
-  working_hours_start: null, working_hours_end: null, break_start: null, break_end: null,
-};
-const pending: CurrentOrganization = {
+const initialSetup: OrganizationSetupSnapshot = {
   organization,
-  workspace,
-  timezone: null,
-  setup_status: "PENDING",
-  revision: 1,
-};
-const setup: OrganizationSetupSnapshot = {
-  organization: {
-    ...organization, industry: null, description: null, size_range: null, website: null,
-    logo_url: null, status: "ACTIVE", created_at: timestamp, updated_at: timestamp,
-  },
-  workspace,
+  workspace: { id: "44444444-4444-4444-8444-444444444444", name: "Demo Workspace" },
   localization: null,
   calendar: null,
   calendar_exceptions: [],
-  holiday_calendar: null,
   holiday_catalog: [],
+  holiday_calendar: null,
   supported_currencies: ["VND", "USD"],
   setup_status: "PENDING",
   setup_completed_at: null,
-  settings_updated_at: timestamp,
+  settings_updated_at: date,
   revision: 1,
 };
 
 function mockSession(
   role: MeResponse["membership"]["role"] = "ADMIN",
-  status: CurrentOrganization["setup_status"] = "PENDING",
+  startingSnapshot = initialSetup,
 ) {
   const actor = { ...managerActor, membership: { ...managerActor.membership, role } };
-  let current = { ...pending, setup_status: status };
-  let snapshot = { ...setup, setup_status: status };
-  let conflict = false;
-  let signedIn = true;
-  let setupLoadFailure = false;
-  let validationFailure = false;
-  const writes: Record<string, unknown>[] = [];
+  let snapshot = structuredClone(startingSnapshot);
+  let conflictOnce = false;
+  const writes: UpdateOrganizationSetup[] = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    if (path === "/api/v1/me") {
-      return signedIn ? jsonResponse(actor) : jsonResponse(authError("AUTHENTICATION_REQUIRED"), 401);
-    }
-    if (path === "/api/v1/auth/login") {
-      signedIn = true;
-      return jsonResponse(actor);
-    }
-    if (path === "/api/v1/auth/logout") {
-      signedIn = false;
-      return new Response(null, { status: 204 });
-    }
+    if (path === "/api/v1/me") return jsonResponse(actor);
     if (path === "/api/v1/ai/conversations") return jsonResponse({ items: [] });
-    if (path === currentPath) return jsonResponse(current);
-    if (path === setupPath && init?.method === "PUT") {
-      const payload = JSON.parse(String(init.body));
-      writes.push(payload);
-      if (conflict) {
-        conflict = false;
-        snapshot = {
-          ...snapshot,
-          revision: 2,
-          workspace: { ...workspace, name: "Server Workspace" },
-          organization: { ...snapshot.organization, description: "Concurrent profile change" },
-          calendar_exceptions: [serverException],
-        };
-        const { error } = authError("ORGANIZATION_REVISION_CONFLICT");
-        return jsonResponse({ error: { ...error, details: { current_revision: 2 } } }, 409);
-      }
-      if (validationFailure) {
-        validationFailure = false;
-        const { error } = authError("VALIDATION_FAILED");
-        return jsonResponse({ error: {
-          ...error,
-          field_errors: [{ field: "calendar.working_hours_start", code: "VALUE_ERROR", message_key: "validation.invalid" }],
-        } }, 422);
-      }
-      current = {
-        ...current, setup_status: "COMPLETED", revision: snapshot.revision + 1,
-        workspace: { ...workspace, name: payload.workspace_name },
-      };
+    if (path === currentPath) {
+      const { id, name, slug } = snapshot.organization;
       return jsonResponse({
-        ...snapshot,
-        organization: { ...snapshot.organization, ...payload.profile },
-        workspace: current.workspace,
-        localization: payload.localization,
-        calendar: {
-          ...payload.calendar,
-          break_duration_minutes: 60, standard_daily_minutes: 480, standard_daily_hours: 8,
-        },
-        calendar_exceptions: payload.calendar_exceptions,
-        setup_status: current.setup_status,
-        setup_completed_at: timestamp,
-        revision: current.revision,
+        organization: { id, name, slug }, workspace: snapshot.workspace, timezone: snapshot.localization?.timezone ?? null,
+        setup_status: snapshot.setup_status, revision: snapshot.revision,
       });
     }
-    if (path === setupPath) {
-      if (setupLoadFailure) {
-        setupLoadFailure = false;
-        return jsonResponse(authError("INTERNAL_ERROR"), 500);
-      }
-      return jsonResponse(snapshot);
+    if (path !== setupPath) throw new Error(`Unexpected request: ${path}`);
+    if (init?.method !== "PATCH") return jsonResponse(snapshot);
+    const patch: UpdateOrganizationSetup = JSON.parse(String(init.body));
+    writes.push(patch);
+    if (conflictOnce) {
+      conflictOnce = false;
+      snapshot = {
+        ...snapshot, revision: snapshot.revision + 1,
+        organization: { ...snapshot.organization, industries: [...snapshot.organization.industries, "Nghiên cứu"] },
+      };
+      const { error } = authError("ORGANIZATION_REVISION_CONFLICT");
+      return jsonResponse({ error: { ...error, details: { current_revision: snapshot.revision } } }, 409);
     }
-    throw new Error(`Unexpected request: ${path}`);
+    snapshot = {
+      ...snapshot,
+      organization: { ...snapshot.organization, ...patch.profile, name: patch.organization_name ?? snapshot.organization.name },
+      workspace: { ...snapshot.workspace, name: patch.workspace_name ?? snapshot.workspace.name },
+      localization: patch.localization ?? snapshot.localization,
+      calendar: patch.calendar ? {
+        ...patch.calendar, break_duration_minutes: 60, standard_daily_minutes: 480, standard_daily_hours: 8,
+      } : snapshot.calendar,
+      calendar_exceptions: patch.calendar_exceptions ?? snapshot.calendar_exceptions,
+      setup_status: patch.localization && patch.calendar ? "COMPLETED" : snapshot.setup_status,
+      revision: snapshot.revision + 1,
+    };
+    return jsonResponse(snapshot);
   });
   vi.stubGlobal("fetch", fetch);
-  return {
-    fetch,
-    writes,
-    conflictOnNextSave: () => { conflict = true; },
-    expireSession: () => { signedIn = false; },
-    completeSetupElsewhere: () => {
-      current = {
-        ...current,
-        setup_status: "COMPLETED",
-        workspace: { ...workspace, name: "Completed elsewhere" },
-        revision: 2,
-      };
-      snapshot = { ...snapshot, setup_status: "COMPLETED", revision: 2 };
-    },
-    failNextLoad: () => { setupLoadFailure = true; },
-    failNextSaveValidation: () => { validationFailure = true; },
-  };
+  return { fetch, writes, conflictOnSave: () => { conflictOnce = true; } };
 }
 
-async function fillSetup(exceptionDate?: string) {
-  const dialog = within(await screen.findByRole("dialog"));
-  fireEvent.change(await dialog.findByLabelText("Ngành hoạt động"), { target: { value: "Công nghệ" } });
-  fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-  fireEvent.change(dialog.getByLabelText("Tên Workspace"), { target: { value: "Delivery Workspace" } });
-  fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-  expect(dialog.getByRole("checkbox", { name: "Thứ Hai" })).toBeChecked();
-  if (exceptionDate) {
-    fireEvent.click(dialog.getByRole("button", { name: "Thêm ngày ngoại lệ" }));
-    fireEvent.change(dialog.getByLabelText("Ngày", { exact: true }), { target: { value: exceptionDate } });
-  }
-  fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-  return dialog;
+function selectSection(name: string) {
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Cài đặt tổ chức" })).getByRole("link", { name }));
 }
 
-describe("organization setup through the workspace", () => {
+describe("progressive organization profile", () => {
   beforeEach(() => {
-    globalThis.history.replaceState({}, "", "/");
-    localStorage.clear();
-    navigation.replace.mockClear();
+    history.replaceState({}, "", "/organization");
+    replace.mockReset();
   });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    focusManager.setFocused(undefined);
-    localStorage.clear();
-  });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("offers setup only to a pending admin", async () => {
+  it("leaves a pending admin in the workspace until they choose Organization Settings", async () => {
     mockSession();
-    const view = renderWithAppProviders(<HomePage />);
-    expect(await screen.findByLabelText("Ngành hoạt động")).toBeVisible();
-    view.unmount();
-
-    for (const [role, status] of [["MANAGER", "PENDING"], ["EMPLOYEE", "PENDING"], ["ADMIN", "COMPLETED"]] as const) {
-      localStorage.clear();
-      const { fetch } = mockSession(role, status);
-      const next = renderWithAppProviders(<HomePage />);
-      expect(await screen.findByText("Demo Workspace")).toBeVisible();
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Thiết lập tổ chức" }) !== null).toBe(role === "ADMIN");
-      expect(fetch.mock.calls.some(([path]) => path === setupPath)).toBe(false);
-      next.unmount();
-    }
-  });
-
-  it("can dismiss and reopen setup, and clears the invitation after logout", async () => {
-    mockSession();
-    const first = renderWithAppProviders(<HomePage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thiết lập sau" }));
+    renderWithAppProviders(<HomePage />);
+    expect(await screen.findByRole("link", { name: "Cài đặt tổ chức" })).toHaveAttribute("href", "/organization");
     expect(screen.queryByRole("dialog")).toBeNull();
-    first.unmount();
-
-    const reloaded = renderWithAppProviders(<HomePage />);
-    expect(await screen.findByText("Demo Workspace")).toBeVisible();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Thiết lập tổ chức" }));
-    expect(await screen.findByLabelText("Ngành hoạt động")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Đóng" }));
-    fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
-    await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/login"));
-    expect(Object.keys(localStorage).some((key) => key.startsWith("organization-setup-offered:"))).toBe(false);
-    reloaded.unmount();
   });
 
-  it("offers setup again after a successful login following session expiry", async () => {
-    const { expireSession } = mockSession();
-    const first = renderWithAppProviders(<HomePage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thiết lập sau" }));
-    first.unmount();
-    expireSession();
-
-    const login = renderWithAppProviders(<LoginPage />);
-    const labels = getMessages("vi").auth.login;
-    fireEvent.change(await screen.findByLabelText(labels.password), { target: { value: "test-password" } });
-    fireEvent.click(screen.getByRole("button", { name: labels.submit }));
-    await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/"));
-    login.unmount();
-    renderWithAppProviders(<HomePage />);
-    expect(await screen.findByLabelText("Ngành hoạt động")).toBeVisible();
+  it("keeps organization settings restricted to administrators", async () => {
+    const { fetch } = mockSession("MANAGER");
+    renderWithAppProviders(<OrganizationPage />);
+    expect(await screen.findByText(/Chỉ quản trị viên/)).toBeVisible();
+    expect(fetch.mock.calls.some(([path]) => path === setupPath)).toBe(false);
   });
 
-  it("submits complete setup once and refreshes the workspace name", async () => {
-    const { writes } = mockSession();
-    renderWithAppProviders(<HomePage />);
-    const dialog = await fillSetup();
-    const save = dialog.getByRole("button", { name: "Lưu thiết lập" });
-    fireEvent.click(save);
-    fireEvent.click(save);
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByText("Delivery Workspace")).toBeVisible();
-    expect(writes).toEqual([{
-      expected_revision: 1,
-      profile: { industry: "Công nghệ", description: null, size_range: null, website: null, logo_url: null },
-      workspace_name: "Delivery Workspace",
-      localization: {
-        timezone: "Asia/Ho_Chi_Minh", default_locale: "vi-VN", default_language: "vi",
-        date_format: "DD/MM/YYYY", time_format: "24h", currency: "VND", week_starts_on: 1,
-      },
-      calendar: {
-        working_days: [1, 2, 3, 4, 5], working_hours_start: "08:00", working_hours_end: "17:00",
-        break_start: "12:00", break_end: "13:00", holiday_calendar_version_id: null,
-      },
-      calendar_exceptions: [],
-    }]);
-  });
-
-  it("preserves edits on conflict and retries only after the admin confirms", async () => {
-    const { writes, conflictOnNextSave } = mockSession();
-    conflictOnNextSave();
-    renderWithAppProviders(<HomePage />);
-    const dialog = await fillSetup("2027-01-05");
-    fireEvent.click(dialog.getByRole("button", { name: "Lưu thiết lập" }));
-    expect(await dialog.findByText(/Phiên bản hiện tại là 2/)).toBeVisible();
-    fireEvent.click(dialog.getByRole("button", { name: "Tải phiên bản mới" }));
-
-    expect(await dialog.findByText("Server Workspace")).toBeVisible();
-    expect(dialog.getByText("Delivery Workspace")).toBeVisible();
-    expect(writes).toHaveLength(1);
-    fireEvent.click(dialog.getByRole("button", { name: "Xác nhận và lưu" }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByText("Delivery Workspace")).toBeVisible();
-    expect(writes.map(({ expected_revision, workspace_name }) => ({ expected_revision, workspace_name }))).toEqual([
-      { expected_revision: 1, workspace_name: "Delivery Workspace" },
-      { expected_revision: 2, workspace_name: "Delivery Workspace" },
-    ]);
-    expect(writes[1].profile).toMatchObject({ industry: "Công nghệ", description: "Concurrent profile change" });
-    expect(writes[1].calendar_exceptions).toMatchObject([{ local_date: "2027-01-05" }, serverException]);
-  });
-
-  it("keeps an invited draft open when a background refresh sees completed setup", async () => {
-    const { completeSetupElsewhere } = mockSession();
-    renderWithAppProviders(<HomePage />);
-    const industry = await screen.findByLabelText("Ngành hoạt động");
-    fireEvent.change(industry, { target: { value: "Công nghệ" } });
-    act(() => {
-      focusManager.setFocused(false);
-      completeSetupElsewhere();
-      focusManager.setFocused(true);
+  it("refreshes a previously cached profile when returning to the page", async () => {
+    mockSession("ADMIN", {
+      ...initialSetup, revision: 2, organization: { ...organization, name: "Updated from another session" },
     });
-
-    expect(await screen.findByText("Completed elsewhere")).toBeVisible();
-    expect(screen.getByRole("dialog")).toBeVisible();
-    expect(screen.getByLabelText("Ngành hoạt động")).toHaveValue("Công nghệ");
+    const actor = { ...managerActor, membership: { ...managerActor.membership, role: "ADMIN" as const } };
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["organization", actor.membership.organization_id, actor.membership.id, "setup"], initialSetup);
+    renderWithAppProviders(
+      <QueryClientProvider client={queryClient}><OrganizationProfilePage actor={actor} /></QueryClientProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Updated from another session" })).toBeVisible();
   });
 
-  it("requires a valid work interval and both break times before review", async () => {
+  it("saves multiple industries and optional profile data without confirming proposed settings", async () => {
+    const { writes } = mockSession();
+    const first = renderWithAppProviders(<OrganizationPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }));
+    fireEvent.change(screen.getByLabelText("Tên tổ chức"), { target: { value: "UIT" } });
+    fireEvent.change(screen.getByRole("combobox", { name: /Loại hình tổ chức/ }), { target: { value: "university" } });
+    const industries = screen.getByRole("combobox", { name: /Lĩnh vực hoạt động/ });
+    fireEvent.change(industries, { target: { value: "Giáo dục" } });
+    fireEvent.keyDown(industries, { key: "ArrowDown" });
+    fireEvent.keyDown(industries, { key: "Enter" });
+    fireEvent.change(industries, { target: { value: "  CÔNG NGHỆ " } });
+    fireEvent.keyDown(industries, { key: "Enter" });
+    fireEvent.change(industries, { target: { value: "Nông nghiệp" } });
+    fireEvent.keyDown(industries, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Xóa Nông nghiệp" }));
+    const activities = screen.getByRole("combobox", { name: /Hoạt động chính/ });
+    fireEvent.change(activities, { target: { value: "Hợp tác doanh nghiệp" } });
+    fireEvent.keyDown(activities, { key: "Enter" });
+    selectSection("Khu vực và ngôn ngữ");
+    selectSection("Tổng quan");
+    expect(screen.getByRole("button", { name: /Xóa Giáo dục/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+    expect(await screen.findByRole("heading", { name: "UIT" })).toBeVisible();
+    expect(writes).toEqual([expect.objectContaining({
+      organization_name: "UIT",
+      profile: expect.objectContaining({
+        organization_type: "university", industries: ["Công nghệ", "Giáo dục"],
+        business_activities: ["Hợp tác doanh nghiệp"],
+      }),
+    })]);
+    expect(writes[0]).not.toHaveProperty("localization");
+    expect(writes[0]).not.toHaveProperty("calendar");
+    first.unmount();
+    renderWithAppProviders(<OrganizationPage />);
+    expect(await screen.findByRole("heading", { name: "UIT" })).toBeVisible();
+    expect(screen.getByText("Giáo dục")).toBeVisible();
+    expect(screen.getByText("Hợp tác doanh nghiệp")).toBeVisible();
+    expect(screen.getByText("Chưa xác nhận")).toBeVisible();
+  });
+
+  it("requires an explicit confirmation for the first schedule and saves subsequent sections independently", async () => {
+    const { writes } = mockSession();
+    renderWithAppProviders(<OrganizationPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }));
+    fireEvent.change(screen.getByLabelText("Tên tổ chức"), { target: { value: "Draft name" } });
+    selectSection("Lịch làm việc");
+    expect(screen.getByText(/Đây là lịch đề xuất/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Kiểm tra khu vực và ngôn ngữ" })).toHaveAttribute("href", "/organization?section=region");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Thứ Bảy" }));
+    expect(screen.getByText("48,0 h")).toBeVisible();
+    expect(writes).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận khu vực và lịch làm việc" }));
+    await screen.findByRole("button", { name: "Lưu lịch làm việc" });
+    expect(writes[0].localization?.timezone).toBeTruthy();
+    expect(writes[0].calendar?.working_days).toContain(6);
+    expect(writes[0]).not.toHaveProperty("organization_name");
+    selectSection("Tổng quan");
+    expect(screen.getByLabelText("Tên tổ chức")).toHaveValue("Draft name");
+    selectSection("Khu vực và ngôn ngữ");
+    fireEvent.click(screen.getByRole("button", { name: "Lưu khu vực và ngôn ngữ" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).not.toHaveProperty("calendar");
+  });
+
+  it("shows the saved website and logo on the profile overview", async () => {
     mockSession();
-    renderWithAppProviders(<HomePage />);
-    const dialog = within(await screen.findByRole("dialog"));
-    fireEvent.change(await dialog.findByLabelText("Ngành hoạt động"), { target: { value: "Công nghệ" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-    fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-    fireEvent.change(dialog.getByLabelText("Kết thúc nghỉ"), { target: { value: "" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Tiếp tục" }));
-
-    expect(dialog.getByLabelText("Kết thúc nghỉ")).toHaveAttribute("aria-invalid", "true");
-    expect(dialog.queryByRole("button", { name: "Lưu thiết lập" })).toBeNull();
+    const website = "https://example.test/";
+    const logo = "https://example.test/logo.png";
+    renderWithAppProviders(<OrganizationPage />);
+    await screen.findByRole("heading", { name: organization.name });
+    selectSection("Nâng cao");
+    fireEvent.change(screen.getByLabelText("Website"), { target: { value: website } });
+    fireEvent.change(screen.getByLabelText("URL logo"), { target: { value: logo } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cài đặt nâng cao" }));
+    await screen.findByText("Đã lưu thay đổi.");
+    selectSection("Tổng quan");
+    expect(screen.getByRole("link", { name: website })).toHaveAttribute("href", website);
+    expect(screen.getByAltText("")).toHaveAttribute("src", logo);
   });
 
-  it("can retry loading setup, and shows a validation error on the affected field", async () => {
-    const { failNextLoad, failNextSaveValidation } = mockSession();
-    failNextLoad();
-    failNextSaveValidation();
-    renderWithAppProviders(<HomePage />);
+  it("keeps incomplete calendar exceptions and independent schedule edits when rebasing", () => {
+    const exception = { ...emptyException, ...defaultHours, kind: "WORKING" as const, local_date: "2026-12-08" };
+    const base = setupDraft({ ...initialSetup, calendar_exceptions: [exception] },
+      suggestedLocalization("vi", initialSetup.supported_currencies));
+    const draft = {
+      ...base,
+      calendar: { ...base.calendar, working_days: [1, 2, 3, 4, 5, 7] },
+      calendar_exceptions: [{ ...exception, label: "Local label" }, emptyException, { ...emptyException, label: "Next date" }],
+    };
+    const latest = {
+      ...base,
+      calendar: { ...base.calendar, working_days: [1, 2, 3, 4, 5, 6] },
+      calendar_exceptions: [{ ...exception, working_hours_end: "18:00" }, { ...emptyException, local_date: "2026-12-18" }],
+    };
 
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(await dialog.findByText("Không tải được thiết lập tổ chức.")).toBeVisible();
-    fireEvent.click(dialog.getByRole("button", { name: getMessages("vi").common.retry }));
-    await fillSetup();
-    fireEvent.click(dialog.getByRole("button", { name: "Lưu thiết lập" }));
+    const rebased = rebaseSetupDraft(base, draft, latest);
+    expect(rebased.calendar.working_days).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(rebased.calendar_exceptions).toEqual([
+      ...draft.calendar_exceptions.slice(1), { ...latest.calendar_exceptions[0], label: "Local label" }, latest.calendar_exceptions[1],
+    ]);
+  });
 
-    const field = await dialog.findByLabelText("Giờ bắt đầu");
-    expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(field).toHaveAccessibleDescription("Kiểm tra giá trị của trường này.");
+  it("reloads a conflicting revision and keeps both locally added and concurrently saved industries", async () => {
+    const { writes, conflictOnSave } = mockSession();
+    conflictOnSave();
+    renderWithAppProviders(<OrganizationPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }));
+    const industries = screen.getByRole("combobox", { name: /Lĩnh vực hoạt động/ });
+    fireEvent.change(industries, { target: { value: "Chuyển giao công nghệ" } });
+    fireEvent.keyDown(industries, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Tải phiên bản mới" }));
+    expect(await screen.findByRole("button", { name: /Xóa Nghiên cứu/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Xóa Chuyển giao công nghệ/ })).toBeVisible();
+    expect(writes).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].expected_revision).toBe(2);
+    expect(writes[1].profile?.industries).toEqual(["Công nghệ", "Nghiên cứu", "Chuyển giao công nghệ"]);
   });
 });

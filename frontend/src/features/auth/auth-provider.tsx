@@ -3,7 +3,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, type ReactNode } from "react";
 
-import { setSetupOffered } from "@/features/organization/setup-invitation";
 import type { MeResponse } from "@/shared/api/contracts";
 
 import {
@@ -41,7 +40,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loginMutation = useMutation({
     mutationFn: loginRequest,
     onSuccess: (actor) => {
-      setSetupOffered(actor.membership, false);
       queryClient.removeQueries({ queryKey: ["work"] });
       queryClient.removeQueries({ queryKey: ["organization"] });
       queryClient.setQueryData<SessionSnapshot>(sessionQueryKey, {
@@ -59,8 +57,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ]);
     },
     onSuccess: () => {
-      const actor = queryClient.getQueryData<SessionSnapshot>(sessionQueryKey)?.actor;
-      if (actor) setSetupOffered(actor.membership, false);
       queryClient.removeQueries({ queryKey: ["work"] });
       queryClient.removeQueries({ queryKey: ["organization"] });
       queryClient.setQueryData<SessionSnapshot>(sessionQueryKey, {

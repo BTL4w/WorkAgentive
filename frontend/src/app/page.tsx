@@ -66,9 +66,11 @@ export default function HomePage() {
           key={`${actor.membership.organization_id}:${actor.membership.id}`}
           actor={actor}
         >
-          {({ workspaceName, accountAction }) => (
+          {({ workspaceName, organizationName, accountAction }) => (
             <WorkWorkspace
-              actor={actor}
+              actor={organizationName && organizationName !== actor.membership.organization_name ? {
+                ...actor, membership: { ...actor.membership, organization_name: organizationName },
+              } : actor}
               workspaceName={workspaceName}
               accountAction={accountAction}
               isLoggingOut={isLoggingOut}

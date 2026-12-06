@@ -13,7 +13,6 @@ from app.modules.organization.application.configuration_service import (
     ConfigurationConflict,
     ConfigurationForbidden,
     ConfigurationNotFound,
-    InvalidHolidayCalendar,
     OrganizationConfigurationService,
 )
 from app.modules.organization.domain.configuration import (
@@ -21,10 +20,12 @@ from app.modules.organization.domain.configuration import (
     CalendarException,
     Currency,
     HolidayCatalogEntry,
+    InvalidOrganizationSetup,
     Localization,
     OrganizationConfigurationSnapshot,
     OrganizationIdentity,
     OrganizationSetupSnapshot,
+    PatchOrganizationSetup,
     SaveOrganizationSetup,
     SetupStatus,
     WorkingCalendar,
@@ -36,6 +37,11 @@ _READ_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
     403: {"model": ErrorResponse},
     404: {"model": ErrorResponse},
+}
+_WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **_READ_RESPONSES,
+    409: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
 }
 
 
@@ -131,7 +137,7 @@ def _raise_api_error(
     error: ConfigurationForbidden
     | ConfigurationNotFound
     | ConfigurationConflict
-    | InvalidHolidayCalendar,
+    | InvalidOrganizationSetup,
 ) -> Never:
     if isinstance(error, ConfigurationForbidden):
         raise ApplicationError(
@@ -156,7 +162,7 @@ def _raise_api_error(
         message_key="common.error.validation",
         field_errors=[
             FieldError(
-                field="calendar.holiday_calendar_version_id",
+                field=error.field,
                 code=error.code,
                 message_key="validation.invalid",
             )
@@ -187,10 +193,29 @@ async def read_setup(
 @router.put(
     "/setup",
     response_model=OrganizationSetupResponse,
-    responses={**_READ_RESPONSES, 409: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+    responses=_WRITE_RESPONSES,
 )
 async def save_setup(
     command: SaveOrganizationSetup,
+    actor: ActorDependency,
+    service: ServiceDependency,
+    request: Request,
+) -> OrganizationSetupResponse:
+    return await _write_setup(command, actor, service, request)
+
+
+@router.patch("/setup", response_model=OrganizationSetupResponse, responses=_WRITE_RESPONSES)
+async def patch_setup(
+    command: PatchOrganizationSetup,
+    actor: ActorDependency,
+    service: ServiceDependency,
+    request: Request,
+) -> OrganizationSetupResponse:
+    return await _write_setup(command, actor, service, request)
+
+
+async def _write_setup(
+    command: SaveOrganizationSetup | PatchOrganizationSetup,
     actor: ActorDependency,
     service: ServiceDependency,
     request: Request,
@@ -203,7 +228,7 @@ async def save_setup(
         ConfigurationForbidden,
         ConfigurationNotFound,
         ConfigurationConflict,
-        InvalidHolidayCalendar,
+        InvalidOrganizationSetup,
     ) as error:
         _raise_api_error(error)
     return OrganizationSetupResponse.from_snapshot(snapshot)

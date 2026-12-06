@@ -191,6 +191,94 @@ async def test_upgrade_backfills_existing_organization() -> None:
 
 
 @pytest.mark.asyncio
+async def test_profile_upgrade_backfills_legacy_label_and_retains_it_on_downgrade() -> None:
+    database_url = make_url(Settings(environment="test").database_url)
+    temporary_database = f"test_organization_profile_{uuid4().hex}"
+    temporary_url = database_url.set(database=temporary_database)
+    dsn = temporary_url.render_as_string(hide_password=False)
+    admin = create_async_engine(database_url, isolation_level="AUTOCOMMIT")
+    isolated = create_async_engine(temporary_url)
+    previous = "0057b_organization_rename"
+    try:
+        async with admin.connect() as conn:
+            await conn.exec_driver_sql(f'CREATE DATABASE "{temporary_database}"')
+        try:
+            await _run_alembic(dsn, "upgrade", previous)
+            async with isolated.begin() as conn:
+                existing = await _create_org(conn, "Existing tenant")
+                blank = await _create_org(conn, "Blank tenant")
+                await conn.execute(
+                    text(
+                        "UPDATE organization_profiles SET industry = :label "
+                        "WHERE organization_id = :org"
+                    ),
+                    {"label": "Công nghệ thông tin", "org": existing},
+                )
+            await _run_alembic(dsn, "upgrade", "0057c_organization_profile")
+            async with isolated.begin() as conn:
+                created = await _create_org(conn, "New tenant")
+                rows = (
+                    await conn.execute(
+                        text("""
+                            SELECT organization_id, organization_type, industry, industries,
+                                   business_activities
+                            FROM organization_profiles
+                        """)
+                    )
+                ).all()
+                values = {row.organization_id: tuple(row[1:]) for row in rows}
+                assert values == {
+                    existing: (None, "Công nghệ thông tin", ["Công nghệ thông tin"], []),
+                    blank: (None, None, [], []),
+                    created: (None, None, [], []),
+                }
+                await conn.execute(text("SET LOCAL ROLE app_runtime"))
+                await _set_scope(conn, existing)
+                await conn.execute(
+                    text("""
+                        UPDATE organization_profiles
+                        SET industry = 'Công nghệ thông tin',
+                            industries = ARRAY['Công nghệ thông tin', 'Giáo dục', 'Nghiên cứu']
+                        WHERE organization_id = :org
+                    """),
+                    {"org": existing},
+                )
+                # An older API process still writes just the scalar column.
+                await conn.execute(
+                    text(
+                        "UPDATE organization_profiles SET industry = 'Giáo dục' "
+                        "WHERE organization_id = :org"
+                    ),
+                    {"org": existing},
+                )
+                industries = await conn.scalar(
+                    text(
+                        "SELECT industries FROM organization_profiles WHERE organization_id = :org"
+                    ),
+                    {"org": existing},
+                )
+                assert industries == ["Giáo dục", "Nghiên cứu"]
+            await _run_alembic(dsn, "downgrade", previous)
+            async with isolated.connect() as conn:
+                assert (
+                    await conn.scalar(
+                        text(
+                            "SELECT industry FROM organization_profiles "
+                            "WHERE organization_id = :org"
+                        ),
+                        {"org": existing},
+                    )
+                    == "Giáo dục"
+                )
+        finally:
+            await isolated.dispose()
+            async with admin.connect() as conn:
+                await conn.exec_driver_sql(f'DROP DATABASE "{temporary_database}"')
+    finally:
+        await admin.dispose()
+
+
+@pytest.mark.asyncio
 async def test_insert_bootstraps_workspace_and_preserves_tenant_scope(
     connection: AsyncConnection,
 ) -> None:

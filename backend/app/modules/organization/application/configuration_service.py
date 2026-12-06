@@ -9,8 +9,11 @@ from zoneinfo import ZoneInfo
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.configuration import (
     ConfigurationGroup,
+    InvalidOrganizationSetup,
     OrganizationConfigurationSnapshot,
     OrganizationSetupSnapshot,
+    PatchOrganizationSetup,
+    ResolvedOrganizationSetup,
     SaveOrganizationSetup,
 )
 
@@ -29,12 +32,6 @@ class ConfigurationConflict(Exception):
         self.current_revision = current_revision
 
 
-class InvalidHolidayCalendar(Exception):
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-
-
 class OrganizationConfigurationRepository(Protocol):
     async def require_actor(self, *, admin: bool) -> None: ...
     async def lock_setup(self) -> None: ...
@@ -42,7 +39,7 @@ class OrganizationConfigurationRepository(Protocol):
     async def read_setup(self) -> OrganizationSetupSnapshot: ...
     async def save_setup(
         self,
-        command: SaveOrganizationSetup,
+        command: ResolvedOrganizationSetup,
         *,
         previous: OrganizationSetupSnapshot,
         changed_groups: tuple[ConfigurationGroup, ...],
@@ -78,35 +75,48 @@ class OrganizationConfigurationService:
             return await repository.read_setup()
 
     async def save_setup(
-        self, *, actor: AuthenticatedActor, command: SaveOrganizationSetup, request_id: str
+        self,
+        *,
+        actor: AuthenticatedActor,
+        command: SaveOrganizationSetup | PatchOrganizationSetup,
+        request_id: str,
     ) -> OrganizationSetupSnapshot:
         async with self._transactions(actor, write=True) as repository:
             await repository.lock_setup()
             await repository.require_actor(admin=True)
             current = await repository.read_setup()
-            changed_groups = current.changed_groups(command)
-            if current.setup_status == "COMPLETED" and not changed_groups:
+            resolved = current.resolve_setup(command)
+            changed_groups = current.changed_groups(resolved)
+            if not changed_groups:
                 return current
             if command.expected_revision != current.revision:
                 raise ConfigurationConflict(current.revision)
 
             at = self._clock()
-            selected_id = command.calendar.holiday_calendar_version_id
-            if selected_id is not None and (
-                current.calendar is None
-                or selected_id != current.calendar.holiday_calendar_version_id
+            if (
+                resolved.calendar is not None
+                and resolved.localization is not None
+                and (selected_id := resolved.calendar.holiday_calendar_version_id) is not None
+                and (
+                    current.calendar is None
+                    or selected_id != current.calendar.holiday_calendar_version_id
+                )
             ):
                 selected = next(
                     (entry for entry in current.holiday_catalog if entry.id == selected_id), None
                 )
                 if selected is None:
-                    raise InvalidHolidayCalendar("HOLIDAY_CALENDAR_NOT_FOUND")
-                today = at.astimezone(ZoneInfo(command.localization.timezone)).date()
+                    raise InvalidOrganizationSetup(
+                        "calendar.holiday_calendar_version_id", "HOLIDAY_CALENDAR_NOT_FOUND"
+                    )
+                today = at.astimezone(ZoneInfo(resolved.localization.timezone)).date()
                 if not selected.coverage_start <= today <= selected.coverage_end:
-                    raise InvalidHolidayCalendar("HOLIDAY_COVERAGE_UNAVAILABLE")
+                    raise InvalidOrganizationSetup(
+                        "calendar.holiday_calendar_version_id", "HOLIDAY_COVERAGE_UNAVAILABLE"
+                    )
 
             return await repository.save_setup(
-                command,
+                resolved,
                 previous=current,
                 changed_groups=changed_groups,
                 at=at,

@@ -17,13 +17,20 @@ describe("conversation navigation dismissal", () => {
 
   it("keeps mobile keyboard navigation inside the drawer and restores the pane on Escape", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-    renderWithAppProviders(<Sidebar />);
+    renderWithAppProviders(
+      <>
+        <Sidebar />
+        <dialog open><button type="button">Setup dialog control</button></dialog>
+      </>,
+    );
     const toggle = screen.getByRole("button", { name: "Ẩn hoặc hiện danh sách cuộc trò chuyện" });
     expect(toggle).toHaveFocus();
     const pane = screen.getByRole("main");
     expect(pane.inert).toBe(true);
     fireEvent.keyDown(toggle, { key: "Tab", shiftKey: true });
     expect(screen.getByRole("button", { name: "en" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Setup dialog control" }), { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(pane.inert).toBe(false);

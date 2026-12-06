@@ -38,16 +38,22 @@ from app.modules.organization.domain.configuration import (
     OrganizationIdentity,
     OrganizationSetupSnapshot,
     OrganizationStatus,
-    SaveOrganizationSetup,
+    ResolvedOrganizationSetup,
     WorkingCalendar,
     Workspace,
 )
 from app.modules.organization.domain.roles import MembershipRole
 
 
-async def _set_scope(session: AsyncSession, organization_id: UUID) -> None:
+async def _set_scope(
+    session: AsyncSession, organization_id: UUID, *, membership_id: UUID | None = None
+) -> None:
     await session.execute(
-        text("SELECT set_config('app.organization_id', :org, true)"), {"org": str(organization_id)}
+        text("""
+            SELECT set_config('app.organization_id', :org, true),
+                   set_config('app.membership_id', :member, true)
+        """),
+        {"org": str(organization_id), "member": str(membership_id) if membership_id else ""},
     )
 
 
@@ -137,7 +143,9 @@ class SqlAlchemyOrganizationConfigurationRepository:
                 "name": org.name,
                 "slug": org.slug,
                 "description": profile.description,
-                "industry": profile.industry,
+                "organization_type": profile.organization_type,
+                "industries": profile.industries,
+                "business_activities": profile.business_activities,
                 "size_range": profile.size_range,
                 "logo_url": profile.logo_url,
                 "website": profile.website,
@@ -198,13 +206,20 @@ class SqlAlchemyOrganizationConfigurationRepository:
 
     async def save_setup(
         self,
-        command: SaveOrganizationSetup,
+        command: ResolvedOrganizationSetup,
         *,
         previous: OrganizationSetupSnapshot,
         changed_groups: tuple[ConfigurationGroup, ...],
         at: datetime,
         request_id: str,
     ) -> OrganizationSetupSnapshot:
+        if "organization_name" in changed_groups:
+            renamed = await self._session.scalar(
+                text("SELECT public.rename_current_organization(:name, :at)"),
+                {"name": command.organization_name, "at": at},
+            )
+            if renamed is not True:
+                raise ConfigurationForbidden()
         if "profile" in changed_groups:
             await self._session.execute(
                 update(OrganizationProfileModel)
@@ -219,20 +234,21 @@ class SqlAlchemyOrganizationConfigurationRepository:
             )
 
         revision = previous.revision + 1
-        await self._session.execute(
+        localization = command.localization
+        settings = (
             update(OrganizationSettingsModel)
             .where(OrganizationSettingsModel.organization_id == self._org)
-            .values(
-                **command.localization.model_dump(),
-                revision=revision,
-                setup_completed_at=previous.setup_completed_at or at,
-                setup_completed_by_membership_id=(
-                    previous.setup_completed_by_membership_id or self._actor.membership_id
-                ),
-                updated_at=at,
-            )
+            .values(revision=revision, updated_at=at)
         )
-        if "calendar" in changed_groups:
+        if localization is not None and "localization" in changed_groups:
+            settings = settings.values(**localization.model_dump())
+        if localization is not None and previous.setup_completed_at is None:
+            settings = settings.values(
+                setup_completed_at=at,
+                setup_completed_by_membership_id=self._actor.membership_id,
+            )
+        await self._session.execute(settings)
+        if command.calendar is not None and "calendar" in changed_groups:
             hours = command.calendar.model_dump()
             await self._session.execute(
                 insert(OrganizationWorkingCalendarModel)
@@ -320,7 +336,7 @@ class SqlAlchemyOrganizationConfigurationTransactions:
                     text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 )
             await session.execute(text("SET LOCAL ROLE app_runtime"))
-            await _set_scope(session, actor.organization_id)
+            await _set_scope(session, actor.organization_id, membership_id=actor.membership_id)
             yield SqlAlchemyOrganizationConfigurationRepository(session, actor)
 
 
