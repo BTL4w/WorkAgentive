@@ -3,8 +3,8 @@
 from sqlalchemy import ForeignKeyConstraint, UniqueConstraint
 
 from app.core.database import Base
+from app.modules.assistant.adapters import continuation_models, session_models, session_usage_models
 from app.modules.assistant.adapters import database_models as assistant_models
-from app.modules.assistant.adapters import session_models, session_usage_models
 from app.modules.audit.adapters import database_models as audit_models
 from app.modules.automations.adapters import database_models as automation_models
 from app.modules.automations.adapters import delivery_models
@@ -30,6 +30,7 @@ from app.modules.work.planning.assignment.adapters import database_models as tea
 from app.modules.work.planning.assignment.adapters import recommendation_models
 
 _MODEL_MODULES = (
+    continuation_models,
     session_models,
     session_usage_models,
     reporting_models,
@@ -127,6 +128,13 @@ def test_active_phase_tables_are_registered() -> None:
         "risk_review_events",
         "risk_notifications",
         "organizations",
+        "organization_profiles",
+        "organization_settings",
+        "workspaces",
+        "organization_working_calendars",
+        "organization_calendar_exceptions",
+        "holiday_calendar_versions",
+        "holiday_calendar_dates",
         "users",
         "memberships",
         "auth_sessions",
@@ -185,7 +193,16 @@ def test_active_phase_tables_are_registered() -> None:
 
 
 def test_tenant_tables_require_organization_id() -> None:
-    for table_name in ("memberships", "auth_sessions", "audit_events"):
+    for table_name in (
+        "memberships",
+        "auth_sessions",
+        "audit_events",
+        "organization_profiles",
+        "organization_settings",
+        "workspaces",
+        "organization_working_calendars",
+        "organization_calendar_exceptions",
+    ):
         column = Base.metadata.tables[table_name].c.organization_id
         assert column.nullable is False
 

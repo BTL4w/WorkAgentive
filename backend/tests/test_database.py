@@ -49,12 +49,16 @@ def test_metadata_has_stable_constraint_naming_convention() -> None:
     assert NAMING_CONVENTION["fk"].startswith("fk_%(table_name)s")
 
 
-def test_alembic_environment_has_one_adaptive_review_head() -> None:
+def test_alembic_environment_has_one_organization_configuration_head() -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0055_adaptive_planning_review"]
+    assert scripts.get_heads() == ["0056_organization_configuration"]
+    configuration = scripts.get_revision("0056_organization_configuration")
+    assert (
+        configuration is not None and configuration.down_revision == "0055_adaptive_planning_review"
+    )
     review = scripts.get_revision("0055_adaptive_planning_review")
     assert review is not None and review.down_revision == "20261201_orch_token_usage"
     usage = scripts.get_revision("20261201_orch_token_usage")
