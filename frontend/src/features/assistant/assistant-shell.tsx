@@ -51,8 +51,10 @@ export function AssistantShell({
   initialConversationId = null,
   conversationId,
   activeSection = "assistant",
+  workspaceName,
   workspaceTitle,
   workspaceContent,
+  accountAction,
   onOpenAssistant,
   onContinueManually,
   onOpenProjects,
@@ -69,8 +71,10 @@ export function AssistantShell({
   initialConversationId?: string | null;
   conversationId?: string | null;
   activeSection?: AssistantNavigationSection;
+  workspaceName?: string;
   workspaceTitle?: string;
   workspaceContent?: ReactNode;
+  accountAction?: ReactNode;
   onOpenAssistant?: () => void;
   onContinueManually?: () => void;
   onOpenProjects?: () => void;
@@ -362,6 +366,8 @@ export function AssistantShell({
       onOpenPeopleCapacity={onOpenPeopleCapacity}
       onOpenEvaluations={onOpenEvaluations}
       onAssignTask={onAssignTask}
+      workspaceName={workspaceName}
+      accountAction={accountAction}
       isLoggingOut={isLoggingOut}
       logoutError={logoutError}
       onLogout={onLogout}
@@ -413,7 +419,7 @@ export function AssistantShell({
       </div> : <div className="assistant-workspace-pane">
         <header className="assistant-workspace-header">
           <div className="assistant-workspace-breadcrumb">
-            <p>{actor.membership.organization_name}</p>
+            <p>{workspaceName ?? actor.membership.organization_name}</p>
             <span className="assistant-workspace-sep" aria-hidden="true">/</span>
             <div id="workspace-title">{workspaceTitle}</div>
           </div>

@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, type ReactNode } from "react";
 
+import { setSetupOffered } from "@/features/organization/setup-invitation";
 import type { MeResponse } from "@/shared/api/contracts";
 
 import {
@@ -40,7 +41,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loginMutation = useMutation({
     mutationFn: loginRequest,
     onSuccess: (actor) => {
+      setSetupOffered(actor.membership, false);
       queryClient.removeQueries({ queryKey: ["work"] });
+      queryClient.removeQueries({ queryKey: ["organization"] });
       queryClient.setQueryData<SessionSnapshot>(sessionQueryKey, {
         actor,
         reason: null,
@@ -50,10 +53,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logoutMutation = useMutation({
     mutationFn: logoutRequest,
     onMutate: async () => {
-      await queryClient.cancelQueries({ queryKey: ["work"] });
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["work"] }),
+        queryClient.cancelQueries({ queryKey: ["organization"] }),
+      ]);
     },
     onSuccess: () => {
+      const actor = queryClient.getQueryData<SessionSnapshot>(sessionQueryKey)?.actor;
+      if (actor) setSetupOffered(actor.membership, false);
       queryClient.removeQueries({ queryKey: ["work"] });
+      queryClient.removeQueries({ queryKey: ["organization"] });
       queryClient.setQueryData<SessionSnapshot>(sessionQueryKey, {
         actor: null,
         reason: "AUTHENTICATION_REQUIRED",

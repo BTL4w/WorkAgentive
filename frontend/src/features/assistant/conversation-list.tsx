@@ -1,5 +1,5 @@
 import { useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { MeResponse } from "@/shared/api/contracts";
 import { WorkAgentiveMark, WorkAgentiveWordmark } from "@/shared/brand/workagentive-logo";
@@ -29,6 +29,8 @@ export function ConversationList({
   onOpenPeopleCapacity,
   onOpenEvaluations,
   onAssignTask,
+  workspaceName,
+  accountAction,
   isLoggingOut = false,
   logoutError = false,
   onLogout,
@@ -47,6 +49,8 @@ export function ConversationList({
   onOpenPeopleCapacity?: () => void;
   onOpenEvaluations?: () => void;
   onAssignTask?: () => void;
+  workspaceName?: string;
+  accountAction?: ReactNode;
   isLoggingOut?: boolean;
   logoutError?: boolean;
   onLogout?: () => void | Promise<void>;
@@ -169,6 +173,8 @@ export function ConversationList({
         </div>
         {!collapsed ? <>
           <p className="assistant-account-context">{work(`role.${actor.membership.role}`)} · {actor.membership.organization_name}</p>
+          {workspaceName && <p className="assistant-account-context break-words">{workspaceName}</p>}
+          {accountAction}
           <div className="assistant-account-actions">
             <LocaleSwitcher />
             {onLogout ? <button

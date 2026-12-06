@@ -81,11 +81,15 @@ function useMutationAttempt() {
 
 export function WorkWorkspace({
   actor,
+  workspaceName,
+  accountAction,
   isLoggingOut = false,
   logoutError = false,
   onLogout,
 }: {
   actor: MeResponse;
+  workspaceName?: string;
+  accountAction?: ReactNode;
   isLoggingOut?: boolean;
   logoutError?: boolean;
   onLogout?: () => void | Promise<void>;
@@ -293,6 +297,8 @@ export function WorkWorkspace({
     <>
       <AiAssistant
         actor={actor}
+        workspaceName={workspaceName}
+        accountAction={accountAction}
         conversationId={initialConversationId}
         activeSection={assignmentMode ? "assignTask" : view === "aiAssistant" ? "assistant" : view}
         workspaceTitle={pageTitle}

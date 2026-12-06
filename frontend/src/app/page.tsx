@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import { useAuth } from "@/features/auth/auth-provider";
+import { OrganizationWorkspace } from "@/features/organization/organization-setup";
 import { WorkWorkspace } from "@/features/work/workspace";
 
 export default function HomePage() {
@@ -61,13 +62,21 @@ export default function HomePage() {
   return (
     <main className="min-h-screen bg-[var(--background)]">
       <Suspense fallback={<CenteredStatus message={common("loadingSession")} />}>
-        <WorkWorkspace
+        <OrganizationWorkspace
           key={`${actor.membership.organization_id}:${actor.membership.id}`}
           actor={actor}
-          isLoggingOut={isLoggingOut}
-          logoutError={logoutFailed}
-          onLogout={handleLogout}
-        />
+        >
+          {({ workspaceName, accountAction }) => (
+            <WorkWorkspace
+              actor={actor}
+              workspaceName={workspaceName}
+              accountAction={accountAction}
+              isLoggingOut={isLoggingOut}
+              logoutError={logoutFailed}
+              onLogout={handleLogout}
+            />
+          )}
+        </OrganizationWorkspace>
       </Suspense>
     </main>
   );
