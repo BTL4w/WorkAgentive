@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import BaseModel
 
 from app.modules.assistant.adapters.agent_runtime import resolve_planned_chat_context
 from app.modules.assistant.adapters.assignment_tools import (
@@ -47,6 +48,11 @@ from work_management_ai.agents.orchestrator.contracts import (
     OrchestratorInput,
     StepMode,
 )
+from work_management_ai.model_gateway.contracts import (
+    StructuredModelRequest,
+    StructuredModelResponse,
+)
+from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentBudget,
@@ -160,7 +166,7 @@ async def test_assignment_bridge_rejects_unknown_tool_without_application_call()
 
 
 @pytest.mark.asyncio
-async def test_explicit_assignment_resolver_normalizes_quoted_exact_references() -> None:
+async def test_explicit_assignment_resolver_uses_model_interpretation_and_exact_records() -> None:
     actor = AuthenticatedActor(
         user_id=uuid4(),
         email="manager@example.test",
@@ -182,12 +188,55 @@ async def test_explicit_assignment_resolver_normalizes_quoted_exact_references()
             items = (member,) if query == "Lan" else ()
             return MemberPage(items=items, page=1, page_size=2, total=len(items))
 
-    resolver = AssistantAssignmentContextResolver(tasks=Tasks(), members=Members())
+    class Actors:
+        async def resolve(self, *, organization_id, membership_id):
+            assert (organization_id, membership_id) == (actor.organization_id, actor.membership_id)
+            return actor
 
-    result = await resolver.resolve_exact_assignment(
-        actor=actor,
-        message='Assign task "Launch brief" to "Lan"',
+    resolver = AssistantAssignmentContextResolver(
+        tasks=Tasks(),
+        members=Members(),
+        command_gateway=MockModelGateway(
+            fixtures={
+                "assignment_command.vi.resolve": {
+                    "command": {"task_title": "Launch brief", "assignee_name": "Lan"}
+                }
+            }
+        ),
     )
+
+    message = "Nhờ bạn để Lan phụ trách Launch brief nhé."
+    context = await resolve_planned_chat_context(
+        OrchestratorInput(
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            message=message,
+            locale="vi",
+            active_context=ActiveConversationContext(recent_messages=()),
+            actor=ActorReference(
+                organization_id=actor.organization_id, membership_id=actor.membership_id
+            ),
+        ),
+        ExecutionPlan(
+            objectives=(message,),
+            response_language="vi",
+            steps=(
+                ExecutionStep(
+                    step_id="assignment",
+                    target_agent_id=AgentId.ASSIGNMENT,
+                    target_agent_version="1.0.0",
+                    capability="assignment.assign_task_explicitly",
+                    objective="Resolve and execute the current assignment command.",
+                    typed_input={},
+                    mode=StepMode.EXPLICIT_WRITE,
+                ),
+            ),
+        ),
+        actors=Actors(),
+        assignment=resolver,
+        daily_update=None,
+    )
+    result = context.exact_assignment
 
     assert result is not None
     assert result.task_id == task.id
@@ -217,11 +266,22 @@ async def test_explicit_assignment_resolver_returns_clarification_for_ambiguous_
         async def list_members(self, **_):
             return MemberPage(items=(member,), page=1, page_size=2, total=1)
 
-    resolver = AssistantAssignmentContextResolver(tasks=Tasks(), members=Members())
+    resolver = AssistantAssignmentContextResolver(
+        tasks=Tasks(),
+        members=Members(),
+        command_gateway=MockModelGateway(
+            fixtures={
+                "assignment_command.en.resolve": {
+                    "command": {"task_title": "Task A", "assignee_name": "Lan"}
+                }
+            }
+        ),
+    )
 
     result = await resolver.resolve_assignment(
         actor=actor,
         message="Assign Task A to Lan",
+        locale="en",
     )
 
     assert result.exact_context is None
@@ -251,8 +311,16 @@ async def test_explicit_assignment_resolver_rejects_unique_substring_matches() -
             return MemberPage(items=(member,), page=1, page_size=100, total=1)
 
     result = await AssistantAssignmentContextResolver(
-        tasks=Tasks(), members=Members()
-    ).resolve_assignment(actor=actor, message="Assign Task A to Lan")
+        tasks=Tasks(),
+        members=Members(),
+        command_gateway=MockModelGateway(
+            fixtures={
+                "assignment_command.en.resolve": {
+                    "command": {"task_title": "Task A", "assignee_name": "Lan"}
+                }
+            }
+        ),
+    ).resolve_assignment(actor=actor, message="Assign Task A to Lan", locale="en")
 
     assert result.exact_context is None
     assert result.issue == "TASK_AMBIGUOUS_OR_NOT_FOUND"
@@ -281,7 +349,7 @@ async def test_employee_explicit_assignment_resolution_returns_deterministic_den
 
     result = await AssistantAssignmentContextResolver(
         tasks=Tasks(), members=Members()
-    ).resolve_assignment(actor=actor, message="Assign Task A to Lan")
+    ).resolve_assignment(actor=actor, message="Assign Task A to Lan", locale="en")
 
     assert result.exact_context is None
     assert result.issue == "ASSIGNMENT_FORBIDDEN"
@@ -289,7 +357,7 @@ async def test_employee_explicit_assignment_resolution_returns_deterministic_den
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("project_name", ["Atlas", "Invented"])
-async def test_team_request_resolves_only_project_named_by_user(project_name: str) -> None:
+async def test_team_request_resolves_only_exact_authorized_project(project_name: str) -> None:
     actor = AuthenticatedActor(
         user_id=uuid4(),
         email="manager@example.test",
@@ -303,8 +371,8 @@ async def test_team_request_resolves_only_project_named_by_user(project_name: st
 
     class Projects:
         async def list_projects(self, *, query, **_):
-            assert query == "Atlas"
-            return SimpleNamespace(items=(project,), total=1)
+            items = (project,) if query == "Atlas" else ()
+            return SimpleNamespace(items=items, total=len(items))
 
     class Actors:
         async def resolve(
@@ -612,16 +680,16 @@ async def test_exact_derive_replay_survives_crash_before_automatic_confirmation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("original_message", "allowed", "truncated"),
+    ("original_message", "is_command", "allowed", "truncated"),
     [
-        ('Assign "Launch brief" to "Lan"', True, None),
-        ("Who is free next week?", False, None),
-        ('Assign "Launch brief" to "Lan"', False, "task"),
-        ('Assign "Launch brief" to "Lan"', False, "member"),
+        ('Could you put Lan in charge of "Launch brief"?', True, True, None),
+        ("Who is free next week?", False, False, None),
+        ('Assign "Launch brief" to "Lan"', True, False, "task"),
+        ('Assign "Launch brief" to "Lan"', True, False, "member"),
     ],
 )
 async def test_goal_explicit_command_uses_the_original_user_turn(
-    original_message: str, allowed: bool, truncated: str | None
+    original_message: str, is_command: bool, allowed: bool, truncated: str | None
 ) -> None:
     from app.modules.assistant.adapters.assignment_tools import (
         AssistantAssignmentExplicitCommandAdapter,
@@ -665,10 +733,28 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
         async def read(self, _handoff):
             return original_message
 
+    class CommandGateway(MockModelGateway):
+        async def generate_structured[OutputT: BaseModel](
+            self, request: StructuredModelRequest[OutputT]
+        ) -> StructuredModelResponse[OutputT]:
+            assert [item.content for item in request.messages if item.role == "user"] == [
+                original_message
+            ]
+            return await super().generate_structured(request)
+
     reader = AssistantAssignmentExplicitCommandAdapter(
         source_turn=Source(),
         actor_resolver=Actors(),
         resolver=AssistantAssignmentContextResolver(tasks=Tasks(), members=Members()),
+        command_gateway=CommandGateway(
+            fixtures={
+                "assignment_command.en.resolve": {
+                    "command": {"task_title": "Launch brief", "assignee_name": "Lan"}
+                    if is_command
+                    else None
+                }
+            }
+        ),
     )
     command = await reader.read(
         AgentHandoffV2(

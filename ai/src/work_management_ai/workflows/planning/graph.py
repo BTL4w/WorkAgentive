@@ -30,10 +30,7 @@ from work_management_ai.schemas.planning import (
     PlanningModelOutput,
 )
 from work_management_ai.tracing import NoopTracePort, TraceMetadata, TracePort, record_safely
-from work_management_ai.workflows.planning.calendar_evidence import (
-    mentioned_calendar_dates,
-    start_date_question,
-)
+from work_management_ai.workflows.planning.calendar_evidence import start_date_question
 from work_management_ai.workflows.planning.context import (
     PermittedPlanningContext,
     PlanningContextPort,
@@ -297,14 +294,8 @@ class PlanningGraph:
             answers = state["manager_answers"]
             questions = state.get("answered_questions", ("",) * len(answers))
             answer_dates = state.get("manager_answer_dates", (None,) * len(answers))
-            calendar_dates = tuple(
-                tuple(sorted(mentioned_calendar_dates(source, state["locale"], reference_date=day)))
-                for source, day in zip(
-                    (state["user_brief"], *answers),
-                    (state.get("brief_date"), *answer_dates),
-                    strict=True,
-                )
-            )
+            brief_date = state.get("brief_date")
+            confirmed_start_date = state.get("confirmed_start_date")
             try:
                 intake = await self._model_gateway.generate_structured(
                     StructuredModelRequest(
@@ -312,9 +303,11 @@ class PlanningGraph:
                         messages=build_planning_intake_messages(
                             locale=state["locale"],
                             user_brief=state["user_brief"],
-                            clarifications=tuple(zip(questions, answers, strict=True)),
-                            calendar_dates=calendar_dates,
-                            confirmed_start_date=state.get("confirmed_start_date"),
+                            clarifications=tuple(
+                                zip(questions, answers, answer_dates, strict=True)
+                            ),
+                            brief_date=brief_date,
+                            confirmed_start_date=confirmed_start_date,
                         ),
                         output_schema=PlanningIntake,
                         timeout_seconds=30,
@@ -326,8 +319,10 @@ class PlanningGraph:
                     validation_result=_single_error("PLANNING_INTAKE_UNAVAILABLE"),
                 )
             else:
-                start = intake.parsed.start_date
-                if start is not None and any(start in dates for dates in calendar_dates):
+                start = intake.parsed.resolve_start_date(
+                    (brief_date, *answer_dates), confirmed_start_date
+                )
+                if start is not None:
                     updates["confirmed_start_date"] = start
                 question = intake.parsed.question
                 if question is None and "confirmed_start_date" in updates:

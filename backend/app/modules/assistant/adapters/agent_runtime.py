@@ -165,12 +165,6 @@ class CurrentActorResolverPort(Protocol):
     ) -> AuthenticatedActor | None: ...
 
 
-class AssignmentContextResolverPort(Protocol):
-    async def resolve_assignment(
-        self, *, actor: AuthenticatedActor, message: str
-    ) -> ExactAssignmentResolution: ...
-
-
 def resolve_ambient_planning_context(
     messages: tuple[AssistantMessage, ...],
 ) -> ActivePlanningContext | None:
@@ -627,9 +621,13 @@ async def resolve_planned_chat_context(
     actors: CurrentActorResolverPort,
     assignment: AssistantAssignmentContextResolver | None,
     daily_update: DailyUpdateContextResolver | None,
+    assignment_command_gateway: ModelGateway | None = None,
 ) -> ActiveConversationContext:
     context = value.active_context
     daily = tuple(step for step in plan.steps if step.target_agent_id is AgentId.DAILY_UPDATE)
+    assignments = tuple(
+        step for step in plan.steps if step.capability == "assignment.assign_task_explicitly"
+    )
     projects = tuple(
         step
         for step in plan.steps
@@ -638,12 +636,19 @@ async def resolve_planned_chat_context(
         and not (plan.recommend_team_after_project and step.depends_on)
     )
     needs_daily = bool(daily) and daily_update is not None and context.daily_update is None
+    needs_assignment = (
+        len(assignments) == 1
+        and assignments[0].target_agent_id is AgentId.ASSIGNMENT
+        and assignments[0].mode is StepMode.EXPLICIT_WRITE
+        and assignment is not None
+        and context.exact_assignment is None
+    )
     needs_project = (
         bool(projects)
         and assignment is not None
         and (context.active_team is None or context.active_team.requested_operation is None)
     )
-    if not needs_daily and not needs_project:
+    if not needs_daily and not needs_project and not needs_assignment:
         return context
     actor = await actors.resolve(
         organization_id=value.actor.organization_id, membership_id=value.actor.membership_id
@@ -666,14 +671,15 @@ async def resolve_planned_chat_context(
             except ValidationError:
                 pass
             else:
-                if request.grounded_in(value.message):
-                    resolved, issue = await daily_update.resolve(
-                        actor=actor,
-                        task_title=request.task_title,
-                        draft_reference=request.draft_reference,
-                        report=request.report_text,
-                        locale=value.locale,
-                    )
+                resolved, issue = await daily_update.resolve(
+                    actor=actor,
+                    task_title=request.task_title,
+                    draft_reference=str(request.draft_reference)
+                    if request.draft_reference
+                    else None,
+                    report=value.message,
+                    locale=value.locale,
+                )
         context = context.model_copy(
             update={"daily_update": resolved, "daily_update_resolution_issue": issue}
         )
@@ -696,14 +702,29 @@ async def resolve_planned_chat_context(
                 except ValidationError:
                     pass
                 else:
-                    if reference.project_name.strip() and reference.project_name in value.message:
-                        resolution = await assignment.resolve_project(
-                            actor=actor, project_name=reference.project_name, operation=operation
-                        )
+                    resolution = await assignment.resolve_project(
+                        actor=actor, project_name=reference.project_name, operation=operation
+                    )
         context = context.model_copy(
             update={
                 "active_team": resolution.team_context or context.active_team,
                 "assignment_resolution_issue": resolution.issue,
+            }
+        )
+    if needs_assignment and assignment is not None:
+        resolution = await assignment.resolve_assignment(
+            actor=actor,
+            message=value.message,
+            locale=value.locale,
+            command_gateway=assignment_command_gateway,
+        )
+        issue = resolution.issue
+        if resolution.exact_context is None and issue is None:
+            issue = "TASK_AMBIGUOUS_OR_NOT_FOUND"
+        context = context.model_copy(
+            update={
+                "exact_assignment": resolution.exact_context,
+                "assignment_resolution_issue": issue,
             }
         )
     return context
@@ -850,6 +871,7 @@ def build_execution_engine_factory(
             actors=actor_resolver,
             assignment=project_context_resolver,
             daily_update=daily_update_context_resolver,
+            assignment_command_gateway=recording_gateway,
         )
 
     def factory(recorder: ExecutionRecorderPort) -> AgentExecutionEngine:
@@ -895,7 +917,6 @@ class AssistantTurnExecutor:
         transaction_factory: AssistantTransactionFactory,
         registry: AgentRegistry,
         engine_factory: Callable[[ExecutionRecorderPort], AgentExecutionEngine],
-        assignment_context_resolver: AssignmentContextResolverPort | None = None,
         block_projector: Any = None,
         planning_drafts: PlanningDraftService | None = None,
         planning_runs: PlanningRunService | None = None,
@@ -912,7 +933,6 @@ class AssistantTurnExecutor:
         self._transactions = transaction_factory
         self._registry = registry
         self._engine_factory = engine_factory
-        self._assignment_context_resolver = assignment_context_resolver
 
     async def execute_job(self, *, job: AssistantJob, actor: AuthenticatedActor) -> None:
         with retrieval_job_scope(job):
@@ -1091,16 +1111,6 @@ class AssistantTurnExecutor:
                         requested_operation=requested_operation,
                     )
                     break
-        exact_assignment = None
-        assignment_resolution_issue = None
-        if self._assignment_context_resolver is not None:
-            assignment_resolution = await self._assignment_context_resolver.resolve_assignment(
-                actor=actor, message=turn.objective
-            )
-            exact_assignment = assignment_resolution.exact_context
-            assignment_resolution_issue = assignment_resolution.issue
-            if assignment_resolution.team_context is not None:
-                active_team = assignment_resolution.team_context
         recorder = PostgreSQLExecutionRecorder(
             transaction_factory=self._transactions,
             registry=self._registry,
@@ -1141,8 +1151,6 @@ class AssistantTurnExecutor:
                         recent_messages=tuple(excerpts),
                         active_planning=active_planning,
                         active_team=active_team,
-                        exact_assignment=exact_assignment,
-                        assignment_resolution_issue=assignment_resolution_issue,
                     ),
                 ),
                 recorder=recorder,

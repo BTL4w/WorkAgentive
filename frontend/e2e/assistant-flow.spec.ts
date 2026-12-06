@@ -194,7 +194,7 @@ test("combined Project and team request checkpoints approval before recommending
   const selectedNam = await page.locator(".assistant-team-recommendation").getByText("Đỗ Ngọc Nam").count() > 0;
   const oldName = selectedNam ? "Đỗ Ngọc Nam" : "Bùi Thảo Nguyên";
   const newName = selectedNam ? "Bùi Thảo Nguyên" : "Đỗ Ngọc Nam";
-  await send(page, `Thay ${oldName} bằng ${newName} vì cần điều chỉnh đội cho kiểm thử.`);
+  await send(page, `Thay "${oldName}" bằng "${newName}" vì cần điều chỉnh đội cho kiểm thử.`);
   await expect(page.getByRole("heading", { name: "Phiên bản 2" })).toBeVisible();
   await expect(page.getByText("Đề xuất v1 chỉ đọc vì đã có phiên bản mới hơn.")).toBeVisible();
   await page.getByRole("button", { name: "Phê duyệt đội ngũ" }).click();

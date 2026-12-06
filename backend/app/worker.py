@@ -607,7 +607,10 @@ async def _run_worker_with_tracing(
 
     retrieval_projector = RetrievalBlockProjector(retrieval_runtime.budgets, planning_projector)
     assignment_contexts = AssistantAssignmentContextResolver(
-        tasks=task_service, members=member_service, projects=project_service
+        tasks=task_service,
+        members=member_service,
+        projects=project_service,
+        command_gateway=model_gateway,
     )
     daily_update_contexts = DailyUpdateContextResolver(tasks=task_service, updates=daily_updates)
     turn_executor = AssistantTurnExecutor(
@@ -642,7 +645,6 @@ async def _run_worker_with_tracing(
         planning_drafts=planning_drafts,
         planning_runs=planning_run_service,
         progressive_planning_enabled=settings.progressive_planning_enabled,
-        assignment_context_resolver=assignment_contexts,
     )
     from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
     from app.modules.assistant.adapters.candidate_specialists import CandidateSpecialists
@@ -740,7 +742,7 @@ async def _run_worker_with_tracing(
         assignment = await assignment_contexts.resolve_assignment(
             actor=actor,
             message=turn.objective,
-            require_complete=True,
+            locale=turn.locale,
         )
         if assignment.exact_context is not None:
             exact = assignment.exact_context

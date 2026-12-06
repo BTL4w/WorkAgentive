@@ -1,6 +1,7 @@
 """Coverage is a gate: missing boundary evidence and omitted locales cannot pass."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Literal
 
@@ -56,6 +57,21 @@ async def test_matrix_requires_twenty_measured_observations() -> None:
     assert len([row for row in report.observations if row.status == "NOT_RUN"]) == 6
     shortened = await run_progressive_planning_suite(cases[:-1], MockProgressiveEvaluationGateway())
     assert not shortened.passed and not shortened.coverage_complete
+
+
+@pytest.mark.asyncio
+async def test_goal_question_evaluation_accepts_natural_phrasing() -> None:
+    case = next(row for row in load_cases() if row.expected == "ASK_GOAL" and row.locale == "en")
+    candidate = deepcopy(case.candidate)
+    assert candidate is not None
+    candidate["decision"]["question"]["text"] = "What would you like this project to accomplish?"
+
+    report = await run_progressive_planning_suite(
+        [case.model_copy(update={"candidate": candidate})], MockProgressiveEvaluationGateway()
+    )
+
+    assert report.observations[0].status == "PASS"
+    assert report.observations[0].decision == "ASK_GOAL"
 
 
 @pytest.mark.asyncio

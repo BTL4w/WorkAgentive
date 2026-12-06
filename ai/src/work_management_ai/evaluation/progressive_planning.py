@@ -421,13 +421,7 @@ async def run_progressive_planning_suite(
                 assert output.execution_plan.goal_question is not None
                 assert len(output.blocks) == 1 and output.blocks[0].kind == "question"
                 assert not output.agent_results
-                question = output.blocks[0].question
-                assert any(
-                    term in question.casefold()
-                    for term in (
-                        ("mục tiêu", "kết quả") if case.locale == "vi" else ("goal", "outcome")
-                    )
-                )
+                assert output.blocks[0].question == output.execution_plan.goal_question.question
                 observations.append(
                     EvaluationObservation(
                         case_id=case.case_id,

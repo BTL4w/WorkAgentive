@@ -1,6 +1,7 @@
 """Isolated bounded retrieval/synthesis; all I/O crosses required authorized ports."""
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -10,8 +11,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import (
     ActorContextResolverPort,
-    PublicQueryValidatorPort,
-    PublicSearchIntent,
+    PublicSearchChoice,
+)
+from work_management_ai.agents.orchestrator.prompts.retrieval_v1 import (
+    PUBLIC_INTAKE_KEY,
+    public_intake_messages,
 )
 from work_management_ai.agents.retrieve.budget import (
     RetrievalBudget,
@@ -22,9 +26,9 @@ from work_management_ai.agents.retrieve.budget import (
 from work_management_ai.agents.retrieve.contracts import (
     GroundedSummary,
     RetrieveInput,
+    RetrieveLimits,
     RetrieveOutcome,
     RetrieveOutput,
-    RetrieveRequirement,
     RetrieveUsage,
     SourceBinding,
     SourceCoverage,
@@ -38,7 +42,6 @@ from work_management_ai.agents.retrieve.evidence import (
     synthesis_sources,
 )
 from work_management_ai.agents.retrieve.prompts.system_v1 import SYNTHESIS_INVOCATION_KEY, SYSTEM_V1
-from work_management_ai.agents.retrieve.public_intent import select_public_topic
 from work_management_ai.agents.retrieve.workflows.graph import RetrieveGraph, RetrieveState
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
@@ -104,7 +107,6 @@ class RetrieveHarness:
         is_cancelled: Callable[[], bool] | None = None,
         document_readiness: Literal["ABSENT", "PROCESSING", "FAILED"] | None = None,
         source_turns: SourceTurnTextPort | None = None,
-        public_query_validator: PublicQueryValidatorPort | None = None,
     ):
         self.gateway = model_gateway
         self.tools = tool_executor
@@ -112,7 +114,6 @@ class RetrieveHarness:
         self.usage, self.actors, self.activation = usage_port, actor_resolver, activation
         self.is_cancelled = is_cancelled or (lambda: False)
         self.source_turns = source_turns
-        self.public_query_validator = public_query_validator
         self.manifest = load_agent_manifest_resource(
             "work_management_ai.agents.retrieve", "agent.yaml"
         )
@@ -120,31 +121,76 @@ class RetrieveHarness:
             "work_management_ai.agents.retrieve", "agent.v2.yaml", GoalDirectedAgentManifest
         )
 
-    async def _intake_goal(self, handoff: AgentHandoffV2) -> RetrieveInput:
-        if self.source_turns is None or self.public_query_validator is None:
+    async def _intake_goal(self, handoff: AgentHandoffV2, budget: RetrievalBudget) -> RetrieveInput:
+        if self.source_turns is None:
             raise _PublicIntentRequired
         original = await self.source_turns.read(handoff)
-        span = select_public_topic(original, handoff.brief.objective)
-        if span is None:
+        digest = hashlib.sha256(original.encode()).hexdigest()
+        value = budget.checkpoint.goal_input
+        if value is not None:
+            if budget.checkpoint.goal_message_hash != digest:
+                raise _PublicIntentRequired
+            return value
+        if budget.checkpoint.model_attempts:
             raise _PublicIntentRequired
-        query = span.text
-        intent = PublicSearchIntent(
-            search_queries=(query,),
-            message_spans=(span,),
-            requirements=(RetrieveRequirement(requirement_id="topic", description=query),),
-        )
+        value = await self._interpret_public_request(handoff, original, budget)
         try:
-            intent.validate_message(original)
-            await self.public_query_validator.validate_public_intent(
-                intent.model_dump(mode="json"), original, handoff.actor
-            )
+            await budget.save(model_state="PENDING", goal_input=value, goal_message_hash=digest)
         except ValueError as error:
             raise _PublicIntentRequired from error
+        return value
+
+    async def _interpret_public_request(
+        self, handoff: AgentHandoffV2, original: str, budget: RetrievalBudget
+    ) -> RetrieveInput:
+        messages = public_intake_messages(original)
+        input_bound = (
+            sum(len(message.content.encode()) for message in messages)
+            + len(json.dumps(PublicSearchChoice.model_json_schema()).encode())
+            + 1024
+        )
+        output_bound = min(800, budget.limits.max_output_tokens_per_attempt)
+        try:
+            receipt = await budget.reserve_model(
+                input_tokens=input_bound, output_tokens=output_bound, operation="intake"
+            )
+        except RetrievalBudgetError as error:
+            raise _PublicIntentRequired from error
+        token = MODEL_ATTEMPT_SCOPE.set(receipt.attempt_no)
+        try:
+            response = await self.gateway.generate_structured(
+                StructuredModelRequest(
+                    invocation_key=PUBLIC_INTAKE_KEY,
+                    messages=messages,
+                    output_schema=PublicSearchChoice,
+                    timeout_seconds=min(
+                        handoff.budget.timeout_seconds, await budget.remaining_seconds()
+                    ),
+                    max_output_tokens=output_bound,
+                )
+            )
+        except ModelGatewayError as error:
+            await budget.record_model(
+                receipt,
+                error.usage if isinstance(error, ModelInvalidOutputError) else None,
+                safe_code="MODEL_UNAVAILABLE",
+            )
+            raise _PublicIntentRequired from error
+        finally:
+            MODEL_ATTEMPT_SCOPE.reset(token)
+        await budget.record_model(receipt, response.usage)
+        intent = response.parsed.intent
+        if intent is None or intent.source_mode not in {"WEB", "AUTO"}:
+            raise _PublicIntentRequired
         return RetrieveInput(
-            query=query,
+            query=intent.search_queries[0],
             locale=handoff.locale,
             search_queries=intent.search_queries,
             requirements=intent.requirements,
+            source_mode=intent.source_mode,
+            answer_mode=intent.answer_mode,
+            read_source_pages=intent.read_source_pages,
+            filters=intent.filters,
         )
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
@@ -166,14 +212,16 @@ class RetrieveHarness:
         try:
             async with asyncio.timeout(min(25, handoff.budget.timeout_seconds)):
                 await runner.guard()
-                runner.value = (
-                    await self._intake_goal(handoff)
-                    if isinstance(handoff, AgentHandoffV2)
-                    else RetrieveInput.model_validate(handoff.typed_input)
-                )
-                runner.budget = await RetrievalBudget.start(
-                    handoff=handoff, limits=runner.value.limits, usage_port=self.usage
-                )
+                if isinstance(handoff, AgentHandoffV2):
+                    runner.budget = await RetrievalBudget.start(
+                        handoff=handoff, limits=RetrieveLimits(), usage_port=self.usage
+                    )
+                    runner.value = await self._intake_goal(handoff, runner.budget)
+                else:
+                    runner.value = RetrieveInput.model_validate(handoff.typed_input)
+                    runner.budget = await RetrievalBudget.start(
+                        handoff=handoff, limits=runner.value.limits, usage_port=self.usage
+                    )
                 async with asyncio.timeout(await runner.budget.remaining_seconds()):
                     await runner.restore()
                     await RetrieveGraph().run(runner, runner.state)
@@ -195,6 +243,7 @@ class RetrieveHarness:
                     ),
                     observed_at=datetime.now(UTC),
                     safe_error_code="PUBLIC_QUERY_REQUIRED",
+                    usage=runner.usage(),
                 )
             )
         except (AgentPolicyError, RetrievalBudgetError) as error:
@@ -637,7 +686,7 @@ class _RetrieveRun:
         while self.budget.checkpoint.model_attempts < self.budget.limits.max_model_attempts:
             await self.guard()
             try:
-                if self.budget.checkpoint.model_attempts:
+                if self.budget.checkpoint.model_state == "RETRYABLE":
                     await self.budget.enter_node("synthesis_retry")
                 receipt = await self.budget.reserve_model(
                     input_tokens=inputs, output_tokens=outputs

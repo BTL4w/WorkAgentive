@@ -141,6 +141,7 @@ class Usage:
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
+        operation: Literal["intake", "synthesis"] = "synthesis",
     ) -> ModelReservation:
         from work_management_ai.agents.retrieve.budget import ModelReservation, RetrievalBudgetError
 
@@ -168,6 +169,7 @@ class Gateway(MockModelGateway):
         fixture: object | None = None,
         sequence: tuple[object, ...] | None = None,
         known_usage: bool = True,
+        public_intent: dict[str, object] | None = None,
     ):
         summary = (
             GroundedSummary(
@@ -182,7 +184,10 @@ class Gateway(MockModelGateway):
             else GroundedSummary(insufficient_evidence=True)
         )
         super().__init__(
-            fixtures={PROMPT_KEY: fixture if fixture is not None else summary},
+            fixtures={
+                PROMPT_KEY: fixture if fixture is not None else summary,
+                "retrieve.public_intent.v1": {"intent": public_intent},
+            },
             sequence_fixtures={PROMPT_KEY: sequence} if sequence else None,
             usage_fixtures={PROMPT_KEY: ModelUsage(100, 50)} if known_usage else None,
         )

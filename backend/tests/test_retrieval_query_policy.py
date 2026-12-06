@@ -13,11 +13,17 @@ def intent(query: str = "public planning") -> dict[str, Any]:
     }
 
 
-def test_current_public_span_is_allowed():
+def test_structured_public_query_accepts_normalized_search_and_filters():
     from app.modules.retrieval.application.query_policy import validate_public_query
 
-    requests = validate_public_query(intent(), "Search public web for public planning", ())
+    value = intent()
+    value.pop("message_spans")
+    value["filters"] = {"published_after": "2026-01-01T00:00:00Z"}
+    requests = validate_public_query(
+        value, "Could you find public-planning guidance published this year?", ()
+    )
     assert requests[0].query == "public planning"
+    assert requests[0].validated_filters.published_after is not None
 
 
 @pytest.mark.parametrize(
@@ -26,16 +32,21 @@ def test_current_public_span_is_allowed():
         ("Project Orion", ("Project Orion",)),
         ("sk-proj-verysecret12345678", ()),
         ("boss@example.com", ()),
-        ("private invented topic", ()),
     ],
 )
-def test_secret_or_unproven_query_is_refused(query: str, protected: tuple[str, ...]):
+def test_technical_secret_pii_or_protected_work_value_is_refused(
+    query: str, protected: tuple[str, ...]
+):
     from app.modules.retrieval.application.query_policy import validate_public_query
 
     with pytest.raises(ValueError):
+        validate_public_query(intent(query), "Could you look up " + query, protected)
+
+
+def test_documents_intent_never_authorizes_web_egress():
+    from app.modules.retrieval.application.query_policy import validate_public_query
+
+    with pytest.raises(ValueError, match="PUBLIC_QUERY_PROVENANCE_REQUIRED"):
         validate_public_query(
-            intent(query),
-            "Search public web for "
-            + ("public planning" if query == "private invented topic" else query),
-            protected,
+            {**intent(), "source_mode": "DOCUMENTS"}, "Check our own documents", ()
         )

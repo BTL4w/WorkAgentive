@@ -55,8 +55,6 @@ class AssignmentAgentState(TypedDict):
     handoff: AgentHandoff
     actor: ResolvedActorContext | None
     value: AssignmentAgentInput | None
-    selected_skill: str | None
-    skill_instructions: str
     tool_result: ToolExecutionResult | None
     snapshot: DeterministicSnapshot | None
     explanation: Explanation | None
@@ -67,7 +65,6 @@ class AssignmentAgentState(TypedDict):
     safe_error_code: str | None
     iterations_used: int
     tool_calls_used: int
-    model_refs: tuple[str, ...]
     goal_model_attempts: int | None
     goal_assignment_key: str | None
 

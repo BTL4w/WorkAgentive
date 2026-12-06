@@ -320,7 +320,6 @@ async def test_verified_risk_routes_through_hub_to_planning_proposal_only(
                 f"risk.{locale}.explain": {
                     "observation_explanations": [
                         {
-                            "text": "Review the recorded deadline",
                             "observation_ids": [context.observations[0].id],
                             "source_ids": [source],
                             "assertions": [

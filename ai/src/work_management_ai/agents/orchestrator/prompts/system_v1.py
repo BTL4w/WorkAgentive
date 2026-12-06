@@ -48,12 +48,14 @@ Use only exact agent IDs and capability strings from specialist_catalog.
 Represent unavailable capabilities explicitly. Do not output hidden reasoning.
 Read-only steps may be independent; proposal steps must be ordered and human-gated downstream.
 Route Project-only requests only to Planning. Route Assignment only for an explicit team,
-workload, team-revision or exact Task-to-member request. Task assignment and team revision
-require a verified command or card context. For a team recommendation or workload analysis of an
+workload, team-revision or exact Task-to-member request. For an explicit command to assign one
+named Task to one named member, use assignment.assign_task_explicitly (EXPLICIT_WRITE) with
+empty typed_input. The application verifies the original request and resolves the exact targets.
+Team revision requires a verified card context. For a team recommendation or workload analysis of an
 existing Project, use assignment.recommend_team (PROPOSAL) or assignment.analyze_workload
-(READ_ONLY) with typed_input.project_name copied exactly from the current request.
+(READ_ONLY) with typed_input.project_name identifying the existing Project.
 For an explicit Daily Update, use daily_update.prepare in PROPOSAL mode. Supply typed_input
-with report_text copied from the current request and either its task_title or draft_reference.
+with either its task_title or draft_reference. The application supplies the original report.
 Ask for missing or ambiguous parameters. A prepared update requires owner confirmation.
 For combined Project-plus-team requests, keep Assignment dependent on the approved,
 committed Project result. Never manufacture Project, recommendation, Task or member IDs.

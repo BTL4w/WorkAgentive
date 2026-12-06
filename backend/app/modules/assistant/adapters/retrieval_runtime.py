@@ -43,11 +43,13 @@ class RetrievalUsageAdapter:
         actor: AuthenticatedActor,
         run_id: UUID,
         lease: RetrievalLease,
+        goal_scope: bool = False,
         progress: Callable[[ProgressStatus, str], Awaitable[None]] | None = None,
     ):
         self.budgets, self.actor, self.run_id, self.lease = budgets, actor, run_id, lease
         self.receipts: dict[str, RetrievalReservation] = {}
         self.progress = progress
+        self.goal_scope = goal_scope
 
     async def remaining_seconds(self, *, retrieval: bool = False) -> float:
         return await self.budgets.remaining_seconds(
@@ -70,19 +72,25 @@ class RetrievalUsageAdapter:
         await self.budgets.record_attempt_result(self.actor, receipt, lease=self.lease, metadata={})
 
     async def reserve_model_attempt(
-        self, *, attempt_no: int, input_tokens: int, output_tokens: int
+        self,
+        *,
+        attempt_no: int,
+        input_tokens: int,
+        output_tokens: int,
+        operation: Literal["intake", "synthesis"] = "synthesis",
     ) -> ModelReservation:
+        storage_attempt = attempt_no - int(self.goal_scope and operation == "synthesis")
         receipt = await self.budgets.reserve_attempt(
             self.actor,
             self.run_id,
-            "synthesis",
-            attempt_no,
+            operation,
+            storage_attempt,
             "MODEL",
             lease=self.lease,
             token_bounds=(input_tokens, output_tokens),
         )
         self.receipts[str(receipt.id)] = receipt
-        if self.progress is not None:
+        if self.progress is not None and operation == "synthesis":
             await self.progress("RUNNING", str(attempt_no))
         return ModelReservation(reservation_id=str(receipt.id), attempt_no=attempt_no)
 
@@ -110,7 +118,7 @@ class RetrievalUsageAdapter:
             # and falls back to evidence. Other policy failures remain refusals.
             if str(error) != "RETRIEVAL_OBSERVED_USAGE_EXCEEDED":
                 raise
-        if self.progress is not None:
+        if self.progress is not None and receipt.operation_key == "synthesis":
             await self.progress("FAILED" if safe_code else "COMPLETED", str(reservation.attempt_no))
 
 
@@ -183,6 +191,7 @@ class RetrievalRuntime:
             actor=actor,
             run_id=run_id,
             lease=RetrievalLease(job.id, job.locked_by or "", job.attempt_count),
+            goal_scope=isinstance(handoff, AgentHandoffV2),
         )
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:

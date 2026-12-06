@@ -244,12 +244,12 @@ def fixtures(case: ReportingEvalCase) -> tuple[ReportingContext, dict[str, Any],
             }
         )
     semantic: dict[str, Any] = {
-        "passed": scenario not in ("cause", "forecast", "semantic_reject"),
+        "passed": scenario not in ("cause", "forecast", "semantic_reject", "words"),
         "claim_verdicts": [
             {
                 "block_id": block["id"],
                 "grounded": scenario not in ("cause", "forecast", "semantic_reject"),
-                "quantities_bound": True,
+                "quantities_bound": scenario != "words",
                 "no_unsupported_cause_or_forecast": scenario
                 not in ("cause", "forecast", "semantic_reject"),
                 "safe_codes": [],

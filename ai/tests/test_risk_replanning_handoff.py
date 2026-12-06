@@ -89,7 +89,6 @@ async def test_verified_risk_replan_is_bound_by_hub_to_planning(
                 f"risk.{locale}.explain": {
                     "observation_explanations": [
                         {
-                            "text": "Review recorded status",
                             "observation_ids": ["observation:0"],
                             "source_ids": ["task:1:v2"],
                             "assertions": [

@@ -152,7 +152,12 @@ def graph_with(
 
 def intake_fixtures() -> dict[str, object]:
     return {
-        f"planning.{locale}.intake": {"question": None, "start_date": "2026-08-10"}
+        f"planning.{locale}.intake": {
+            "question": None,
+            "start_date": "2026-08-10",
+            "start_source_index": 0,
+            "relative_days": None,
+        }
         for locale in ("vi", "en")
     }
 
@@ -191,8 +196,16 @@ async def test_missing_information_interrupt_resumes_to_proposal_interrupt() -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["10/08/2026", "bắt đầu từ ngày 10 tháng 8 tuần sau"])
-async def test_training_brief_waits_for_start_date_and_resumes_from_checkpoint(answer: str) -> None:
+@pytest.mark.parametrize(
+    "answer,start_date,relative_days",
+    [
+        ("10/08/2026", "2026-08-10", None),
+        ("bắt đầu từ thứ Hai tuần sau", None, 3),
+    ],
+)
+async def test_training_brief_waits_for_start_date_and_resumes_from_checkpoint(
+    answer: str, start_date: str | None, relative_days: int | None
+) -> None:
     brief = (
         "Tôi muốn 4 nhân viên Support mới học cách nhận, phân loại và chuyển tiếp ticket. "
         "Cuối tuần thứ hai, ít nhất 3/4 người phải tự xử lý đúng một ticket mẫu trong 15 phút."
@@ -200,7 +213,12 @@ async def test_training_brief_waits_for_start_date_and_resumes_from_checkpoint(a
     question = "Bạn muốn bắt đầu khóa đào tạo vào ngày nào để mình xếp lịch hai tuần?"
     graph, context, persistence = graph_with(
         {
-            "planning.vi.intake": {"question": question, "start_date": None},
+            "planning.vi.intake": {
+                "question": question,
+                "start_date": None,
+                "start_source_index": None,
+                "relative_days": None,
+            },
             "planning.vi.generate": load_fixture("vi"),
         }
     )
@@ -217,7 +235,12 @@ async def test_training_brief_waits_for_start_date_and_resumes_from_checkpoint(a
     restarted_graph = PlanningGraph(
         model_gateway=MockModelGateway(
             fixtures={
-                "planning.vi.intake": {"question": None, "start_date": "2026-08-10"},
+                "planning.vi.intake": {
+                    "question": None,
+                    "start_date": start_date,
+                    "start_source_index": 1,
+                    "relative_days": relative_days,
+                },
                 **generation_fixtures({"planning.vi.generate": load_fixture("vi")}),
             }
         ),
@@ -244,10 +267,15 @@ async def test_vietnamese_next_week_date_is_grounded_in_message_date() -> None:
     question = "Nhóm sẽ học vào những ngày nào?"
     graph, _, _ = graph_with(
         {
-            "planning.vi.intake": {"question": question, "start_date": "2026-12-07"},
+            "planning.vi.intake": {
+                "question": question,
+                "start_date": None,
+                "start_source_index": 0,
+                "relative_days": 3,
+            },
         }
     )
-    state = new_state(locale="vi", brief="Đào tạo Support bắt đầu ngày 7 tháng 12 tuần sau.")
+    state = new_state(locale="vi", brief="Đào tạo Support bắt đầu vào thứ Hai tuần sau.")
     state["brief_date"] = date(2026, 12, 4)
 
     result = await graph.run(state)
@@ -255,6 +283,33 @@ async def test_vietnamese_next_week_date_is_grounded_in_message_date() -> None:
     assert result.state.get("confirmed_start_date") == date(2026, 12, 7)
     assert result.interrupt is not None
     assert result.interrupt.payload["question"] == question
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_index,brief_date", [(0, None), (1, date(2026, 12, 4))])
+async def test_relative_start_requires_an_existing_message_with_a_date(
+    source_index: int, brief_date: date | None
+) -> None:
+    graph, _, persistence = graph_with(
+        {
+            "planning.en.intake": {
+                "question": None,
+                "start_date": None,
+                "start_source_index": source_index,
+                "relative_days": 1,
+            },
+            "planning.en.generate": load_fixture("en"),
+        }
+    )
+    state = new_state(brief="Plan the conference starting tomorrow.")
+    state["brief_date"] = brief_date
+
+    result = await graph.run(state)
+
+    assert result.interrupt is not None
+    assert result.interrupt.kind == "MANAGER_INPUT_REQUIRED"
+    assert result.state.get("confirmed_start_date") is None
+    assert not persistence.proposals
 
 
 @pytest.mark.asyncio
@@ -276,7 +331,12 @@ async def test_generation_can_pause_for_missing_calendar_or_materials() -> None:
     restarted = PlanningGraph(
         model_gateway=MockModelGateway(
             fixtures={
-                **intake_fixtures(),
+                "planning.vi.intake": {
+                    "question": None,
+                    "start_date": "2026-08-10",
+                    "start_source_index": None,
+                    "relative_days": None,
+                },
                 **generation_fixtures({"planning.vi.generate": load_fixture("vi")}),
             },
         ),
@@ -311,9 +371,17 @@ async def test_generation_does_not_publish_proposal_with_unresolved_assumptions(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("brief", ["Plan a two-week training", "Start training on 07/12/2026"])
-async def test_model_cannot_confirm_a_date_absent_from_user_evidence(brief: str) -> None:
+async def test_model_cannot_replace_a_start_date_without_a_source(brief: str) -> None:
     graph, _, persistence = graph_with(
-        {"planning.vi.generate": load_fixture("vi")},
+        {
+            "planning.vi.intake": {
+                "question": None,
+                "start_date": "2026-08-10",
+                "start_source_index": None,
+                "relative_days": None,
+            },
+            "planning.vi.generate": load_fixture("vi"),
+        },
     )
 
     result = await graph.run(new_state(locale="vi", brief=brief))
@@ -328,7 +396,12 @@ async def test_generation_cannot_publish_a_schedule_that_ignores_the_confirmed_d
     fixture = load_fixture("en")
     graph, _, persistence = graph_with(
         {
-            "planning.en.intake": {"question": None, "start_date": "2026-12-07"},
+            "planning.en.intake": {
+                "question": None,
+                "start_date": "2026-12-07",
+                "start_source_index": 0,
+                "relative_days": None,
+            },
             "planning.en.generate": fixture,
             "planning.en.revision": fixture,
         }

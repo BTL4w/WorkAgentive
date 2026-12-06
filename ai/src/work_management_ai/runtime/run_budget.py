@@ -258,8 +258,10 @@ class BudgetedToolLoopGateway:
         gateway: ModelGateway,
         *,
         native: NativeToolGateway | None = None,
+        include_delegation_brief: bool = True,
     ):
         self.gateway, self.native = gateway, native
+        self._include_delegation_brief = include_delegation_brief
 
     async def _reserve(
         self,
@@ -305,7 +307,7 @@ class BudgetedToolLoopGateway:
         context = _CANDIDATE.get() or _CHILD_JOB.get()
         if context is None:
             return await self.gateway.generate_structured(request)
-        if context.delegation_brief is not None:
+        if self._include_delegation_brief and context.delegation_brief is not None:
             message = ModelMessage(
                 role="user",
                 content=json.dumps(

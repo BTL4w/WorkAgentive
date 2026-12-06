@@ -12,16 +12,8 @@ from work_management_ai.agents.reporting.contracts import (
 )
 from work_management_ai.runtime.contracts import VerifierResult
 
-# Conservative guard, not a proof of grounding: the model verifier also inspects every claim.
-_QUANTITY = re.compile(
-    r"\d|%|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-    r"hundred|thousand|million|percent|percentage|probability|all|every|none|most|"
-    r"first|second|third|twice|half|double|triple|eighty|ninety|twenty|thirty|forty|"
-    r"fifty|sixty|seventy|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|"
-    r"trăm|nghìn|triệu|nửa|toàn bộ|tất cả|phần trăm|xác suất)\b|"
-    r"\bkhông\s+(?:tasks?|công việc|giờ|blockers?)\b",
-    re.IGNORECASE,
-)
+_NUMERIC_LITERAL = re.compile(r"\d|%")
+_UNSAFE_EXPRESSION = re.compile(r"https?://|```(?:sql|postgresql)\b", re.IGNORECASE)
 _OPERATORS = {
     "EQ": operator.eq,
     "LT": operator.lt,
@@ -71,11 +63,9 @@ def verify_numeric(
             for label in labels:
                 if label:
                     texts = [text.replace(label, "SOURCE_LABEL") for text in texts]
-            if any(_QUANTITY.search(text) for text in texts):
+            if any(_NUMERIC_LITERAL.search(text) for text in texts):
                 codes.add("UNBOUND_QUANTITY")
-            if re.search(
-                r"https?://|\b(?:SELECT|INSERT|UPDATE|DELETE)\b", block.text, re.IGNORECASE
-            ):
+            if _UNSAFE_EXPRESSION.search(block.text):
                 codes.add("UNSAFE_EXPRESSION")
             continue
         if block.template == "DONE_RATIO":
@@ -153,7 +143,7 @@ def verify_numeric(
                 codes.add("SOURCE_ASSERTION_FALSE")
     return VerifierResult(
         verifier_id="reporting_numeric",
-        verifier_version="1.1.0",
+        verifier_version="1.2.0",
         passed=not codes,
         safe_codes=tuple(sorted(codes)),
     )

@@ -247,7 +247,12 @@ class EvaluationUsage:
         del operation_key
 
     async def reserve_model_attempt(
-        self, *, attempt_no: int, input_tokens: int, output_tokens: int
+        self,
+        *,
+        attempt_no: int,
+        input_tokens: int,
+        output_tokens: int,
+        operation: Literal["intake", "synthesis"] = "synthesis",
     ) -> ModelReservation:
         if (
             attempt_no in self.reservations
@@ -378,10 +383,8 @@ def _gateway(case: Case, tools: EvaluationTools) -> MockModelGateway:
     query = case.message if case.scenario in {"documents", "both"} else case.query
     if case.scenario == "private_context":
         query = "PRIVATE_CONTEXT_MUST_NOT_LEAVE"
-    start = max(0, case.message.find(query))
     intent = dict(
         search_queries=[query],
-        message_spans=[dict(start=start, end=start + len(query), text=query)],
         source_mode=case.source_mode,
         answer_mode=case.answer_mode,
         read_source_pages=case.scenario in {"multiple_pages", "partial_page"},
@@ -465,6 +468,9 @@ def _gateway(case: Case, tools: EvaluationTools) -> MockModelGateway:
         summary = dict(claims=claims, limitations=["SOURCES_DISAGREE"], insufficient_evidence=False)
     fixtures = {
         f"orchestrator.{case.locale}.plan": plan,
+        "retrieve.public_intent.v1": {
+            "intent": None if case.scenario == "private_context" else intent
+        },
         f"orchestrator.{case.locale}.synthesize": dict(
             blocks=[dict(kind="text", text="Verified permitted work facts.")]
         ),

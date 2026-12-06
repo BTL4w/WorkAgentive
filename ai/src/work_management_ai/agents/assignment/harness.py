@@ -24,11 +24,11 @@ from work_management_ai.agents.assignment.contracts import (
 )
 from work_management_ai.agents.assignment.evaluators.explanation import (
     AssignmentExplanationError,
+    render_assignment_explanation,
+    render_workload_explanation,
     verify_assignment_explanation,
-    verify_explanation_context,
     verify_workload_explanation,
 )
-from work_management_ai.agents.assignment.prompts import build_explanation_messages
 from work_management_ai.agents.assignment.workflows.graph import (
     AssignmentAgentGraph,
     AssignmentAgentState,
@@ -132,8 +132,6 @@ class AssignmentAgentHarness:
                 handoff=handoff,
                 actor=None,
                 value=None,
-                selected_skill=None,
-                skill_instructions="",
                 tool_result=None,
                 snapshot=None,
                 explanation=None,
@@ -144,7 +142,6 @@ class AssignmentAgentHarness:
                 safe_error_code=None,
                 iterations_used=0,
                 tool_calls_used=0,
-                model_refs=(),
                 goal_model_attempts=goal_intake_attempts,
                 goal_assignment_key=goal_assignment_key,
             )
@@ -168,7 +165,16 @@ class AssignmentAgentHarness:
                 raise ValueError("ASSIGNMENT_CONTEXT_TENANT_MISMATCH")
             command = None
             ref_types = {ref.resource_type.upper() for ref in handoff.context_references}
-            if self._explicit_command is not None and {"TASK", "MEMBERSHIP"} <= ref_types:
+            budget = handoff.budget
+            can_interpret = bool(budget.max_input_tokens and budget.max_output_tokens)
+            if (
+                self._explicit_command is not None
+                and {"TASK", "MEMBERSHIP"} <= ref_types
+                and can_interpret
+                and budget.max_model_attempts > 0
+                and budget.max_iterations > 0
+            ):
+                attempts += 1
                 command = await self._explicit_command.read(handoff)
             if command is not None:
                 choice = AssignmentGoalChoice(
@@ -176,11 +182,11 @@ class AssignmentAgentHarness:
                     revision_instruction=None,
                 )
             elif (
-                handoff.budget.max_model_attempts
-                and handoff.budget.max_input_tokens
-                and handoff.budget.max_output_tokens
+                can_interpret
+                and attempts < budget.max_model_attempts
+                and attempts < budget.max_iterations
             ):
-                attempts = 1
+                attempts += 1
                 choice = await self._choose_goal_action(handoff)
             else:
                 return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
@@ -274,8 +280,8 @@ class AssignmentAgentHarness:
                             "Use ANALYZE_WORKLOAD to inspect workload, RECOMMEND_TEAM for a new "
                             "team proposal, REVISE_TEAM to change an existing proposal, and "
                             "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "
-                            "person. Return null if unclear. For a team revision, copy the exact "
-                            "previous name, next name and reason into replacement. "
+                            "person. Return null if unclear. For a team revision, identify the "
+                            "previous name, next name and reason in replacement. "
                             "Use null when any is missing. Do not invent a replacement."
                         ),
                     ),
@@ -346,7 +352,6 @@ class AssignmentAgentHarness:
                 recommendation is None
                 or recommendation.version is None
                 or choice.replacement is None
-                or not choice.replacement.grounded_in(handoff.brief.objective)
             ):
                 return None
             return AssignmentAgentInput(
@@ -448,8 +453,8 @@ class AssignmentAgentHarness:
                             ModelMessage(
                                 role="system",
                                 content=agent_system_prompt(
-                                    "Extract the requested swap of team members. Copy the exact "
-                                    "previous name, next name and reason from the message. "
+                                    "Identify the previous member, replacement member and reason "
+                                    "for the requested swap. Preserve the names for roster lookup. "
                                     "Return null if any part is missing, ambiguous or negated."
                                 ),
                             ),
@@ -467,12 +472,12 @@ class AssignmentAgentHarness:
             except ModelGatewayError:
                 return self._failure("TEAM_REVISION_CLARIFICATION_REQUIRED", preserve_code=True)
             replacement = response.parsed.replacement
-            if replacement is None or not replacement.grounded_in(instruction):
+            if replacement is None:
                 return self._failure("TEAM_REVISION_CLARIFICATION_REQUIRED", preserve_code=True)
             return {
                 "actor": actor,
                 "value": value.model_copy(update={"replacement": replacement}),
-                "model_refs": (*state["model_refs"], response.model_ref),
+                "iterations_used": state["iterations_used"] + 1,
                 "route": "execute",
             }
         return {"actor": actor, "value": value, "route": "execute"}
@@ -491,16 +496,12 @@ class AssignmentAgentHarness:
         package = _SKILL_PACKAGES[reference]
         try:
             skill = load_packaged_skill_manifest(package)
-            instructions = read_skill_instructions(package, skill)
+            read_skill_instructions(package, skill)
         except (OSError, ValueError, ValidationError):
             return self._failure("ASSIGNMENT_SKILL_INVALID")
         if reference not in self._manifest.allowed_skills:
             return self._failure("ASSIGNMENT_SKILL_NOT_ALLOWED")
-        return {
-            "selected_skill": reference,
-            "skill_instructions": instructions,
-            "route": "execute",
-        }
+        return {"route": "execute"}
 
     async def execute_deterministic_tool(self, state: AssignmentAgentState) -> dict[str, object]:
         value = state["value"]
@@ -570,69 +571,17 @@ class AssignmentAgentHarness:
         value, snapshot = state["value"], state["snapshot"]
         if value is None or snapshot is None:
             return self._failure("ASSIGNMENT_STATE_INVALID")
-        if state["iterations_used"] >= state["handoff"].budget.max_iterations:
-            return self._deterministic_failure("ASSIGNMENT_ITERATION_BUDGET_EXHAUSTED")
-        output_schema: type[AssignmentExplanation] | type[WorkloadExplanation]
         if isinstance(snapshot, TeamRecommendationSnapshot):
-            output_schema = AssignmentExplanation
-            try:
-                verify_explanation_context(snapshot)
-            except AssignmentExplanationError:
-                return self._deterministic_failure(_EXPLANATION_UNAVAILABLE)
-        elif isinstance(snapshot, ProjectWorkloadSnapshot):
-            output_schema = WorkloadExplanation
-        else:
-            return {"route": "verify"}
-        goal_attempts = state["goal_model_attempts"]
-        budget = state["handoff"].budget
-        if (
-            goal_attempts is None
-            and state["model_refs"]
-            and (budget.max_model_attempts < 2 or budget.max_output_tokens <= 400)
-        ):
-            return self._deterministic_failure("ASSIGNMENT_MODEL_BUDGET_EXHAUSTED")
-        if goal_attempts is not None and (
-            goal_attempts >= budget.max_model_attempts
-            or goal_attempts + state["iterations_used"] >= budget.max_iterations
-            or not budget.max_input_tokens
-            or budget.max_output_tokens <= 400
-        ):
-            return self._deterministic_failure("ASSIGNMENT_MODEL_BUDGET_EXHAUSTED")
-        request = StructuredModelRequest(
-            invocation_key=(
-                f"assignment_agent.{value.locale}.{value.operation.value.lower()}_explanation"
-            ),
-            messages=build_explanation_messages(
-                snapshot,
-                locale=value.locale,
-                skill_instructions=state["skill_instructions"],
-            ),
-            output_schema=output_schema,
-            timeout_seconds=budget.timeout_seconds,
-            limits=(
-                None
-                if goal_attempts is None and not state["model_refs"]
-                else ModelRequestLimits(
-                    max_text_bytes=budget.max_input_tokens,
-                    max_output_tokens=budget.max_output_tokens - 400,
-                )
-            ),
-        )
-        try:
-            response = await self._model_gateway.generate_structured(request)
-        except ModelGatewayError:
             return {
-                **self._deterministic_failure(_EXPLANATION_UNAVAILABLE),
-                "goal_model_attempts": None if goal_attempts is None else goal_attempts + 1,
-                "iterations_used": state["iterations_used"] + (goal_attempts is not None),
+                "explanation": render_assignment_explanation(snapshot, value.locale),
+                "route": "verify",
             }
-        return {
-            "explanation": response.parsed,
-            "goal_model_attempts": None if goal_attempts is None else goal_attempts + 1,
-            "iterations_used": state["iterations_used"] + 1,
-            "model_refs": (*state["model_refs"], response.model_ref),
-            "route": "verify",
-        }
+        if isinstance(snapshot, ProjectWorkloadSnapshot):
+            return {
+                "explanation": render_workload_explanation(snapshot, value.locale),
+                "route": "verify",
+            }
+        return {"route": "verify"}
 
     async def verify_result(self, state: AssignmentAgentState) -> dict[str, object]:
         value, snapshot, explanation = state["value"], state["snapshot"], state["explanation"]
@@ -740,7 +689,11 @@ class AssignmentAgentHarness:
                 proposed_actions=proposed_actions,
                 verifier_results=verifier_results,
                 requested_handoff=None,
-                model_attempts_used=state["goal_model_attempts"] or 0,
+                model_attempts_used=(
+                    state["iterations_used"]
+                    if state["goal_model_attempts"] is None
+                    else state["goal_model_attempts"]
+                ),
                 iterations_used=state["iterations_used"],
                 tool_calls_used=state["tool_calls_used"],
                 stop_reason=state["stop_reason"],

@@ -18,6 +18,7 @@ from work_management_ai.agents.orchestrator.contracts import (
     PendingFollowup,
     PlanningIntent,
     PublicQueryValidatorPort,
+    PublicSearchChoice,
     PublicSearchIntent,
     SpecialistRunnerPort,
     StepMode,
@@ -32,6 +33,10 @@ from work_management_ai.agents.orchestrator.prompts import (
     build_plan_messages,
     build_synthesis_messages,
 )
+from work_management_ai.agents.orchestrator.prompts.retrieval_v1 import (
+    PUBLIC_INTAKE_KEY,
+    public_intake_messages,
+)
 from work_management_ai.agents.orchestrator.workflows.graph import (
     OrchestratorGraph,
     OrchestratorState,
@@ -41,6 +46,7 @@ from work_management_ai.agents.retrieve.contracts import RetrieveInput, Retrieve
 from work_management_ai.agents.risk.contracts import RiskCardContent, RiskReplanRequest
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
+    ModelRequestLimits,
     StructuredModelRequest,
 )
 from work_management_ai.model_gateway.errors import ModelGatewayError
@@ -519,7 +525,7 @@ class OrchestratorHarness:
             return self._failure("ACTOR_CONTEXT_UNAVAILABLE")
         try:
             validate_execution_plan(plan, self._registry, actor, self._activation)
-            self._validate_retrieval_plan(plan, state["value"])
+            self._validate_retrieval_plan(plan)
             if any(
                 step.target_agent_id is AgentId.RETRIEVE
                 and PublicSearchIntent.model_validate(step.typed_input).source_mode
@@ -532,18 +538,7 @@ class OrchestratorHarness:
                     ),
                     "route": "capability_unavailable",
                 }
-            if self._public_query_validator is not None:
-                for step in plan.steps:
-                    if step.target_agent_id is AgentId.RETRIEVE:
-                        intent = PublicSearchIntent.model_validate(step.typed_input)
-                        if intent.source_mode in {"DOCUMENTS", "BOTH"}:
-                            continue
-                        try:
-                            await self._public_query_validator.validate_public_intent(
-                                step.typed_input, state["value"].message, state["value"].actor
-                            )
-                        except ValueError:
-                            raise PublicQueryError() from None
+            plan = await self._bind_public_search(plan, state["value"])
             if plan.response_language != state["value"].locale:
                 raise ExecutionPlanError("RESPONSE_LANGUAGE_MISMATCH")
             value = state["value"]
@@ -592,10 +587,52 @@ class OrchestratorHarness:
             return {"route": "schedule"}
         if not plan.steps and plan.unavailable_capabilities:
             return {"route": "capability_unavailable"}
-        return {"route": "execute", "pending_requested_handoff": None, "value": value}
+        return {"route": "execute", "plan": plan, "pending_requested_handoff": None, "value": value}
+
+    async def _bind_public_search(
+        self, plan: ExecutionPlan, value: OrchestratorInput
+    ) -> ExecutionPlan:
+        step = next((step for step in plan.steps if step.target_agent_id is AgentId.RETRIEVE), None)
+        if step is None:
+            return plan
+        try:
+            response = await self._model_gateway.generate_structured(
+                StructuredModelRequest(
+                    invocation_key=PUBLIC_INTAKE_KEY,
+                    messages=public_intake_messages(value.message),
+                    output_schema=PublicSearchChoice,
+                    timeout_seconds=8,
+                    max_output_tokens=800,
+                    limits=ModelRequestLimits(max_text_bytes=12000, max_output_tokens=800),
+                )
+            )
+            intent = response.parsed.intent
+            if intent is None or intent.source_mode not in {"WEB", "AUTO"}:
+                raise PublicQueryError()
+            routed = PublicSearchIntent.model_validate(step.typed_input)
+            step = step.model_copy(
+                update={
+                    "typed_input": intent.model_copy(
+                        update={"answer_mode": routed.answer_mode}
+                    ).model_dump(mode="json")
+                }
+            )
+            if self._public_query_validator is not None:
+                await self._public_query_validator.validate_public_intent(
+                    step.typed_input, value.message, value.actor
+                )
+        except (ValueError, ModelGatewayError):
+            raise PublicQueryError() from None
+        return plan.model_copy(
+            update={
+                "steps": tuple(
+                    step if item.step_id == step.step_id else item for item in plan.steps
+                )
+            }
+        )
 
     @staticmethod
-    def _validate_retrieval_plan(plan: ExecutionPlan, value: OrchestratorInput) -> None:
+    def _validate_retrieval_plan(plan: ExecutionPlan) -> None:
         retrieval = {
             step.step_id: step for step in plan.steps if step.target_agent_id is AgentId.RETRIEVE
         }
@@ -603,8 +640,7 @@ class OrchestratorHarness:
             raise PublicQueryError()
         for step in retrieval.values():
             try:
-                intent = PublicSearchIntent.model_validate(step.typed_input)
-                intent.validate_message(value.message)
+                PublicSearchIntent.model_validate(step.typed_input)
                 if step.mode is not StepMode.READ_ONLY:
                     raise ValueError()
             except ValueError:
@@ -819,7 +855,6 @@ class OrchestratorHarness:
         """Reconstruct mutation contracts from trusted turn/card context."""
         if step.target_agent_id is AgentId.RETRIEVE:
             intent = PublicSearchIntent.model_validate(step.typed_input)
-            intent.validate_message(value.message)
             return cast(
                 dict[str, JsonValue],
                 RetrieveInput(

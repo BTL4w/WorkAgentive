@@ -251,9 +251,24 @@ async def test_scheduled_proposal_waits_for_dates_and_material_inputs(
         fixtures={},
         sequence_fixtures={
             "planning.en.intake": (
-                {"question": "When should the two weeks of training start?", "start_date": None},
-                {"question": None, "start_date": "2026-08-10"},
-                {"question": None, "start_date": "2026-08-10"},
+                {
+                    "question": "When should the two weeks of training start?",
+                    "start_date": None,
+                    "start_source_index": None,
+                    "relative_days": None,
+                },
+                {
+                    "question": None,
+                    "start_date": "2026-08-10",
+                    "start_source_index": 1,
+                    "relative_days": None,
+                },
+                {
+                    "question": None,
+                    "start_date": "2026-08-10",
+                    "start_source_index": None,
+                    "relative_days": None,
+                },
             ),
             "planning.en.generate": (
                 {"question": "Which days can the team train?", "proposal": None},

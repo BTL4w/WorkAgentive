@@ -60,9 +60,12 @@ def registry():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("locale", "message"),
-    [("en", "Search public web for public planning"), ("vi", "Tìm trên web về public planning")],
+    [
+        ("en", "Could you find some public guidance on planning for me?"),
+        ("vi", "Bạn tìm giúp mình hướng dẫn về lập kế hoạch từ các nguồn mở nhé?"),
+    ],
 )
-async def test_public_answer_has_one_route_call_and_no_rewrite(
+async def test_public_query_comes_from_isolated_interpretation_of_the_current_turn(
     locale: Literal["vi", "en"], message: str
 ):
     actor = _resolved_actor("EMPLOYEE")
@@ -85,10 +88,8 @@ async def test_public_answer_has_one_route_call_and_no_rewrite(
             ]
         }
     )
-    start = message.index("public planning")
     intent = dict(
-        search_queries=["public planning"],
-        message_spans=[dict(start=start, end=start + 15, text="public planning")],
+        search_queries=["private context from a previous turn"],
         requirements=[dict(requirement_id="topic", description="public planning")],
         source_mode="WEB",
         answer_mode="SUMMARY",
@@ -108,7 +109,14 @@ async def test_public_answer_has_one_route_call_and_no_rewrite(
             )
         ],
     )
-    gateway = MockModelGateway(fixtures={f"orchestrator.{locale}.plan": plan})
+    gateway = MockModelGateway(
+        fixtures={
+            f"orchestrator.{locale}.plan": plan,
+            "retrieve.public_intent.v1": {
+                "intent": {**intent, "search_queries": ["public planning"]}
+            },
+        }
+    )
     harness = OrchestratorHarness(
         model_gateway=gateway,
         registry=registry(),
@@ -207,7 +215,12 @@ async def test_application_egress_refusal_asks_without_delegation():
         ],
     )
     harness = OrchestratorHarness(
-        model_gateway=MockModelGateway(fixtures={"orchestrator.en.plan": plan}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                "orchestrator.en.plan": plan,
+                "retrieve.public_intent.v1": {"intent": intent},
+            }
+        ),
         registry=registry(),
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),
@@ -246,6 +259,13 @@ async def test_provider_outage_is_a_typed_result_without_another_model_call():
         }
     )
     message = "Search public web for public planning"
+    intent = dict(
+        search_queries=["public planning"],
+        message_spans=[dict(start=22, end=37, text="public planning")],
+        requirements=[dict(requirement_id="topic", description="Guidance")],
+        source_mode="WEB",
+        answer_mode="SUMMARY",
+    )
     plan = dict(
         objectives=["Public guidance"],
         response_language="en",
@@ -256,19 +276,18 @@ async def test_provider_outage_is_a_typed_result_without_another_model_call():
                 target_agent_version="1.0.0",
                 capability="retrieval.search_web",
                 objective="Public guidance",
-                typed_input=dict(
-                    search_queries=["public planning"],
-                    message_spans=[dict(start=22, end=37, text="public planning")],
-                    requirements=[dict(requirement_id="topic", description="Guidance")],
-                    source_mode="WEB",
-                    answer_mode="SUMMARY",
-                ),
+                typed_input=intent,
                 mode="READ_ONLY",
             )
         ],
     )
     harness = OrchestratorHarness(
-        model_gateway=MockModelGateway(fixtures={"orchestrator.en.plan": plan}),
+        model_gateway=MockModelGateway(
+            fixtures={
+                "orchestrator.en.plan": plan,
+                "retrieve.public_intent.v1": {"intent": intent},
+            }
+        ),
         registry=registry(),
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),

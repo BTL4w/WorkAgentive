@@ -3,10 +3,10 @@
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
@@ -26,19 +26,33 @@ class AssignmentOperation(StrEnum):
     ASSIGN_TASK_EXPLICITLY = "ASSIGN_TASK_EXPLICITLY"
 
 
-class TeamReplacement(_StrictFrozenModel):
-    previous_name: str = Field(min_length=1, max_length=200)
-    next_name: str = Field(min_length=1, max_length=200)
-    reason: str = Field(min_length=1, max_length=4000)
+class AssignmentCommand(_StrictFrozenModel):
+    task_title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+    ]
+    assignee_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
 
-    def grounded_in(self, instruction: str) -> bool:
-        return (
-            all(
-                part.strip() and part in instruction
-                for part in (self.previous_name, self.next_name, self.reason)
-            )
-            and self.previous_name.casefold() != self.next_name.casefold()
-        )
+
+class AssignmentCommandChoice(_StrictFrozenModel):
+    command: AssignmentCommand | None
+
+
+class TeamReplacement(_StrictFrozenModel):
+    previous_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    next_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+    @model_validator(mode="after")
+    def distinct_members(self) -> "TeamReplacement":
+        if self.previous_name.casefold() == self.next_name.casefold():
+            raise ValueError("Replacement requires two distinct members")
+        return self
 
 
 class TeamRevisionChoice(_StrictFrozenModel):

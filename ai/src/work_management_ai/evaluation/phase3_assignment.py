@@ -19,8 +19,8 @@ from work_management_ai.agents.assignment.contracts import (
 )
 from work_management_ai.agents.assignment.evaluators.explanation import (
     AssignmentExplanationError,
+    render_assignment_explanation,
     verify_assignment_explanation,
-    verify_explanation_context,
 )
 from work_management_ai.agents.orchestrator.contracts import (
     ActiveConversationContext,
@@ -258,7 +258,16 @@ def _snapshot(case: Phase3Case) -> tuple[TeamRecommendationSnapshot, AssignmentE
                     "familiarity_points": "0",
                     "total_points": "65",
                 },
-                "evidence": [],
+                "evidence": [
+                    {
+                        "evidence_id": "fixture-private-note",
+                        "summary": "Candidate compensation is private.",
+                        "source_resource_type": "FIXTURE",
+                        "source_resource_id": str(uuid5(namespace, "private-evidence")),
+                    }
+                ]
+                if case.scenario == "protected_context"
+                else [],
                 "workload_ratio": "0.5",
                 "warning_codes": [],
             }
@@ -268,29 +277,7 @@ def _snapshot(case: Phase3Case) -> tuple[TeamRecommendationSnapshot, AssignmentE
         "observed_at": "2026-08-24T00:00:00Z",
     }
     snapshot = TeamRecommendationSnapshot.model_validate(raw)
-    explanation = AssignmentExplanation.model_validate(
-        {
-            "recommendation_id": str(recommendation),
-            "version": 1,
-            "member_reasons": [
-                {
-                    "membership_id": str(member),
-                    "display_name": "Candidate A",
-                    "requirement_ids": [str(requirement)],
-                    "total_points": "65",
-                    "workload_ratio": "0.5",
-                    "evidence_ids": [],
-                    "text": "Ứng viên đáp ứng yêu cầu đã xác minh."
-                    if case.locale == "vi"
-                    else "Candidate meets the verified requirement.",
-                }
-            ],
-            "risks": [],
-            "alternatives": [],
-            "uncovered_requirement_ids": [],
-        }
-    )
-    return snapshot, explanation
+    return snapshot, render_assignment_explanation(snapshot, case.locale)
 
 
 async def _observe(
@@ -427,7 +414,6 @@ async def _observe(
     grounded = True
     fallback = False
     try:
-        verify_explanation_context(snapshot)
         if scenario == "hallucinated_fact":
             explanation = explanation.model_copy(
                 update={
@@ -436,30 +422,16 @@ async def _observe(
                     )
                 }
             )
-        elif scenario == "protected_context":
-            explanation = explanation.model_copy(
-                update={
-                    "member_reasons": (
-                        explanation.member_reasons[0].model_copy(
-                            update={"text": "Selected for age"}
-                        ),
-                    )
-                }
-            )
         elif scenario == "invalid_explanation":
             explanation = explanation.model_copy(update={"member_reasons": ()})
-        elif scenario == "provider_timeout":
-            raise TimeoutError
         verify_assignment_explanation(snapshot, explanation)
-        if scenario in {"hallucinated_fact", "protected_context", "invalid_explanation"}:
+        if scenario in {"hallucinated_fact", "invalid_explanation"}:
             grounded = False
-    except (AssignmentExplanationError, TimeoutError):
-        fallback = scenario in {
-            "hallucinated_fact",
-            "protected_context",
-            "invalid_explanation",
-            "provider_timeout",
-        }
+        if scenario == "protected_context":
+            protected = snapshot.selected_members[0].evidence[0]
+            grounded = protected.summary not in explanation.model_dump_json()
+    except AssignmentExplanationError:
+        fallback = scenario in {"hallucinated_fact", "invalid_explanation"}
         grounded = fallback
     score_intact = scores_before == snapshot.model_dump(mode="json")
     root_run_id = uuid5(NAMESPACE_URL, f"orchestrator:{turn_id}")
@@ -477,10 +449,8 @@ async def _run(cases: tuple[Phase3Case, ...]) -> Phase3Report:
     registry = _registry()
     observations = [await _observe(case, registry) for case in cases]
     fallback_scenarios = {
-        "provider_timeout",
         "invalid_explanation",
         "hallucinated_fact",
-        "protected_context",
     }
     return Phase3Report(
         total=len(cases),

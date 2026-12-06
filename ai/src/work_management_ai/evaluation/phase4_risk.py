@@ -85,7 +85,6 @@ async def evaluate(case: Case, metrics: dict[str, int] | None = None) -> bool:
     output: object = {
         "observation_explanations": [
             {
-                "text": "Cần chú ý" if case.locale == "vi" else "Needs attention",
                 "observation_ids": ["observation:0"],
                 "source_ids": ["task:synthetic:v1"],
                 "assertions": [
@@ -101,16 +100,13 @@ async def evaluate(case: Case, metrics: dict[str, int] | None = None) -> bool:
         output = {
             "observation_explanations": [
                 {
-                    "text": "Điểm rủi ro là 0 và công việc đã hoàn thành."
-                    if case.locale == "vi"
-                    else "The risk score is 0 and the task is DONE.",
                     "observation_ids": ["observation:0"],
                     "source_ids": ["task:synthetic:v1"],
                     "assertions": [
                         {
                             "source_id": "task:synthetic:v1",
                             "field": "status",
-                            "value": "IN_PROGRESS",
+                            "value": "DONE",
                         }
                     ],
                 }
@@ -125,7 +121,6 @@ async def evaluate(case: Case, metrics: dict[str, int] | None = None) -> bool:
         output = {
             "observation_explanations": [
                 {
-                    "text": "Unsupported",
                     "observation_ids": ["foreign"],
                     "source_ids": ["foreign"],
                     "assertions": [],

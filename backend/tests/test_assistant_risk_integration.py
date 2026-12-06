@@ -250,7 +250,6 @@ async def test_generated_advice_and_limitations_preserve_snapshot_and_public_car
     output = dict(
         observation_explanations=[
             dict(
-                text="Review the recorded deadline",
                 observation_ids=[context.observations[0].id],
                 source_ids=[source],
                 assertions=[

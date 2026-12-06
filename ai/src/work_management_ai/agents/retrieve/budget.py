@@ -14,6 +14,7 @@ from work_management_ai.agents.retrieve.contracts import (
     Fingerprint,
     GroundedSummary,
     RetrievalContract,
+    RetrieveInput,
     RetrieveLimits,
     SourceBinding,
 )
@@ -65,6 +66,8 @@ class RetrievalCheckpoint(RetrievalContract):
     limitations: tuple[str, ...] = Field(default=(), max_length=16)
     partial: bool = False
     source_failed: bool = False
+    goal_input: RetrieveInput | None = None
+    goal_message_hash: Fingerprint | None = None
 
 
 class RetrievalUsagePort(Protocol):
@@ -85,6 +88,7 @@ class RetrievalUsagePort(Protocol):
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
+        operation: Literal["intake", "synthesis"] = "synthesis",
     ) -> ModelReservation: ...
     async def record_model_usage(
         self,
@@ -152,14 +156,15 @@ class RetrievalBudget:
         )
 
     async def save(self, **changes: Any) -> None:
-        self.checkpoint = RetrievalCheckpoint.model_validate(
+        checkpoint = RetrievalCheckpoint.model_validate(
             {
                 **self.checkpoint.model_dump(),
                 **changes,
                 "version": self.checkpoint.version + 1,
             }
         )
-        await self.port.save_checkpoint(self.checkpoint)
+        await self.port.save_checkpoint(checkpoint)
+        self.checkpoint = checkpoint
 
     async def remaining_seconds(self, *, retrieval: bool = False) -> float:
         remote = await self.port.remaining_seconds(retrieval=retrieval)
@@ -177,7 +182,13 @@ class RetrievalBudget:
         await self.port.reserve_node(f"node:{count + 1}:{name}")
         await self.save(nodes_used=count + 1)
 
-    async def reserve_model(self, *, input_tokens: int, output_tokens: int) -> ModelReservation:
+    async def reserve_model(
+        self,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        operation: Literal["intake", "synthesis"] = "synthesis",
+    ) -> ModelReservation:
         current = self.checkpoint
         limits = self.limits
         if (
@@ -194,7 +205,10 @@ class RetrievalBudget:
             raise RetrievalBudgetError("RETRIEVAL_DEADLINE_EXCEEDED")
         attempt = current.model_attempts + 1
         receipt = await self.port.reserve_model_attempt(
-            attempt_no=attempt, input_tokens=input_tokens, output_tokens=output_tokens
+            attempt_no=attempt,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            operation=operation,
         )
         if receipt.attempt_no != attempt:
             raise RetrievalBudgetError("RETRIEVAL_RESERVATION_INVALID")

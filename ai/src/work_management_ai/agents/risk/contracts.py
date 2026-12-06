@@ -15,7 +15,7 @@ class Contract(BaseModel):
 class RiskTaskChoice(Contract):
     task_title: str | None = Field(
         max_length=300,
-        description="Exact title stated in the request, or null for missing or ambiguous tasks.",
+        description="Title of the task referred to, or null for missing or ambiguous tasks.",
     )
 
 
@@ -61,18 +61,29 @@ class RiskAssertion(Contract):
     value: JsonScalar
 
 
-class ObservationExplanation(Contract):
-    text: str = Field(min_length=1, max_length=2000)
+class ObservationEvidence(Contract):
     observation_ids: tuple[str, ...] = Field(min_length=1, max_length=20)
     source_ids: tuple[str, ...] = Field(min_length=1, max_length=20)
     assertions: tuple[RiskAssertion, ...] = Field(max_length=20)
 
 
-class RiskExplanation(Contract):
-    observation_explanations: tuple[ObservationExplanation, ...] = Field(max_length=10)
+class ObservationExplanation(ObservationEvidence):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class _RiskExplanationFields[ObservationT: ObservationEvidence](Contract):
+    observation_explanations: tuple[ObservationT, ...] = Field(max_length=10)
     limitations: tuple[str, ...] = Field(max_length=10)
     recommendations: tuple[str, ...] = Field(max_length=5)
     replan_requested: bool
+
+
+class RiskExplanationSelection(_RiskExplanationFields[ObservationEvidence]):
+    """Select evidence for the card without generating new factual prose."""
+
+
+class RiskExplanation(_RiskExplanationFields[ObservationExplanation]):
+    """Rendered explanation kept in the existing response card format."""
 
 
 class RiskReplanRequest(Contract):

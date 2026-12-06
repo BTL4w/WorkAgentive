@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
@@ -19,6 +18,26 @@ from app.modules.assistant.adapters.child_job_runtime import execute_child_job
 from app.modules.assistant.adapters.retrieval_planning import PlanningRetrievalContext
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.planning_runs.adapters.mock_requests import (
+    MOCK_ADAPTIVE_REQUESTS,
+    MOCK_ASSIGNMENT_REQUESTS,
+    MOCK_COMBINED_PLANNING_REQUESTS,
+    MOCK_DAILY_PROGRESS,
+    MOCK_DAILY_REPORTS,
+    MOCK_PLAN_REVISIONS,
+    MOCK_PLANNING_REQUESTS,
+    MOCK_PLANNING_START_DATES,
+    MOCK_REPORT_REQUESTS,
+    MOCK_RISK_REQUESTS,
+    MOCK_TEAM_REVISIONS,
+    browser_fixture_request,
+    mock_request_key,
+    web_fixture,
+)
+from app.modules.planning_runs.adapters.progressive_mock import (
+    mock_missing_goal_question,
+    mock_missing_planning_goal,
+)
 from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.job_service import JobHandler
 from app.modules.planning_runs.application.ports import (
@@ -315,12 +334,23 @@ class _Phase2MockModelGateway:
         if request.invocation_key.endswith(".intake"):
             payload = self._payload(request)
             locale = "vi" if ".vi." in request.invocation_key else "en"
-            dates_by_message = cast(list[list[str]], payload.get("calendar_dates", []))
-            dates = {value for message in dates_by_message for value in message}
-            known = next(iter(dates)) if len(dates) == 1 else None
+            clarifications = cast(list[dict[str, str]], payload.get("clarifications", []))
+            messages = [
+                str(payload.get("user_brief", "")),
+                *(item["answer"] for item in clarifications),
+            ]
+            candidates = [
+                (index, value)
+                for index, message in enumerate(messages)
+                if (value := MOCK_PLANNING_START_DATES.get(mock_request_key(message))) is not None
+            ]
+            source_index, known = candidates[-1] if candidates else (None, None)
+            known = known or payload.get("confirmed_start_date")
             fixture = {
                 "question": None if known else start_date_question(locale),
                 "start_date": known,
+                "start_source_index": source_index,
+                "relative_days": None,
             }
         elif len(request.messages) == 3 and request.messages[1].content.startswith(
             "[TRUSTED_STRUCTURED_CONTEXT]\n"
@@ -359,6 +389,29 @@ class _Phase2MockModelGateway:
         key = request.invocation_key
         payload = self._payload(request)
         locale = "vi" if ".vi." in key else "en"
+        if key == "retrieve.public_intent.v1":
+            fixture = web_fixture(request.messages[-1].content)
+            if fixture is None:
+                return {"intent": None}
+            query, research_and_plan = fixture
+            return {"intent": self._web_intent(query, research_and_plan)}
+        if key.startswith("assignment_command.") and key.endswith(".resolve"):
+            scenario, values = browser_fixture_request(request.messages[-1].content)
+            if scenario in MOCK_ASSIGNMENT_REQUESTS and len(values) == 2:
+                return {"command": {"task_title": values[0], "assignee_name": values[1]}}
+            return {"command": None}
+        if key.startswith("assignment_agent.") and key.endswith(".resolve_replacement"):
+            scenario, values = browser_fixture_request(request.messages[-1].content)
+            reason = MOCK_TEAM_REVISIONS.get(scenario)
+            if reason is not None and len(values) == 2:
+                return {
+                    "replacement": {
+                        "previous_name": values[0],
+                        "next_name": values[1],
+                        "reason": reason,
+                    },
+                }
+            return {"replacement": None}
         if key == "retrieve.synthesis.v1":
             sources = cast(list[dict[str, Any]], payload.get("untrusted_sources", []))
             if not sources:
@@ -443,37 +496,36 @@ class _Phase2MockModelGateway:
                 )
                 explanations.append(
                     {
-                        "text": "Xem lại dữ liệu đã lưu."
-                        if locale == "vi"
-                        else "Review the recorded facts.",
                         "observation_ids": [observation["id"]],
                         "source_ids": [source["id"]],
                         "assertions": [{"source_id": source["id"], "field": field, "value": value}],
                     }
                 )
-            question = str(payload.get("question", "")).casefold()
+            scenario, _ = browser_fixture_request(str(payload.get("question", "")))
             return {
                 "observation_explanations": explanations,
                 "limitations": [],
                 "recommendations": [],
-                "replan_requested": any(
-                    word in question
-                    for word in ("điều chỉnh kế hoạch", "lập lại kế hoạch", "replan", "revise plan")
-                ),
+                "replan_requested": MOCK_RISK_REQUESTS.get(scenario, False),
             }
         if key.startswith("daily_update.") and key.endswith(".extract"):
-            # Local fixture only; hosted interpretation always goes through the gateway.
-
             text = str(payload.get("report", ""))
-            percentages = re.findall(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%", text)
+            scenario, _ = browser_fixture_request(text)
+            report = MOCK_DAILY_REPORTS.get(scenario, text)
+            progress = MOCK_DAILY_PROGRESS.get(mock_request_key(report))
             return {
-                "reported_percent": percentages[0] if len(percentages) == 1 else None,
+                "reported_percent": progress,
                 "remaining_hours": None,
                 "spent_hours": None,
-                "done_text": text,
+                "done_text": report,
                 "next_steps": "",
-                "needs_clarification": len(percentages) != 1,
+                "needs_clarification": progress is None,
             }
+        if key.startswith("daily_update.") and key.endswith(".resolve_target"):
+            scenario, values = browser_fixture_request(request.messages[-1].content)
+            if scenario in MOCK_DAILY_REPORTS and len(values) == 1:
+                return {"request": {"task_title": f"Manager owned survey {values[0]}"}}
+            return {"request": None}
         if key == "daily_update.claims":
             raw = payload.get("report_lines") or json.loads(request.messages[-1].content)
             if not isinstance(raw, list):
@@ -560,20 +612,11 @@ class _Phase2MockModelGateway:
                 "requested_handoff": None,
             }
         if key.startswith("planning_agent.") and key.endswith(".adaptive_goal_intake"):
-            source = str(payload.get("source_turn", "")).casefold()
-            assess = any(token in source for token in ("evaluate", "đánh giá"))
-            if assess or any(token in source for token in ("explain", "giải thích")):
-                return {
-                    "operation": "EXPLAIN",
-                    **(
-                        {"assess": assess} if "assess" in request.output_schema.model_fields else {}
-                    ),
-                }
-            if any(token in source for token in ("revise", "update", "sửa", "điều chỉnh")):
-                return {"operation": "UPDATE_DRAFT"}
-            if len(source.split()) >= 4:
-                return {"operation": "CREATE"}
-            return {"operation": None}
+            source = mock_request_key(str(payload.get("source_turn", "")))
+            operation = MOCK_ADAPTIVE_REQUESTS.get(source)
+            if source in MOCK_PLANNING_REQUESTS:
+                operation = "CREATE"
+            return {"operation": operation}
         if key.startswith("planning_agent.") and key.endswith(".assess_plan"):
             return {
                 "summary": (
@@ -585,305 +628,226 @@ class _Phase2MockModelGateway:
         raise ModelUnavailableError("model fixture unavailable")
 
     @staticmethod
+    def _web_intent(query: str, research_and_plan: bool) -> dict[str, object]:
+        return {
+            "search_queries": [query],
+            "requirements": [{"requirement_id": "topic", "description": "Public guidance"}],
+            "source_mode": "WEB",
+            "answer_mode": "EVIDENCE_ONLY" if research_and_plan else "SUMMARY",
+            "read_source_pages": query == "public planning details",
+        }
+
+    @staticmethod
     def _orchestrator_plan(payload: dict[str, object], locale: str) -> dict[str, object]:
-        message = str(payload.get("message", "")).casefold()
+        original = str(payload.get("message", ""))
+        message = mock_request_key(original)
+        scenario, values = browser_fixture_request(original)
+        reference = values[0] if len(values) == 1 else None
         raw_catalog = payload.get("specialist_catalog", [])
         catalog = cast(list[object], raw_catalog) if isinstance(raw_catalog, list) else []
 
-        def is_planning_entry(item: object) -> bool:
-            if not isinstance(item, dict):
-                return False
-            entry = cast(dict[str, object], item)
-            capabilities = entry.get("capabilities")
-            return (
-                entry.get("agent_id") == "planning"
-                and isinstance(capabilities, list)
-                and "planning.create" in cast(list[object], capabilities)
+        allowed = {
+            str(capability)
+            for item in catalog
+            if isinstance(item, dict)
+            for capability in cast(
+                list[object], cast(dict[str, object], item).get("capabilities", [])
+            )
+        }
+
+        def step(
+            step_id: str,
+            agent: str,
+            capability: str,
+            objective: str,
+            *,
+            mode: str,
+            inputs: dict[str, object] | None = None,
+            depends_on: tuple[str, ...] = (),
+        ) -> dict[str, object]:
+            return {
+                "step_id": step_id,
+                "target_agent_id": agent,
+                "target_agent_version": "1.0.0",
+                "capability": capability,
+                "objective": objective,
+                "typed_input": inputs or {},
+                "depends_on": list(depends_on),
+                "mode": mode,
+            }
+
+        def plan(
+            objective: str,
+            steps: list[dict[str, object]],
+            **options: object,
+        ) -> dict[str, object]:
+            return {
+                "objectives": [objective],
+                "steps": steps,
+                "response_language": locale,
+                **options,
+            }
+
+        web = web_fixture(original)
+        if web and "retrieval.search_web" in allowed:
+            query, research_and_plan = web
+            intent = _Phase2MockModelGateway._web_intent(query, research_and_plan)
+            steps = [
+                step(
+                    "retrieve-1",
+                    "retrieve",
+                    "retrieval.search_web",
+                    "Public web research",
+                    mode="READ_ONLY",
+                    inputs=intent,
+                )
+            ]
+            if research_and_plan:
+                steps.append(
+                    step(
+                        "create-plan",
+                        "planning",
+                        "planning.create",
+                        "Create a workshop plan using verified evidence",
+                        mode="PROPOSAL",
+                        depends_on=("retrieve-1",),
+                    )
+                )
+            return plan(
+                "Public web research",
+                steps,
+                planning_intent="START_NEW" if research_and_plan else None,
             )
 
-        original = str(payload.get("message", ""))
-        match = re.search(r"(?:search public web for |tìm trên web về )(.+)", original, re.I)
-        web_enabled = any(
-            isinstance(item, dict) and cast(dict[str, object], item).get("agent_id") == "retrieve"
-            for item in catalog
-        )
-        if match is not None and web_enabled:
-            query = match.group(1).strip()
-            planning_suffix = re.search(
-                r" (?:then create a plan for a workshop|rồi tạo kế hoạch cho hội thảo)$",
-                query,
-                re.I,
-            )
-            research_and_plan = planning_suffix is not None
-            if planning_suffix is not None:
-                query = query[: planning_suffix.start()]
-            start = original.index(query, match.start())
-            return dict(
-                objectives=["Public web research"],
-                planning_intent="START_NEW" if research_and_plan else None,
-                response_language=locale,
-                steps=[
-                    dict(
-                        step_id="retrieve-1",
-                        target_agent_id="retrieve",
-                        target_agent_version="1.0.0",
-                        capability="retrieval.search_web",
-                        objective="Public web research",
-                        mode="READ_ONLY",
-                        typed_input=dict(
-                            search_queries=[query],
-                            message_spans=[dict(start=start, end=start + len(query), text=query)],
-                            requirements=[
-                                dict(requirement_id="topic", description="Public guidance")
-                            ],
-                            source_mode="WEB",
-                            answer_mode="EVIDENCE_ONLY" if research_and_plan else "SUMMARY",
-                        ),
-                    ),
-                    *(
-                        [
-                            dict(
-                                step_id="create-plan",
-                                target_agent_id="planning",
-                                target_agent_version="1.0.0",
-                                capability="planning.create",
-                                objective="Create a workshop plan using verified evidence",
-                                mode="PROPOSAL",
-                                typed_input={},
-                                depends_on=["retrieve-1"],
-                            )
-                        ]
-                        if research_and_plan
-                        else []
-                    ),
+        report_operation = MOCK_REPORT_REQUESTS.get(scenario)
+        if report_operation and reference:
+            create = report_operation == "PREPARE_REPORT"
+            capability = "reporting.prepare_report" if create else "reporting.explain_snapshot"
+            if capability not in allowed:
+                return plan(original, [], unavailable_capabilities=[capability])
+            return plan(
+                original,
+                [
+                    step(
+                        "reporting",
+                        "reporting",
+                        capability,
+                        original,
+                        mode="PROPOSAL" if create else "READ_ONLY",
+                        inputs={
+                            "operation": report_operation,
+                            "project_reference": reference,
+                            "kind": "DAILY",
+                            "relative_period": "CURRENT",
+                            "locale": locale,
+                        },
+                    )
                 ],
             )
 
-        if any(
-            signal in message
-            for signal in (
-                "report",
-                "báo cáo",
-                "project status",
-                "trạng thái dự án",
-                "dự án này",
-                "cần chú ý",
-            )
-        ):
-            original = str(payload.get("message", ""))
-            refs = re.findall(
-                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        if scenario in MOCK_RISK_REQUESTS and reference:
+            return plan(
                 original,
-            )
-            quoted = re.findall(r'["“]([^"”]+)["”]', original)
-            reference = refs[0] if refs else quoted[0] if quoted else ""
-            if not reference:
-                match = re.search(
-                    r"(?:for (?:the )?(?:project )?|cho (?:dự án |project )?|"
-                    r"project status (?:for )?|trạng thái dự án )(.+?)(?:[?.!]?$)",
-                    original,
-                    re.IGNORECASE,
-                )
-                reference = match.group(1).strip() if match else "unspecified"
-            create = any(
-                x in message for x in ("create", "generate", "prepare", "tạo", "lập")
-            ) and any(x in message for x in ("report", "báo cáo"))
-            capability = "reporting.prepare_report" if create else "reporting.explain_snapshot"
-            available = any(
-                isinstance(x, dict) and cast(dict[str, object], x).get("agent_id") == "reporting"
-                for x in catalog
-            )
-            return {
-                "objectives": [original],
-                "steps": [
-                    {
-                        "step_id": "reporting",
-                        "target_agent_id": "reporting",
-                        "target_agent_version": "1.0.0",
-                        "capability": capability,
-                        "objective": original,
-                        "typed_input": {
-                            "operation": "PREPARE_REPORT" if create else "EXPLAIN_STATUS",
-                            "project_reference": reference,
-                            "kind": "WEEKLY"
-                            if any(x in message for x in ("week", "tuần"))
-                            else "DAILY",
-                            "relative_period": "PREVIOUS"
-                            if any(
-                                x in message
-                                for x in ("last week", "tuần trước", "yesterday", "hôm qua")
-                            )
-                            else "CURRENT",
+                [
+                    step(
+                        "risk",
+                        "risk",
+                        "risk.explain",
+                        original,
+                        mode="READ_ONLY",
+                        inputs={
+                            "task_reference": reference,
                             "locale": locale,
+                            "question": original,
                         },
-                        "mode": "PROPOSAL" if create else "READ_ONLY",
-                    }
-                ]
-                if available
-                else [],
-                "unavailable_capabilities": [] if available else [capability],
-                "response_language": locale,
-            }
-        planning_available = any(is_planning_entry(item) for item in catalog)
-        if any(
-            signal in message
-            for signal in ("risk", "rủi ro", "blocker", "bằng chứng", "progress", "tiến độ")
-        ):
-            references = re.findall(
-                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", message
+                    )
+                ],
             )
-            quoted = re.findall(r'["“]([^"”]+)["”]', message)
-            reference = references[0] if references else quoted[0] if quoted else ""
-            if reference:
-                return {
-                    "objectives": [message],
-                    "steps": [
-                        {
-                            "step_id": "risk",
-                            "target_agent_id": "risk",
-                            "target_agent_version": "1.0.0",
-                            "capability": "risk.explain",
-                            "objective": message,
-                            "typed_input": {
-                                "task_reference": reference,
-                                "locale": locale,
-                                "question": message,
-                            },
-                            "depends_on": [],
-                            "mode": "READ_ONLY",
-                        }
-                    ],
-                    "unavailable_capabilities": [],
-                    "response_language": locale,
-                }
 
-        def is_assignment_entry(item: object) -> bool:
-            if not isinstance(item, dict):
-                return False
-            entry = cast(dict[str, object], item)
-            capabilities = entry.get("capabilities")
-            return (
-                entry.get("agent_id") == "assignment"
-                and isinstance(capabilities, list)
-                and "assignment.recommend_team" in cast(list[object], capabilities)
+        if scenario in MOCK_ASSIGNMENT_REQUESTS and len(values) == 2:
+            return plan(
+                original,
+                [
+                    step(
+                        "assign-task",
+                        "assignment",
+                        "assignment.assign_task_explicitly",
+                        original,
+                        mode="EXPLICIT_WRITE",
+                    )
+                ],
+            )
+
+        if scenario in MOCK_DAILY_REPORTS and reference:
+            return plan(
+                original,
+                [
+                    step(
+                        "daily-update",
+                        "daily_update",
+                        "daily_update.prepare",
+                        original,
+                        mode="PROPOSAL",
+                        inputs={
+                            "task_title": f"Manager owned survey {reference}",
+                            "report_text": MOCK_DAILY_REPORTS[scenario],
+                        },
+                    )
+                ],
             )
 
         active = payload.get("active_planning")
         if (
-            isinstance(active, dict)
+            message in MOCK_PLAN_REVISIONS
+            and isinstance(active, dict)
             and cast(dict[str, object], active).get("workflow_version") == "3.0.0"
-            and not any(
-                signal in message
-                for signal in ("kế hoạch khác", "another plan", "new plan", "plan khác")
-            )
-            and not any(
-                signal in message for signal in ("report", "báo cáo", "my tasks", "việc của tôi")
-            )
         ):
-            return {
-                "objectives": [message or "Refine planning draft"],
-                "planning_intent": "CONTINUE_DRAFT",
-                "steps": [
-                    {
-                        "step_id": "continue_plan",
-                        "target_agent_id": "planning",
-                        "target_agent_version": "1.0.0",
-                        "capability": "planning.resume",
-                        "objective": message or "Refine draft",
-                        "typed_input": {},
-                        "depends_on": [],
-                        "mode": "PROPOSAL",
-                    }
+            return plan(
+                original,
+                [
+                    step(
+                        "continue_plan",
+                        "planning",
+                        "planning.resume",
+                        original,
+                        mode="PROPOSAL",
+                    )
                 ],
-                "unavailable_capabilities": [],
-                "response_language": locale,
-            }
-        assignment_available = any(is_assignment_entry(item) for item in catalog)
-        asks_for_team = any(signal in message for signal in ("project", "dự án")) and any(
-            signal in message for signal in ("team", "đội ngũ", "nhóm", "nhân sự")
-        )
-        asks_for_planning = any(
-            signal in message
-            for signal in (
-                "plan",
-                "planning",
-                "proposal",
-                "project plan",
-                "kế hoạch",
-                "lập kế hoạch",
-                "dự án",
+                planning_intent="CONTINUE_DRAFT",
             )
-        )
-        from app.modules.planning_runs.adapters.progressive_mock import (
-            mock_missing_goal_question,
-            mock_missing_planning_goal,
-        )
 
-        recent = payload.get("recent_messages", [])
-        prior_users = [
-            str(item.get("text", ""))
-            for item in cast(list[dict[str, object]], recent)
-            if item.get("role") == "USER"
-        ]
-        if len(prior_users) >= 2 and mock_missing_planning_goal(prior_users[-2]):
-            asks_for_planning = asks_for_planning or any(
-                word in message
-                for word in (
-                    "khóa học",
-                    "course",
-                    "hội thảo",
-                    "workshop",
-                    "tuyển dụng",
-                    "recruitment",
+        missing_goal = mock_missing_planning_goal(message)
+        if message in MOCK_PLANNING_REQUESTS or missing_goal:
+            if "planning.create" not in allowed:
+                return plan(
+                    original or "Planning request", [], unavailable_capabilities=["planning.create"]
                 )
+            if active is None and missing_goal:
+                return plan(
+                    original or "Planning request",
+                    [],
+                    goal_question={
+                        "question": mock_missing_goal_question(locale),
+                    },
+                )
+            objective = original or "Create a Project plan"
+            steps = [step("create_plan", "planning", "planning.create", objective, mode="PROPOSAL")]
+            recommend_team = (
+                message in MOCK_COMBINED_PLANNING_REQUESTS
+                and "assignment.recommend_team" in allowed
             )
-        if asks_for_planning and not planning_available:
-            return {
-                "objectives": [message or "planning request"],
-                "steps": [],
-                "unavailable_capabilities": ["planning.create"],
-                "response_language": locale,
-            }
-        if asks_for_planning:
-            if active is None and mock_missing_planning_goal(message):
-                return {
-                    "objectives": [message],
-                    "goal_question": {"question": mock_missing_goal_question(locale)},
-                    "steps": [],
-                    "response_language": locale,
-                }
-            steps: list[dict[str, object]] = [
-                {
-                    "step_id": "create_plan",
-                    "target_agent_id": "planning",
-                    "target_agent_version": "1.0.0",
-                    "capability": "planning.create",
-                    "objective": message or "create a Project plan",
-                    "typed_input": {},
-                    "depends_on": [],
-                    "mode": "PROPOSAL",
-                }
-            ]
-            if asks_for_team and assignment_available:
+            if recommend_team:
                 steps.append(
-                    {
-                        "step_id": "recommend_team",
-                        "target_agent_id": "assignment",
-                        "target_agent_version": "1.0.0",
-                        "capability": "assignment.recommend_team",
-                        "objective": "Recommend a Project Team after Project approval",
-                        "typed_input": {},
-                        "depends_on": ["create_plan"],
-                        "mode": "PROPOSAL",
-                    }
+                    step(
+                        "recommend_team",
+                        "assignment",
+                        "assignment.recommend_team",
+                        "Recommend a Project Team after Project approval",
+                        mode="PROPOSAL",
+                        depends_on=("create_plan",),
+                    )
                 )
-            return {
-                "objectives": [message or "create a Project plan"],
-                "recommend_team_after_project": asks_for_team and assignment_available,
-                "steps": steps,
-                "unavailable_capabilities": [],
-                "response_language": locale,
-            }
+            return plan(objective, steps, recommend_team_after_project=recommend_team)
         return {
             "objectives": [message or "read permitted work"],
             "steps": [

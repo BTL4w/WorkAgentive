@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,7 @@ from work_management_ai.agents.assignment.contracts import (
 )
 from work_management_ai.agents.assignment.evaluators.explanation import (
     AssignmentExplanationError,
+    render_assignment_explanation,
     verify_assignment_explanation,
     verify_workload_explanation,
 )
@@ -130,41 +132,6 @@ def test_verifier_accepts_only_exact_deterministic_names_scores_and_evidence() -
     verify_assignment_explanation(snapshot, _explanation(snapshot))
 
 
-def test_verifier_allows_words_that_only_contain_a_protected_term_fragment() -> None:
-    snapshot = _snapshot()
-    explanation = _explanation(snapshot)
-    reason = explanation.member_reasons[0].model_copy(
-        update={"text": "Lan managed comparable work."}
-    )
-
-    verify_assignment_explanation(
-        snapshot, explanation.model_copy(update={"member_reasons": (reason,)})
-    )
-
-
-def test_verifier_rejects_unasserted_numeric_claims() -> None:
-    snapshot = _snapshot()
-    explanation = _explanation(snapshot)
-    reason = explanation.member_reasons[0].model_copy(update={"text": "Lan has a score of 99."})
-
-    with pytest.raises(AssignmentExplanationError, match="NUMERIC_FACT_UNSUPPORTED"):
-        verify_assignment_explanation(
-            snapshot, explanation.model_copy(update={"member_reasons": (reason,)})
-        )
-
-
-def test_verifier_accepts_supported_numeric_claim_with_snapshot_precision() -> None:
-    snapshot = _snapshot()
-    explanation = _explanation(snapshot)
-    reason = explanation.member_reasons[0].model_copy(
-        update={"text": "Lan has the verified score 85.00 and workload ratio 0.60."}
-    )
-
-    verify_assignment_explanation(
-        snapshot, explanation.model_copy(update={"member_reasons": (reason,)})
-    )
-
-
 def test_verifier_requires_one_reason_for_every_selected_member() -> None:
     snapshot = _snapshot()
 
@@ -235,15 +202,16 @@ def test_verifier_rejects_unsupported_deterministic_claims(mutation: str) -> Non
         verify_assignment_explanation(snapshot, explanation)
 
 
-@pytest.mark.parametrize("protected_text", ["salary", "tuổi", "gender", "ethnicity"])
-def test_verifier_rejects_protected_attribute_leakage(protected_text: str) -> None:
+@pytest.mark.parametrize("locale", ["vi", "en"])
+def test_explanation_does_not_copy_unstructured_evidence(locale: Literal["vi", "en"]) -> None:
     snapshot = _snapshot()
-    explanation = _explanation(snapshot)
-    reason = explanation.member_reasons[0].model_copy(
-        update={"text": f"Selected using {protected_text}."}
-    )
+    member = snapshot.selected_members[0]
+    protected = member.evidence[0].model_copy(update={"summary": "Salary is high"})
+    member = member.model_copy(update={"evidence": (protected,)})
+    snapshot = snapshot.model_copy(update={"selected_members": (member,)})
 
-    with pytest.raises(AssignmentExplanationError, match="PROTECTED_ATTRIBUTE"):
-        verify_assignment_explanation(
-            snapshot, explanation.model_copy(update={"member_reasons": (reason,)})
-        )
+    explanation = render_assignment_explanation(snapshot, locale)
+
+    verify_assignment_explanation(snapshot, explanation)
+    assert explanation.member_reasons[0].evidence_ids == (protected.evidence_id,)
+    assert "Salary is high" not in explanation.model_dump_json()

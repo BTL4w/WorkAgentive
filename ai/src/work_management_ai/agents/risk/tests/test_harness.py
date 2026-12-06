@@ -168,7 +168,6 @@ async def test_risk_explanation_cannot_overwrite_persisted_ai_score(locale: str)
             f"risk.{locale}.explain": dict(
                 observation_explanations=[
                     dict(
-                        text="Deadline needs attention",
                         observation_ids=["observation:0"],
                         source_ids=["task:1:v2"],
                         assertions=[
@@ -187,6 +186,11 @@ async def test_risk_explanation_cannot_overwrite_persisted_ai_score(locale: str)
     ).run(handoff(tools, locale))
     assert result.status is AgentRunStatus.COMPLETED
     assert result.typed_output["score"] == tools.snapshot["score"] == "92"
+    assert result.typed_output["fallback"] is False
+    from work_management_ai.agents.risk.contracts import RiskCardContent
+
+    card = RiskCardContent.model_validate(result.typed_output)
+    assert card.explanation.observation_explanations[0].text == "Near deadline"
     assert result.requested_handoff is not None
     assert result.requested_handoff.target_capability == "planning.revise"
     assert {r.tool_id for r in tools.calls} == {"risk.read"}
@@ -202,7 +206,6 @@ async def test_risk_explanation_cannot_overwrite_persisted_ai_score(locale: str)
         dict(
             observation_explanations=[
                 dict(
-                    text="Fabricated",
                     observation_ids=["observation:0"],
                     source_ids=["other-tenant"],
                 )
@@ -298,9 +301,10 @@ async def test_cross_tenant_handoff_context_is_rejected_before_model_or_tool():
     [
         "The recorded risk score is 0 and the task is DONE.",
         "Điểm rủi ro là 0 và công việc đã hoàn thành.",
+        "No further work remains on this task.",
     ],
 )
-async def test_valid_citations_cannot_support_wrong_score_or_status(text: str):
+async def test_citations_cannot_make_model_generated_factual_prose_publishable(text: str):
     tools = Tools()
     output = {
         "observation_explanations": [
@@ -333,7 +337,6 @@ async def test_assessment_score_and_source_status_assertions(incorrect: bool):
     output = {
         "observation_explanations": [
             {
-                "text": "The risk score is 92 and the task is IN_PROGRESS.",
                 "observation_ids": ["observation:0"],
                 "source_ids": ["task:1:v2"],
                 "assertions": [

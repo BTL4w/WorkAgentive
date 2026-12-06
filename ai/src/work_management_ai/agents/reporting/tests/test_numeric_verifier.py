@@ -1,6 +1,12 @@
 import pytest
 
-from work_management_ai.agents.reporting.contracts import ReportingNarrative, ReportingSnapshot
+from work_management_ai.agents.reporting.contracts import (
+    ClaimVerdict,
+    ReportingNarrative,
+    ReportingSnapshot,
+    SemanticVerdict,
+)
+from work_management_ai.agents.reporting.evaluators.grounding import verify_grounding
 from work_management_ai.agents.reporting.evaluators.numeric import verify_numeric
 
 from .fixtures import narrative_wire, snapshot_wire
@@ -26,16 +32,20 @@ def test_fact_binding_preserves_metric_meaning():
 
 
 @pytest.mark.parametrize(
-    "text",
+    "text,passed",
     [
-        "tám Task đã xong",
-        "all work complete",
-        "8 tasks overdue",
-        "eighty three percent likely late",
-        "toàn bộ công việc đã hoàn thành",
+        ("8 tasks overdue", False),
+        ("Completion is 40%", False),
+        ("Visit https://example.org for a status update.", False),
+        ("```sql\nSELECT status FROM tasks;\n```", False),
+        ("tám Task đã xong", True),
+        ("all work complete", True),
+        ("eighty three percent likely late", True),
+        ("toàn bộ công việc đã hoàn thành", True),
+        ("Select an owner to review the reported blockers.", True),
     ],
 )
-def test_free_text_quantities_require_bindings(text: str):
+def test_numeric_verifier_checks_literals_and_defers_prose_to_grounding(text: str, passed: bool):
     wire = snapshot_wire()
     doc = narrative_wire(wire)
     doc["blocks"].append(
@@ -55,9 +65,10 @@ def test_free_text_quantities_require_bindings(text: str):
             assumptions=[],
         )
     )
-    assert not verify_numeric(
+    result = verify_numeric(
         ReportingSnapshot.model_validate(wire), ReportingNarrative.model_validate(doc)
-    ).passed
+    )
+    assert result.passed is passed
 
 
 def test_title_and_typed_dates_are_not_quantitative_claims():
@@ -282,7 +293,7 @@ def test_vietnamese_limitation_negation_is_not_zero_quantity():
     ).passed
 
 
-def test_vietnamese_zero_task_claim_still_requires_binding():
+def test_vietnamese_zero_task_claim_requires_semantic_quantity_binding():
     wire = snapshot_wire()
     doc = narrative_wire(wire)
     doc["blocks"].append(
@@ -295,9 +306,22 @@ def test_vietnamese_zero_task_claim_still_requires_binding():
             assumptions=[],
         )
     )
-    assert not verify_numeric(
-        ReportingSnapshot.model_validate(wire), ReportingNarrative.model_validate(doc)
-    ).passed
+    narrative = ReportingNarrative.model_validate(doc)
+    assert verify_numeric(ReportingSnapshot.model_validate(wire), narrative).passed
+    verdict = SemanticVerdict(
+        passed=True,
+        claim_verdicts=(
+            ClaimVerdict(
+                block_id="limitation",
+                grounded=True,
+                quantities_bound=False,
+                no_unsupported_cause_or_forecast=True,
+                safe_codes=(),
+            ),
+        ),
+        safe_codes=(),
+    )
+    assert verify_grounding(narrative, verdict).safe_codes == ("SEMANTIC_REJECTED",)
 
 
 def test_included_summary_partial_binding_keeps_its_sample_meaning():

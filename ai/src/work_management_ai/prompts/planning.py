@@ -8,7 +8,7 @@ from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 from work_management_ai.schemas.planning import PlanningModelOutput
 
-PLANNING_PROMPT_VERSION = "2.6.0"
+PLANNING_PROMPT_VERSION = "2.7.0"
 PLANNING_REVISION_PROMPT_VERSION = "planning-revision.v4"
 
 _TRUSTED_INSTRUCTIONS = (
@@ -43,8 +43,8 @@ def build_planning_intake_messages(
     *,
     locale: Literal["vi", "en"],
     user_brief: str,
-    clarifications: tuple[tuple[str, str], ...],
-    calendar_dates: tuple[tuple[date, ...], ...] = (),
+    clarifications: tuple[tuple[str, str, date | None], ...],
+    brief_date: date | None = None,
     confirmed_start_date: date | None = None,
 ) -> tuple[ModelMessage, ...]:
     return (
@@ -57,14 +57,19 @@ def build_planning_intake_messages(
                 "if missing. A dated proposal also requires a calendar start date supplied or "
                 "confirmed by the user. A duration or relative milestone such as 'end of week "
                 "two' does not establish a calendar date. Never guess one or use the current "
-                "date as a default. calendar_dates lists dates found in each message in order, "
-                "including normalized relative dates. Treat separate phrasings of the same date "
-                "as one answer. A later explicit correction supersedes an earlier answer. "
-                "Keep a previously confirmed start date unless the user changes it. "
-                "Ask for the start date only if it is still missing, ambiguous or genuinely "
-                "conflicting. Accept natural date wording. Always return the confirmed "
-                "start_date in YYYY-MM-DD format, including when asking about another gap. "
-                "Use null for an unresolved start_date. Write the clarification in "
+                "date as a default. Interpret natural date wording. Treat separate phrasings "
+                "of the same date as one answer and honor later explicit corrections. "
+                "For an absolute date, return start_date as YYYY-MM-DD and set relative_days "
+                "to null. For a relative date, set start_date to null and give the signed "
+                "number of calendar days from the local date of the originating message in "
+                "relative_days. brief_date dates the user brief and answered_on dates the "
+                "corresponding answer. Return start_source_index as 0 for the brief or "
+                "the 1-based position of the clarification that supplied the date. "
+                "When retaining confirmed_start_date unchanged, return it in start_date and "
+                "set start_source_index and relative_days to null. If the date is missing, "
+                "its anchor is unavailable, or dates are genuinely conflicting, leave all "
+                "three date fields null and ask for clarification. Include the date decision "
+                "even when asking about another gap. Write the clarification in "
                 f"{_OUTPUT_LANGUAGE[locale]}, or set question to null when ready."
             ),
         ),
@@ -73,11 +78,11 @@ def build_planning_intake_messages(
             content=json.dumps(
                 {
                     "user_brief": user_brief,
-                    "calendar_dates": calendar_dates,
+                    "brief_date": brief_date,
                     "confirmed_start_date": confirmed_start_date,
                     "clarifications": [
-                        {"question": question, "answer": answer}
-                        for question, answer in clarifications
+                        {"question": question, "answer": answer, "answered_on": answered_on}
+                        for question, answer, answered_on in clarifications
                     ],
                 },
                 ensure_ascii=False,

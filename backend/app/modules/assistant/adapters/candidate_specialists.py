@@ -157,14 +157,14 @@ class _Retrieve:
     activation: ActivationContext | None
 
     async def run(self, handoff: AgentHandoffV2) -> AgentResult:
+        usage = await self.runtime.usage(handoff)
         return await RetrieveHarness(
             model_gateway=self.gateway,
             tool_executor=self.runtime,
-            usage_port=await self.runtime.usage(handoff),
+            usage_port=usage,
             actor_resolver=self.actors,
             activation=self.activation,
             source_turns=self.source,
-            public_query_validator=self.runtime,
         ).run(handoff)
 
 
@@ -243,7 +243,7 @@ class CandidateSpecialists:
         )
 
         async def resolve_daily_target(
-            request: DailyUpdateRequest, locale: Literal["vi", "en"]
+            request: DailyUpdateRequest, locale: Literal["vi", "en"], original_report: str
         ) -> DailyUpdateHandoff | None:
             current = await self.actors.resolve(
                 organization_id=actor.organization_id,
@@ -257,8 +257,8 @@ class CandidateSpecialists:
             value, _ = await self.daily_update_contexts.resolve(
                 actor=current,
                 task_title=request.task_title,
-                draft_reference=request.draft_reference,
-                report=request.report_text,
+                draft_reference=str(request.draft_reference) if request.draft_reference else None,
+                report=original_report,
                 locale=locale,
             )
             return value
@@ -301,6 +301,9 @@ class CandidateSpecialists:
                     source_turn=source,
                     actor_resolver=self.actors,
                     resolver=self.assignment_contexts,
+                    command_gateway=BudgetedToolLoopGateway(
+                        self.gateway, include_delegation_brief=False
+                    ),
                 ),
             ),
             AgentId.DAILY_UPDATE: DailyUpdateHarness(
@@ -326,7 +329,11 @@ class CandidateSpecialists:
         }
         if self.retrieval is not None:
             harnesses[AgentId.RETRIEVE] = _Retrieve(
-                gateway, self.retrieval, actors, source, self.activation
+                BudgetedToolLoopGateway(self.gateway, include_delegation_brief=False),
+                self.retrieval,
+                actors,
+                source,
+                self.activation,
             )
         runners = {
             agent_id: PostgreSQLGoalSpecialistRunner(

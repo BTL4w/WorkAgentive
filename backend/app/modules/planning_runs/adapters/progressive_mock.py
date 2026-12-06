@@ -1,13 +1,19 @@
 """Synthetic local demo fixtures; semantic interpretation in hosted mode remains model-owned."""
 
-import re
 from copy import deepcopy
 from typing import Any, cast
+
+from app.modules.planning_runs.adapters.mock_requests import (
+    MOCK_COURSE_BRIEFS,
+    MOCK_PLAN_REVISIONS,
+    MOCK_RECRUITMENT_BRIEFS,
+    mock_request_key,
+)
 
 
 def mock_missing_planning_goal(message: str) -> bool:
     """Synthetic intent fixtures only; hosted interpretation remains model-owned."""
-    return " ".join(message.casefold().strip(" .?!").split()) in {
+    return mock_request_key(message) in {
         "",
         "tạo plan cho tôi",
         "tạo kế hoạch cho tôi",
@@ -35,7 +41,7 @@ def mock_missing_goal_question(locale: str) -> str:
 
 def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, Any]:
     vi = locale == "vi"
-    message = str(payload.get("user_message", "")).casefold()
+    message = mock_request_key(str(payload.get("user_message", "")))
     refs = cast(list[str], payload.get("permitted_source_refs", []))
     facts = cast(dict[str, object], payload.get("permitted_facts", {}))
     source = str(
@@ -73,9 +79,8 @@ def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, An
         draft = deepcopy(cast(dict[str, Any], current))
         paths: list[str] = []
         tasks: list[str] = []
-        money = re.search(r"(\d+)\s*(?:triệu|million)", message)
-        if money:
-            amount = int(money.group(1)) * 1000000
+        amount, days = MOCK_PLAN_REVISIONS.get(message, (None, None))
+        if amount is not None:
             draft["brief"]["budget"] = {
                 "amount": amount,
                 "currency": "VND",
@@ -94,16 +99,7 @@ def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, An
                 else ("Marketing và thu hút người học" if vi else "Market and acquire learners")
             )
             tasks.append(draft["tasks"][1]["ref"])
-        weeks = re.search(r"(\d+)\s*(?:tuần|weeks?)", message)
-        if "six weeks" in message:
-            days = 42
-        elif weeks:
-            days = int(weeks.group(1)) * 7
-        elif "two weeks" in message:
-            days = 14
-        else:
-            days = None
-        if days:
+        if days is not None:
             draft["duration_days"] = days
             draft["brief"]["timing"] = stated(days)
             paths.extend(["brief.timing", "duration_days"])
@@ -115,8 +111,7 @@ def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, An
             "reason": "Update only constraints supplied in this message.",
         }
     else:
-        recruitment = any(word in message for word in ("tuyển dụng", "recruitment"))
-        course = any(word in message for word in ("khóa học", "course"))
+        audience, learners = MOCK_COURSE_BRIEFS.get(message, (None, None))
         objective = stated(str(payload.get("user_message", "")).strip())
         titles = (
             ["Chuẩn bị khóa học", "Marketing và thu hút", "Mở đăng ký", "Tối ưu và chốt đăng ký"]
@@ -128,13 +123,13 @@ def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, An
                 "Optimize conversion",
             ]
         )
-        if recruitment:
+        if message in MOCK_RECRUITMENT_BRIEFS:
             titles = (
                 ["Xác định nhu cầu", "Thu hút ứng viên", "Phỏng vấn", "Hoàn tất tuyển dụng"]
                 if vi
                 else ["Define roles", "Source candidates", "Interview", "Complete hiring"]
             )
-        elif not course:
+        elif message not in MOCK_COURSE_BRIEFS:
             titles = (
                 [
                     "Xác định mục tiêu và phạm vi",
@@ -156,14 +151,16 @@ def progressive_fixture(payload: dict[str, object], locale: str) -> dict[str, An
             "brief": {
                 "objective": objective,
                 "audience": stated("Người đi làm" if vi else "Working adults")
-                if any(word in message for word in ("người đi làm", "working adults"))
+                if audience == "WORKING_ADULTS"
                 else assumed(
                     "Đối tượng rộng, cần xác nhận" if vi else "Broad audience, to confirm",
                     "No detailed audience supplied",
                 ),
                 "timing": assumed(42, "No launch date supplied; six weeks is a proposed duration"),
-                "expected_outcomes": [stated("100 học viên" if vi else "100 learners")]
-                if course and "100" in message
+                "expected_outcomes": [
+                    stated(f"{learners} học viên" if vi else f"{learners} learners")
+                ]
+                if learners is not None
                 else [],
                 "scope_in": [],
                 "scope_out": [],

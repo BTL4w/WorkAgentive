@@ -181,18 +181,21 @@ async def test_goal_resolves_daily_update_from_natural_language(title: str) -> N
     resolved: list[DailyUpdateRequest] = []
 
     async def resolve(
-        request: DailyUpdateRequest, locale: Literal["vi", "en"]
-    ) -> DailyUpdateHandoff:
+        request: DailyUpdateRequest, locale: Literal["vi", "en"], original_report: str
+    ) -> DailyUpdateHandoff | None:
         resolved.append(request)
+        assert original_report == f"Về Checkout, {report}"
+        if request.task_title != "Checkout":
+            return None
         return DailyUpdateHandoff(
-            text=request.report_text, locale=locale, task_id=tools.task, task_version=2
+            text=original_report, locale=locale, task_id=tools.task, task_version=2
         )
 
     result = await DailyUpdateHarness(
         model_gateway=MockModelGateway(
             fixtures={
                 "daily_update.vi.resolve_target": {
-                    "request": {"task_title": title, "report_text": report}
+                    "request": {"task_title": title, "report_text": "Forged progress text."}
                 },
                 "daily_update.vi.extract": {
                     "reported_percent": "50",
@@ -218,7 +221,7 @@ async def test_goal_resolves_daily_update_from_natural_language(title: str) -> N
         assert result.typed_output["needs_owner_confirmation"] is True
     else:
         assert result.status is AgentRunStatus.AWAITING_INPUT
-        assert not resolved
+        assert resolved[0].task_title == "Invented"
         assert not tools.calls
 
 

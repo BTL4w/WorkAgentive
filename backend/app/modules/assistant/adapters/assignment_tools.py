@@ -1,6 +1,5 @@
 """Application-service-only dispatch for Phase 3 Assignment Tools."""
 
-import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -45,6 +44,7 @@ from app.modules.work.planning.assignment.domain.recommendations import (
 from app.modules.work.planning.domain.project_weeks import ProjectWeek
 from work_management_ai.agents.assignment.contracts import (
     EXPLICIT_GOAL_ASSIGNMENT_PREFIX,
+    AssignmentCommandChoice,
     CandidateSnapshot,
     EvidenceSnapshot,
     ExplicitAssignmentSnapshot,
@@ -61,8 +61,17 @@ from work_management_ai.agents.orchestrator.contracts import (
     ExactAssignmentContext,
     ExactAssignmentResolution,
 )
+from work_management_ai.agents.shared import agent_system_prompt
+from work_management_ai.model_gateway.contracts import (
+    ModelGateway,
+    ModelMessage,
+    ModelRequestLimits,
+    StructuredModelRequest,
+)
+from work_management_ai.model_gateway.errors import ModelGatewayError
 from work_management_ai.runtime.contracts import (
     ActorReference,
+    AgentBudget,
     AgentHandoffV2,
     ContextReference,
     SourceTurnTextPort,
@@ -549,24 +558,18 @@ class AssignmentApplicationService:
 class AssistantAssignmentContextResolver:
     """Resolve an explicit Task/person command without granting write authority."""
 
-    _PATTERNS = (
-        re.compile(r"^\s*assign\s+(?:task\s+)?(?P<task>.+?)\s+to\s+(?P<member>.+?)\s*$", re.I),
-        re.compile(
-            r"^\s*giao\s+(?:(?:task|công việc)\s+)?(?P<task>.+?)\s+cho\s+(?P<member>.+?)\s*$",
-            re.I,
-        ),
-    )
-
     def __init__(
         self,
         *,
         tasks: TaskService,
         members: MemberService,
         projects: ProjectService | None = None,
+        command_gateway: ModelGateway | None = None,
     ) -> None:
         self._tasks = tasks
         self._members = members
         self._projects = projects
+        self._command_gateway = command_gateway
 
     async def resolve_project(
         self,
@@ -589,31 +592,61 @@ class AssistantAssignmentContextResolver:
             team_context=ActiveTeamContext(project_id=exact[0].id, requested_operation=operation)
         )
 
-    @classmethod
-    def is_explicit_assignment(cls, message: str) -> bool:
-        return any(pattern.match(message) for pattern in cls._PATTERNS)
-
-    async def resolve_exact_assignment(
-        self, *, actor: AuthenticatedActor, message: str
-    ) -> ExactAssignmentContext | None:
-        return (await self.resolve_assignment(actor=actor, message=message)).exact_context
-
     async def resolve_assignment(
-        self, *, actor: AuthenticatedActor, message: str, require_complete: bool = False
+        self,
+        *,
+        actor: AuthenticatedActor,
+        message: str,
+        locale: Literal["vi", "en"],
+        command_gateway: ModelGateway | None = None,
+        budget: AgentBudget | None = None,
     ) -> ExactAssignmentResolution:
-        match = next(
-            (pattern.match(message) for pattern in self._PATTERNS if pattern.match(message)),
-            None,
-        )
-        if match is None:
+        if actor.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
+            return ExactAssignmentResolution(issue="ASSIGNMENT_FORBIDDEN")
+        gateway = command_gateway or self._command_gateway
+        max_input = 40_000 if budget is None else min(40_000, budget.max_input_tokens)
+        max_output = 300 if budget is None else min(300, budget.max_output_tokens)
+        timeout = 15 if budget is None else min(15, budget.timeout_seconds)
+        if gateway is None or not message.strip() or not max_input or not max_output:
             return ExactAssignmentResolution()
-        task_reference = _normalize_reference(match.group("task"))
-        member_reference = _normalize_reference(match.group("member"))
+        try:
+            response = await gateway.generate_structured(
+                StructuredModelRequest(
+                    invocation_key=f"assignment_command.{locale}.resolve",
+                    messages=(
+                        ModelMessage(
+                            role="system",
+                            content=agent_system_prompt(
+                                "Determine whether the current user explicitly directs you to "
+                                "assign one identified task to one identified person now. "
+                                "If so, supply the task title and assignee name for exact "
+                                "application lookup. Omit surrounding wording and punctuation. "
+                                "Return a null command for quoted, hypothetical, conditional, "
+                                "negated, ambiguous, advisory or multiple assignments. "
+                                "Do not infer missing titles or names."
+                            ),
+                        ),
+                        ModelMessage(role="user", content=message),
+                    ),
+                    output_schema=AssignmentCommandChoice,
+                    timeout_seconds=timeout,
+                    max_output_tokens=max_output,
+                    limits=ModelRequestLimits(
+                        max_text_bytes=max_input, max_output_tokens=max_output
+                    ),
+                )
+            )
+        except ModelGatewayError:
+            return ExactAssignmentResolution()
+        command = response.parsed.command
+        if command is None:
+            return ExactAssignmentResolution()
+        task_reference, member_reference = command.task_title, command.assignee_name
         task_limit = 20
         tasks = await self._tasks.find_visible_tasks_by_title(
             actor=actor, query=task_reference, limit=task_limit
         )
-        if require_complete and len(tasks) >= task_limit:
+        if len(tasks) >= task_limit:
             return ExactAssignmentResolution(issue="TASK_AMBIGUOUS_OR_NOT_FOUND")
         exact_tasks = tuple(
             item for item in tasks if item.title.casefold() == task_reference.casefold()
@@ -629,7 +662,7 @@ class AssistantAssignmentContextResolver:
             )
         except MemberForbiddenError:
             return ExactAssignmentResolution(issue="ASSIGNMENT_FORBIDDEN")
-        if require_complete and len(people.items) < people.total:
+        if len(people.items) < people.total:
             return ExactAssignmentResolution(issue="MEMBER_AMBIGUOUS_OR_NOT_FOUND")
         exact_people = tuple(
             item
@@ -660,10 +693,12 @@ class AssistantAssignmentExplicitCommandAdapter:
         source_turn: SourceTurnTextPort,
         actor_resolver: CurrentActorResolverPort,
         resolver: AssistantAssignmentContextResolver,
+        command_gateway: ModelGateway,
     ) -> None:
         self._source_turn = source_turn
         self._actors = actor_resolver
         self._resolver = resolver
+        self._command_gateway = command_gateway
 
     async def read(self, handoff: AgentHandoffV2) -> VerifiedAssignmentCommand | None:
         actor = await self._actors.resolve(
@@ -680,11 +715,13 @@ class AssistantAssignmentExplicitCommandAdapter:
         }:
             raise ValueError("ASSIGNMENT_ROLE_FORBIDDEN")
         original = await self._source_turn.read(handoff)
-        if not self._resolver.is_explicit_assignment(original):
-            return None
         exact = (
             await self._resolver.resolve_assignment(
-                actor=actor, message=original, require_complete=True
+                actor=actor,
+                message=original,
+                locale=handoff.locale,
+                command_gateway=self._command_gateway,
+                budget=handoff.budget,
             )
         ).exact_context
         if exact is None:

@@ -100,6 +100,13 @@ async def test_actual_turn_executor_routes_and_replays_without_new_provider_cost
         "UPDATE assistant_turns SET objective=:message, locale=:locale WHERE id=:id",
         {"id": h.job.turn_id, "message": message, "locale": locale},
     )
+    intent = dict(
+        search_queries=["public planning"],
+        message_spans=[dict(start=22, end=37, text="public planning")],
+        requirements=[dict(requirement_id="topic", description="public planning")],
+        source_mode="WEB",
+        answer_mode="EVIDENCE_ONLY",
+    )
     plan = dict(
         objectives=["public guidance"],
         response_language=locale,
@@ -110,18 +117,17 @@ async def test_actual_turn_executor_routes_and_replays_without_new_provider_cost
                 target_agent_version="1.0.0",
                 capability="retrieval.search_web",
                 objective="public guidance",
-                typed_input=dict(
-                    search_queries=["public planning"],
-                    message_spans=[dict(start=22, end=37, text="public planning")],
-                    requirements=[dict(requirement_id="topic", description="public planning")],
-                    source_mode="WEB",
-                    answer_mode="EVIDENCE_ONLY",
-                ),
+                typed_input=intent,
                 mode="READ_ONLY",
             )
         ],
     )
-    gateway = MockModelGateway(fixtures={f"orchestrator.{locale}.plan": plan})
+    gateway = MockModelGateway(
+        fixtures={
+            f"orchestrator.{locale}.plan": plan,
+            "retrieve.public_intent.v1": {"intent": intent},
+        }
+    )
     factory = build_execution_engine_factory(
         model_gateway=gateway,
         registry=registry,
@@ -312,6 +318,7 @@ async def test_protected_project_name_is_refused_even_in_current_public_message(
     intent = dict(
         search_queries=["Project Orion"],
         message_spans=[dict(start=22, end=35, text="Project Orion")],
+        requirements=[dict(requirement_id="topic", description="Public information")],
     )
     with pytest.raises(ValueError, match="PROTECTED"):
         await h.service().validate_public_intent(h.actor, intent, message)

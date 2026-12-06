@@ -192,42 +192,6 @@ def _team_output(actor: ResolvedActorContext) -> dict[str, JsonValue]:
     }
 
 
-def _team_explanation(team: Mapping[str, object], *, locale: str = "en") -> dict[str, object]:
-    selected = team["selected_members"][0]  # type: ignore[index]
-    alternative = team["alternatives"][0]  # type: ignore[index]
-    return {
-        "recommendation_id": team["recommendation_id"],
-        "version": team["version"],
-        "member_reasons": [
-            {
-                "membership_id": selected["membership_id"],
-                "display_name": selected["display_name"],
-                "requirement_ids": selected["requirement_ids"],
-                "total_points": selected["scores"]["total_points"],
-                "workload_ratio": selected["workload_ratio"],
-                "evidence_ids": ["evidence:launch:v1"],
-                "text": (
-                    "Lan phù hợp với yêu cầu và năng lực đã xác minh."
-                    if locale == "vi"
-                    else "Lan fits the verified requirement and capacity."
-                ),
-            }
-        ],
-        "risks": [],
-        "alternatives": [
-            {
-                "membership_id": alternative["membership_id"],
-                "display_name": alternative["display_name"],
-                "requirement_id": alternative["requirement_id"],
-                "total_points": alternative["scores"]["total_points"],
-                "evidence_ids": [],
-                "text": "Minh is an eligible alternative.",
-            }
-        ],
-        "uncovered_requirement_ids": [],
-    }
-
-
 def _workload_output(actor: ResolvedActorContext, project_id: UUID) -> dict[str, JsonValue]:
     return {
         "organization_id": str(actor.organization_id),
@@ -243,23 +207,6 @@ def _workload_output(actor: ResolvedActorContext, project_id: UUID) -> dict[str,
             }
         ],
         "observed_at": datetime.now(UTC).isoformat(),
-    }
-
-
-def _workload_explanation(
-    workload: Mapping[str, object], *, locale: str = "en"
-) -> dict[str, object]:
-    row = workload["workloads"][0]  # type: ignore[index]
-    return {
-        "project_id": workload["project_id"],
-        "member_reasons": [
-            {
-                "membership_id": row["membership_id"],
-                "project_week_id": row["project_week_id"],
-                "workload_ratio": row["workload_ratio"],
-                "text": "Còn 16 giờ năng lực." if locale == "vi" else "16 capacity hours remain.",
-            }
-        ],
     }
 
 
@@ -508,7 +455,6 @@ async def test_team_operations_use_deterministic_tool_then_grounded_explanation(
     harness = _harness(
         actor,
         {
-            f"assignment_agent.en.{operation.value.lower()}_explanation": _team_explanation(team),
             "assignment_agent.en.resolve_replacement": {
                 "replacement": {"previous_name": "Lan", "next_name": "Minh", "reason": "overload"}
             },
@@ -560,15 +506,7 @@ async def test_workload_explanations_are_bilingual_and_grounded(
     executor = RecordingToolExecutor(
         {"assignment.read_workload": ToolExecutionResult(status="SUCCEEDED", typed_output=workload)}
     )
-    harness = _harness(
-        actor,
-        {
-            f"assignment_agent.{locale}.analyze_workload_explanation": _workload_explanation(
-                workload, locale=locale
-            )
-        },
-        executor,
-    )
+    harness = _harness(actor, {}, executor)
 
     result = await harness.run(
         _handoff(
@@ -583,6 +521,8 @@ async def test_workload_explanations_are_bilingual_and_grounded(
     assert result.status is AgentRunStatus.COMPLETED
     assert output.explanation_status == "AVAILABLE"
     assert output.deterministic_result == workload
+    assert result.model_attempts_used == 0
+    assert ("giờ" if locale == "vi" else "hours") in str(output.explanation)
 
 
 @pytest.mark.asyncio
@@ -617,17 +557,17 @@ async def test_exact_assignment_uses_exact_ids_version_and_no_model_selection() 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fixture",
-    [TimeoutError("private timeout"), {"recommendation_id": str(uuid4())}],
-)
-async def test_model_failure_keeps_deterministic_recommendation_usable(fixture: object) -> None:
+async def test_explanation_uses_only_verified_facts_without_model_input() -> None:
     actor = _actor()
     team = _team_output(actor)
+    team["selected_members"][0]["evidence"][0]["summary"] = "Salary is high"  # type: ignore[index]
     executor = RecordingToolExecutor(
         {"assignment.manage_team": ToolExecutionResult(status="SUCCEEDED", typed_output=team)}
     )
-    harness = _harness(actor, {"assignment_agent.en.recommend_team_explanation": fixture}, executor)
+    gateway = CapturingModelGateway({})
+    harness = AssignmentAgentHarness(
+        model_gateway=gateway, tool_executor=executor, actor_resolver=StaticActorResolver(actor)
+    )
 
     result = await harness.run(
         _handoff(
@@ -639,66 +579,9 @@ async def test_model_failure_keeps_deterministic_recommendation_usable(fixture: 
 
     output = AssignmentAgentOutput.model_validate(result.typed_output)
     assert result.status is AgentRunStatus.AWAITING_HUMAN
-    assert output.explanation_status == "UNAVAILABLE"
-    assert output.explanation is None
-    assert output.deterministic_result == team
-    assert "private timeout" not in str(result.typed_output)
-
-
-@pytest.mark.asyncio
-async def test_verifier_rejection_keeps_deterministic_recommendation_usable() -> None:
-    actor = _actor()
-    team = _team_output(actor)
-    explanation = _team_explanation(team)
-    explanation["member_reasons"][0]["total_points"] = "99.00"  # type: ignore[index]
-    executor = RecordingToolExecutor(
-        {"assignment.manage_team": ToolExecutionResult(status="SUCCEEDED", typed_output=team)}
-    )
-    harness = _harness(
-        actor, {"assignment_agent.en.recommend_team_explanation": explanation}, executor
-    )
-
-    result = await harness.run(
-        _handoff(
-            actor,
-            operation=AssignmentOperation.RECOMMEND_TEAM,
-            project_id=UUID(str(team["project_id"])),
-        )
-    )
-
-    output = AssignmentAgentOutput.model_validate(result.typed_output)
-    assert output.explanation_status == "UNAVAILABLE"
-    assert result.safe_error_code == "ASSIGNMENT_EXPLANATION_UNAVAILABLE"
-    verifier_by_id = {item.verifier_id: item for item in result.verifier_results}
-    assert verifier_by_id["assignment_explanation"].passed is False
-    assert verifier_by_id["assignment_policy"].passed is True
-
-
-@pytest.mark.asyncio
-async def test_protected_evidence_is_rejected_before_model_context_construction() -> None:
-    actor = _actor()
-    team = _team_output(actor)
-    team["selected_members"][0]["evidence"][0]["summary"] = "Salary is high"  # type: ignore[index]
-    executor = RecordingToolExecutor(
-        {"assignment.manage_team": ToolExecutionResult(status="SUCCEEDED", typed_output=team)}
-    )
-    harness = _harness(
-        actor,
-        {"assignment_agent.en.recommend_team_explanation": _team_explanation(team)},
-        executor,
-    )
-
-    result = await harness.run(
-        _handoff(
-            actor,
-            operation=AssignmentOperation.RECOMMEND_TEAM,
-            project_id=UUID(str(team["project_id"])),
-        )
-    )
-
-    output = AssignmentAgentOutput.model_validate(result.typed_output)
-    assert output.explanation_status == "UNAVAILABLE"
-    assert result.iterations_used == 0
+    assert output.explanation_status == "AVAILABLE"
+    assert "Salary is high" not in str(output.explanation)
+    assert gateway.timeout_seconds == []
 
 
 @pytest.mark.asyncio
@@ -729,8 +612,9 @@ async def test_prompt_injection_cannot_change_the_operation_tool_or_authority() 
         )
     )
 
-    assert result.stop_reason == "TEAM_REVISION_CLARIFICATION_REQUIRED"
-    assert executor.requests == []
+    assert result.status is AgentRunStatus.AWAITING_HUMAN
+    assert result.proposed_actions[0].requires_human_gate
+    assert [request.tool_id for request in executor.requests] == ["assignment.manage_team"]
 
 
 @pytest.mark.asyncio
@@ -763,11 +647,7 @@ async def test_stable_handoff_identity_supports_durable_replay() -> None:
     executor = RecordingToolExecutor(
         {"assignment.read_workload": ToolExecutionResult(status="SUCCEEDED", typed_output=workload)}
     )
-    harness = _harness(
-        actor,
-        {"assignment_agent.en.analyze_workload_explanation": _workload_explanation(workload)},
-        executor,
-    )
+    harness = _harness(actor, {}, executor)
     handoff = _handoff(actor, operation=AssignmentOperation.ANALYZE_WORKLOAD, project_id=project_id)
 
     await harness.run(handoff)
@@ -777,34 +657,6 @@ async def test_stable_handoff_identity_supports_durable_replay() -> None:
         "assignment-test:stable:assignment.read_workload",
         "assignment-test:stable:assignment.read_workload",
     ]
-
-
-@pytest.mark.asyncio
-async def test_model_call_uses_the_handoff_timeout_budget() -> None:
-    actor = _actor()
-    project_id = uuid4()
-    workload = _workload_output(actor, project_id)
-    executor = RecordingToolExecutor(
-        {"assignment.read_workload": ToolExecutionResult(status="SUCCEEDED", typed_output=workload)}
-    )
-    gateway = CapturingModelGateway(
-        {"assignment_agent.en.analyze_workload_explanation": _workload_explanation(workload)}
-    )
-    harness = AssignmentAgentHarness(
-        model_gateway=gateway,
-        tool_executor=executor,
-        actor_resolver=StaticActorResolver(actor),
-    )
-
-    await harness.run(
-        _handoff(
-            actor,
-            operation=AssignmentOperation.ANALYZE_WORKLOAD,
-            project_id=project_id,
-        )
-    )
-
-    assert gateway.timeout_seconds == [60]
 
 
 def test_tool_manifests_declare_governed_runtime_behavior() -> None:
@@ -928,7 +780,6 @@ async def test_goal_workload_is_read_only_and_manager_scoped(
                     "operation": "ANALYZE_WORKLOAD",
                     "revision_instruction": None,
                 },
-                "assignment_agent.vi.analyze_workload_explanation": _workload_explanation(workload),
             }
         ),
         tool_executor=executor,
@@ -964,9 +815,6 @@ async def test_goal_recommendation_requires_manager_decision() -> None:
                     "operation": "RECOMMEND_TEAM",
                     "revision_instruction": None,
                 },
-                "assignment_agent.vi.recommend_team_explanation": _team_explanation(
-                    team, locale="vi"
-                ),
             }
         ),
         tool_executor=executor,
@@ -1039,7 +887,7 @@ async def test_goal_explicit_assignment_requires_the_command_version(
         assert not executor.requests
         return
     assert result.interaction_outcome is InteractionOutcome.RESULT_READY
-    assert result.model_attempts_used == 0
+    assert result.model_attempts_used == 1
     await harness.run(handoff.model_copy(update={"idempotency_key": "another-delegation"}))
     key = explicit_goal_assignment_key(handoff.source_turn_ref)
     assert [request.idempotency_key for request in executor.requests] == [key, key]

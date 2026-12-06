@@ -545,13 +545,12 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
             "updated_by_membership_id) VALUES(:id,:org,'public planning',:member,:member)",
             {"id": uuid4(), "org": scope.organization_id, "member": scope.membership_id},
         )
-    if case == "success":
-        await h.sql(
-            "UPDATE assistant_messages SET content_blocks="
-            '\'[{"kind":"text","text":"Search the public web for public planning"}]\'::jsonb'
-            " WHERE id=:id",
-            {"id": h.message_id},
-        )
+    await h.sql(
+        "UPDATE assistant_messages SET content_blocks="
+        '\'[{"kind":"text","text":"Search public web for public planning"}]\'::jsonb'
+        " WHERE id=:id",
+        {"id": h.message_id},
+    )
     handoff = AgentHandoffV2(
         orchestration_run_id=scope.orchestration_run_id,
         parent_agent_run_id=await recorder.ensure_orchestrator_run(),
@@ -584,16 +583,16 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
     )
     rejected_sources: list[UUID] = []
     with retrieval_job_scope(h.job):
+        usage = await runtime.usage(handoff)
         specialist = RetrieveHarness(
             model_gateway=build_model_gateway(Settings(environment="test", ai_provider="mock")),
             tool_executor=runtime,
-            usage_port=await runtime.usage(handoff),
+            usage_port=usage,
             actor_resolver=CurrentAgentActorResolver(actors),
             activation=activation,
             source_turns=PostgreSQLGoalSourceTurnReader(
                 session_factory=sessions, actor=h.actor, scope=scope
             ),
-            public_query_validator=runtime,
         )
 
         class Harness:
@@ -664,12 +663,18 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
     ).one()
     assert row.status == expected.value
     assert row.typed_input == {"source_turn_ref": str(scope.turn_id)}
-    if case == "protected":
-        assert (
+    attempts = (
+        (
             await h.sql(
-                "SELECT 1 FROM retrieval_run_budgets WHERE agent_run_id=:id", {"id": run_id}
+                "SELECT operation_key FROM retrieval_attempt_reservations "
+                "WHERE agent_run_id=:id AND kind='MODEL' ORDER BY operation_key",
+                {"id": run_id},
             )
-        ).scalar_one_or_none() is None
+        )
+        .scalars()
+        .all()
+    )
+    assert attempts == (["intake"] if case == "protected" else ["intake", "synthesis"])
 
 
 async def test_goal_reporting_checks_job_claim_when_starting(
@@ -971,13 +976,13 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
             assert (await updates.context(actor, task_id)).task_version == task_reference.version
 
     async def resolve_target(
-        request: DailyUpdateRequest, locale: Literal["vi", "en"]
+        request: DailyUpdateRequest, locale: Literal["vi", "en"], original_report: str
     ) -> DailyUpdateHandoff | None:
         resolved, issue = await daily_contexts.resolve(
             actor=actor,
             task_title=request.task_title,
-            draft_reference=request.draft_reference,
-            report=request.report_text,
+            draft_reference=str(request.draft_reference) if request.draft_reference else None,
+            report=original_report,
             locale=locale,
         )
         assert not issue and resolved is not None
@@ -1506,11 +1511,13 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             ),
         )
     task = await tasks.get_task(actor=actor, task_id=task_id)
+    explicit_assignee: str | None = None
     if explicit:
         current_actor = await actors.resolve(
             organization_id=actor.organization_id, membership_id=actor.membership_id
         )
         assert current_actor is not None
+        explicit_assignee = current_actor.display_name
         async with engine.begin() as connection:
             await connection.execute(
                 text(
@@ -1628,6 +1635,26 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             ),
             actor_resolver=actors,
             resolver=AssistantAssignmentContextResolver(tasks=tasks, members=members),
+            command_gateway=BudgetedToolLoopGateway(
+                MockModelGateway(
+                    fixtures={
+                        "assignment_command.en.resolve": {
+                            "command": {
+                                "task_title": "Discovery",
+                                "assignee_name": explicit_assignee,
+                            }
+                            if explicit_assignee is not None
+                            else None
+                        }
+                    },
+                    usage_fixtures={
+                        "assignment_command.en.resolve": ModelUsage(
+                            input_tokens=100, output_tokens=20
+                        )
+                    },
+                ),
+                include_delegation_brief=False,
+            ),
         ),
     )
     assignment_receipts = PostgreSQLAssignmentReceiptReader(session_factory=sessions, actor=actor)

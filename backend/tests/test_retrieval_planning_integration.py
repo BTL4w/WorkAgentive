@@ -159,6 +159,13 @@ async def test_explicit_research_then_planning_queues_evidence_without_business_
             retrieval_context=evidence,
         ),
     )
+    intent = dict(
+        search_queries=["public planning"],
+        message_spans=[dict(start=22, end=37, text="public planning")],
+        requirements=[dict(requirement_id="topic", description="public planning")],
+        source_mode="WEB",
+        answer_mode="EVIDENCE_ONLY",
+    )
     plan = dict(
         objectives=["Research and plan a training course"],
         response_language="en",
@@ -170,13 +177,7 @@ async def test_explicit_research_then_planning_queues_evidence_without_business_
                 target_agent_version="1.0.0",
                 capability="retrieval.search_web",
                 objective="public guidance",
-                typed_input=dict(
-                    search_queries=["public planning"],
-                    message_spans=[dict(start=22, end=37, text="public planning")],
-                    requirements=[dict(requirement_id="topic", description="public planning")],
-                    source_mode="WEB",
-                    answer_mode="EVIDENCE_ONLY",
-                ),
+                typed_input=intent,
                 mode="READ_ONLY",
             ),
             dict(
@@ -191,7 +192,12 @@ async def test_explicit_research_then_planning_queues_evidence_without_business_
             ),
         ],
     )
-    gateway = MockModelGateway(fixtures={"orchestrator.en.plan": plan})
+    gateway = MockModelGateway(
+        fixtures={
+            "orchestrator.en.plan": plan,
+            "retrieve.public_intent.v1": {"intent": intent},
+        }
+    )
     factory = build_execution_engine_factory(
         model_gateway=gateway,
         registry=registry,

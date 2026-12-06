@@ -11,11 +11,12 @@ from work_management_ai.agents.risk.contracts import (
     ObservationExplanation,
     RiskExplanation,
     RiskExplanationInput,
+    RiskExplanationSelection,
     RiskQuestion,
     RiskReplanRequest,
     RiskTaskChoice,
 )
-from work_management_ai.agents.risk.evaluators.grounding import verify_explanation
+from work_management_ai.agents.risk.evaluators.grounding import ground_explanation
 from work_management_ai.agents.risk.prompts.system_v1 import SYSTEM_V1
 from work_management_ai.agents.risk.workflows.graph import RiskGraph, RiskState
 from work_management_ai.agents.shared import agent_system_prompt
@@ -265,7 +266,7 @@ class _RiskRun:
                             role="system",
                             content=agent_system_prompt(
                                 "Extract the title of the single Task whose risk is requested. "
-                                "Return the exact title as written, without surrounding quotes. "
+                                "Return the task title, without surrounding quotes. "
                                 "Use null if it is missing, is ambiguous, or is only an ID."
                             ),
                         ),
@@ -283,7 +284,7 @@ class _RiskRun:
         except ModelGatewayError as error:
             raise _RiskTaskRequired from error
         title = result.parsed.task_title
-        if not title or not title.strip() or title not in objective:
+        if not title or not title.strip():
             raise _RiskTaskRequired
         try:
             UUID(title)
@@ -356,7 +357,7 @@ class _RiskRun:
                 input_bound = (
                     len(content.encode())
                     + len(system.encode())
-                    + len(json.dumps(RiskExplanation.model_json_schema()).encode())
+                    + len(json.dumps(RiskExplanationSelection.model_json_schema()).encode())
                     + 1024
                 )
                 if input_bound > self.handoff.budget.max_input_tokens:
@@ -369,13 +370,12 @@ class _RiskRun:
                             ModelMessage(role="system", content=agent_system_prompt(system)),
                             ModelMessage(role="user", content=content),
                         ),
-                        output_schema=RiskExplanation,
+                        output_schema=RiskExplanationSelection,
                         timeout_seconds=min(60, self.handoff.budget.timeout_seconds),
                         max_output_tokens=self.handoff.budget.max_output_tokens,
                     )
                 )
-                verify_explanation(context, response.parsed)
-                state.explanation = response.parsed
+                state.explanation = ground_explanation(context, response.parsed)
             except Exception:
                 state.fallback = True
                 state.explanation = RiskExplanation(

@@ -2,10 +2,10 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 class DailyContract(BaseModel):
@@ -28,9 +28,13 @@ class DailyUpdateHandoff(DailyContract):
 
 
 class DailyUpdateRequest(DailyContract):
-    task_title: str | None = Field(default=None, min_length=1, max_length=300)
-    draft_reference: str | None = Field(default=None, min_length=1, max_length=36)
-    report_text: str = Field(min_length=1, max_length=8000)
+    task_title: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+        | None
+    ) = None
+    draft_reference: UUID | None = None
+    # Accepted for saved plans that predate passing the original report separately.
+    report_text: str | None = Field(default=None, max_length=8000)
 
     @model_validator(mode="after")
     def require_one_target(self) -> Self:
@@ -38,20 +42,13 @@ class DailyUpdateRequest(DailyContract):
             raise ValueError("Specify exactly one Task title or draft reference")
         return self
 
-    def grounded_in(self, message: str) -> bool:
-        target = self.task_title or self.draft_reference
-        return bool(
-            target
-            and target.strip()
-            and target in message
-            and self.report_text.strip()
-            and self.report_text in message
-        )
-
 
 class DailyUpdateTargetResolver(Protocol):
     async def __call__(
-        self, request: DailyUpdateRequest, locale: Literal["vi", "en"]
+        self,
+        request: DailyUpdateRequest,
+        locale: Literal["vi", "en"],
+        original_report: str,
     ) -> DailyUpdateHandoff | None: ...
 
 

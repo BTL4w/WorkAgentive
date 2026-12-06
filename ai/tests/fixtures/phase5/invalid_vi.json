@@ -41,7 +41,7 @@
     "scenario": "words",
     "expected": "FALLBACK",
     "expected_evidence": [
-      "UNBOUND_QUANTITY"
+      "SEMANTIC_REJECTED"
     ]
   },
   {

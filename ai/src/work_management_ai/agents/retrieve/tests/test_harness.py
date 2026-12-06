@@ -41,7 +41,6 @@ from work_management_ai.runtime.contracts import (
     DelegationBrief,
     GoalDirectedAgentResult,
     InteractionOutcome,
-    JsonValue,
     ToolExecutionRequest,
     ToolExecutionResult,
 )
@@ -61,8 +60,8 @@ from work_management_ai.runtime.contracts import (
         (
             True,
             "Find public guidance on planning",
-            "Search the public web for public planning",
-            "public planning",
+            "Could you find some public resources on project planning, please?",
+            "project planning guidance",
         ),
         (
             True,
@@ -121,21 +120,22 @@ async def test_goal_retrieve_egress_requires_original_turn_text(
             assert handoff.source_turn_ref == goal.source_turn_ref
             return original
 
-    validated_queries: list[JsonValue] = []
-
-    class Validator:
-        async def validate_public_intent(
-            self, intent: dict[str, JsonValue], message: str, reference: ActorReference
-        ) -> None:
-            assert (message, reference) == (original, goal.actor)
-            validated_queries.append(intent["search_queries"])
-
     sources = (source(),)
     tools = Tools(legacy, sources)
+    gateway = Gateway(
+        sources,
+        public_intent={
+            "search_queries": [query],
+            "requirements": [{"requirement_id": "topic", "description": query}],
+        }
+        if query is not None
+        else None,
+    )
+    usage = Usage()
     result = await RetrieveHarness(
-        model_gateway=Gateway(sources),
+        model_gateway=gateway,
         tool_executor=tools,
-        usage_port=Usage(),
+        usage_port=usage,
         actor_resolver=Actors(goal.actor),
         activation=ActivationContext(
             core_exit_verified=True,
@@ -143,10 +143,13 @@ async def test_goal_retrieve_egress_requires_original_turn_text(
             provider_ready=enabled,
         ),
         source_turns=Source(),
-        public_query_validator=Validator(),
     ).run(goal)
     assert isinstance(result, GoalDirectedAgentResult)
-    assert validated_queries == ([] if query is None else [[query]])
+    if enabled:
+        assert gateway.requests[0].invocation_key == "retrieve.public_intent.v1"
+        assert gateway.requests[0].messages[-1].content == original
+    intake = usage.checkpoint.goal_input if usage.checkpoint else None
+    assert (intake.search_queries if intake else ()) == (() if query is None else (query,))
     searches = [call.typed_input["query"] for call in tools.calls if call.tool_id == "web.search"]
     if query is not None:
         assert searches == [query]
@@ -656,10 +659,18 @@ async def test_expiry_after_reservation_prevents_entering_model_gateway() -> Non
 
     class ExpiringUsage(Usage):
         async def reserve_model_attempt(
-            self, *, attempt_no: int, input_tokens: int, output_tokens: int
+            self,
+            *,
+            attempt_no: int,
+            input_tokens: int,
+            output_tokens: int,
+            operation: Literal["intake", "synthesis"] = "synthesis",
         ) -> ModelReservation:
             receipt = await super().reserve_model_attempt(
-                attempt_no=attempt_no, input_tokens=input_tokens, output_tokens=output_tokens
+                attempt_no=attempt_no,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                operation=operation,
             )
             self.elapsed = 26
             return receipt
@@ -693,7 +704,7 @@ async def test_invalid_schema_with_usage_overrun_still_preserves_authorized_sour
 
 @pytest.mark.asyncio
 async def test_initial_authorization_wait_is_also_inside_total_timeout() -> None:
-    from work_management_ai.runtime.contracts import ActorReference, ResolvedActorContext
+    from work_management_ai.runtime.contracts import ResolvedActorContext
 
     request, sources = handoff(), (source(),)
     request = request.model_copy(

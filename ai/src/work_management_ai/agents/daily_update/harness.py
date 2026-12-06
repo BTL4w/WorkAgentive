@@ -209,8 +209,9 @@ class DailyUpdateHarness:
                             role="system",
                             content=agent_system_prompt(
                                 "Identify the target of an explicit Daily Update report. "
-                                "Copy exactly one Task title or draft ID and the report text "
-                                "from the current message. If unclear or no report is requested, "
+                                "Return one Task title or draft UUID for application lookup. "
+                                "The original report will be passed separately. If unclear or "
+                                "no report is requested, "
                                 "return null. Never invent a reference."
                             ),
                         ),
@@ -228,9 +229,9 @@ class DailyUpdateHarness:
         except ModelGatewayError:
             return None
         request = choice.parsed.request
-        if request is None or not request.grounded_in(message):
+        if request is None:
             return None
-        return await self.resolve_target(request, handoff.locale)
+        return await self.resolve_target(request, handoff.locale, message)
 
     async def _tool(
         self, state: DailyUpdateState, value: DailyUpdateToolInput

@@ -516,7 +516,7 @@ async def test_vietnamese_public_scope_and_private_query_refusal(
 
     h = retrieval_harness
     query = "lập kế hoạch nội bộ" if private else "lập kế hoạch"
-    message = f"Tra cứu web công khai về {query}"
+    message = f"Nhờ bạn tìm giúp tài liệu nguồn mở về {query} nhé?"
     await h.sql(
         "UPDATE assistant_messages SET content_blocks=CAST(:body AS jsonb) WHERE id=:id",
         {"id": h.message_id, "body": json.dumps([{"kind": "text", "text": message}])},
@@ -528,7 +528,17 @@ async def test_vietnamese_public_scope_and_private_query_refusal(
     )
     service = h.service()
     if private:
-        with pytest.raises(RetrievalPolicyError, match="PROVENANCE"):
+        await h.sql(
+            "INSERT INTO projects(id,organization_id,name,created_by_membership_id,"
+            "updated_by_membership_id) VALUES(:id,:org,:name,:member,:member)",
+            {
+                "id": uuid4(),
+                "org": h.actor.organization_id,
+                "member": h.actor.membership_id,
+                "name": query,
+            },
+        )
+        with pytest.raises(RetrievalPolicyError, match="PUBLIC_QUERY_PROTECTED_VALUE"):
             await service.start_run(h.actor, h.run_id, h.lease())
     else:
         await service.start_run(h.actor, h.run_id, h.lease())

@@ -108,7 +108,7 @@ test("Team approval leaves Tasks unassigned until an explicit Manager assignment
   const chatTaskId = ((await chatTask.json()) as { id: string }).id;
   await page.getByRole("navigation", { name: "Điều hướng chính" })
     .getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
-  await page.getByLabel("Nhắn cho Trợ lý AI").fill(`Giao ${chatTaskTitle} cho ${selectedMember}`);
+  await page.getByLabel("Nhắn cho Trợ lý AI").fill(`Giao "${chatTaskTitle}" cho "${selectedMember}"`);
   await page.getByRole("button", { name: "Gửi" }).click();
   await expect(page.getByRole("heading", { name: "Kết quả giao Task" })).toBeVisible();
   const chatAssigned = await page.request.get(`/api/v1/tasks/${chatTaskId}`);

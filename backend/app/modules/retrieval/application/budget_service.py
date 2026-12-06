@@ -5,9 +5,9 @@ import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4
 
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -15,6 +15,10 @@ from app.modules.retrieval.application.ports import (
     RetrievalActivationPort,
     RetrievalRepository,
     RetrievalTransactions,
+)
+from app.modules.retrieval.application.query_policy import (
+    ensure_public_values,
+    validate_search_requests,
 )
 from app.modules.retrieval.application.query_policy import (
     validate_public_query as validate_intent,
@@ -25,9 +29,8 @@ from app.modules.retrieval.domain.models import (
     RetrievalPolicyError,
     RetrievalReservation,
     RetrievedSource,
-    ValidatedSourceFilters,
 )
-from app.modules.retrieval.domain.public_urls import validate_public_query, validate_public_url
+from app.modules.retrieval.domain.public_urls import validate_public_url
 from app.modules.retrieval.domain.state import (
     HARD_CAPS,
     PARENT_KEYS,
@@ -39,74 +42,31 @@ from app.modules.retrieval.domain.state import (
     charge_for,
     request_hash,
 )
-from work_management_ai.agents.retrieve.public_intent import select_public_topic
+from work_management_ai.agents.retrieve.contracts import RetrieveInput
 
 
 def _normalized(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
-def _validate_query_spans(
-    scope: RetrievalRunScope, queries: list[str], filters: dict[str, Any]
-) -> None:
-    spans: list[dict[str, str | int]] = []
-    for query in queries:
-        start = scope.user_text.find(query)
-        spans.append(dict(start=start, end=start + len(query), text=query))
-    validate_intent(
-        dict(search_queries=queries, message_spans=spans, filters=filters),
-        scope.user_text,
-        scope.protected_terms,
+def _search_hash(request: PublicSearchRequest) -> str:
+    # Keep the representation used by existing budget scopes.
+    return request_hash(
+        PublicSearchRequest(_normalized(request.query), request.validated_filters, 1)
     )
 
 
 def _public_scope(scope: RetrievalRunScope) -> dict[str, Any]:
-    if scope.typed_input.get("source_mode") == "DOCUMENTS":
-        raise RetrievalPolicyError("DOCUMENTS_NOT_READY")
-    text = _normalized(scope.user_text)
-    if not re.search(r"\b(web|public|internet|search)\b|công khai|tra cứu", text) or re.search(
-        r"\b(confidential|internal|secret)\b|nội bộ|bí mật", text
-    ):
+    if not scope.user_text.strip():
         raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    goal = scope.agent_version == "1.1.0"
-    if goal and select_public_topic(scope.user_text) is None:
-        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    # Goal runs retain only the source-turn reference. Check each query at reservation and dispatch.
-    raw_values: object = (
-        [] if goal else scope.typed_input.get("search_queries") or [scope.typed_input.get("query")]
-    )
-    if not isinstance(raw_values, list):
-        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    values = cast(list[object], raw_values)
-    if not goal and not 1 <= len(values) <= 2:
-        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    queries: list[str] = []
-    for query in values:
-        if not isinstance(query, str):
-            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-        try:
-            query = validate_public_query(query)
-        except ValueError:
-            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED") from None
-        if _normalized(query) not in text:
-            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-        queries.append(query)
-    raw_filters: object = scope.typed_input.get("filters", {})
-    if not isinstance(raw_filters, dict):
-        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    filters = cast(dict[str, object], raw_filters)
-    if queries:
-        _validate_query_spans(scope, queries, filters)
-    for key in ("include_domains", "exclude_domains"):
-        domains = filters.get(key, [])
-        if not isinstance(domains, list):
-            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-        for domain in cast(list[object], domains):
-            if not isinstance(domain, str) or _normalized(domain) not in text:
-                raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-    for key in ("published_after", "published_before"):
-        if filters.get(key) and str(filters[key])[:10] not in text:
-            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+    searches: tuple[PublicSearchRequest, ...] = ()
+    if scope.agent_version != "1.1.0":
+        value = RetrieveInput.model_validate(scope.typed_input)
+        if value.source_mode in {"DOCUMENTS", "BOTH"}:
+            raise RetrievalPolicyError("DOCUMENTS_NOT_READY")
+        searches = validate_search_requests(
+            value.search_queries or (value.query,), value.filters, scope.protected_terms
+        )
     urls: list[str] = []
     for raw in re.findall(r"https?://\S+", scope.user_text):
         try:
@@ -116,27 +76,13 @@ def _public_scope(scope: RetrievalRunScope) -> dict[str, Any]:
     if len(urls) > 3:
         raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
     return {
-        "search_scope_hashes": [
-            request_hash(PublicSearchRequest(_normalized(query), _filters(filters), 1))
-            for query in queries
-        ],
+        "search_scope_hashes": [_search_hash(request) for request in searches],
         "explicit_url_hashes": [
             request_hash(PublicPageRequest(validate_public_url(url))) for url in urls
         ],
         "message_hash": hashlib.sha256(scope.user_text.encode()).hexdigest(),
         "limits": scope.typed_input.get("limits", {}),
     }
-
-
-def _filters(value: dict[str, Any]) -> ValidatedSourceFilters:
-    return ValidatedSourceFilters(
-        tuple(value.get("include_domains", ())),
-        tuple(value.get("exclude_domains", ())),
-        datetime.fromisoformat(value["published_after"]) if value.get("published_after") else None,
-        datetime.fromisoformat(value["published_before"])
-        if value.get("published_before")
-        else None,
-    )
 
 
 def _parent_remaining(scope: RetrievalRunScope) -> dict[str, int]:
@@ -304,14 +250,27 @@ class RetrievalBudgetService:
         state = await repo.get_budget(run_id)
         if state is None or state.lease != lease:
             raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
-        if (
-            scope.agent_version == "1.1.0"
-            and state.scope["message_hash"] != hashlib.sha256(scope.user_text.encode()).hexdigest()
-        ):
+        if state.scope["message_hash"] != hashlib.sha256(scope.user_text.encode()).hexdigest():
             raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
         if scope.now >= min(state.deadline, scope.started_at + timedelta(seconds=25)):
             raise RetrievalPolicyError("RETRIEVAL_DEADLINE_EXCEEDED")
         return scope, state
+
+    @staticmethod
+    def _goal_requests(
+        checkpoint: dict[str, Any] | None,
+        scope: RetrievalRunScope,
+        state: RetrievalBudgetState,
+    ) -> tuple[PublicSearchRequest, ...]:
+        if not checkpoint or checkpoint.get("goal_message_hash") != state.scope["message_hash"]:
+            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+        try:
+            value = RetrieveInput.model_validate(checkpoint.get("goal_input"))
+        except ValueError:
+            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED") from None
+        if value.source_mode not in {"WEB", "AUTO"}:
+            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+        return validate_search_requests(value.search_queries, value.filters, scope.protected_terms)
 
     async def _request_allowed(
         self,
@@ -321,29 +280,22 @@ class RetrievalBudgetService:
         request: PublicSearchRequest | PublicPageRequest | None,
         kind: str,
     ) -> None:
+        hashes = state.scope["search_scope_hashes"]
+        if scope.agent_version == "1.1.0" and kind in {"SEARCH", "PAGE_READ"}:
+            checkpoint = await repo.load_checkpoint(state.agent_run_id)
+            hashes = [
+                _search_hash(value) for value in self._goal_requests(checkpoint, scope, state)
+            ]
         if kind == "SEARCH":
             if not isinstance(request, PublicSearchRequest):
                 raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-            if scope.agent_version == "1.1.0":
-                span = select_public_topic(scope.user_text, request.query)
-                if (
-                    span is None
-                    or span.text != request.query
-                    or request.validated_filters != ValidatedSourceFilters()
-                ):
-                    raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-                validate_intent(
-                    {"search_queries": [span.text], "message_spans": [span.model_dump()]},
-                    scope.user_text,
-                    scope.protected_terms,
-                )
-            elif (
-                request_hash(
-                    PublicSearchRequest(_normalized(request.query), request.validated_filters, 1)
-                )
-                not in state.scope["search_scope_hashes"]
-            ):
+            if _search_hash(request) not in hashes:
                 raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+            filters = request.validated_filters
+            ensure_public_values(
+                (request.query, *filters.include_domains, *filters.exclude_domains),
+                scope.protected_terms,
+            )
             if request.limit > state.scope.get("limits", {}).get("results_per_query", 5):
                 raise RetrievalPolicyError("RETRIEVAL_BUDGET_EXCEEDED")
         elif kind == "PAGE_READ":
@@ -352,6 +304,7 @@ class RetrievalBudgetService:
                 and not await repo.source_url_allowed(state.agent_run_id, request.url.value)
             ):
                 raise RetrievalPolicyError("PUBLIC_URL_PROVENANCE_REQUIRED")
+            ensure_public_values((request.url.value,), scope.protected_terms)
 
     async def reserve_attempt(
         self,
@@ -601,7 +554,25 @@ class RetrievalBudgetService:
         self, actor: AuthenticatedActor, run_id: UUID, lease: RetrievalLease, value: dict[str, Any]
     ) -> None:
         async with self._transaction(actor, run_id) as repo:
-            await self._state(repo, run_id, lease)
+            scope, state = await self._state(repo, run_id, lease)
+            if scope.agent_version == "1.1.0":
+                previous = await repo.load_checkpoint(run_id)
+                goal_input = value.get("goal_input")
+                if previous and previous.get("goal_input") is not None:
+                    if previous["goal_input"] != goal_input or previous.get(
+                        "goal_message_hash"
+                    ) != value.get("goal_message_hash"):
+                        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+                elif goal_input is not None:
+                    intake = await repo.get_attempt(run_id, "intake", 1)
+                    if (
+                        intake is None
+                        or intake.status != "COMPLETED"
+                        or intake.receipt.kind != "MODEL"
+                        or intake.metadata.get("safe_code") is not None
+                    ):
+                        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+                    self._goal_requests(value, scope, state)
             await repo.save_checkpoint(run_id, value)
 
     async def validate_source_ids(self, actor: AuthenticatedActor, refs: tuple[UUID, ...]) -> None:
