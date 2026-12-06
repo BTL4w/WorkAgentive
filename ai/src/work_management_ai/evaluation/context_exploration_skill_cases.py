@@ -40,7 +40,6 @@ class SkillAccess:
         return CatalogAccess(
             scope=self.scope,
             role="EMPLOYEE",
-            active_phase=5,
             enabled=True,
             permission_revision="revoked" if self.revoked else "fixture",
             activation_revision="fixture",

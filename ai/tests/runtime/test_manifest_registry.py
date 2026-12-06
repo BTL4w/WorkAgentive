@@ -28,19 +28,19 @@ from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryE
 def _agent_manifest_yaml(
     *,
     version: str = "1.0.0",
-    activation_phase: int = 2,
+    activation_phase: int | None = None,
     input_contract: str = "work_management_ai.runtime.contracts.AgentHandoff",
     skills: str = "  - create_project_plan@1",
     tools: str = "  - planning.validate_draft@1",
     evaluators: str = "  - planning_schema@1",
 ) -> str:
+    phase_metadata = "" if activation_phase is None else f"\n  activation_phase: {activation_phase}"
     return f'''schema_version: "1.0"
 agent:
   id: planning
   name: Planning Agent
   version: "{version}"
-  owner: work-planning
-  activation_phase: {activation_phase}
+  owner: work-planning{phase_metadata}
 capabilities:
   - planning.create
 contracts:
@@ -155,27 +155,29 @@ def test_registry_loads_exact_packaged_manifest_version(
     registry = _registry()
 
     registered = registry.register_resource(package, resource)
-    resolved = registry.resolve(AgentId.PLANNING, "1.0.0", active_phase=2)
+    resolved = registry.resolve(AgentId.PLANNING, "1.0.0")
 
     assert resolved == registered
     assert resolved.manifest.agent.version == "1.0.0"
     assert resolved.fingerprint == canonical_manifest_fingerprint(resolved.manifest)
     with pytest.raises(AgentRegistryError, match="AGENT_VERSION_NOT_REGISTERED"):
-        registry.resolve(AgentId.PLANNING, "1.0.1", active_phase=2)
+        registry.resolve(AgentId.PLANNING, "1.0.1")
 
 
-def test_registry_rejects_inactive_phase_and_unknown_contract(
+def test_registry_resolves_manifest_with_legacy_phase_metadata(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     package, resource = _write_resource_package(
-        tmp_path, monkeypatch, _agent_manifest_yaml(activation_phase=3)
+        tmp_path, monkeypatch, _agent_manifest_yaml(activation_phase=99)
     )
     registry = _registry()
-    registry.register_resource(package, resource)
+    registered = registry.register_resource(package, resource)
 
-    with pytest.raises(AgentRegistryError, match="AGENT_PHASE_INACTIVE"):
-        registry.resolve(AgentId.PLANNING, "1.0.0", active_phase=2)
+    assert registry.resolve(AgentId.PLANNING, "1.0.0") == registered
+    assert registry.planning_catalog(role="MANAGER")[0]["agent_id"] == "planning"
 
+
+def test_registry_rejects_unknown_contract(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     unknown_contract_package, unknown_contract_resource = _write_resource_package(
         tmp_path / "other",
         monkeypatch,
@@ -421,7 +423,7 @@ def test_registry_rejects_read_only_agent_that_declares_writes(
         ).register_resource(package, resource)
 
 
-def test_assignment_agent_registers_only_at_phase3_with_exact_allowlists() -> None:
+def test_assignment_agent_registers_with_exact_allowlists() -> None:
     skill_packages = (
         "work_management_ai.skills.recommend_project_team",
         "work_management_ai.skills.analyze_workload",
@@ -446,9 +448,7 @@ def test_assignment_agent_registers_only_at_phase3_with_exact_allowlists() -> No
     registered = registry.register_resource("work_management_ai.agents.assignment", "agent.yaml")
 
     assert registered.manifest.agent.id is AgentId.ASSIGNMENT
-    with pytest.raises(AgentRegistryError, match="AGENT_PHASE_INACTIVE"):
-        registry.resolve(AgentId.ASSIGNMENT, "1.0.0", active_phase=2)
-    assert registry.resolve(AgentId.ASSIGNMENT, "1.0.0", active_phase=3) == registered
+    assert registry.resolve(AgentId.ASSIGNMENT, "1.0.0") == registered
 
 
 def test_registry_orders_explicit_write_above_proposal_only(

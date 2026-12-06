@@ -761,7 +761,6 @@ class DelegationAdapter:
         tool_registry: ToolRegistry | None = None,
         runner: SpecialistDelegationRunnerPort,
         actor_role: Literal["ADMIN", "MANAGER", "EMPLOYEE"],
-        active_phase: int,
         parent_agent_run_id: UUID,
         activation: ActivationContext | None = None,
         context_validator: ContextUseValidator | None = None,
@@ -779,7 +778,6 @@ class DelegationAdapter:
         )
         self._runner = runner
         self._actor_role = actor_role
-        self._active_phase = active_phase
         self._parent_agent_run_id = parent_agent_run_id
         self._activation = activation
         self._context_validator = context_validator
@@ -802,7 +800,6 @@ class DelegationAdapter:
             registered = self._agents.resolve(
                 args.agent_id,
                 pin.version,
-                self._active_phase,
                 activation=self._activation,
             )
         except AgentRegistryError:
@@ -1162,7 +1159,6 @@ class DelegationAdapterV2:
         scope: RunScope,
         parent_agent_run_id: UUID,
         actor_role: Literal["ADMIN", "MANAGER", "EMPLOYEE"],
-        active_phase: int,
         locale: Literal["vi", "en"],
         timezone: str,
         agent_registry: AgentRegistry,
@@ -1178,7 +1174,6 @@ class DelegationAdapterV2:
         self._scope = scope
         self._parent_id = parent_agent_run_id
         self._role = actor_role
-        self._phase = active_phase
         self._locale: Literal["vi", "en"] = locale
         self._timezone = timezone
         self._registry = agent_registry
@@ -1210,9 +1205,7 @@ class DelegationAdapterV2:
         ):
             raise DelegationError("DELEGATION_TARGET_UNAVAILABLE", stop_segment=False)
         try:
-            target = self._registry.resolve(
-                agent_id, pin.version, self._phase, activation=self._activation
-            )
+            target = self._registry.resolve(agent_id, pin.version, activation=self._activation)
         except AgentRegistryError:
             raise DelegationError("DELEGATION_TARGET_UNAVAILABLE", stop_segment=False) from None
         if target.fingerprint != pin.fingerprint or not isinstance(

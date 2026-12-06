@@ -22,7 +22,6 @@ class RetrievalActivationPolicy:
     def context(self) -> ActivationContext:
         settings = self._settings()
         return ActivationContext(
-            active_phase=5,
             core_exit_verified=settings.retrieval_core_exit_verified,
             active_tracks=frozenset({"I3"}) if settings.retrieval_enabled else frozenset(),
             provider_ready=settings.retrieval_provider == "mock"

@@ -23,7 +23,9 @@ from work_management_ai.runtime.contracts import ActorReference
     [("en", "Search public web for public planning"), ("vi", "Tìm trên web về public planning")],
 )
 async def test_default_mock_supports_real_public_route(locale: Literal["vi", "en"], message: str):
-    activation = ActivationContext(5, True, frozenset({"I3"}), True)
+    activation = ActivationContext(
+        core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+    )
     registry, _ = build_agent_registry(activation=activation)
     value = OrchestratorInput(
         conversation_id=uuid4(),
@@ -41,9 +43,7 @@ async def test_default_mock_supports_real_public_route(locale: Literal["vi", "en
             mode="plan",
             requested_handoff=None,
             prior_plan=None,
-            specialist_catalog=registry.planning_catalog(
-                active_phase=5, role="EMPLOYEE", activation=activation
-            ),
+            specialist_catalog=registry.planning_catalog(role="EMPLOYEE", activation=activation),
         ),
         output_schema=ExecutionPlan,
         timeout_seconds=25,

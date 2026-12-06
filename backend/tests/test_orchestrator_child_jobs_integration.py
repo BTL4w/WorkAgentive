@@ -399,7 +399,6 @@ async def test_uses_canonical_child_job_for_dispatch_and_replay(
         scope=scope,
         parent_agent_run_id=parent,
         actor_role="MANAGER",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,

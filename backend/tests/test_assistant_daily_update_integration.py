@@ -57,13 +57,9 @@ class Specialists:
         )
 
 
-def test_daily_update_registry_is_phase_four_only():
+def test_daily_update_registry_retains_model_budget_and_proposal_policy():
     registry, tools = build_agent_registry()
-    with pytest.raises(ValueError, match="AGENT_PHASE_INACTIVE"):
-        registry.resolve(AgentId.DAILY_UPDATE, "1.0.0", 3)
-    assert (
-        registry.resolve(AgentId.DAILY_UPDATE, "1.0.0", 4).manifest.runtime.max_model_attempts == 3
-    )
+    assert registry.resolve(AgentId.DAILY_UPDATE, "1.0.0").manifest.runtime.max_model_attempts == 3
     assert tools.resolve("daily_update.prepare@1").manifest.risk_level.value == "PROPOSAL_ONLY"
 
 

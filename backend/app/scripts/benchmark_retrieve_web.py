@@ -598,7 +598,11 @@ async def run_benchmark(
                     tool_executor=tools,
                     usage_port=EvaluationUsage(),
                     actor_resolver=_Actor(actor),
-                    activation=ActivationContext(5, True, frozenset({"I3"}), True),
+                    activation=ActivationContext(
+                        core_exit_verified=True,
+                        active_tracks=frozenset({"I3"}),
+                        provider_ready=True,
+                    ),
                 ).run(handoff)
                 value_out = RetrieveOutput.model_validate(output.typed_output)
                 sources = value_out.evidence

@@ -59,7 +59,6 @@ class Access:
         self.value = CatalogAccess(
             scope=scope,
             role="MANAGER",
-            active_phase=5,
             enabled=True,
             permission_revision="p1",
             activation_revision="a1",

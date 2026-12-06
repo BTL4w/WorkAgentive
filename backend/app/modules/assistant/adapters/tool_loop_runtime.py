@@ -511,7 +511,6 @@ class ToolLoopTurnExecutor:
             facts=CatalogAccess(
                 scope=scope,
                 role=actor.role.value,
-                active_phase=5,
                 enabled=True,
                 permission_revision=f"candidate-v2:{actor.role.value}",
                 activation_revision=pin.manifest_fingerprint,

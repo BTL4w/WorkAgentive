@@ -520,7 +520,6 @@ async def run_candidate_turn(
                 scope=scope,
                 parent_agent_run_id=root_id,
                 actor_role=candidate_actor.role.value,
-                active_phase=5,
                 locale=locale,
                 timezone="UTC",
                 agent_registry=registry,

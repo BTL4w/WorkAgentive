@@ -166,7 +166,6 @@ agent:
   name: Test {agent_id.value}
   version: "1.0.0"
   owner: test
-  activation_phase: 2
 capabilities: [{capability}]
 contracts:
   input: work_management_ai.runtime.contracts.AgentHandoff
@@ -365,7 +364,7 @@ def test_plan_prompt_exposes_only_registry_backed_specialist_capabilities(
         mode="plan",
         requested_handoff=None,
         prior_plan=None,
-        specialist_catalog=registry.planning_catalog(active_phase=2, role=actor.role),
+        specialist_catalog=registry.planning_catalog(role=actor.role),
     )
     payload = json.loads(messages[1].content)
 

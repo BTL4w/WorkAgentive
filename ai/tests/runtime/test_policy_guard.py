@@ -42,7 +42,6 @@ def _manifest() -> AgentManifest:
                 "name": "Planning Agent",
                 "version": "1.0.0",
                 "owner": "work-planning",
-                "activation_phase": 2,
             },
             "capabilities": ["planning.create"],
             "contracts": {

@@ -52,7 +52,8 @@ class AgentMetadata(_ManifestModel):
     name: str = Field(min_length=1, max_length=100)
     version: str
     owner: str = Field(min_length=1, max_length=100)
-    activation_phase: int = Field(ge=2, le=99)
+    # Existing manifests retain this metadata so persisted version pins still match.
+    activation_phase: int | None = None
 
     @field_validator("version")
     @classmethod
@@ -182,7 +183,6 @@ def _validate_web_boundary(manifest: _AgentManifestFields) -> None:
     runtime = manifest.runtime
     if (
         manifest.agent.id is not AgentId.RETRIEVE
-        or manifest.agent.activation_phase < 5
         or frozenset(manifest.capabilities) != WEB_CAPABILITIES
         or manifest.permissions.risk_ceiling is not RiskLevel.READ_ONLY
         or manifest.approval.produced_writes != "NEVER"

@@ -35,7 +35,7 @@ class TriggerService:
     async def ensure(
         self, *, actor: AuthenticatedActor, trigger: ExecutionTrigger
     ) -> OrchestrationRun:
-        hub = self.registry.resolve(AgentId.ORCHESTRATOR, "1.0.0", 5)
+        hub = self.registry.resolve(AgentId.ORCHESTRATOR, "1.0.0")
         try:
             async with self.transactions(actor) as repo:
                 await repo.authenticate(trigger)

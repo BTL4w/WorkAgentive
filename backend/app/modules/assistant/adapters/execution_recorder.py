@@ -95,7 +95,6 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             if actor is not None and not isinstance(scope.trigger, ChatTurnTrigger)
             else scope.organization_id
         )
-        self._phase = 5
         self._block_projector = block_projector
         self._actor = actor
 
@@ -135,7 +134,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             )
             if existing is None:
                 registered = self._candidate or self._registry.resolve(
-                    AgentId.ORCHESTRATOR, "1.0.0", self._phase
+                    AgentId.ORCHESTRATOR, "1.0.0"
                 )
                 run = AgentRun.create(
                     id=run_id,
@@ -351,7 +350,6 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             registered = self._registry.resolve(
                 handoff.target_agent_id,
                 handoff.target_agent_version,
-                self._phase,
                 activation=self._activation,
             )
             await transaction.repository.append_handoff(

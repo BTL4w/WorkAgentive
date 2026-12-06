@@ -61,7 +61,9 @@ from work_management_ai.tools.web.contracts import (
 _ROOT = Path(__file__).resolve().parents[4]
 _FIXTURES = _ROOT / "ai/tests/fixtures/retrieve_web"
 _REQUIRED = frozenset((f"W{i:02}", locale) for i in (*range(1, 14), 18) for locale in ("vi", "en"))
-_ACTIVATION = ActivationContext(5, True, frozenset({"I3"}), True)
+_ACTIVATION = ActivationContext(
+    core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+)
 
 
 class Case(BaseModel):

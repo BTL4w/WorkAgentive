@@ -138,7 +138,6 @@ async def test_goal_retrieve_egress_requires_original_turn_text(
         usage_port=Usage(),
         actor_resolver=Actors(goal.actor),
         activation=ActivationContext(
-            active_phase=5,
             core_exit_verified=True,
             active_tracks=frozenset({"I3"}),
             provider_ready=enabled,
@@ -559,7 +558,6 @@ async def test_only_trusted_readiness_can_produce_documents_not_ready(
         usage_port=Usage(),
         actor_resolver=Actors(request.actor),
         activation=ActivationContext(
-            active_phase=5,
             core_exit_verified=True,
             active_tracks=frozenset({"I3"}),
             provider_ready=True,

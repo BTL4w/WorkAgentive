@@ -33,7 +33,6 @@ def _activation() -> ActivationContext:
     from work_management_ai.runtime.activation import ActivationContext
 
     return ActivationContext(
-        active_phase=5,
         core_exit_verified=True,
         active_tracks=frozenset({"I3"}),
         provider_ready=True,
@@ -86,7 +85,7 @@ def _handoff() -> tuple[ResolvedActorContext, AgentHandoff]:
     )
 
 
-@pytest.mark.parametrize("missing", ["context", "core", "track", "provider", "phase"])
+@pytest.mark.parametrize("missing", ["context", "core", "track", "provider"])
 def test_web_requires_i3_core_and_provider(missing: str) -> None:
     from work_management_ai.runtime.activation import capability_enabled
 
@@ -98,16 +97,12 @@ def test_web_requires_i3_core_and_provider(missing: str) -> None:
         activation = replace(activation, active_tracks=frozenset({"I2"}))
     elif missing == "provider":
         activation = replace(activation, provider_ready=False)
-    elif missing == "phase":
-        activation = replace(activation, active_phase=4)
     context = None if missing == "context" else activation
     assert not capability_enabled("retrieval.search_web", context)
-    assert registry.planning_catalog(active_phase=99, role="EMPLOYEE", activation=context) == ()
+    assert registry.planning_catalog(role="EMPLOYEE", activation=context) == ()
     with pytest.raises(AgentRegistryError, match="INACTIVE"):
-        registry.resolve(AgentId.RETRIEVE, "1.0.0", active_phase=99, activation=context)
-    manifest = registry.resolve(
-        AgentId.RETRIEVE, "1.0.0", active_phase=5, activation=_activation()
-    ).manifest
+        registry.resolve(AgentId.RETRIEVE, "1.0.0", activation=context)
+    manifest = registry.resolve(AgentId.RETRIEVE, "1.0.0", activation=_activation()).manifest
     actor, handoff = _handoff()
     with pytest.raises(AgentPolicyError, match="INACTIVE"):
         PolicyGuard().authorize_handoff(
@@ -121,12 +116,10 @@ def test_web_requires_i3_core_and_provider(missing: str) -> None:
 
 def test_web_only_catalog_excludes_document_connectors() -> None:
     registry = _registry()
-    catalog = registry.planning_catalog(active_phase=5, role="EMPLOYEE", activation=_activation())
+    catalog = registry.planning_catalog(role="EMPLOYEE", activation=_activation())
     assert len(catalog) == 1
     assert catalog[0]["capabilities"] == ["retrieval.search_web", "retrieval.summarize_web"]
-    manifest = registry.resolve(
-        AgentId.RETRIEVE, "1.0.0", active_phase=5, activation=_activation()
-    ).manifest
+    manifest = registry.resolve(AgentId.RETRIEVE, "1.0.0", activation=_activation()).manifest
     actor, handoff = _handoff()
     PolicyGuard().authorize_handoff(
         current_actor=actor,
@@ -145,18 +138,14 @@ def test_web_only_catalog_excludes_document_connectors() -> None:
                 manifest=manifest,
                 activation=_activation(),
             )
-    with pytest.raises(AgentRegistryError, match="PHASE_INACTIVE"):
-        registry.resolve(AgentId.RETRIEVE, "1.0.0", active_phase=4, activation=_activation())
 
 
 @pytest.mark.parametrize(
-    "key", ["activation", "core_exit_verified", "active_tracks", "provider_ready"]
+    "key", ["activation", "core_exit_verified", "active_tracks", "provider_ready", "active_phase"]
 )
 def test_model_cannot_supply_activation(key: str) -> None:
     registry = _registry()
-    manifest = registry.resolve(
-        AgentId.RETRIEVE, "1.0.0", active_phase=5, activation=_activation()
-    ).manifest
+    manifest = registry.resolve(AgentId.RETRIEVE, "1.0.0", activation=_activation()).manifest
     actor, handoff = _handoff()
     forged = handoff.model_copy(update={"typed_input": {"query": "public", key: True}})
     with pytest.raises(AgentPolicyError, match="RESERVED_AUTHORITY_KEY"):
@@ -171,9 +160,7 @@ def test_model_cannot_supply_activation(key: str) -> None:
 
 def test_budget_tool_and_tenant_escalation_are_denied() -> None:
     registry = _registry()
-    manifest = registry.resolve(
-        AgentId.RETRIEVE, "1.0.0", active_phase=5, activation=_activation()
-    ).manifest
+    manifest = registry.resolve(AgentId.RETRIEVE, "1.0.0", activation=_activation()).manifest
     actor, handoff = _handoff()
     for changed, code in [
         (

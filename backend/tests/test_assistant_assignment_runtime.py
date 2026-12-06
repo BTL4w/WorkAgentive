@@ -33,12 +33,10 @@ from work_management_ai.runtime.contracts import (
 )
 
 
-def test_runtime_registry_activates_assignment_only_in_phase_three() -> None:
+def test_runtime_registry_registers_assignment_and_its_tools() -> None:
     registry, tools = build_agent_registry()
 
-    with pytest.raises(ValueError, match="AGENT_PHASE_INACTIVE"):
-        registry.resolve(AgentId.ASSIGNMENT, "1.0.0", active_phase=2)
-    registered = registry.resolve(AgentId.ASSIGNMENT, "1.0.0", active_phase=3)
+    registered = registry.resolve(AgentId.ASSIGNMENT, "1.0.0")
     assert registered.manifest.agent.id is AgentId.ASSIGNMENT
     assert tools.resolve("assignment.manage_team@1").manifest.name == "assignment.manage_team"
 

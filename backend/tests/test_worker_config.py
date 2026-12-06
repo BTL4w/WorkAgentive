@@ -65,9 +65,9 @@ def test_task_8_worker_registers_planning_and_finalization_handlers() -> None:
 def test_task_7_worker_registers_all_active_agent_manifests() -> None:
     registry, _ = build_agent_registry()
 
-    assert registry.resolve(AgentId.ORCHESTRATOR, "1.0.0", 2)
-    assert registry.resolve(AgentId.WORK_INTELLIGENCE, "1.0.0", 2)
-    assert registry.resolve(AgentId.PLANNING, "1.0.0", 2)
+    assert registry.resolve(AgentId.ORCHESTRATOR, "1.0.0")
+    assert registry.resolve(AgentId.WORK_INTELLIGENCE, "1.0.0")
+    assert registry.resolve(AgentId.PLANNING, "1.0.0")
 
 
 @pytest.mark.asyncio

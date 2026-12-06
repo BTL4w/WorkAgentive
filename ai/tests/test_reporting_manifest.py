@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from work_management_ai.observability.safe_trace import SafeTraceRecord
-from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
+from work_management_ai.runtime.agent_registry import AgentRegistry
 from work_management_ai.runtime.contracts import AgentBudget, AgentId
 from work_management_ai.runtime.manifests import (
     ToolManifest,
@@ -31,11 +31,9 @@ def test_reporting_manifest_and_bounds():
         evaluator_ids=frozenset({"reporting_numeric@1", "reporting_grounding@1"}),
     )
     registry.register_resource("work_management_ai.agents.reporting", "agent.yaml")
-    with pytest.raises(AgentRegistryError, match="PHASE_INACTIVE"):
-        registry.resolve(AgentId.REPORTING, "1.0.0", 4)
-    assert not registry.planning_catalog(active_phase=5, role="EMPLOYEE")
-    assert registry.planning_catalog(active_phase=5, role="MANAGER")[0]["agent_id"] == "reporting"
-    manifest = registry.resolve(AgentId.REPORTING, "1.0.0", 5).manifest
+    assert not registry.planning_catalog(role="EMPLOYEE")
+    assert registry.planning_catalog(role="MANAGER")[0]["agent_id"] == "reporting"
+    manifest = registry.resolve(AgentId.REPORTING, "1.0.0").manifest
     assert set(manifest.allowed_tools) == {
         "reporting.read@1",
         "reporting.propose@1",

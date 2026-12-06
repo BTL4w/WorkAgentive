@@ -137,15 +137,12 @@ class AgentRegistry:
         self,
         agent_id: AgentId,
         version: str,
-        active_phase: int,
         *,
         activation: ActivationContext | None = None,
     ) -> RegisteredAgent:
         registered = self._entries.get((agent_id, version))
         if registered is None:
             raise AgentRegistryError("AGENT_VERSION_NOT_REGISTERED")
-        if registered.manifest.agent.activation_phase > active_phase:
-            raise AgentRegistryError("AGENT_PHASE_INACTIVE")
         if agent_id is AgentId.RETRIEVE and not all(
             capability_enabled(capability, activation)
             for capability in registered.manifest.capabilities
@@ -235,13 +232,13 @@ class AgentRegistry:
         return result
 
     def resolve_tool_loop(
-        self, version: str, active_phase: int, *, enabled: bool = False
+        self, version: str, *, enabled: bool = False
     ) -> "RegisteredToolLoopAgent":
         result = self._tool_loop_entries.get(version)
         if result is None:
             raise AgentRegistryError("AGENT_VERSION_NOT_REGISTERED")
-        if enabled is not True or result.manifest.agent.activation_phase > active_phase:
-            raise AgentRegistryError("AGENT_PHASE_INACTIVE")
+        if enabled is not True:
+            raise AgentRegistryError("AGENT_TOOL_LOOP_INACTIVE")
         return result
 
     def specialist_pins(
@@ -272,7 +269,6 @@ class AgentRegistry:
     def planning_catalog(
         self,
         *,
-        active_phase: int,
         role: str,
         activation: ActivationContext | None = None,
     ) -> tuple[dict[str, object], ...]:
@@ -283,7 +279,6 @@ class AgentRegistry:
             if (
                 isinstance(manifest, GoalDirectedAgentManifest)
                 or manifest.agent.id is AgentId.ORCHESTRATOR
-                or manifest.agent.activation_phase > active_phase
                 or role not in manifest.permissions.roles
             ):
                 continue

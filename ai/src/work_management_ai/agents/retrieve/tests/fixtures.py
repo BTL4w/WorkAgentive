@@ -292,7 +292,6 @@ def harness(
         usage_port=usage,
         actor_resolver=actors or Actors(request.actor),
         activation=ActivationContext(
-            active_phase=5,
             core_exit_verified=True,
             active_tracks=frozenset({"I3"}),
             provider_ready=active,

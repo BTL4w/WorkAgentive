@@ -80,7 +80,6 @@ from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuar
 _MAX_PLAN_REPAIRS = 1
 _MAX_REPLANS = 2
 _MAX_HANDOFFS = 6
-_ACTIVE_PHASE = 5
 
 
 def resolve_interaction_outcome(result: AgentResult) -> InteractionOutcome | None:
@@ -253,7 +252,7 @@ class OrchestratorHarness:
         return {"route": "execute"}
 
     def _schedule_allowed(self) -> bool:
-        manifest = self._registry.resolve(AgentId.ORCHESTRATOR, "1.0.0", active_phase=4).manifest
+        manifest = self._registry.resolve(AgentId.ORCHESTRATOR, "1.0.0").manifest
         return (
             "automation.preview@1" in manifest.allowed_tools
             and manifest.runtime.max_tool_calls >= 1
@@ -319,7 +318,6 @@ class OrchestratorHarness:
         else:
             mode = "plan"
         catalog = self._registry.planning_catalog(
-            active_phase=_ACTIVE_PHASE,
             activation=self._activation,
             role=(state["current_actor"].role if state["current_actor"] else "EMPLOYEE"),
         )
@@ -411,7 +409,6 @@ class OrchestratorHarness:
         }[active.requested_operation]
         actor = state["current_actor"]
         catalog = self._registry.planning_catalog(
-            active_phase=_ACTIVE_PHASE,
             activation=self._activation,
             role=(actor.role if actor is not None else "EMPLOYEE"),
         )
@@ -474,7 +471,6 @@ class OrchestratorHarness:
             return None
         actor = state["current_actor"]
         catalog = self._registry.planning_catalog(
-            active_phase=_ACTIVE_PHASE,
             activation=self._activation,
             role=(actor.role if actor is not None else "EMPLOYEE"),
         )
@@ -725,7 +721,6 @@ class OrchestratorHarness:
             registered = self._registry.resolve(
                 step.target_agent_id,
                 step.target_agent_version,
-                active_phase=_ACTIVE_PHASE,
                 activation=self._activation,
             )
             runtime = registered.manifest.runtime
@@ -1043,7 +1038,7 @@ class OrchestratorHarness:
                     or state["replans_used"] >= _MAX_REPLANS
                 ):
                     raise ValueError("RISK_REPLAN_NOT_REQUESTED_OR_BUDGET_EXCEEDED")
-                registered = self._registry.resolve(AgentId.PLANNING, "1.0.0", _ACTIVE_PHASE)
+                registered = self._registry.resolve(AgentId.PLANNING, "1.0.0")
                 candidate = plan.model_copy(
                     update={
                         "steps": (
@@ -1663,7 +1658,7 @@ class OrchestratorHarness:
                 or actor.organization_id != value.actor.organization_id
             ):
                 return failed("REPORT_TRIGGER_FORBIDDEN")
-            registered = self._registry.resolve(AgentId.REPORTING, "1.0.0", 5)
+            registered = self._registry.resolve(AgentId.REPORTING, "1.0.0")
             maximum = registered.manifest.runtime
             handoff = AgentHandoff(
                 orchestration_run_id=value.orchestration_run_id,

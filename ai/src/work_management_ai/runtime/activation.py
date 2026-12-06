@@ -8,16 +8,13 @@ WEB_TOOLS = frozenset({"web.search@1", "web.read_pages@1", "web.revalidate@1"})
 
 @dataclass(frozen=True, slots=True)
 class ActivationContext:
-    active_phase: int
     core_exit_verified: bool = False
     active_tracks: frozenset[str] = frozenset()
     provider_ready: bool = False
 
     def __post_init__(self) -> None:
         if (
-            type(self.active_phase) is not int
-            or not 2 <= self.active_phase <= 99
-            or type(self.core_exit_verified) is not bool
+            type(self.core_exit_verified) is not bool
             or type(self.provider_ready) is not bool
             or type(self.active_tracks) is not frozenset
             or any(type(track) is not str for track in self.active_tracks)
@@ -30,7 +27,6 @@ def capability_enabled(capability: str, activation: ActivationContext | None) ->
     return (
         isinstance(activation, ActivationContext)
         and capability in WEB_CAPABILITIES
-        and activation.active_phase >= 5
         and activation.core_exit_verified
         and "I3" in activation.active_tracks
         and activation.provider_ready

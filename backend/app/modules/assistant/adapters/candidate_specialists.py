@@ -350,7 +350,6 @@ class CandidateSpecialists:
             actor_role=actor.role.value,
             locale=locale,
             timezone=self.timezone,
-            active_phase=5,
             agent_registry=self.registry,
             specialist_pins=pins,
             runners=runners,

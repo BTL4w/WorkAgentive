@@ -38,11 +38,9 @@ from work_management_ai.runtime.policy_guard import PolicyGuard
 __all__ = ["harness", "journal"]
 
 
-def test_risk_registry_limits_inactive_agents_and_peer_handoffs():
+def test_risk_registry_retains_budget_and_read_only_tool():
     registry, tools = build_agent_registry()
-    with pytest.raises(ValueError, match="AGENT_PHASE_INACTIVE"):
-        registry.resolve(AgentId.RISK, "1.0.0", 3)
-    manifest = registry.resolve(AgentId.RISK, "1.0.0", 4).manifest
+    manifest = registry.resolve(AgentId.RISK, "1.0.0").manifest
     assert manifest.runtime.max_iterations == 4
     assert manifest.runtime.max_tool_calls == 4
     assert manifest.runtime.max_model_attempts == 1
@@ -621,7 +619,6 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
         scope=scope,
         parent_agent_run_id=parent_id,
         actor_role="MANAGER",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,

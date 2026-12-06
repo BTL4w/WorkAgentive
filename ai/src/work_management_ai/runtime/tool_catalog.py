@@ -32,7 +32,6 @@ class ToolCatalogError(ToolPolicyError):
 class CatalogAccess:
     scope: RunScope
     role: Literal["ADMIN", "MANAGER", "EMPLOYEE"]
-    active_phase: int
     enabled: bool
     permission_revision: str
     activation_revision: str
@@ -113,7 +112,6 @@ class ToolCatalog:
             raise ToolCatalogError("TOOL_CATALOG_SCOPE_MISMATCH")
         if (
             facts.enabled is not True
-            or facts.active_phase < manifest.agent.activation_phase
             or facts.role not in manifest.permissions.roles
             or not facts.permission_revision
             or not facts.activation_revision

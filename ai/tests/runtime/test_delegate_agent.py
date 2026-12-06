@@ -662,7 +662,6 @@ async def test_inactive_target_role_mismatch_and_exhausted_budget_deny_zero_chil
         tool_registry=tool_registry,
         runner=runner,
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
     )
     retrieve_args = DelegateAgentInput.model_validate(
@@ -692,7 +691,6 @@ async def test_inactive_target_role_mismatch_and_exhausted_budget_deny_zero_chil
         tool_registry=tool_registry,
         runner=runner,
         actor_role="EMPLOYEE",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
     )
     plan_args = DelegateAgentInput.model_validate(
@@ -768,7 +766,6 @@ async def test_cross_tenant_and_ambiguous_context_refs_are_blocked_with_zero_chi
         tool_registry=tool_registry,
         runner=runner,
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
         context_validator=validator,
     )
@@ -826,7 +823,7 @@ async def test_child_provider_calls_charge_parent_conserved_budget_allocation() 
     scope = _scope()
     lease = _lease(scope)
     registry = _agent_registry()
-    current = registry.resolve(AgentId.WORK_INTELLIGENCE, "1.0.0", 5)
+    current = registry.resolve(AgentId.WORK_INTELLIGENCE, "1.0.0")
     pin = VersionPin(
         reference="work_intelligence", version="1.0.0", fingerprint=current.fingerprint
     )
@@ -892,7 +889,6 @@ async def test_child_provider_calls_charge_parent_conserved_budget_allocation() 
         tool_registry=tool_registry,
         runner=runner,
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
     )
     args = DelegateAgentInput.model_validate(
@@ -925,7 +921,6 @@ async def test_child_provider_calls_charge_parent_conserved_budget_allocation() 
             specialist_pins=(pin.model_copy(update=change),),
             runner=runner,
             actor_role="MANAGER",
-            active_phase=5,
             parent_agent_run_id=uuid4(),
         )
         with pytest.raises(DelegationError) as exc:
@@ -1084,7 +1079,6 @@ async def test_commit_before_parent_result_reconciles_same_child_run_without_dup
         tool_registry=tool_registry,
         runner=runner,
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
     )
     backend = DelegationToolBackend(adapter)

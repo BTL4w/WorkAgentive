@@ -44,7 +44,6 @@ def validate_execution_plan(
             registered = registry.resolve(
                 step.target_agent_id,
                 step.target_agent_version,
-                active_phase=5,
                 activation=activation,
             )
         except AgentRegistryError as exc:

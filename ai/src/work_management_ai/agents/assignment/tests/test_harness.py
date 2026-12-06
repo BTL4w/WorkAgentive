@@ -346,13 +346,12 @@ def _harness(
     )
 
 
-def test_assignment_manifest_is_phase3_bounded_and_policy_guarded() -> None:
+def test_assignment_manifest_is_bounded_and_policy_guarded() -> None:
     manifest = load_yaml_resource(
         "work_management_ai.agents.assignment", "agent.yaml", AgentManifest
     )
 
     assert manifest.agent.id is AgentId.ASSIGNMENT
-    assert manifest.agent.activation_phase == 3
     assert manifest.permissions.roles == ("ADMIN", "MANAGER")
     assert manifest.permissions.risk_ceiling.value == "EXPLICIT_WRITE"
     assert manifest.runtime.max_handoffs == 0

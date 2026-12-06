@@ -328,7 +328,6 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
         tool_registry=tools,
         runner=runner,
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=parent_run_id,
     )
     backend = BackendDelegationTool(actor=actor, adapter=adapter)
@@ -370,7 +369,6 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
             scope=scope,
             parent_agent_run_id=parent_run_id,
             actor_role="MANAGER",
-            active_phase=5,
             locale="en",
             timezone="UTC",
             agent_registry=registry,
@@ -497,7 +495,9 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
     from work_management_ai.runtime.contracts import GoalDirectedAgentResult
 
     h = retrieval_harness
-    activation = ActivationContext(5, True, frozenset({"I3"}), True)
+    activation = ActivationContext(
+        core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+    )
     registry, tools = build_agent_registry(activation=activation)
     registry.register_resource("work_management_ai.agents.retrieve", "agent.v2.yaml")
     sessions = create_session_factory(h.engine)
@@ -800,7 +800,7 @@ async def test_planning_recovery_reads_committed_effect_before_child_result(
                 target_agent_id=AgentId.PLANNING,
                 target_agent_version="1.0.0",
                 capability="planning.create",
-                manifest_fingerprint=registry.resolve(AgentId.PLANNING, "1.0.0", 5).fingerprint,
+                manifest_fingerprint=registry.resolve(AgentId.PLANNING, "1.0.0").fingerprint,
             )
 
     skills = SkillRegistry.from_resources(
@@ -824,7 +824,6 @@ async def test_planning_recovery_reads_committed_effect_before_child_result(
         specialist_pins=registry.specialist_pins(),
         runner=PendingChild(),
         actor_role="MANAGER",
-        active_phase=5,
         parent_agent_run_id=uuid4(),
         workflow_verifier=verifier,
     )
@@ -1045,7 +1044,6 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
             scope=scope,
             parent_agent_run_id=parent,
             actor_role="MANAGER",
-            active_phase=5,
             locale="en",
             timezone="UTC",
             agent_registry=registry,
@@ -1083,7 +1081,6 @@ async def test_daily_draft_receipt_is_scoped_and_recovered_without_confirming(
                 recorder=recorder, harnesses={AgentId.DAILY_UPDATE: daily}
             ),
             actor_role="MANAGER",
-            active_phase=5,
             parent_agent_run_id=parent,
             daily_update_receipts=receipts,
         )
@@ -1645,7 +1642,6 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
         scope=scope,
         parent_agent_run_id=parent,
         actor_role="MANAGER",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,

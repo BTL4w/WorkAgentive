@@ -132,11 +132,9 @@ def test_tool_catalog_rejects_contract_drift_at_same_manifest_version(
 
 def test_candidate_agent_is_orchestrator_only_and_opt_in():
     f = CatalogFixture()
-    with pytest.raises(AgentRegistryError):
-        f.registry.resolve_tool_loop("2.0.0", active_phase=5)
-    assert f.registry.resolve_tool_loop("2.0.0", active_phase=5, enabled=True) == f.agent
-    with pytest.raises(AgentRegistryError):
-        f.registry.resolve_tool_loop("2.0.0", active_phase=1, enabled=True)
+    with pytest.raises(AgentRegistryError, match="AGENT_TOOL_LOOP_INACTIVE"):
+        f.registry.resolve_tool_loop("2.0.0")
+    assert f.registry.resolve_tool_loop("2.0.0", enabled=True) == f.agent
     data = candidate_manifest().model_dump(mode="json")
     data["agent"]["id"] = AgentId.PLANNING
     with pytest.raises(ValidationError):

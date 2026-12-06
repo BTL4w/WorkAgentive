@@ -196,7 +196,7 @@ async def test_only_hub_dispatches_specialist(tmp_path: Path, monkeypatch: pytes
             current_actor=actor,
             parent_agent_id=AgentId.PLANNING,
             handoff=handoff,
-            manifest=registry.resolve(AgentId.REPORTING, "1.0.0", 5).manifest,
+            manifest=registry.resolve(AgentId.REPORTING, "1.0.0").manifest,
         )
     employee = _resolved_actor("EMPLOYEE")
     denied_hub = OrchestratorHarness(

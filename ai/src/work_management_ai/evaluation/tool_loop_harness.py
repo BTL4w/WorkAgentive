@@ -381,7 +381,6 @@ class StaticAccessPort:
         self._facts = CatalogAccess(
             scope=scope,
             role="MANAGER",
-            active_phase=5,
             enabled=True,
             permission_revision="perm-1",
             activation_revision="act-1",
@@ -520,7 +519,6 @@ def make_harness(
                     "name": "Orchestrator Tool Loop",
                     "version": "2.0.0",
                     "owner": "ai-runtime",
-                    "activation_phase": 2,
                 },
                 "capabilities": [
                     "orchestration.plan",

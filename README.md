@@ -39,6 +39,11 @@ The runtime filters this set by permissions and backend readiness, and only
 offers delegation when a Specialist is eligible. Skill loading and schedule
 preview are disabled in this manifest.
 
+The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
+`APP_RETRIEVAL_CORE_EXIT_VERIFIED` are true and the configured retrieval provider
+is ready. New agent manifests can omit `activation_phase`. Existing manifests
+retain it as metadata so persisted version fingerprints stay valid.
+
 Approved Skill resources are verified against their declared UTF-8 byte size
 and SHA-256 digest. Skill results use the same 64 KiB persisted session payload
 envelope as other session data.

@@ -279,7 +279,9 @@ async def test_transient_model_retry_uses_same_canonical_budget(
             budgets=h.service(), actor=h.actor, run_id=h.run_id, lease=h.lease()
         ),
         actor_resolver=CurrentAgentActorResolver(backend._actors),
-        activation=ActivationContext(5, True, frozenset({"I3"}), True),
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
     ).run(handoff)
     assert model.attempts == (2 if mode == "transient" else 1)
     assert result.typed_output["outcome"] == (

@@ -115,7 +115,9 @@ async def test_public_answer_has_one_route_call_and_no_rewrite(
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),
         specialists=runner,
-        activation=ActivationContext(5, True, frozenset({"I3"}), True),
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
     )
     result = await harness.run_turn(_input(actor, locale=locale, message=message))
     assert result.status.value == "COMPLETED"
@@ -160,7 +162,9 @@ async def test_inactive_documents_do_not_send_terms_to_web(source_mode: str):
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),
         specialists=runner,
-        activation=ActivationContext(5, True, frozenset({"I3"}), True),
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
     )
     result = await harness.run_turn(_input(actor, locale="en", message=message))
     assert not runner.handoffs
@@ -208,7 +212,9 @@ async def test_application_egress_refusal_asks_without_delegation():
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),
         specialists=runner,
-        activation=ActivationContext(5, True, frozenset({"I3"}), True),
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
         public_query_validator=DeniedPublicScope(),
     )
     result = await harness.run_turn(_input(actor, locale="en", message=message))
@@ -267,7 +273,9 @@ async def test_provider_outage_is_a_typed_result_without_another_model_call():
         policy_guard=PolicyGuard(),
         actor_resolver=StaticActorResolver(actor),
         specialists=runner,
-        activation=ActivationContext(5, True, frozenset({"I3"}), True),
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
     )
     result = await harness.run_turn(_input(actor, locale="en", message=message))
     assert result.blocks[0].kind == "retrieval_answer"

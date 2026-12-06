@@ -96,12 +96,11 @@ def test_delegate_v2_rejects_self_and_forged_source_turn():
 def test_exact_legacy_specialist_pin_resolves_after_registering_v2(agent: AgentId):
     registry = _agent_registry(enable_retrieve=True)
     activation = ActivationContext(
-        active_phase=5,
         core_exit_verified=True,
         active_tracks=frozenset({"I3"}),
         provider_ready=True,
     )
-    previous = registry.resolve(agent, "1.0.0", 5, activation=activation)
+    previous = registry.resolve(agent, "1.0.0", activation=activation)
     current = registry.register_resource(
         f"work_management_ai.agents.{agent.value}", "agent.v2.yaml"
     )
@@ -109,12 +108,10 @@ def test_exact_legacy_specialist_pin_resolves_after_registering_v2(agent: AgentI
     assert current.manifest.permissions == previous.manifest.permissions
     assert current.manifest.capabilities == previous.manifest.capabilities
     assert current.fingerprint != previous.fingerprint
-    assert registry.resolve(agent, "1.0.0", 5, activation=activation) == previous
+    assert registry.resolve(agent, "1.0.0", activation=activation) == previous
     assert all(
         entry["agent_version"] == "1.0.0"
-        for entry in registry.planning_catalog(
-            active_phase=5, role="MANAGER", activation=activation
-        )
+        for entry in registry.planning_catalog(role="MANAGER", activation=activation)
     )
 
 
@@ -207,7 +204,6 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
         scope=scope,
         parent_agent_run_id=parent_id,
         actor_role="EMPLOYEE",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,
@@ -275,7 +271,6 @@ async def test_workflow_result_reconcile_does_not_close_async_child_allocation()
         scope=scope,
         parent_agent_run_id=uuid4(),
         actor_role="MANAGER",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,
@@ -387,7 +382,7 @@ def test_adaptive_planning_admission_selects_new_pin_and_resolves_previous_pin()
         adaptive.fingerprint,
     )
     assert adaptive.manifest.capabilities == legacy.manifest.capabilities
-    assert registry.resolve(AgentId.PLANNING, before[0].version, 5) == legacy
+    assert registry.resolve(AgentId.PLANNING, before[0].version) == legacy
 
 
 @pytest.mark.asyncio
@@ -449,7 +444,6 @@ async def test_adaptive_non_mutating_results_are_replayable_observations(
         scope=scope,
         parent_agent_run_id=uuid4(),
         actor_role="MANAGER",
-        active_phase=5,
         locale="en",
         timezone="UTC",
         agent_registry=registry,
