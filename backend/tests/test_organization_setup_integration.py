@@ -6,8 +6,8 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -25,7 +25,18 @@ from app.main import create_app
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
 from app.modules.identity.application.current_actor_service import CurrentActorService
-from app.modules.organization.adapters.configuration_repository import set_organization_status
+from app.modules.organization.adapters.configuration_repository import (
+    SqlAlchemyOrganizationConfigurationTransactions,
+    set_organization_status,
+)
+from app.modules.organization.adapters.holiday_catalog import publish_holiday_calendar
+from app.modules.organization.application.calendar_service import OrganizationCalendarService
+from app.modules.organization.application.configuration_service import ConfigurationForbidden
+from app.modules.organization.domain.holiday_catalog import (
+    HolidayCalendarDateImport,
+    HolidayCalendarImport,
+)
+from app.modules.organization.domain.working_calendar import CalendarError, DateRange
 from app.modules.progress.adapters.daily_update_repository import SqlAlchemyDailyUpdateRepository
 from app.modules.progress.domain.daily_updates import DailyUpdateError
 
@@ -737,3 +748,103 @@ async def test_inactive_org_denies_login_live_session_and_worker_actor(
         await client.get("/api/v1/me", headers={"Cookie": f"{cookie_name}={prior_cookie}"})
     ).status_code == 401
     assert (await setup_org.clients["employee"].get(_CURRENT)).json()["revision"] == 3
+
+
+@pytest.mark.asyncio
+async def test_calendar_service_reads_confirmed_calendar_for_the_live_tenant(
+    setup_org: SetupFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = create_session_factory(setup_org.engine)
+    actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+    account = setup_org.accounts["employee"]
+    actor = await actors.resolve(organization_id=setup_org.org, membership_id=account.membership)
+    assert actor is not None
+    calendar = OrganizationCalendarService(
+        SqlAlchemyOrganizationConfigurationTransactions(sessions)
+    )
+    start, end = date(2026, 12, 8), date(2026, 12, 12)
+    with pytest.raises(CalendarError, match="CALENDAR_NOT_CONFIGURED"):
+        await calendar.get_calendar(actor=actor, start_date=start, end_date=end)
+    with pytest.raises(ConfigurationForbidden):
+        await calendar.get_calendar(
+            actor=replace(actor, organization_id=uuid4()),
+            start_date=start,
+            end_date=end,
+        )
+
+    now = datetime(2026, 12, 6, tzinfo=UTC)
+    monkeypatch.setattr(
+        setup_org.app.state.organization_configuration_service, "_clock", lambda: now
+    )
+    key = f"T{setup_org.org.hex[:24]}"
+    selected: UUID | None = None
+    try:
+        async with sessions.begin() as session:
+            for version, label in ((1, "Selected holiday"), (2, "Unselected holiday")):
+                published = await publish_holiday_calendar(
+                    session,
+                    HolidayCalendarImport(
+                        calendar_key=key,
+                        version=version,
+                        name="Fixture calendar",
+                        coverage_start=date(2026, 12, 1),
+                        coverage_end=date(2026, 12, 31),
+                        source_reference="integration fixture",
+                        dates=(
+                            HolidayCalendarDateImport(local_date=date(2026, 12, 10), label=label),
+                        ),
+                    ),
+                )
+                if version == 1:
+                    selected = published
+
+        assert selected is not None
+        body = _setup_payload()
+        body["calendar"]["holiday_calendar_version_id"] = str(selected)
+        saved = await setup_org.clients["admin"].put(_SETUP, json=body)
+        assert saved.status_code == 200, saved.text
+
+        result = await calendar.get_calendar(actor=actor, start_date=start, end_date=end)
+        assert result.context.configuration_revision == saved.json()["revision"] == 2
+        assert result.context.timezone == "Asia/Ho_Chi_Minh"
+        assert result.context.observed_at.utcoffset() == timedelta()
+        assert result.context.holiday_calendar is not None
+        assert result.context.holiday_calendar.id == selected
+        assert result.evaluated_range == DateRange(start, end)
+        assert (result.working_day_count, result.working_minutes) == (3, 1200)
+        assert [(day.source, day.label) for day in result.days] == [
+            ("WEEKLY", None),
+            ("OVERRIDE", "Company break"),
+            ("HOLIDAY", "Selected holiday"),
+            ("WEEKLY", None),
+            ("OVERRIDE", None),
+        ]
+
+        shifted = await calendar.calculate_date(actor=actor, start_date=start, working_days=1)
+        assert shifted.result_date == date(2026, 12, 11)
+        saved = await setup_org.clients["admin"].patch(
+            _SETUP, json={"expected_revision": 2, "calendar_exceptions": []}
+        )
+        assert saved.status_code == 200, saved.text
+        duration = await calendar.calculate_duration(actor=actor, interval=DateRange(start, end))
+        assert duration.context.configuration_revision == 3
+        assert duration.working_minutes == 1440
+
+        async with setup_org.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE memberships SET is_active = false WHERE id = :member"),
+                {"member": account.membership},
+            )
+        with pytest.raises(ConfigurationForbidden):
+            await calendar.get_calendar(actor=actor, start_date=start, end_date=end)
+    finally:
+        async with setup_org.engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM organization_working_calendars WHERE organization_id = :org"),
+                {"org": setup_org.org},
+            )
+            await conn.execute(
+                text("DELETE FROM holiday_calendar_versions WHERE calendar_key = :key"),
+                {"key": key},
+            )

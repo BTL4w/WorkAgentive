@@ -294,6 +294,13 @@ groups at `PATCH /api/v1/organization/current/setup` with the current
 `industry` values into `industries` and synchronizes writes from legacy API
 processes during an upgrade. The legacy `PUT` contract remains available.
 
+The backend's `OrganizationCalendarService` reads a confirmed calendar at a single
+configuration revision. It can list up to 31 local dates, calculate working
+duration across up to 366 local dates, and shift a date by up to 366 working days
+with a 1,095-day scan limit. A dated override takes precedence over a holiday and
+the weekly schedule. The service uses the organization's time zone and returns
+explicit errors for pending setup and missing holiday coverage.
+
 ## Project API
 
 With a Manager or Admin session in the cookie jar, create and inspect a Project:

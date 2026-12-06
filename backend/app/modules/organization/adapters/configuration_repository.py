@@ -2,8 +2,9 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, date, datetime
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -15,6 +16,7 @@ from app.modules.identity.adapters.active_scope import organization_is_active
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import (
+    HolidayCalendarDateModel,
     HolidayCalendarVersionModel,
     MembershipModel,
     OrganizationCalendarExceptionModel,
@@ -43,6 +45,13 @@ from app.modules.organization.domain.configuration import (
     Workspace,
 )
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.organization.domain.working_calendar import (
+    CalendarContext,
+    CalendarError,
+    CalendarSnapshot,
+    CalendarWindow,
+    calendar_read_range,
+)
 
 
 async def _set_scope(
@@ -202,6 +211,70 @@ class SqlAlchemyOrganizationConfigurationRepository:
             holiday_catalog=tuple(
                 HolidayCatalogEntry.model_validate(entry, from_attributes=True) for entry in catalog
             ),
+        )
+
+    async def read_calendar_snapshot(self, window: CalendarWindow) -> CalendarSnapshot:
+        result = await self._session.execute(
+            select(
+                OrganizationSettingsModel,
+                OrganizationWorkingCalendarModel,
+                HolidayCalendarVersionModel,
+                func.transaction_timestamp(type_=OrganizationSettingsModel.updated_at.type),
+            )
+            .select_from(OrganizationSettingsModel)
+            .outerjoin(OrganizationWorkingCalendarModel)
+            .outerjoin(
+                HolidayCalendarVersionModel,
+                HolidayCalendarVersionModel.id
+                == OrganizationWorkingCalendarModel.holiday_calendar_version_id,
+            )
+            .where(OrganizationSettingsModel.organization_id == self._org)
+        )
+        row = result.one_or_none()
+        if row is None:
+            raise ConfigurationNotFound()
+        settings, calendar, catalog, observed_at = row
+        if settings.setup_completed_at is None or settings.timezone is None or calendar is None:
+            raise CalendarError("CALENDAR_NOT_CONFIGURED")
+
+        context = CalendarContext(
+            observed_at=observed_at.astimezone(UTC),
+            configuration_revision=settings.revision,
+            timezone=settings.timezone,
+            holiday_calendar=HolidayCatalogEntry.model_validate(catalog, from_attributes=True)
+            if catalog is not None
+            else None,
+        )
+        rules = WorkingCalendar.model_validate(calendar, from_attributes=True)
+        days = calendar_read_range(window, ZoneInfo(context.timezone))
+        if days is None:
+            return CalendarSnapshot(context=context, calendar=rules, exceptions={}, holidays={})
+
+        exceptions = await self._session.scalars(
+            select(OrganizationCalendarExceptionModel).where(
+                OrganizationCalendarExceptionModel.organization_id == self._org,
+                OrganizationCalendarExceptionModel.local_date.between(
+                    days.start_date, days.end_date
+                ),
+            )
+        )
+        holidays: dict[date, str] = {}
+        if catalog is not None:
+            holiday_rows = await self._session.execute(
+                select(HolidayCalendarDateModel.local_date, HolidayCalendarDateModel.label).where(
+                    HolidayCalendarDateModel.holiday_calendar_version_id == catalog.id,
+                    HolidayCalendarDateModel.local_date.between(days.start_date, days.end_date),
+                )
+            )
+            holidays = dict(holiday_rows.tuples().all())
+        return CalendarSnapshot(
+            context=context,
+            calendar=rules,
+            exceptions={
+                entry.local_date: CalendarException.model_validate(entry, from_attributes=True)
+                for entry in exceptions
+            },
+            holidays=holidays,
         )
 
     async def save_setup(

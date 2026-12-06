@@ -16,6 +16,7 @@ from app.modules.organization.domain.configuration import (
     ResolvedOrganizationSetup,
     SaveOrganizationSetup,
 )
+from app.modules.organization.domain.working_calendar import CalendarSnapshot, CalendarWindow
 
 
 class ConfigurationForbidden(Exception):
@@ -37,6 +38,7 @@ class OrganizationConfigurationRepository(Protocol):
     async def lock_setup(self) -> None: ...
     async def read_current(self) -> OrganizationConfigurationSnapshot: ...
     async def read_setup(self) -> OrganizationSetupSnapshot: ...
+    async def read_calendar_snapshot(self, window: CalendarWindow) -> CalendarSnapshot: ...
     async def save_setup(
         self,
         command: ResolvedOrganizationSetup,
