@@ -17,7 +17,12 @@ from work_management_ai.model_gateway.model_context import (
     model_skill_instructions,
     without_runtime_versions,
 )
-from work_management_ai.model_gateway.tool_contracts import ToolCall, ToolItem, validate_history
+from work_management_ai.model_gateway.tool_contracts import (
+    MAX_TOOL_CALLS_PER_STEP,
+    ToolCall,
+    ToolItem,
+    validate_history,
+)
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 from work_management_ai.runtime.session_log import InvocationDescriptor, SessionRecord
 from work_management_ai.runtime.tool_loop_contracts import (
@@ -42,6 +47,7 @@ type HistoryStatus = Literal[
     "READY",
     "WAITING",
     "RECONCILE",
+    "TOOL_RECONCILIATION_REQUIRED",
     "CONTEXT_EXPIRED",
     "CONTEXT_REVOKED",
     "CONTEXT_STALE",
@@ -95,12 +101,18 @@ class MessagePayload(_Contract):
     verified_publication: dict[str, JsonValue] | None = None
 
 
+class ToolBatchPosition(_Contract):
+    id: UUID
+    index: int = Field(ge=0, lt=MAX_TOOL_CALLS_PER_STEP, strict=True)
+
+
 class ToolArgumentsPayload(_Contract):
     kind: Literal["TOOL_ARGUMENTS"] = "TOOL_ARGUMENTS"
     arguments: dict[str, JsonValue]
     references: tuple[ContextReference, ...] = ()
     policy_version: str | None = Field(default=None, min_length=1, max_length=128)
     tool_fingerprint: str | None = Field(default=None, min_length=1, max_length=128)
+    batch: ToolBatchPosition | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ToolResultPayload(_Contract):
@@ -417,17 +429,33 @@ class SessionHistory:
             # stopped projection must retain its wait and active arguments ref.
             if pending_wait is not None and pending_wait.source_invocation_id in terminals:
                 pending_wait = None
-            for invocation_id, requested in requests.items():
-                if invocation_id in terminals:
-                    continue
-                if pending_call is not None:
+            unsettled = [record for key, record in requests.items() if key not in terminals]
+            pending_refs: list[PayloadReference] = []
+            for requested in unsettled:
+                ref = requested.payload_ref
+                if ref is None or ref.organization_id != scope.organization_id:
                     raise _Stop("HISTORY_INVALID")
-                assert requested.invocation is not None and requested.payload_ref is not None
-                if requested.payload_ref.organization_id != scope.organization_id:
+                pending_refs.append(ref)
+            refs.extend(pending_refs)
+            if len(unsettled) > 1:
+                if pending_wait is not None or any(key not in terminals for key in waits):
                     raise _Stop("HISTORY_INVALID")
+                positions: list[ToolBatchPosition] = []
+                for ref in pending_refs:
+                    args = await self._read(scope, ref, ToolArgumentsPayload, access)
+                    if args.batch is None:
+                        raise _Stop("HISTORY_INVALID", ref)
+                    positions.append(args.batch)
+                if len({position.id for position in positions}) != 1 or len(
+                    {position.index for position in positions}
+                ) != len(positions):
+                    raise _Stop("HISTORY_INVALID")
+                raise _Stop("TOOL_RECONCILIATION_REQUIRED")
+            if unsettled:
+                requested = unsettled[0]
+                assert requested.invocation is not None
                 pending_call = requested.invocation
-                refs.append(requested.payload_ref)
-                waiting = waits.get(invocation_id)
+                waiting = waits.get(pending_call.invocation_id)
                 if waiting is not None:
                     assert waiting.settlement is not None
                     logged_wait = waiting.settlement.wait_ref
@@ -512,6 +540,9 @@ class SessionHistory:
                         ),
                     )
                 )
+            batches: dict[UUID, list[tuple[int, int, ToolItem, ToolItem]]] = {}
+            batch_positions: set[tuple[UUID, int]] = set()
+            incomplete_batches: set[UUID] = set()
             for invocation_id, requested in requests.items():
                 desc = requested.invocation
                 args_ref = requested.payload_ref
@@ -520,6 +551,14 @@ class SessionHistory:
                 refs.append(args_ref)
                 evidence.extend(args.references)
                 terminal = terminals.get(invocation_id)
+                batch = args.batch
+                if batch is not None:
+                    position = (batch.id, batch.index)
+                    if position in batch_positions or invocation_id in waits:
+                        raise _Stop("HISTORY_INVALID", args_ref)
+                    batch_positions.add(position)
+                    if terminal is None:
+                        incomplete_batches.add(batch.id)
                 if terminal is None:
                     continue
                 settlement = terminal.settlement
@@ -543,22 +582,29 @@ class SessionHistory:
                     selector = arguments.get("skill_ref")
                     if isinstance(selector, str):
                         arguments = {**arguments, "skill_ref": selector.partition("@")[0]}
-                units.append(
-                    (
-                        requested.sequence,
-                        (
-                            ToolItem(
-                                kind="tool_call",
-                                call=ToolCall(
-                                    call_id=desc.call_id,
-                                    name=desc.tool_reference.rsplit("@", 1)[0].replace(".", "__"),
-                                    arguments=arguments,
-                                ),
-                            ),
-                            ToolItem(kind="tool_result", call_id=desc.call_id, content=output),
-                        ),
-                    )
+                call_item = ToolItem(
+                    kind="tool_call",
+                    call=ToolCall(
+                        call_id=desc.call_id,
+                        name=desc.tool_reference.rsplit("@", 1)[0].replace(".", "__"),
+                        arguments=arguments,
+                    ),
                 )
+                result_item = ToolItem(kind="tool_result", call_id=desc.call_id, content=output)
+                if batch is None:
+                    units.append((requested.sequence, (call_item, result_item)))
+                else:
+                    batches.setdefault(batch.id, []).append(
+                        (batch.index, requested.sequence, call_item, result_item)
+                    )
+            for batch_id, entries in batches.items():
+                if batch_id in incomplete_batches:
+                    continue
+                entries.sort(key=lambda entry: entry[0])
+                sequence = min(entry[1] for entry in entries)
+                calls = tuple(entry[2] for entry in entries)
+                results = tuple(entry[3] for entry in entries)
+                units.append((sequence, calls + results))
             if (
                 checkpoint.pending_invocation_id is not None
                 and checkpoint.pending_invocation_id not in requests

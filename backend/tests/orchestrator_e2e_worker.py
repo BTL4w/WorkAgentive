@@ -161,7 +161,7 @@ class BrowserGateway:
                     str(reference),
                     "A project plan proposal for Manager approval",
                 )
-        return ToolModelResponse(model_ref=_MODEL, tool_call=call, usage=_USAGE)
+        return ToolModelResponse(model_ref=_MODEL, tool_calls=(call,), usage=_USAGE)
 
 
 class SpecialistGateway:

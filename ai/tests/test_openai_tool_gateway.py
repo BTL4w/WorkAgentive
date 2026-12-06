@@ -235,6 +235,63 @@ async def test_one_native_call_and_commentary_excludes_provider_reasoning() -> N
     assert result.final is None
 
 
+@pytest.mark.asyncio
+async def test_native_batch_returns_calls_in_provider_order() -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": "call-b",
+                    "name": "automation__preview",
+                    "args": {"project_reference": "project-b"},
+                },
+                {
+                    "id": "call-a",
+                    "name": "automation__preview",
+                    "args": {"project_reference": "project-a"},
+                },
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+        )
+    )
+
+    result = await adapter.generate_step(request())
+    assert [call.call_id for call in result.tool_calls] == ["call-b", "call-a"]
+    assert result.final is None
+    assert result.tool_call is None
+
+
+@pytest.mark.asyncio
+async def test_batch_history_sends_one_assistant_message_and_ordered_observations() -> None:
+    adapter, stub, _ = gateway(final_message())
+    calls = tuple(
+        ToolCall(
+            call_id=f"call-{index}",
+            name="automation__preview",
+            arguments={"project_reference": f"project-{index}"},
+        )
+        for index in range(2)
+    )
+    req = request().model_copy(
+        update={
+            "items": (
+                *request().items,
+                *(ToolItem(kind="tool_call", call=call) for call in calls),
+                *(ToolItem(kind="tool_result", call_id=call.call_id, content={}) for call in calls),
+            )
+        }
+    )
+
+    await adapter.generate_step(req)
+    assert stub.messages is not None
+    _, batch, first, second = stub.messages
+    assert isinstance(batch, AIMessage)
+    assert [call["id"] for call in batch.tool_calls] == ["call-0", "call-1"]
+    assert isinstance(first, ToolMessage) and first.tool_call_id == "call-0"
+    assert isinstance(second, ToolMessage) and second.tool_call_id == "call-1"
+
+
 INVALID_CALLS: list[object] = [
     AIMessage(content="", tool_calls=[{"id": "c1", "name": "unknown", "args": {}}]),
     AIMessage(
@@ -243,8 +300,8 @@ INVALID_CALLS: list[object] = [
     AIMessage(
         content="",
         tool_calls=[
-            {"id": "c1", "name": "automation__preview", "args": {}},
-            {"id": "c2", "name": "automation__preview", "args": {}},
+            {"id": "c1", "name": "automation__preview", "args": {"project_reference": "a"}},
+            {"id": "c1", "name": "automation__preview", "args": {"project_reference": "b"}},
         ],
     ),
     AIMessage(
@@ -602,6 +659,23 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert req.url == httpx.URL("https://openrouter.ai/api/v1/chat/completions")
         assert req.headers["Authorization"] == "Bearer router-fixture"
         captured.append(json.loads(req.content))
+        batch = len(captured) == 1
+        message: dict[str, object] = {"role": "assistant", "content": '{"text":"ok"}'}
+        if batch:
+            message.update(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": f"call-{index}",
+                        "type": "function",
+                        "function": {
+                            "name": "automation__preview",
+                            "arguments": json.dumps({"project_reference": f"project-{index}"}),
+                        },
+                    }
+                    for index in range(2)
+                ],
+            )
         return httpx.Response(
             200,
             request=req,
@@ -613,8 +687,8 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
                 "choices": [
                     {
                         "index": 0,
-                        "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": '{"text":"ok"}'},
+                        "finish_reason": "tool_calls" if batch else "stop",
+                        "message": message,
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
@@ -629,7 +703,9 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     structured = StructuredOutputGateway(
         model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
     )
-    native_result = await native.generate_step(request())
+    native_result = await native.generate_step(
+        request().model_copy(update={"parallel_tool_calls": True})
+    )
     structured_result = await structured.generate_structured(
         StructuredModelRequest(
             invocation_key="specialist-fixture",
@@ -639,7 +715,8 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         )
     )
 
-    assert native_result.final == structured_result.parsed == Answer(text="ok")
+    assert [call.call_id for call in native_result.tool_calls] == ["call-0", "call-1"]
+    assert structured_result.parsed == Answer(text="ok")
     assert native_result.model_ref == structured_result.model_ref == f"openrouter:{model}"
     assert len(captured) == 2
     assert captured[0]["max_tokens"] == 120

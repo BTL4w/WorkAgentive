@@ -1,12 +1,12 @@
 """Native model-driven Orchestrator tool loop with durable recovery and verified finals."""
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from itertools import pairwise
 from uuid import UUID, uuid4, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import (
@@ -80,6 +80,7 @@ from work_management_ai.runtime.session_history import (
     PriorTurn,
     SessionHistory,
     ToolArgumentsPayload,
+    ToolBatchPosition,
     ToolResultPayload,
 )
 from work_management_ai.runtime.session_log import EventDraft, SessionLogPort
@@ -93,9 +94,10 @@ from work_management_ai.runtime.tool_loop_contracts import (
     RunScope,
     ToolLoopCheckpoint,
     ToolLoopLimits,
+    ToolOutcome,
     WaitReference,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPipeline
+from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 from work_management_ai.workflows.planning.planning_review_signals import (
@@ -198,6 +200,7 @@ class _SegmentRun:
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
     step_tools: tuple[ToolSchema, ...] = ()
+    parallel_reads: tuple[str, ...] = ()
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
@@ -467,8 +470,9 @@ class OrchestratorRunner:
                             repair_attempts=0,
                             transient_retries=0,
                             repair_hint=None,
-                            pending_call=None,
-                            last_outcome=None,
+                            pending_calls=(),
+                            recovered_batch=None,
+                            last_outcomes=(),
                             candidate_final=None,
                             fallback_code=None,
                             fallback_stop_reason=None,
@@ -721,6 +725,11 @@ class _GraphHandlers:
                     }
             schemas.append(schema)
         self._run.step_tools = tuple(schemas)
+        self._run.parallel_reads = tuple(
+            schema.wire_name
+            for schema in schemas
+            if self._orch.pipeline.permits_parallel(admitted.resolve(schema.wire_name))
+        )
 
         # Canonical Skill metadata comes strictly from pinned descriptors (0 body reads).
         skill_catalog = ()
@@ -823,11 +832,14 @@ class _GraphHandlers:
                 }
             wire_name = projected.pending_call.tool_reference.rsplit("@", 1)[0].replace(".", "__")
             return {
-                "pending_call": ToolCall(
-                    call_id=projected.pending_call.call_id,
-                    name=wire_name,
-                    arguments=args_payload.arguments,
+                "pending_calls": (
+                    ToolCall(
+                        call_id=projected.pending_call.call_id,
+                        name=wire_name,
+                        arguments=args_payload.arguments,
+                    ),
                 ),
+                "recovered_batch": args_payload.batch,
                 "route": "execute_tool",
             }
         if projected.status != "READY":
@@ -840,14 +852,18 @@ class _GraphHandlers:
         # A resumed turn may have a new role or activation. Recheck discovery observations
         # before including them in the next model request.
         eligible_ids = tuple(agent_id.value for agent_id, _ in specialists)
+        discovery_calls = {
+            item.call.call_id
+            for item in projected.items
+            if item.call is not None and item.call.name == "get_agent_capabilities"
+        }
         if any(
-            call.call is not None
-            and call.call.name == "get_agent_capabilities"
-            and result.kind == "tool_result"
+            result.kind == "tool_result"
+            and result.call_id in discovery_calls
             and isinstance(result.content, dict)
             and bool(result.content.get("capabilities"))
             and result.content.get("agent_id") not in eligible_ids
-            for call, result in pairwise(projected.items)
+            for result in projected.items
         ):
             return {
                 "fallback_code": "CAPABILITY_DETAILS_STALE",
@@ -862,6 +878,7 @@ class _GraphHandlers:
                 skills=skill_catalog,
                 specialist_agents=specialists,
                 tools_available=bool(schemas),
+                parallel_read_tools=self._run.parallel_reads,
                 repair_hint=state["repair_hint"],
                 prompt_version=self._orch.prompt_version,
             ),
@@ -882,6 +899,8 @@ class _GraphHandlers:
             invocation_key=f"orchestrator.tool_loop:{self._run.scope.orchestration_run_id}",
             items=self._run.step_items,
             tools=self._run.step_tools,
+            parallel_tool_calls=bool(self._run.parallel_reads)
+            and rem.available.total_tool_calls > 1,
             response_schema=ModelFinalResponse,
             text_to_final=ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
@@ -919,8 +938,8 @@ class _GraphHandlers:
                     "step": step,
                     "repair_attempts": state["repair_attempts"] + 1,
                     "repair_hint": (
-                        "Return one valid permitted tool call, or answer the user directly "
-                        "in Markdown."
+                        "Return valid permitted tool calls according to the tool instructions, "
+                        "or answer the user directly in Markdown."
                     ),
                     "route": "prepare",
                 }
@@ -962,8 +981,34 @@ class _GraphHandlers:
         if response.model_ref not in self._run.model_refs:
             self._run.model_refs.append(response.model_ref)
 
-        if response.tool_call is not None:
-            call = response.tool_call
+        calls = response.tool_calls
+        if calls:
+            call = calls[0]
+            if len(calls) > 1:
+                if any(call.name not in self._run.parallel_reads for call in calls):
+                    await self._run.abort_preview()
+                    if state["repair_attempts"] < self._orch.limits.repair_per_response:
+                        return {
+                            "step": step,
+                            "repair_attempts": state["repair_attempts"] + 1,
+                            "repair_hint": (
+                                "Group only independent read tools. "
+                                "Request other tools individually."
+                            ),
+                            "route": "prepare",
+                        }
+                    return {
+                        "fallback_code": "TOOL_BATCH_REQUIRES_READS",
+                        "fallback_stop_reason": "TOOL_BATCH_REQUIRES_READS",
+                        "route": "fallback",
+                    }
+                if len(calls) > rem.available.total_tool_calls:
+                    await self._run.abort_preview()
+                    return {
+                        "fallback_code": "BUDGET_EXHAUSTED",
+                        "fallback_stop_reason": "BUDGET_EXHAUSTED",
+                        "route": "fallback",
+                    }
             if call.name != "delegate_agent" or call.arguments.get("agent_id") != AgentId.PLANNING:
                 await self._run.abort_preview()
             return {
@@ -971,7 +1016,7 @@ class _GraphHandlers:
                 "repair_attempts": 0,
                 "transient_retries": 0,
                 "repair_hint": None,
-                "pending_call": call,
+                "pending_calls": calls,
                 "route": "execute_tool",
             }
         assert response.final is not None
@@ -986,63 +1031,88 @@ class _GraphHandlers:
         }
 
     async def execute_tool(self, state: ToolLoopGraphState) -> dict[str, object]:
-        call = state["pending_call"]
+        calls = state["pending_calls"]
         admitted = self._run.admitted
-        if call is None or admitted is None:
+        if not calls or admitted is None:
             return {
                 "fallback_code": "TOOL_RUNTIME_UNAVAILABLE",
                 "fallback_stop_reason": "TOOL_RUNTIME_UNAVAILABLE",
                 "route": "fallback",
             }
-        # Enforce filtered step-level tool contract (e.g. excluded delegate_agent branches).
-        step_schema = next((s for s in self._run.step_tools if s.wire_name == call.name), None)
-        if step_schema is None:
-            self._run.close_admitted()
-            return {
-                "pending_call": None,
-                "fallback_code": "UNKNOWN_TOOL",
-                "fallback_stop_reason": "UNKNOWN_TOOL",
-                "route": "fallback",
-            }
-        if step_schema.input_contract is not None:
-            try:
-                step_schema.input_contract.model_validate_json(
-                    json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                    strict=True,
-                )
-            except Exception:
-                self._run.close_admitted()
-                return {
-                    "pending_call": None,
-                    "fallback_code": "TOOL_ARGUMENTS_INVALID",
-                    "fallback_stop_reason": "TOOL_ARGUMENTS_INVALID",
-                    "route": "fallback",
-                }
         try:
-            outcome = await self._orch.pipeline.execute(
-                self._run.scope,
-                call,
-                admitted=admitted,
-                lease=self._run.lease,
-                resume_wait=self._run.resume_wait,
-            )
+            # Enforce the filtered schema for every call before any tool is dispatched.
+            schemas = {schema.wire_name: schema for schema in self._run.step_tools}
+            for call in calls:
+                schema = schemas.get(call.name)
+                if schema is None:
+                    raise ToolPolicyError("UNKNOWN_TOOL")
+                if schema.input_contract is not None:
+                    schema.input_contract.model_validate_json(
+                        json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                        strict=True,
+                    )
+        except Exception as error:
+            self._run.close_admitted()
+            code = error.code if isinstance(error, ToolPolicyError) else "TOOL_ARGUMENTS_INVALID"
+            return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
+
+        try:
+            if len(calls) == 1:
+                outcomes = (
+                    await self._orch.pipeline.execute(
+                        self._run.scope,
+                        calls[0],
+                        admitted=admitted,
+                        lease=self._run.lease,
+                        resume_wait=self._run.resume_wait,
+                        batch=state["recovered_batch"],
+                    ),
+                )
+            else:
+                batch_id = uuid5(
+                    self._run.scope.orchestration_run_id, _digest([call.call_id for call in calls])
+                )
+                lock = asyncio.Lock()
+                async with asyncio.TaskGroup() as group:
+                    tasks = [
+                        group.create_task(
+                            self._orch.pipeline.execute(
+                                self._run.scope,
+                                call,
+                                admitted=admitted,
+                                lease=self._run.lease,
+                                batch=ToolBatchPosition(id=batch_id, index=index),
+                                journal_lock=lock,
+                            )
+                        )
+                        for index, call in enumerate(calls)
+                    ]
+                outcomes = tuple(task.result() for task in tasks)
             self._run.resume_wait = None
         finally:
             self._run.close_admitted()
         return {
-            "pending_call": None,
-            "last_outcome": outcome,
+            "pending_calls": (),
+            "recovered_batch": None,
+            "last_outcomes": outcomes,
             "route": "observe_result",
         }
 
     async def observe_result(self, state: ToolLoopGraphState) -> dict[str, object]:
-        outcome = state["last_outcome"]
-        if outcome is None:
+        outcomes = state["last_outcomes"]
+        if not outcomes:
             return {
                 "fallback_code": "TOOL_RUNTIME_UNAVAILABLE",
                 "fallback_stop_reason": "TOOL_RUNTIME_UNAVAILABLE",
                 "route": "fallback",
             }
+        for outcome in outcomes:
+            update = await self._observe_tool(outcome)
+            if update["route"] != "prepare":
+                return update
+        return {"last_outcomes": (), "route": "prepare"}
+
+    async def _observe_tool(self, outcome: ToolOutcome) -> dict[str, object]:
         self._run.last_invocation_id = outcome.invocation_id
         records = await self._orch.store.read(self._run.scope, after_sequence=0)
         seq = records[-1].sequence if records else 0
@@ -1082,7 +1152,7 @@ class _GraphHandlers:
             updated = self._run.checkpoint.model_copy(update={"sequence": seq})
             self._run.checkpoint = updated
             await self._orch.store.checkpoint(self._run.scope, updated, lease=self._run.lease)
-            return {"last_outcome": None, "route": "prepare"}
+            return {"route": "prepare"}
 
         assert isinstance(outcome, CompletedToolResult)
         if outcome.call_id not in self._run.observed_call_ids:
@@ -1157,7 +1227,7 @@ class _GraphHandlers:
         )
         self._run.checkpoint = updated
         await self._orch.store.checkpoint(self._run.scope, updated, lease=self._run.lease)
-        return {"last_outcome": None, "route": "prepare"}
+        return {"route": "prepare"}
 
     async def verify_final(self, state: ToolLoopGraphState) -> dict[str, object]:
         candidate = state["candidate_final"]

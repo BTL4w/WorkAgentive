@@ -190,6 +190,7 @@ def _base_request[OutputT: BaseModel](
         response_schema=request.response_schema,
         text_to_final=request.text_to_final,
         max_output_tokens=request.max_output_tokens,
+        parallel_tool_calls=request.parallel_tool_calls,
         timeout_seconds=request.timeout_seconds,
     )
 

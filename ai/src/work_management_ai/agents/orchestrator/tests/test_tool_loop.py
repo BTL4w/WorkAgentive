@@ -1,5 +1,6 @@
 """Task 10: OrchestratorRunner model loop, strict final schema, verification and Explore runs."""
 
+import asyncio
 import json
 from datetime import timedelta
 from importlib.resources import files
@@ -90,6 +91,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     RunScope,
     ToolInvocationContext,
     ToolLoopCheckpoint,
+    ToolLoopLimits,
     WaitReference,
 )
 from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
@@ -546,6 +548,118 @@ async def test_oversized_model_question_can_be_repaired() -> None:
 
 
 @pytest.mark.asyncio
+async def test_independent_reads_overlap_and_model_receives_results_in_call_order() -> None:
+    first_started = asyncio.Event()
+    second_finished = asyncio.Event()
+    finished: list[str] = []
+
+    async def read(context: ToolInvocationContext, arguments: BaseModel) -> BackendToolResult:
+        if context.call_id == "first-read":
+            first_started.set()
+            await asyncio.wait_for(second_finished.wait(), timeout=2)
+        else:
+            await asyncio.wait_for(first_started.wait(), timeout=2)
+            second_finished.set()
+        finished.append(context.call_id)
+        return BackendToolResult(
+            output=ContextReadObservation(
+                scope=context.scope,
+                objective_ref=context.scope.turn_id,
+                invocation_id=context.invocation_id,
+                tool_reference=cast(
+                    Literal["explore_projects@1", "read_actor_context@1"], context.tool_reference
+                ),
+                tool_version=context.tool_version,
+                observed_at=_NOW,
+                outcome="OK",
+            )
+        )
+
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        responses=(
+            {
+                "tool_calls": [
+                    {
+                        "call_id": "first-read",
+                        "name": "explore_projects",
+                        "arguments": {"query": "Delivery", "cursor": None, "page_size": 10},
+                    },
+                    {
+                        "call_id": "second-read",
+                        "name": "read_actor_context",
+                        "arguments": {"sections": ["identity"]},
+                    },
+                ]
+            },
+            _answer_fixture("I checked the available context."),
+        ),
+        backends={
+            "explore_projects@1": _SimpleToolBackend(read),
+            "read_actor_context@1": _SimpleToolBackend(read),
+        },
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert finished == ["second-read", "first-read"]
+    assert gateway.step_requests[0].parallel_tool_calls
+    assert [
+        (item.kind, item.call.call_id if item.call else item.call_id)
+        for item in gateway.step_requests[1].items
+        if item.kind != "message"
+    ] == [
+        ("tool_call", "first-read"),
+        ("tool_call", "second-read"),
+        ("tool_result", "first-read"),
+        ("tool_result", "second-read"),
+    ]
+    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 2
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [True, False], ids=["includes-delegation", "over-budget"])
+async def test_batch_checks_tool_eligibility_and_budget_before_dispatch(mixed: bool) -> None:
+    first: dict[str, JsonValue] = {
+        "call_id": "first-read",
+        "name": "read_actor_context",
+        "arguments": {"sections": ["identity"]},
+    }
+    second: dict[str, JsonValue] = (
+        {
+            "call_id": "planning-delegate",
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": "planning",
+                "objective": "Prepare a plan",
+                "context_ref_ids": [],
+                "constraints": [],
+                "expected_result": "Draft",
+            },
+        }
+        if mixed
+        else {**first, "call_id": "second-read"}
+    )
+    batch = {"tool_calls": [first, second]}
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(batch, _answer_fixture("I can help with the plan.")) if mixed else (batch,),
+        limits=None if mixed else ToolLoopLimits(total_tool_calls=1),
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    gateway.assert_complete()
+    assert isinstance(result, PublishedResponse)
+    assert not any(event.kind == "tool.requested" for event in store.records)
+    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 0
+    if mixed:
+        assert result.output.status is OrchestratorStatus.COMPLETED
+        assert "Group only independent read tools" in str(gateway.step_requests[1].items[0].content)
+    else:
+        assert result.output.stop_reason == "BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
 async def test_no_progress_stops_after_two_identical_reads_without_new_info() -> None:
     pid = uuid4()
 
@@ -972,7 +1086,7 @@ async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
 
 def test_prompt_and_evaluator_identities_match_plan() -> None:
     assert WORKFLOW_ID == "orchestrator.tool_loop.v1"
-    assert PROMPT_VERSION == "orchestrator-tool-loop.v12"
+    assert PROMPT_VERSION == "orchestrator-tool-loop.v13"
     assert EVALUATOR_ID == "orchestrator_tool_loop@1"
     assert EVALUATOR_ID in ORCHESTRATOR_TOOL_LOOP_EVALUATORS
     system = build_conversation_prompt(skills=())
@@ -1744,16 +1858,18 @@ async def test_filtered_delegate_specialists_block_excluded_branch_at_dispatch()
             return ToolModelResponse(
                 model_ref="mock:bypass-v2",
                 usage=ModelUsage(input_tokens=10, output_tokens=5),
-                tool_call=ToolCall(
-                    call_id="call-excluded-1",
-                    name="delegate_agent",
-                    arguments={
-                        "agent_id": "planning",
-                        "objective": "Attempt excluded capability",
-                        "context_ref_ids": [],
-                        "constraints": [],
-                        "expected_result": "Blocked",
-                    },
+                tool_calls=(
+                    ToolCall(
+                        call_id="call-excluded-1",
+                        name="delegate_agent",
+                        arguments={
+                            "agent_id": "planning",
+                            "objective": "Attempt excluded capability",
+                            "context_ref_ids": [],
+                            "constraints": [],
+                            "expected_result": "Blocked",
+                        },
+                    ),
                 ),
             )
 

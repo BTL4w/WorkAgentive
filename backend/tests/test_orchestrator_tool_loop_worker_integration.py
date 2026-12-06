@@ -69,7 +69,7 @@ class PlanningSnapshot:
         return None
 
 
-async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversation() -> None:
+async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads() -> None:
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         ToolLoopTurnExecutor,
@@ -124,6 +124,8 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
             question: str,
             answer: str,
             usage: ModelUsage | None = None,
+            *,
+            parallel_reads: bool = False,
         ) -> list[tuple[str | None, JsonValue]]:
             submitted = await service.post_message(
                 actor=actor,
@@ -143,8 +145,33 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
                 "artifact_state": "NONE",
                 "stop_reason": "ANSWERED",
             }
+            responses: list[object] = []
+            if parallel_reads:
+                responses.append(
+                    {
+                        "tool_calls": [
+                            {
+                                "call_id": "actor-read",
+                                "name": "read_actor_context",
+                                "arguments": {"sections": ["identity"]},
+                            },
+                            {
+                                "call_id": "project-read",
+                                "name": "explore_projects",
+                                "arguments": {
+                                    "query": "Launch",
+                                    "cursor": None,
+                                    "page_size": 5,
+                                    "include_overview_if_unique": False,
+                                },
+                            },
+                        ]
+                    }
+                )
+            responses.append({"final": final})
             gateway = MockModelGateway(
-                fixtures={key: {"final": final}},
+                fixtures={},
+                tool_sequence_fixtures={key: tuple(responses)},
                 usage_fixtures={key: usage} if usage is not None else {},
             )
             executor = ToolLoopTurnExecutor(
@@ -164,7 +191,21 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
             assert await worker.run_once(worker_id="history-test", organization_id=organization_id)
             snapshot = await service.get_conversation(actor=actor, conversation_id=conversation_id)
             assert snapshot.turns[-1].status.value == "COMPLETED"
-            (request,) = gateway.step_requests
+            gateway.assert_complete()
+            if parallel_reads:
+                first, second = gateway.step_requests
+                assert first.parallel_tool_calls
+                assert [
+                    (item.kind, item.call.call_id if item.call else item.call_id)
+                    for item in second.items
+                    if item.kind != "message"
+                ] == [
+                    ("tool_call", "actor-read"),
+                    ("tool_call", "project-read"),
+                    ("tool_result", "actor-read"),
+                    ("tool_result", "project-read"),
+                ]
+            request = gateway.step_requests[0]
             return [(item.role, item.content) for item in request.items if item.role != "system"]
 
         conversation, separate = conversations
@@ -181,7 +222,12 @@ async def test_candidate_worker_loads_all_completed_turns_for_the_same_conversat
         assert await run_turn(separate, "A private topic", "A separate answer") == [
             ("user", "A private topic")
         ]
-        await run_turn(conversation, "How does revision work?", "Start with the current draft.")
+        await run_turn(
+            conversation,
+            "How does revision work?",
+            "Start with the current draft.",
+            parallel_reads=True,
+        )
         assert await run_turn(
             conversation, "Give me an example.", "Update the launch timeline."
         ) == [

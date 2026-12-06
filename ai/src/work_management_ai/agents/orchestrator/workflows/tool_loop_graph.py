@@ -12,6 +12,7 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     OrchestratorExecutionResult,
 )
 from work_management_ai.model_gateway.tool_contracts import ToolCall
+from work_management_ai.runtime.session_history import ToolBatchPosition
 from work_management_ai.runtime.tool_loop_contracts import ToolOutcome
 
 WORKFLOW_ID = "orchestrator.tool_loop.v1"
@@ -32,8 +33,9 @@ class ToolLoopGraphState(TypedDict):
     repair_attempts: int
     transient_retries: int
     repair_hint: str | None
-    pending_call: ToolCall | None
-    last_outcome: ToolOutcome | None
+    pending_calls: tuple[ToolCall, ...]
+    recovered_batch: ToolBatchPosition | None
+    last_outcomes: tuple[ToolOutcome, ...]
     candidate_final: ModelFinalResponse | None
     fallback_code: str | None
     fallback_stop_reason: str | None

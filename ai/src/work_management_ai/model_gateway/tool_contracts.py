@@ -1,12 +1,15 @@
 """Provider-neutral native tool steps; separate from the structured v1 API."""
 
+from collections import deque
 from collections.abc import Callable
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.contracts import JsonValue
+
+MAX_TOOL_CALLS_PER_STEP = 4
 
 
 class _Contract(BaseModel):
@@ -82,24 +85,27 @@ class ToolItem(_Contract):
 
 
 def validate_history(items: tuple[ToolItem, ...]) -> None:
-    """Every historical call settles once, in order, before a new model step."""
+    """Settle each ordered batch before another batch or conversation message."""
 
     seen: set[str] = set()
-    pending: str | None = None
+    pending: deque[str] = deque()
+    settling = False
     for item in items:
         if item.kind == "tool_call":
             assert item.call is not None
-            if pending is not None or item.call.call_id in seen:
+            if settling or item.call.call_id in seen:
                 raise ValueError("TOOL_CALL_DUPLICATE_OR_UNSETTLED")
-            pending = item.call.call_id
-            seen.add(pending)
+            if len(pending) >= MAX_TOOL_CALLS_PER_STEP:
+                raise ValueError("TOOL_BATCH_LIMIT")
+            pending.append(item.call.call_id)
+            seen.add(item.call.call_id)
         elif item.kind == "tool_result":
-            if pending is None or item.call_id != pending:
+            if not pending or item.call_id != pending.popleft():
                 raise ValueError("TOOL_RESULT_UNPAIRED")
-            pending = None
-        elif pending is not None:
+            settling = bool(pending)
+        elif pending:
             raise ValueError("TOOL_CALL_UNSETTLED")
-    if pending is not None:
+    if pending:
         raise ValueError("TOOL_CALL_UNSETTLED")
 
 
@@ -112,6 +118,8 @@ class ToolModelRequest[OutputT: BaseModel](_Contract):
     text_to_final: Callable[[str], OutputT] | None = Field(default=None, exclude=True)
     timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     max_output_tokens: int | None = Field(default=4000, gt=0, le=8000, strict=True)
+    # The provider may still emit a batch when it ignores this transport hint.
+    parallel_tool_calls: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def validate_request(self) -> Self:
@@ -124,21 +132,58 @@ class ToolModelRequest[OutputT: BaseModel](_Contract):
 
 class ToolModelResponse[OutputT: BaseModel](_Contract):
     commentary: str | None = Field(default=None, max_length=4000)
-    tool_call: ToolCall | None = None
+    tool_calls: tuple[ToolCall, ...] = Field(default=(), max_length=MAX_TOOL_CALLS_PER_STEP)
     final: OutputT | None = None
     model_ref: str = Field(min_length=1, max_length=200)
     usage: ModelUsage | None = None
     finish: Literal["TOOL_CALL", "FINAL"] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_tool_call(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        wire = cast(dict[str, object], value)
+        if "tool_call" not in wire:
+            return wire
+        data = dict(wire)
+        if "tool_calls" in data:
+            raise ValueError("MODEL_STEP_CALLS_AMBIGUOUS")
+        call = data.pop("tool_call")
+        data["tool_calls"] = () if call is None else (call,)
+        return data
+
+    @property
+    def tool_call(self) -> ToolCall | None:
+        """Compatibility accessor for responses containing exactly one call."""
+        return self.tool_calls[0] if len(self.tool_calls) == 1 else None
+
     @model_validator(mode="after")
     def exactly_one_decision(self) -> Self:
-        if (self.tool_call is None) == (self.final is None):
+        if bool(self.tool_calls) == (self.final is not None):
             raise ValueError("MODEL_STEP_REQUIRES_ONE_DECISION")
-        finish = "TOOL_CALL" if self.tool_call is not None else "FINAL"
+        if len({call.call_id for call in self.tool_calls}) != len(self.tool_calls):
+            raise ValueError("MODEL_STEP_CALL_ID_DUPLICATED")
+        finish = "TOOL_CALL" if self.tool_calls else "FINAL"
         if self.finish is not None and self.finish != finish:
             raise ValueError("MODEL_STEP_FINISH_MISMATCH")
         object.__setattr__(self, "finish", finish)
         return self
+
+
+def validate_response_calls[OutputT: BaseModel](
+    request: ToolModelRequest[OutputT], calls: tuple[ToolCall, ...]
+) -> None:
+    """Check all proposed calls against the declarations and IDs of this step."""
+    declarations = {tool.wire_name: tool for tool in request.tools}
+    used = {item.call.call_id for item in request.items if item.call is not None}
+    for call in calls:
+        schema = declarations.get(call.name)
+        if schema is None or call.call_id in used:
+            raise ValueError("unadmitted tool or reused call ID")
+        if schema.input_contract is not None:
+            schema.input_contract.model_validate(call.arguments)
+        used.add(call.call_id)
 
 
 class NativeToolGateway(Protocol):

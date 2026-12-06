@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import (
+    MAX_TOOL_CALLS_PER_STEP,
     ToolCall,
     ToolItem,
     ToolModelRequest,
@@ -34,14 +35,23 @@ def request() -> ToolModelRequest[Answer]:
 
 def test_one_call_or_typed_final() -> None:
     call = ToolCall(call_id="call1", name="read_project_context", arguments={})
-    assert ToolModelResponse[Answer](tool_call=call, model_ref="mock:v1").finish == "TOOL_CALL"
+    legacy = ToolModelResponse[Answer].model_validate({"tool_call": call, "model_ref": "mock:v1"})
+    assert legacy.finish == "TOOL_CALL"
+    assert legacy.tool_calls == (call,)
     assert (
         ToolModelResponse[Answer](final=Answer(text="hello"), model_ref="mock:v1").finish == "FINAL"
     )
     for value in (
         {},
         {"tool_call": call, "final": Answer(text="wrong")},
+        {"tool_call": call, "tool_calls": [call]},
         {"tool_calls": [call, call]},
+        {
+            "tool_calls": [
+                call.model_copy(update={"call_id": f"call-{index}"})
+                for index in range(MAX_TOOL_CALLS_PER_STEP + 1)
+            ]
+        },
     ):
         with pytest.raises(ValidationError):
             ToolModelResponse[Answer].model_validate({"model_ref": "mock:v1", **value})
@@ -136,6 +146,19 @@ def test_history_requires_complete_ordered_pairs() -> None:
     validate_history((start, result, ToolItem(kind="message", role="user", content="Tiếp tục")))
 
 
+def test_batch_history_requires_all_results_in_call_order() -> None:
+    call = ToolCall(call_id="c1", name="read_project_context", arguments={})
+    another = call.model_copy(update={"call_id": "c2"})
+    start = ToolItem(kind="tool_call", call=call)
+    second = ToolItem(kind="tool_call", call=another)
+    result = ToolItem(kind="tool_result", call_id="c1", content={})
+    second_result = ToolItem(kind="tool_result", call_id="c2", content={})
+    validate_history((start, second, result, second_result))
+    for items in ((start, second, result), (start, second, second_result, result)):
+        with pytest.raises(ValueError):
+            validate_history(items)
+
+
 @pytest.mark.asyncio
 async def test_mock_captures_observation_and_detects_unconsumed_steps() -> None:
     from work_management_ai.model_gateway.errors import ModelUnavailableError
@@ -185,7 +208,12 @@ async def test_mock_captures_observation_and_detects_unconsumed_steps() -> None:
 
 INVALID_RESPONSES: list[dict[str, object]] = [
     {"commentary": "working"},
-    {"tool_calls": [{"call_id": "c1", "name": "read_project_context", "arguments": {}}]},
+    {
+        "tool_calls": [
+            {"call_id": "c1", "name": "read_project_context", "arguments": {}},
+            {"call_id": "c2", "name": "unknown", "arguments": {}},
+        ]
+    },
     {"tool_call": {"call_id": "c1", "name": "unknown", "arguments": {}}},
     {"tool_call": {"call_id": "c1", "name": "read_project_context", "arguments": {"wrong": 1}}},
     {"final": {"text": "ok"}, "finish": "TOOL_CALL"},

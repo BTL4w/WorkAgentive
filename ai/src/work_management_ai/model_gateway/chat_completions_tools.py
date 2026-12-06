@@ -17,6 +17,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.messages import ToolCall as NativeToolCall
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, SecretStr, ValidationError
 
@@ -36,10 +37,12 @@ from work_management_ai.model_gateway.errors import (
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
+    MAX_TOOL_CALLS_PER_STEP,
     ToolCall,
     ToolItem,
     ToolModelRequest,
     ToolModelResponse,
+    validate_response_calls,
 )
 
 
@@ -171,7 +174,17 @@ def _strict_schema(schema: Mapping[str, object], *, root: bool = False) -> dict[
 
 def _messages(items: tuple[ToolItem, ...]) -> list[BaseMessage]:
     result: list[BaseMessage] = []
+    batch: list[NativeToolCall] = []
     for item in items:
+        if item.kind == "tool_call":
+            assert item.call is not None
+            batch.append(
+                {"id": item.call.call_id, "name": item.call.name, "args": item.call.arguments}
+            )
+            continue
+        if batch:
+            result.append(AIMessage(content="", tool_calls=batch))
+            batch = []
         if item.kind == "message":
             assert isinstance(item.content, str)
             constructors = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
@@ -180,20 +193,6 @@ def _messages(items: tuple[ToolItem, ...]) -> list[BaseMessage]:
                 result.append(ChatMessage(role="developer", content=item.content))
             else:
                 result.append(constructors[item.role](content=item.content))
-        elif item.kind == "tool_call":
-            assert item.call is not None
-            result.append(
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "id": item.call.call_id,
-                            "name": item.call.name,
-                            "args": item.call.arguments,
-                        }
-                    ],
-                )
-            )
         else:
             assert item.call_id is not None
             result.append(
@@ -387,14 +386,14 @@ class ChatCompletionsToolGateway:
                             runnable = chat.bind_tools(
                                 declarations,
                                 strict=True,
-                                parallel_tool_calls=False,
+                                parallel_tool_calls=request.parallel_tool_calls,
                                 response_format=response_format,
                             )
                     elif declarations:
                         runnable = chat.bind_tools(
                             declarations,
                             strict=True,
-                            parallel_tool_calls=False,
+                            parallel_tool_calls=request.parallel_tool_calls,
                             **stream_options,
                         )
                     else:
@@ -428,27 +427,19 @@ class ChatCompletionsToolGateway:
                 raise ValueError("native finish state contradicts response")
             text = _visible_text(raw)
             if raw.tool_calls:
-                if len(raw.tool_calls) != 1:
-                    raise ValueError("exactly one call is supported")
-                native_call = raw.tool_calls[0]
-                call = ToolCall.model_validate(
-                    {
-                        "call_id": native_call["id"],
-                        "name": native_call["name"],
-                        "arguments": native_call["args"],
-                    }
-                )
-                schema = next((s for s in request.tools if s.wire_name == call.name), None)
-                if (
-                    schema is None
-                    or schema.input_contract is None
-                    or any(
-                        item.call is not None and item.call.call_id == call.call_id
-                        for item in request.items
+                if len(raw.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
+                    raise ValueError("native tool batch exceeds the call limit")
+                calls = tuple(
+                    ToolCall.model_validate(
+                        {
+                            "call_id": native_call["id"],
+                            "name": native_call["name"],
+                            "arguments": native_call["args"],
+                        }
                     )
-                ):
-                    raise ValueError("unadmitted tool or reused call ID")
-                schema.input_contract.model_validate(call.arguments)
+                    for native_call in raw.tool_calls
+                )
+                validate_response_calls(request, calls)
                 if text_to_final is None and text.strip():
                     try:
                         request.response_schema.model_validate_json(text)
@@ -457,7 +448,7 @@ class ChatCompletionsToolGateway:
                     else:
                         raise ValueError("call and final are mutually exclusive")
                 return ToolModelResponse[OutputT](
-                    tool_call=call,
+                    tool_calls=calls,
                     commentary=(text or None) if text_to_final is None else None,
                     model_ref=f"{self._provider}:{self._model_name}",
                     usage=usage,

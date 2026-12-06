@@ -20,10 +20,10 @@ class _OpenRouterChatOpenAI(ChatOpenAI):
             dict[str, object],
             super()._get_request_payload(input_, stop=stop, **kwargs),  # pyright: ignore[reportUnknownMemberType]
         )
-        # OpenRouter's request filter expects max_tokens. The native gateway still
-        # validates that the model returns at most one tool call per step.
         if "max_completion_tokens" in payload:
             payload["max_tokens"] = payload.pop("max_completion_tokens")
+        # OpenRouter enables parallel calls by default. Sending the hint explicitly
+        # excludes tool-capable endpoints that do not advertise it under require_parameters.
         payload.pop("parallel_tool_calls", None)
         return payload
 

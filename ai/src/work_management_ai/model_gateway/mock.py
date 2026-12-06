@@ -22,6 +22,7 @@ from work_management_ai.model_gateway.errors import (
 from work_management_ai.model_gateway.tool_contracts import (
     ToolModelRequest,
     ToolModelResponse,
+    validate_response_calls,
 )
 
 
@@ -65,7 +66,7 @@ class MockModelGateway:
     async def generate_step[OutputT: BaseModel](
         self, request: ToolModelRequest[OutputT]
     ) -> ToolModelResponse[OutputT]:
-        """Consume one native response; this mock never dispatches a tool."""
+        """Consume one native response without dispatching its tool calls."""
 
         # Revalidate even if a test has used model_copy(update=...) to change it.
         request = type(request).model_validate(request)
@@ -78,6 +79,7 @@ class MockModelGateway:
                 text_to_final=request.text_to_final,
                 timeout_seconds=request.timeout_seconds,
                 max_output_tokens=request.max_output_tokens,
+                parallel_tool_calls=request.parallel_tool_calls,
             ).model_copy(deep=True)
         )
         if request.invocation_key in self._tool_sequences:
@@ -107,16 +109,7 @@ class MockModelGateway:
                     "usage": self._usage_fixtures.get(request.invocation_key),
                 }
             )
-            if response.tool_call is not None:
-                call = response.tool_call
-                schema = next((s for s in request.tools if s.wire_name == call.name), None)
-                if schema is None or any(
-                    item.call is not None and item.call.call_id == call.call_id
-                    for item in request.items
-                ):
-                    raise ValueError("tool is unadmitted or call ID is duplicated")
-                if schema.input_contract is not None:
-                    schema.input_contract.model_validate(call.arguments)
+            validate_response_calls(request, response.tool_calls)
         except (TypeError, ValidationError, ValueError) as error:
             raise ModelInvalidOutputError(
                 "model output failed schema validation",

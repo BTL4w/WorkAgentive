@@ -39,6 +39,12 @@ The runtime filters this set by permissions and backend readiness, and only
 offers delegation when a Specialist is eligible. Skill loading and schedule
 preview are disabled in this manifest.
 
+The native tool loop can run up to four independent context and capability
+reads from one model response. Each call is charged individually against the
+run budget and has its own authorization checks and durable receipt. The next
+model request includes the results in call order. Delegation and operations
+that change run state are requested individually.
+
 The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
 `APP_RETRIEVAL_CORE_EXIT_VERIFIED` are true and the configured retrieval provider
 is ready. New agent manifests can omit `activation_phase`. Existing manifests

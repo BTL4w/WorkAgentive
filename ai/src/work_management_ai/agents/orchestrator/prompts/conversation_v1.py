@@ -5,13 +5,15 @@ from textwrap import indent
 import yaml
 
 from work_management_ai.agents.shared import agent_system_prompt
-from work_management_ai.model_gateway.tool_contracts import ToolItem
+from work_management_ai.model_gateway.tool_contracts import MAX_TOOL_CALLS_PER_STEP, ToolItem
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
 PREVIOUS_PROMPT_VERSION = "orchestrator-tool-loop.v11"
-PROMPT_VERSION = "orchestrator-tool-loop.v12"
-SUPPORTED_PROMPT_VERSIONS = frozenset((PREVIOUS_PROMPT_VERSION, PROMPT_VERSION))
+PROMPT_VERSION = "orchestrator-tool-loop.v13"
+SUPPORTED_PROMPT_VERSIONS = frozenset(
+    (PREVIOUS_PROMPT_VERSION, "orchestrator-tool-loop.v12", PROMPT_VERSION)
+)
 
 _ORCHESTRATOR_DEVELOPER = """\
 ## Internal role
@@ -77,11 +79,14 @@ and return one coherent response. Coordinate work through the tools available fo
 
 ## Output
 Write the reply directly in Markdown. Use short paragraphs separated by blank lines and
-put each numbered or bulleted list item on its own line.
+put each numbered or bulleted list item on its own line."""
 
-Reassess after each result. Return one permitted tool call if it can make meaningful progress,
-with no accompanying text. Otherwise, answer directly, ask one focused question if essential
-information is missing, or explain the remaining limitation."""
+_SERIAL_TOOL_RULE = (
+    "Reassess after each result. Return one permitted tool call "
+    "if it can make meaningful progress,\n"
+    "with no accompanying text. Otherwise, answer directly, ask one focused question if essential\n"
+    "information is missing, or explain the remaining limitation."
+)
 
 _REQUEST_INTENT_RULES = """\
 ## Requests about prompts, planning, and chat behavior
@@ -104,14 +109,25 @@ def build_conversation_prompt(
     skills: tuple[SkillMetadata, ...],
     specialist_agents: tuple[tuple[AgentId, str], ...] = (),
     tools_available: bool = True,
+    parallel_read_tools: tuple[str, ...] = (),
     repair_hint: str | None = None,
     prompt_version: str = PROMPT_VERSION,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
     if prompt_version not in SUPPORTED_PROMPT_VERSIONS:
         raise ValueError("unsupported Orchestrator prompt version")
-    rules = _ORCHESTRATOR_DEVELOPER
-    if prompt_version == PROMPT_VERSION:
+    tool_rule = _SERIAL_TOOL_RULE
+    if parallel_read_tools and prompt_version == PROMPT_VERSION:
+        tools = ", ".join(f"`{name}`" for name in parallel_read_tools)
+        tool_rule = (
+            f"You may group up to {MAX_TOOL_CALLS_PER_STEP} independent reads per response "
+            f"using {tools}. Call a tool individually when its arguments need another call's "
+            "result, and request other tools individually. Return tool calls without "
+            "accompanying text. Reassess after all results arrive. Otherwise, answer directly, "
+            "ask a focused question if essential information is missing, or explain the limitation."
+        )
+    rules = f"{_ORCHESTRATOR_DEVELOPER}\n\n{tool_rule}"
+    if prompt_version != PREVIOUS_PROMPT_VERSION:
         rules += f"\n\n{_REQUEST_INTENT_RULES}"
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 

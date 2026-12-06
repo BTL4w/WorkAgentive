@@ -13,6 +13,7 @@ from work_management_ai.runtime.session_history import (
     RevalidatedContext,
     RevalidatedSkills,
     SessionHistory,
+    ToolArgumentsPayload,
 )
 from work_management_ai.runtime.session_log import (
     InvocationDescriptor,
@@ -101,9 +102,15 @@ class Fixture:
         return record
 
     def pair(
-        self, text: str = "workload 48h / capacity 40h"
+        self,
+        text: str = "workload 48h / capacity 40h",
+        *,
+        batch: dict[str, object] | None = None,
     ) -> tuple[InvocationDescriptor, PayloadReference]:
-        args = self.payload({"kind": "TOOL_ARGUMENTS", "arguments": {"member": "Lan"}})
+        body: dict[str, object] = {"kind": "TOOL_ARGUMENTS", "arguments": {"member": "Lan"}}
+        if batch is not None:
+            body["batch"] = batch
+        args = self.payload(body)
         descriptor = InvocationDescriptor(
             invocation_id=uuid4(),
             call_id=f"call_{len(self.records)}",
@@ -146,6 +153,100 @@ async def test_pairs_not_split_or_duplicated() -> None:
     assert history.items[0].call is not None
     assert history.items[0].call.call_id == history.items[1].call_id
     assert history.catalog_fingerprint == "catalog-v1"
+
+
+def test_single_call_keeps_the_persisted_arguments_payload_shape() -> None:
+    assert ToolArgumentsPayload(arguments={"member": "Lan"}).model_dump(mode="json") == {
+        "kind": "TOOL_ARGUMENTS",
+        "arguments": {"member": "Lan"},
+        "references": [],
+        "policy_version": None,
+        "tool_fingerprint": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_batch_projects_calls_and_results_in_provider_order() -> None:
+    f = Fixture()
+    previous, _ = f.pair("previous result")
+    batch_id = uuid4()
+    second, _ = f.pair("second result", batch={"id": batch_id, "index": 1})
+    first, _ = f.pair("first result", batch={"id": batch_id, "index": 0})
+    next_call, _ = f.pair("later result")
+
+    history = await f.project()
+
+    assert history.status == "READY"
+    assert [item.kind for item in history.items] == [
+        "tool_call",
+        "tool_result",
+        "tool_call",
+        "tool_call",
+        "tool_result",
+        "tool_result",
+        "tool_call",
+        "tool_result",
+    ]
+    assert [item.call.call_id if item.call else item.call_id for item in history.items] == [
+        previous.call_id,
+        previous.call_id,
+        first.call_id,
+        second.call_id,
+        first.call_id,
+        second.call_id,
+        next_call.call_id,
+        next_call.call_id,
+    ]
+    assert history.items[4].content == {"summary": "first result"}
+    assert history.items[5].content == {"summary": "second result"}
+
+
+@pytest.mark.asyncio
+async def test_multiple_unsettled_batch_calls_require_reconciliation() -> None:
+    f = Fixture()
+    batch_id = uuid4()
+    f.pair(batch={"id": batch_id, "index": 0})
+    f.pair(batch={"id": batch_id, "index": 1})
+    requests = [record for record in f.records if record.kind == "tool.requested"]
+    f.records = [
+        record.model_copy(update={"sequence": index})
+        for index, record in enumerate(requests, start=1)
+    ]
+
+    history = await f.project()
+
+    assert history.status == "TOOL_RECONCILIATION_REQUIRED"
+    assert history.pending_call is None
+    assert history.items == ()
+    assert history.references == tuple(record.payload_ref for record in requests)
+
+
+@pytest.mark.asyncio
+async def test_one_unsettled_batch_sibling_remains_recoverable_without_partial_history() -> None:
+    f = Fixture()
+    batch_id = uuid4()
+    f.pair(batch={"id": batch_id, "index": 0})
+    pending, _ = f.pair(batch={"id": batch_id, "index": 1})
+    del f.records[-2:]
+
+    history = await f.project()
+
+    assert history.status == "RECONCILE"
+    assert history.pending_call == pending
+    assert history.items == ()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_batch_positions_are_invalid() -> None:
+    f = Fixture()
+    batch: dict[str, object] = {"id": uuid4(), "index": 0}
+    f.pair(batch=batch)
+    f.pair(batch=batch)
+
+    history = await f.project()
+
+    assert history.status == "HISTORY_INVALID"
+    assert history.items == ()
 
 
 @pytest.mark.asyncio
