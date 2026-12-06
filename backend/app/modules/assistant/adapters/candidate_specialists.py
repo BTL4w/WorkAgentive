@@ -49,6 +49,7 @@ from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.agents.risk.harness import RiskHarness
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
 from work_management_ai.model_gateway.contracts import ModelGateway
+from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry
 from work_management_ai.runtime.context_exploration import ExplorationProjector
@@ -150,7 +151,7 @@ class _ReadTools:
 
 @dataclass(frozen=True, slots=True)
 class _Retrieve:
-    gateway: ModelGateway
+    gateway: BudgetedToolLoopGateway
     runtime: RetrievalRuntime
     actors: CurrentAgentActorResolver
     source: PostgreSQLGoalSourceTurnReader
@@ -160,6 +161,7 @@ class _Retrieve:
         usage = await self.runtime.usage(handoff)
         return await RetrieveHarness(
             model_gateway=self.gateway,
+            native_gateway=self.gateway,
             tool_executor=self.runtime,
             usage_port=usage,
             actor_resolver=self.actors,
@@ -208,6 +210,7 @@ class CandidateSpecialists:
     tools: ToolRegistry
     actors: CurrentActorResolverPort
     gateway: ModelGateway
+    native_gateway: NativeToolGateway
     work: ToolExecutorPort
     planning: ToolExecutorPort
     assignment: ToolExecutorPort
@@ -329,7 +332,9 @@ class CandidateSpecialists:
         }
         if self.retrieval is not None:
             harnesses[AgentId.RETRIEVE] = _Retrieve(
-                BudgetedToolLoopGateway(self.gateway, include_delegation_brief=False),
+                BudgetedToolLoopGateway(
+                    self.gateway, native=self.native_gateway, include_delegation_brief=False
+                ),
                 self.retrieval,
                 actors,
                 source,

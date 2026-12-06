@@ -682,7 +682,7 @@ async def test_expiry_after_reservation_prevents_entering_model_gateway() -> Non
             attempt_no: int,
             input_tokens: int,
             output_tokens: int,
-            operation: Literal["intake", "synthesis"] = "synthesis",
+            operation: str = "synthesis",
         ) -> ModelReservation:
             receipt = await super().reserve_model_attempt(
                 attempt_no=attempt_no,

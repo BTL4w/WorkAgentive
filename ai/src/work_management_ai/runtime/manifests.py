@@ -79,7 +79,7 @@ class AgentPermissionManifest(_ManifestModel):
 
 
 class AgentRuntimeManifest(_ManifestModel):
-    max_model_attempts: int = Field(default=3, ge=0, le=3)
+    max_model_attempts: int = Field(default=3, ge=0, le=5)
     max_input_tokens: int = Field(default=24000, ge=0, le=48000)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     workflow: str = Field(min_length=1, max_length=100)
@@ -131,6 +131,10 @@ class _AgentManifestFields(_ManifestModel):
         )
         if any(len(values) != len(set(values)) for values in declarations):
             raise ValueError("manifest declarations must be unique")
+        if self.runtime.max_model_attempts > 3 and (
+            self.agent.id is not AgentId.RETRIEVE or self.agent.version != "1.2.0"
+        ):
+            raise ValueError("agent model attempt limit exceeded")
         return self
 
 
@@ -157,10 +161,10 @@ class CapabilityActivationManifest(_ManifestModel):
 
 
 class WebReadLimitsManifest(_ManifestModel):
-    max_queries: int = Field(ge=0, le=2)
+    max_queries: int = Field(ge=0, le=3)
     results_per_query: int = Field(ge=0, le=5)
     max_page_reads: int = Field(ge=0, le=3)
-    max_provider_requests: int = Field(ge=0, le=8)
+    max_provider_requests: int = Field(ge=0, le=10)
     max_sources: int = Field(ge=0, le=8)
     max_evidence_tokens: int = Field(ge=0, le=4000)
     max_output_tokens_per_attempt: int = Field(ge=0, le=1600)
@@ -181,19 +185,33 @@ class CapabilityAgentManifest(_AgentManifestFields):
 
 def _validate_web_boundary(manifest: _AgentManifestFields) -> None:
     runtime = manifest.runtime
+    limits = (
+        manifest.retrieval_limits
+        if isinstance(manifest, (CapabilityAgentManifest, GoalDirectedAgentManifest))
+        else None
+    )
+    tool_loop = manifest.agent.version == "1.2.0" and isinstance(
+        manifest, GoalDirectedAgentManifest
+    )
     if (
-        manifest.agent.id is not AgentId.RETRIEVE
+        (tool_loop and runtime.workflow != "retrieve.tool_loop.v2")
+        or (
+            not tool_loop
+            and limits is not None
+            and (limits.max_queries > 2 or limits.max_provider_requests > 8)
+        )
+        or manifest.agent.id is not AgentId.RETRIEVE
         or frozenset(manifest.capabilities) != WEB_CAPABILITIES
         or manifest.permissions.risk_ceiling is not RiskLevel.READ_ONLY
         or manifest.approval.produced_writes != "NEVER"
         or frozenset(manifest.allowed_tools) != WEB_TOOLS
         or manifest.allowed_skills != ("web_search_and_summarize@1",)
-        or runtime.max_model_attempts > 2
-        or runtime.max_input_tokens > 12000
-        or runtime.max_output_tokens > 3200
-        or runtime.max_tool_calls > 8
-        or runtime.max_iterations > 12
-        or runtime.timeout_seconds > 25
+        or runtime.max_model_attempts > (5 if tool_loop else 2)
+        or runtime.max_input_tokens > (32000 if tool_loop else 12000)
+        or runtime.max_output_tokens > (6400 if tool_loop else 3200)
+        or runtime.max_tool_calls > (10 if tool_loop else 8)
+        or runtime.max_iterations > (16 if tool_loop else 12)
+        or runtime.timeout_seconds > (40 if tool_loop else 25)
         or runtime.max_handoffs != 0
         or runtime.max_replans != 0
     ):

@@ -2,7 +2,7 @@
 
 import math
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -206,6 +206,33 @@ class PostgreSQLRunBudget:
 
     async def close_child(self, scope: RunScope, allocation_id: UUID, *, lease: RunLease) -> None:
         await self.service.close_child(session_scope(scope), session_lease(lease), allocation_id)
+
+    async def resume_inline_child(
+        self, scope: RunScope, reservation: UsageReservation, *, lease: RunLease
+    ) -> BudgetReceipt | None:
+        if (
+            reservation.kind != "INTERVAL"
+            or reservation.allocation_id is None
+            or reservation.operation_id != uuid5(reservation.allocation_id, "interval")
+        ):
+            raise BudgetError("BUDGET_RESERVATION_INVALID")
+        seconds = await self.service.resume_inline_child(
+            session_scope(scope),
+            session_lease(lease),
+            allocation_id=reservation.allocation_id,
+            interval_id=reservation.operation_id,
+        )
+        return (
+            BudgetReceipt(
+                scope=scope,
+                lease=lease,
+                reservation=reservation,
+                replayed=True,
+                seconds_remaining=seconds,
+            )
+            if seconds is not None
+            else None
+        )
 
     async def settle(
         self, scope: RunScope, receipt: BudgetReceipt, usage: ModelUsage | None

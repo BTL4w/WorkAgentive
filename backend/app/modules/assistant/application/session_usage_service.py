@@ -313,6 +313,56 @@ class RunUsageService:
                 raise SessionError("CHILD_OPERATIONS_PENDING")
             await repo.close_allocation(scope, allocation_id)
 
+    async def resume_inline_child(
+        self,
+        scope: SessionScope,
+        lease: SessionLease,
+        *,
+        allocation_id: UUID,
+        interval_id: UUID,
+    ) -> float | None:
+        async with self.transaction(scope, lease) as repo:
+            entries = await repo.usage_entries(scope)
+            allocation = next((e for e in entries if e.operation_id == allocation_id), None)
+            interval = next((e for e in entries if e.operation_id == interval_id), None)
+            if (
+                allocation is None
+                or allocation.kind != "ALLOCATION"
+                or allocation.closed
+                or interval is None
+                or interval.kind != "INTERVAL"
+                or interval.allocation_id != allocation_id
+                or interval.closed
+                or interval.job_owned
+                or interval.fence >= lease.fencing_token
+                or await repo.has_job(scope, allocation_id)
+            ):
+                return None
+            state = await SessionService.locked(repo, scope, lease)
+            assert state.lease is not None
+            now = await repo.now()
+            seconds = min(
+                interval.amount["active_milliseconds"] / 1000
+                - (now - interval.started_at).total_seconds(),
+                (state.lease.expires_at - now).total_seconds(),
+            )
+            if seconds <= 0:
+                return None
+            # The old lease cannot publish usage. Keep every uncertain attempt charged.
+            for entry in entries:
+                if entry.interval_id == interval_id and not entry.closed:
+                    await repo.settle_usage(
+                        scope,
+                        replace(
+                            entry,
+                            settled=entry.amount,
+                            settlement_fingerprint=fingerprint(None),
+                            closed=True,
+                        ),
+                    )
+            await repo.update_interval_fence(scope, interval_id, lease.fencing_token)
+            return min(seconds, 180)
+
     async def bind_job(
         self,
         scope: SessionScope,

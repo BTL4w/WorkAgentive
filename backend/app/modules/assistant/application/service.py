@@ -529,11 +529,11 @@ class AssistantService:
             orchestrator_fingerprint=self._orchestrator_fingerprint,
             execution_plan={"steps": [], "schema_version": "1.0"},
             budget={
-                "max_iterations": 12,
-                "max_tool_calls": 8,
-                "max_model_attempts": 2,
-                "max_input_tokens": 12000,
-                "max_output_tokens": 3200,
+                "max_iterations": 16,
+                "max_tool_calls": 10,
+                "max_model_attempts": 5,
+                "max_input_tokens": 32000,
+                "max_output_tokens": 6400,
                 "timeout_seconds": 120,
             }
             if self._retrieval_enabled

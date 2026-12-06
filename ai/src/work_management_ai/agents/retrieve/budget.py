@@ -14,8 +14,10 @@ from work_management_ai.agents.retrieve.contracts import (
     Fingerprint,
     GroundedSummary,
     RetrievalContract,
+    RetrieveFinalResponse,
     RetrieveInput,
     RetrieveLimits,
+    SafeCode,
     SourceBinding,
 )
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -43,20 +45,23 @@ class SavedToolCall(RetrievalContract):
     typed_input: dict[str, JsonValue]
     status: Literal["PENDING", "SUCCEEDED", "FAILED", "REJECTED"] = "PENDING"
     sources: tuple[SourceBinding, ...] = Field(default=(), max_length=8)
+    step: int | None = Field(default=None, ge=1, le=5)
+    safe_code: SafeCode | None = None
+    model_call_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class RetrievalCheckpoint(RetrievalContract):
     binding: Fingerprint
     version: int = Field(default=0, ge=0, strict=True)
-    completed_nodes: tuple[str, ...] = Field(default=(), max_length=12)
-    nodes_used: int = Field(default=0, ge=0, le=12, strict=True)
-    tool_calls: tuple[SavedToolCall, ...] = Field(default=(), max_length=8)
-    queries: int = Field(default=0, ge=0, le=2, strict=True)
+    completed_nodes: tuple[str, ...] = Field(default=(), max_length=16)
+    nodes_used: int = Field(default=0, ge=0, le=16, strict=True)
+    tool_calls: tuple[SavedToolCall, ...] = Field(default=(), max_length=10)
+    queries: int = Field(default=0, ge=0, le=3, strict=True)
     page_reads: int = Field(default=0, ge=0, le=3, strict=True)
-    provider_requests: int = Field(default=0, ge=0, le=8, strict=True)
-    model_attempts: int = Field(default=0, ge=0, le=2, strict=True)
-    input_reserved: int = Field(default=0, ge=0, le=12000, strict=True)
-    output_reserved: int = Field(default=0, ge=0, le=3200, strict=True)
+    provider_requests: int = Field(default=0, ge=0, le=10, strict=True)
+    model_attempts: int = Field(default=0, ge=0, le=5, strict=True)
+    input_reserved: int = Field(default=0, ge=0, le=32000, strict=True)
+    output_reserved: int = Field(default=0, ge=0, le=6400, strict=True)
     observed_input_tokens: int | None = Field(default=0, ge=0)
     observed_output_tokens: int | None = Field(default=0, ge=0)
     model_state: Literal["PENDING", "IN_FLIGHT", "RETRYABLE", "COMPLETED", "FAILED"] = "PENDING"
@@ -68,6 +73,11 @@ class RetrievalCheckpoint(RetrievalContract):
     source_failed: bool = False
     goal_input: RetrieveInput | None = None
     goal_message_hash: Fingerprint | None = None
+    loop_step: int = Field(default=0, ge=0, le=5)
+    loop_attempt: int = Field(default=0, ge=0, le=2)
+    loop_final: RetrieveFinalResponse | None = None
+    loop_stop_code: SafeCode | None = None
+    loop_final_repairs: int = Field(default=0, ge=0, le=1)
 
 
 class RetrievalUsagePort(Protocol):
@@ -88,7 +98,7 @@ class RetrievalUsagePort(Protocol):
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
-        operation: Literal["intake", "synthesis"] = "synthesis",
+        operation: str = "synthesis",
     ) -> ModelReservation: ...
     async def record_model_usage(
         self,
@@ -108,6 +118,7 @@ class RetrievalBudget:
         checkpoint: RetrievalCheckpoint,
         remaining: float,
         defer_retrieval_window: bool = False,
+        per_call_retrieval: bool = False,
     ):
         self.limits, self.port, self.checkpoint = limits, usage_port, checkpoint
         now = monotonic()
@@ -115,6 +126,7 @@ class RetrievalBudget:
         self._retrieval_deadline = (
             None if defer_retrieval_window else now + limits.retrieval_timeout_seconds
         )
+        self._per_call_retrieval = per_call_retrieval
         self._bounds: dict[str, tuple[int, int]] = {}
 
     @classmethod
@@ -158,6 +170,7 @@ class RetrievalBudget:
             checkpoint=checkpoint,
             remaining=min(remaining, limits.timeout_seconds),
             defer_retrieval_window=isinstance(handoff, AgentHandoffV2),
+            per_call_retrieval=handoff.target_agent_version == "1.2.0",
         )
 
     async def save(self, **changes: Any) -> None:
@@ -172,6 +185,7 @@ class RetrievalBudget:
         self.checkpoint = checkpoint
 
     async def remaining_seconds(self, *, retrieval: bool = False) -> float:
+        retrieval = retrieval and not self._per_call_retrieval
         remote = await self.port.remaining_seconds(retrieval=retrieval)
         if not math.isfinite(remote) or remote < 0:
             raise RetrievalBudgetError("RETRIEVAL_BUDGET_UNAVAILABLE")
@@ -199,7 +213,9 @@ class RetrievalBudget:
         *,
         input_tokens: int,
         output_tokens: int,
-        operation: Literal["intake", "synthesis"] = "synthesis",
+        operation: str = "synthesis",
+        step: int | None = None,
+        attempt_no: int | None = None,
     ) -> ModelReservation:
         current = self.checkpoint
         limits = self.limits
@@ -215,7 +231,8 @@ class RetrievalBudget:
             raise RetrievalBudgetError("RETRIEVAL_MODEL_BUDGET_EXCEEDED")
         if await self.remaining_seconds() <= 0:
             raise RetrievalBudgetError("RETRIEVAL_DEADLINE_EXCEEDED")
-        attempt = current.model_attempts + 1
+        cumulative = current.model_attempts + 1
+        attempt = cumulative if attempt_no is None else attempt_no
         receipt = await self.port.reserve_model_attempt(
             attempt_no=attempt,
             input_tokens=input_tokens,
@@ -226,7 +243,9 @@ class RetrievalBudget:
             raise RetrievalBudgetError("RETRIEVAL_RESERVATION_INVALID")
         self._bounds[receipt.reservation_id] = (input_tokens, output_tokens)
         await self.save(
-            model_attempts=attempt,
+            model_attempts=cumulative,
+            loop_step=step if step is not None else current.loop_step,
+            loop_attempt=attempt if step is not None else current.loop_attempt,
             input_reserved=current.input_reserved + input_tokens,
             output_reserved=current.output_reserved + output_tokens,
             model_state="IN_FLIGHT",

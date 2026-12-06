@@ -454,6 +454,7 @@ class OrchestratorRunner:
             store=self.budget,
             interval_id=interval_id,
         )
+        interrupted = False
         try:
             with candidate_budget(binding):
                 run = await self._initialize_or_recover(
@@ -488,8 +489,13 @@ class OrchestratorRunner:
                 finally:
                     run.close_admitted()
                     await run.abort_preview()
+        except asyncio.CancelledError:
+            # The next job claim recovers the original interval and any started handoff.
+            interrupted = True
+            raise
         finally:
-            await self.budget.settle(scope, interval_receipt, None)
+            if not interrupted:
+                await self.budget.settle(scope, interval_receipt, None)
 
     async def _initialize_or_recover(
         self,

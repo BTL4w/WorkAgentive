@@ -16,8 +16,8 @@ documentation uses **WorkAgentive API**. The source repository is
 
 The Orchestrator and work Specialists start their prompts with the shared
 [Global Instructions](ai/src/work_management_ai/agents/shared/global_instructions.md),
-followed by role and task instructions. Retrieve uses its concise synthesis
-prompt to fit the shared input budget across attempts. In conversation, the
+followed by role and task instructions. Retrieve uses a short web research
+prompt and bounded source highlights across model steps. In conversation, the
 assistant introduces itself as WorkAgentive and describes the capabilities
 available to the user in the current session.
 
@@ -60,12 +60,19 @@ The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
 is ready. New agent manifests can omit `activation_phase`. Existing manifests
 retain it as metadata so persisted version fingerprints stay valid.
 
-Public web search interprets only the current user message in a bounded model
-call. The backend checks query text and filters for protected workspace data,
-validates public URLs, and binds search requests to the authorized assistant
-run before sending them to the provider.
-For goal-directed Retrieve, search and page reads share a window timed from
-intake completion, bounded by the original total run deadline.
+New tool-loop delegations pin Retrieve `1.2.0`. The specialist reads the
+original user message and can refine a search or read selected pages over
+five model attempts. The backend checks queries and filters for protected
+workspace data. Page reads require a URL from the original message or a
+search result saved for the same run. Each provider request has up to eight
+seconds within the original 40-second run deadline.
+
+Runtime checks the retained snapshots before publishing grounded claims or
+returning verified evidence alone. On worker reclaim, the specialist restores
+settled calls from receipts and retains charges for uncertain provider work.
+Retrieve `1.0.0` and `1.1.0` continue to replay through their pinned workflow.
+Apply the Retrieve budget and interval recovery migrations before starting
+updated workers.
 
 Approved Skill resources are verified against their declared UTF-8 byte size
 and SHA-256 digest. Skill results use the same 64 KiB persisted session payload

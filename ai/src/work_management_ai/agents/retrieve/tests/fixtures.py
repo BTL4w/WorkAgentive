@@ -141,7 +141,7 @@ class Usage:
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
-        operation: Literal["intake", "synthesis"] = "synthesis",
+        operation: str = "synthesis",
     ) -> ModelReservation:
         from work_management_ai.agents.retrieve.budget import ModelReservation, RetrievalBudgetError
 

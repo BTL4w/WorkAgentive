@@ -39,8 +39,23 @@ def test_technical_secret_pii_or_protected_work_value_is_refused(
 ):
     from app.modules.retrieval.application.query_policy import validate_public_query
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="PUBLIC_QUERY_PROTECTED_VALUE"):
         validate_public_query(intent(query), "Could you look up " + query, protected)
+
+
+@pytest.mark.parametrize("query", ["OpenAI planning tools", "project alphabet"])
+def test_protected_terms_do_not_match_substrings_inside_public_words(query: str):
+    from app.modules.retrieval.application.query_policy import ensure_public_values
+
+    ensure_public_values((query,), ("AI", "Plan", "Project Alpha"))
+
+
+@pytest.mark.parametrize("query", ["public AI guidance", "a (plan)", "about PROJECT   ALPHA."])
+def test_protected_terms_match_at_token_boundaries(query: str):
+    from app.modules.retrieval.application.query_policy import ensure_public_values
+
+    with pytest.raises(ValueError, match="PUBLIC_QUERY_PROTECTED_VALUE"):
+        ensure_public_values((query,), ("AI", "Plan", "Project Alpha"))
 
 
 def test_documents_intent_never_authorizes_web_egress():

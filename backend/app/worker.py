@@ -662,6 +662,7 @@ async def _run_worker_with_tracing(
     from work_management_ai.runtime.contracts import ContextReference
 
     candidate = build_candidate_artifacts()
+    native_gateway = build_native_gateway(settings)
     register_candidate_specialists(
         registry, retrieval_enabled=capability_enabled("retrieval.search_web", retrieval_activation)
     )
@@ -685,6 +686,7 @@ async def _run_worker_with_tracing(
         tools=candidate.tools,
         actors=actor_resolver,
         gateway=model_gateway,
+        native_gateway=native_gateway,
         work=work_tool_executor,
         planning=planning_tool_executor,
         assignment=assignment_tool_executor,
@@ -766,7 +768,7 @@ async def _run_worker_with_tracing(
         actors=current_actor,
         admission=DriverAdmission(settings, candidate),
         artifacts=candidate,
-        gateway=build_native_gateway(settings),
+        gateway=native_gateway,
         legacy=AssistantAgentRuntime(turn_executor),
         specialist_registry=registry,
         backend_factory=goal_backends.build,
@@ -783,6 +785,7 @@ async def _run_worker_with_tracing(
             proposals=proposal_service,
         ),
         planning_references=planning_references,
+        retrieval_runtime=retrieval_runtime,
     )
     assistant_execution_service = AssistantExecutionService(
         actor_resolver=actor_resolver,

@@ -2,11 +2,12 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from work_management_ai.agents.retrieve.contracts import RetrieveLimits, WebEvidence
+from work_management_ai.agents.retrieve.contracts import RetrieveLimits, SourceFilters, WebEvidence
 
 
 def canonical_source_key(url: str) -> str:
@@ -36,6 +37,27 @@ def source_is_valid(source: WebEvidence, *, now: datetime | None = None) -> bool
         )
     except (ValueError, TypeError, UnicodeError):
         return False
+
+
+def source_matches_filters(source: WebEvidence, filters: SourceFilters) -> bool:
+    host = (urlsplit(source.canonical_url).hostname or "").lower()
+
+    def matches(domain: str) -> bool:
+        domain = domain.encode("idna").decode().lower()
+        return host == domain or host.endswith("." + domain)
+
+    return (
+        (not filters.include_domains or any(matches(d) for d in filters.include_domains))
+        and not any(matches(d) for d in filters.exclude_domains)
+        and (
+            filters.published_after is None
+            or (source.published_at is not None and source.published_at >= filters.published_after)
+        )
+        and (
+            filters.published_before is None
+            or (source.published_at is not None and source.published_at <= filters.published_before)
+        )
+    )
 
 
 def synthesis_sources(sources: tuple[WebEvidence, ...]) -> list[dict[str, str]]:
@@ -72,7 +94,12 @@ class EvidencePack:
         ).hexdigest()
 
 
-def pack_web_evidence(sources: tuple[WebEvidence, ...], limits: RetrieveLimits) -> EvidencePack:
+def pack_web_evidence(
+    sources: tuple[WebEvidence, ...],
+    limits: RetrieveLimits,
+    *,
+    token_bound: Callable[[tuple[WebEvidence, ...]], int] = source_token_bound,
+) -> EvidencePack:
     limits = RetrieveLimits.model_validate(limits.model_dump())
     selected: tuple[WebEvidence, ...] = ()
     seen_urls: set[str] = set()
@@ -89,7 +116,7 @@ def pack_web_evidence(sources: tuple[WebEvidence, ...], limits: RetrieveLimits) 
             warnings.append("SOURCE_LIMIT_REACHED")
             continue
         candidate = (*selected, source)
-        if source_token_bound(candidate) > limits.max_evidence_tokens:
+        if token_bound(candidate) > limits.max_evidence_tokens:
             warnings.append("EVIDENCE_PACK_LIMIT")
             continue
         selected = candidate
@@ -98,5 +125,5 @@ def pack_web_evidence(sources: tuple[WebEvidence, ...], limits: RetrieveLimits) 
         if source.published_at is None or source.source_fetched_at is None:
             warnings.append("SOURCE_FRESHNESS_UNKNOWN")
     return EvidencePack(
-        selected, source_token_bound(selected) if selected else 0, tuple(dict.fromkeys(warnings))
+        selected, token_bound(selected) if selected else 0, tuple(dict.fromkeys(warnings))
     )

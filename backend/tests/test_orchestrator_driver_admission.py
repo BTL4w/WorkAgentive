@@ -57,6 +57,8 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     }
     assert pin.skill_versions == ()
     assert pin.tool_versions[0].fingerprint
+    retrieve = next(item for item in pin.specialist_versions if item.reference == "retrieve")
+    assert retrieve.version == "1.2.0"
     assert pin.model_ref == "main-model"
     assert settings.ai_smaller_llm_model == "auxiliary-model"
     assert admission.select(actor, verified_action=True, continuation_source=None) is None
@@ -76,6 +78,33 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     )
     assert rollback.select(actor, verified_action=False, continuation_source=None) is None
     assert rollback.resolve_saved(pin) == pin
+    old_retrieve = retrieve.model_copy(
+        update={
+            "version": "1.1.0",
+            "fingerprint": "cfa859c94d2a6a03d3949ebbc93feddd2075c432718f041b5c9896342456d0dd",
+        }
+    )
+    old_pin = pin.model_copy(
+        update={
+            "specialist_versions": tuple(
+                old_retrieve if item is retrieve else item for item in pin.specialist_versions
+            )
+        }
+    )
+    assert rollback.resolve_saved(old_pin) == old_pin
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        rollback.resolve_saved(
+            old_pin.model_copy(
+                update={
+                    "specialist_versions": tuple(
+                        item.model_copy(update={"fingerprint": "a" * 64})
+                        if item.reference == "retrieve"
+                        else item
+                        for item in old_pin.specialist_versions
+                    )
+                }
+            )
+        )
     previous_prompt = pin.model_copy(update={"prompt_version": "orchestrator-tool-loop.v11"})
     assert rollback.resolve_saved(previous_prompt) == previous_prompt
     with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):

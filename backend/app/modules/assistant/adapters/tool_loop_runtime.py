@@ -21,7 +21,7 @@ from app.modules.assistant.adapters.database_models import AssistantJobModel
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
 from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
 from app.modules.assistant.adapters.report_chat_usage import report_chat_job_scope
-from app.modules.assistant.adapters.retrieval_runtime import retrieval_job_scope
+from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime, retrieval_job_scope
 from app.modules.assistant.adapters.session_continuations import PostgreSQLContinuations
 from app.modules.assistant.adapters.session_repository import (
     PostgreSQLSessionRepository,
@@ -138,6 +138,8 @@ _TOOL_RESOURCES = (
     ("work_management_ai.tools.automation", "tool.v102.yaml"),
 )
 _SKILL_PACKAGE = "work_management_ai.skills.explore_work_context"
+_RETRIEVE_PACKAGE = "work_management_ai.agents.retrieve"
+_RETRIEVE_V1_1_RESOURCE = "agent.v1_1.yaml"
 _DRIVER_VERSION = "tool_loop.v2"
 _SPECIALIST_IDS = (
     AgentId.ASSIGNMENT,
@@ -209,6 +211,8 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
         if identifier == AgentId.RETRIEVE and not retrieval_enabled:
             continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", "agent.v2.yaml")
+    if retrieval_enabled:
+        registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
         registry.register_resource("work_management_ai.agents.planning", resource)
 
@@ -232,7 +236,11 @@ class DriverAdmission:
         self._artifacts = artifacts
 
     def _pin(
-        self, *, planning_version: str | None = None, prompt_version: str = PROMPT_VERSION
+        self,
+        *,
+        planning_version: str | None = None,
+        legacy_retrieve: bool = False,
+        prompt_version: str = PROMPT_VERSION,
     ) -> PinnedDriver:
         provider = self._settings.ai_provider
         if provider == "disabled":
@@ -242,20 +250,22 @@ class DriverAdmission:
         ):
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
         agent = self._artifacts.agent
-        specialist_pins = self._artifacts.specialist_pins
+        overrides: dict[str, VersionPin] = {}
         if planning_version is not None:
             manifest = load_agent_manifest_resource(
                 "work_management_ai.agents.planning", ADAPTIVE_PLANNING_MANIFESTS[planning_version]
             )
-            specialist_pins = tuple(
-                VersionPin(
-                    reference=pin.reference,
-                    version=manifest.agent.version,
-                    fingerprint=canonical_manifest_fingerprint(manifest),
-                )
-                if pin.reference == AgentId.PLANNING.value
-                else pin
-                for pin in specialist_pins
+            overrides[AgentId.PLANNING.value] = VersionPin(
+                reference=AgentId.PLANNING.value,
+                version=manifest.agent.version,
+                fingerprint=canonical_manifest_fingerprint(manifest),
+            )
+        if legacy_retrieve:
+            manifest = load_agent_manifest_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
+            overrides[AgentId.RETRIEVE.value] = VersionPin(
+                reference=AgentId.RETRIEVE.value,
+                version=manifest.agent.version,
+                fingerprint=canonical_manifest_fingerprint(manifest),
             )
         return PinnedDriver(
             driver_version=_DRIVER_VERSION,
@@ -268,12 +278,23 @@ class DriverAdmission:
             tool_versions=agent.tool_pins,
             skill_versions=agent.skill_pins,
             skill_bundle_fingerprints=self._artifacts.skill_bundles,
-            specialist_versions=specialist_pins,
+            specialist_versions=tuple(
+                overrides.get(pin.reference, pin) for pin in self._artifacts.specialist_pins
+            ),
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
+        legacy_retrieve = any(
+            item.reference == AgentId.RETRIEVE.value and item.version == "1.1.0"
+            for item in pin.specialist_versions
+        )
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or not any(
-            pin == self._pin(planning_version=version, prompt_version=pin.prompt_version)
+            pin
+            == self._pin(
+                planning_version=version,
+                legacy_retrieve=legacy_retrieve,
+                prompt_version=pin.prompt_version,
+            )
             for version in (None, *ADAPTIVE_PLANNING_MANIFESTS)
         ):
             raise SessionError("DRIVER_PIN_MISMATCH")
@@ -387,6 +408,7 @@ class ToolLoopTurnExecutor:
         answer_preview: AnswerPreviewPort | None = None,
         planning_cards: PlanningCardActionHandler | None = None,
         planning_references: PlanningReferences | None = None,
+        retrieval_runtime: RetrievalRuntime | None = None,
     ) -> None:
         self._sessions, self._transactions, self._actors = sessions, transactions, actors
         self._admission, self._artifacts, self._gateway = admission, artifacts, gateway
@@ -398,6 +420,7 @@ class ToolLoopTurnExecutor:
         self._activation = activation
         self._lease_seconds = lease_seconds
         self._reference_check, self._block_projector = reference_check, block_projector
+        self._retrieval_runtime = retrieval_runtime
         self._active_context_seed = active_context_seed
         self._answer_preview = answer_preview
         self._planning_cards = planning_cards
@@ -484,6 +507,7 @@ class ToolLoopTurnExecutor:
             activation=self._activation,
             candidate=self._artifacts.agent,
             block_projector=self._block_projector,
+            retrieval_replay_validator=self._retrieval_runtime,
         )
         root_id = await recorder.ensure_orchestrator_run()
         observed = _CanonicalExploration(scope)
@@ -500,6 +524,11 @@ class ToolLoopTurnExecutor:
         capabilities = frozenset(p.reference for p in pin.tool_versions)
 
         async def verify_reference(actor: AuthenticatedActor, ref: ContextReference) -> bool:
+            if ref.resource_type == "WEB_SOURCE_SNAPSHOT":
+                return (
+                    self._retrieval_runtime is not None
+                    and await self._retrieval_runtime.verify_reference(actor, ref, job)
+                )
             if ref.resource_type in PlanningReferences.RESOURCE_TYPES:
                 return (
                     self._planning_references is not None

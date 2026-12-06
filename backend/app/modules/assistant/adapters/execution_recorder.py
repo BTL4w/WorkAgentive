@@ -19,6 +19,7 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import Orchestra
 from work_management_ai.agents.retrieve.prompts.system_v1 import (
     PROMPT_VERSION as RETRIEVE_PROMPT_VERSION,
 )
+from work_management_ai.agents.retrieve.prompts.system_v1 import TOOL_LOOP_INVOCATION_KEY
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredToolLoopAgent
 from work_management_ai.runtime.contracts import (
@@ -445,9 +446,13 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                         **(
                             {
                                 "versions": {
-                                    "workflow": "retrieve.web.v1",
+                                    "workflow": TOOL_LOOP_INVOCATION_KEY
+                                    if result.agent_version == "1.2.0"
+                                    else "retrieve.web.v1",
                                     "skill": "web_search_and_summarize@1",
-                                    "prompt": RETRIEVE_PROMPT_VERSION,
+                                    "prompt": TOOL_LOOP_INVOCATION_KEY
+                                    if result.agent_version == "1.2.0"
+                                    else RETRIEVE_PROMPT_VERSION,
                                     "verifier": "retrieve_grounding@1",
                                 }
                             }

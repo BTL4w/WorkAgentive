@@ -21,18 +21,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 import app.modules.assistant.adapters.database_models as _assistant_models
 from app.core.database import Base
+from app.modules.retrieval.domain.state import HARD_CAPS
 
 _DEPENDENCIES = (_assistant_models,)
-_CAPS = {
-    "queries": 2,
-    "page_reads": 3,
-    "provider_requests": 8,
-    "tool_calls": 8,
-    "nodes": 12,
-    "model_attempts": 2,
-    "input_tokens": 12000,
-    "output_tokens": 3200,
-}
 
 
 class RetrievalRunBudgetModel(Base):
@@ -60,7 +51,7 @@ class RetrievalRunBudgetModel(Base):
         ),
         UniqueConstraint("organization_id", "agent_run_id", "owner_membership_id"),
         CheckConstraint(
-            "deadline>started_at AND deadline<=started_at+interval '25 seconds'", name="deadline"
+            "deadline>started_at AND deadline<=started_at+interval '40 seconds'", name="deadline"
         ),
         CheckConstraint(
             "expires_at>started_at AND expires_at<=started_at+interval '30 days'", name="expiry"
@@ -79,7 +70,7 @@ class RetrievalRunBudgetModel(Base):
                 f"AND (reserved->>'{key}')::int BETWEEN 0 AND (caps->>'{key}')::int",
                 name=f"cap_{key}",
             )
-            for key, cap in _CAPS.items()
+            for key, cap in HARD_CAPS.items()
         ),
     )
     organization_id: Mapped[UUID] = mapped_column(primary_key=True)

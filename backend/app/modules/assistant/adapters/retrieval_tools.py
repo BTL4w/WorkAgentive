@@ -169,7 +169,21 @@ class RetrievalToolExecutor:
                     typed_output=cast(dict[str, JsonValue], output.model_dump(mode="json")),
                     evidence=_refs(sources),
                 )
-            return await self._read(actor, request, value, tool_receipt, invocation_id)
+            try:
+                return await self._read(actor, request, value, tool_receipt, invocation_id)
+            except RetrievalPolicyError as error:
+                await self._budgets.record_attempt_result(
+                    actor, tool_receipt, lease=self._lease, metadata={"safe_code": str(error)}
+                )
+                raise
+            except ValueError:
+                await self._budgets.record_attempt_result(
+                    actor,
+                    tool_receipt,
+                    lease=self._lease,
+                    metadata={"safe_code": "TOOL_INPUT_INVALID"},
+                )
+                raise
         except RetrievalPolicyError as error:
             return self._reject(str(error))
         except ValueError:
@@ -187,22 +201,27 @@ class RetrievalToolExecutor:
         warnings: list[str] = []
         requests = 0
         costs: list[Decimal | None] = []
-        count = 1 if isinstance(value, WebSearchInput) else len(value.urls)
-        for index in range(count):
-            if isinstance(value, WebSearchInput):
-                filters = value.filters
-                operation: PublicSearchRequest | PublicPageRequest = PublicSearchRequest(
-                    value.query,
-                    ValidatedSourceFilters(
-                        filters.include_domains,
-                        filters.exclude_domains,
-                        filters.published_after,
-                        filters.published_before,
+        operations: tuple[PublicSearchRequest | PublicPageRequest, ...]
+        if isinstance(value, WebSearchInput):
+            filters = value.filters
+            try:
+                operations = (
+                    PublicSearchRequest(
+                        value.query,
+                        ValidatedSourceFilters(
+                            filters.include_domains,
+                            filters.exclude_domains,
+                            filters.published_after,
+                            filters.published_before,
+                        ),
+                        value.limit,
                     ),
-                    value.limit,
                 )
-            else:
-                operation = PublicPageRequest(validate_public_url(value.urls[index]))
+            except ValueError:
+                raise RetrievalPolicyError("PUBLIC_QUERY_PROTECTED_VALUE") from None
+        else:
+            operations = tuple(PublicPageRequest(validate_public_url(url)) for url in value.urls)
+        for index, operation in enumerate(operations):
             receipt = await self._budgets.reserve_attempt(
                 actor,
                 request.agent_run_id,
@@ -225,20 +244,11 @@ class RetrievalToolExecutor:
                     warnings.extend(read.warnings)
                     if read.safe_code:
                         warnings.append(read.safe_code)
-                requests += usage.requests
-                costs.append(usage.cost_usd)
-                snapshots = await self._budgets.record_attempt_result(
-                    actor,
-                    receipt,
-                    lease=self._lease,
-                    metadata={"provider_requests": usage.requests, "cost_usd": usage.cost_usd},
-                    sources=sources,
-                    invocation_id=invocation_id,
+            except RetrievalPolicyError as error:
+                await self._budgets.record_attempt_result(
+                    actor, receipt, lease=self._lease, metadata={"safe_code": str(error)}
                 )
-                selected.extend(snapshots)
-                if len(snapshots) < len(sources):
-                    warnings.append("SOURCE_LIMIT_REACHED")
-                    break
+                raise
             except RetrievalProviderError as error:
                 requests += error.provider_requests
                 costs.append(None)
@@ -253,6 +263,20 @@ class RetrievalToolExecutor:
                     },
                 )
                 warnings.append(error.safe_code)
+                break
+            requests += usage.requests
+            costs.append(usage.cost_usd)
+            snapshots = await self._budgets.record_attempt_result(
+                actor,
+                receipt,
+                lease=self._lease,
+                metadata={"provider_requests": usage.requests, "cost_usd": usage.cost_usd},
+                sources=sources,
+                invocation_id=invocation_id,
+            )
+            selected.extend(snapshots)
+            if len(snapshots) < len(sources):
+                warnings.append("SOURCE_LIMIT_REACHED")
                 break
         await self._budgets.record_attempt_result(
             actor, tool_receipt, lease=self._lease, metadata={}
@@ -328,6 +352,24 @@ class RetrievalToolExecutor:
         except ValueError:
             return self._reject("RETRIEVAL_RESULT_INVALID")
 
+    async def verify_reference(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
+        if (
+            ref.resource_type != "WEB_SOURCE_SNAPSHOT"
+            or ref.organization_id != actor.organization_id
+            or ref.fingerprint is None
+        ):
+            return False
+        try:
+            sources = await self._budgets.load_evidence(
+                actor,
+                (ref.resource_id,),
+                expected_hashes=(ref.fingerprint,),
+                lease=self._lease,
+            )
+        except RetrievalPolicyError:
+            return False
+        return _refs(sources) == (ref,)
+
     async def revalidate_agent_result(
         self, run_id: UUID, reference: ActorReference, result: AgentResult
     ) -> AgentResult:
@@ -344,7 +386,7 @@ class RetrievalToolExecutor:
             goal = isinstance(result, GoalDirectedAgentResult)
             if (
                 result.agent_id is not AgentId.RETRIEVE
-                or result.agent_version != ("1.1.0" if goal else "1.0.0")
+                or result.agent_version not in ({"1.1.0", "1.2.0"} if goal else {"1.0.0"})
                 or result.proposed_actions
                 or result.requested_handoff is not None
             ):

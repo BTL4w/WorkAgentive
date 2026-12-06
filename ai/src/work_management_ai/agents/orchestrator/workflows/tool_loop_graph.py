@@ -2,8 +2,10 @@
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 
+import asyncio
 from typing import Literal, Protocol, TypedDict
 
+from langgraph.errors import NodeCancelledError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
@@ -65,9 +67,12 @@ class ToolLoopGraph:
     async def run(
         self, initial: ToolLoopGraphState, *, recursion_limit: int = 64
     ) -> OrchestratorExecutionResult:
-        final_state = await self._compiled.ainvoke(
-            initial, config={"recursion_limit": recursion_limit}
-        )
+        try:
+            final_state = await self._compiled.ainvoke(
+                initial, config={"recursion_limit": recursion_limit}
+            )
+        except NodeCancelledError as error:
+            raise asyncio.CancelledError from error
         result = final_state["result"]
         if result is None:
             raise RuntimeError("TOOL_LOOP_COMPLETED_WITHOUT_RESULT")

@@ -1,5 +1,6 @@
 """Validate typed public egress requests against application data and URL policy."""
 
+import re
 import unicodedata
 from typing import Any
 
@@ -18,7 +19,12 @@ def _normalized(value: str) -> str:
 
 def ensure_public_values(values: tuple[str, ...], protected_terms: tuple[str, ...]) -> None:
     protected = tuple(value for term in protected_terms if (value := _normalized(term)))
-    if any(term in _normalized(value) for value in values for term in protected):
+    normalized = tuple(_normalized(value) for value in values)
+    if any(
+        re.search(rf"(?<!\w){re.escape(term)}(?!\w)", value)
+        for value in normalized
+        for term in protected
+    ):
         raise RetrievalPolicyError("PUBLIC_QUERY_PROTECTED_VALUE")
 
 

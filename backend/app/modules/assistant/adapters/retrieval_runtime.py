@@ -27,6 +27,7 @@ from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
     AgentResult,
+    ContextReference,
     ToolExecutionRequest,
     ToolExecutionResult,
 )
@@ -77,7 +78,7 @@ class RetrievalUsageAdapter:
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
-        operation: Literal["intake", "synthesis"] = "synthesis",
+        operation: str = "synthesis",
     ) -> ModelReservation:
         storage_attempt = attempt_no - int(self.goal_scope and operation == "synthesis")
         receipt = await self.budgets.reserve_attempt(
@@ -90,8 +91,9 @@ class RetrievalUsageAdapter:
             token_bounds=(input_tokens, output_tokens),
         )
         self.receipts[str(receipt.id)] = receipt
-        if self.progress is not None and operation == "synthesis":
-            await self.progress("RUNNING", str(attempt_no))
+        if self.progress is not None and operation != "intake":
+            key = str(attempt_no) if operation == "synthesis" else f"{operation}:{attempt_no}"
+            await self.progress("RUNNING", key)
         return ModelReservation(reservation_id=str(receipt.id), attempt_no=attempt_no)
 
     async def record_model_usage(
@@ -118,8 +120,17 @@ class RetrievalUsageAdapter:
             # and falls back to evidence. Other policy failures remain refusals.
             if str(error) != "RETRIEVAL_OBSERVED_USAGE_EXCEEDED":
                 raise
-        if self.progress is not None and receipt.operation_key == "synthesis":
-            await self.progress("FAILED" if safe_code else "COMPLETED", str(reservation.attempt_no))
+        if self.progress is not None and receipt.operation_key != "intake":
+            attempt = reservation.attempt_no
+            key = (
+                str(attempt)
+                if receipt.operation_key == "synthesis"
+                else f"{receipt.operation_key}:{attempt}"
+            )
+            await self.progress(
+                "FAILED" if safe_code else "COMPLETED",
+                key,
+            )
 
 
 _RETRIEVAL_JOB: ContextVar[AssistantJob | None] = ContextVar("retrieval_job", default=None)
@@ -228,6 +239,14 @@ class RetrievalRuntime:
         self, run_id: UUID, reference: ActorReference, result: AgentResult
     ) -> AgentResult:
         return await self._backend().revalidate_agent_result(run_id, reference, result)
+
+    async def verify_reference(
+        self, actor: AuthenticatedActor, reference: ContextReference, job: AssistantJob
+    ) -> bool:
+        if job.locked_by is None:
+            return False
+        with retrieval_job_scope(job):
+            return await self._backend().verify_reference(actor, reference)
 
     async def validate_public_intent(
         self, intent: dict[str, Any], message: str, reference: ActorReference

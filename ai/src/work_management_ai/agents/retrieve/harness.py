@@ -39,6 +39,7 @@ from work_management_ai.agents.retrieve.evidence import (
     canonical_source_key,
     pack_web_evidence,
     source_is_valid,
+    source_matches_filters,
     synthesis_sources,
 )
 from work_management_ai.agents.retrieve.prompts.system_v1 import SYNTHESIS_INVOCATION_KEY, SYSTEM_V1
@@ -54,6 +55,7 @@ from work_management_ai.model_gateway.errors import (
     ModelRateLimitError,
     ModelTimeoutError,
 )
+from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
@@ -72,6 +74,7 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.daily_update_budget import MODEL_ATTEMPT_SCOPE
 from work_management_ai.runtime.manifests import (
+    CapabilityAgentManifest,
     GoalDirectedAgentManifest,
     load_agent_manifest_resource,
     load_yaml_resource,
@@ -87,7 +90,7 @@ from work_management_ai.tools.web.contracts import (
 )
 
 
-def _safe(code: str | None, default: str = "RETRIEVAL_UNAVAILABLE") -> str:
+def safe_retrieval_code(code: str | None, default: str = "RETRIEVAL_UNAVAILABLE") -> str:
     return code if code and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code) else default
 
 
@@ -100,6 +103,7 @@ class RetrieveHarness:
         self,
         *,
         model_gateway: ModelGateway,
+        native_gateway: NativeToolGateway | None = None,
         tool_executor: ToolExecutorPort,
         usage_port: RetrievalUsagePort,
         actor_resolver: ActorContextResolverPort,
@@ -109,6 +113,7 @@ class RetrieveHarness:
         source_turns: SourceTurnTextPort | None = None,
     ):
         self.gateway = model_gateway
+        self.native_gateway = native_gateway
         self.tools = tool_executor
         self.document_readiness = document_readiness
         self.usage, self.actors, self.activation = usage_port, actor_resolver, activation
@@ -117,9 +122,17 @@ class RetrieveHarness:
         self.manifest = load_agent_manifest_resource(
             "work_management_ai.agents.retrieve", "agent.yaml"
         )
+        self.legacy_goal_manifest = load_yaml_resource(
+            "work_management_ai.agents.retrieve", "agent.v1_1.yaml", GoalDirectedAgentManifest
+        )
         self.goal_manifest = load_yaml_resource(
             "work_management_ai.agents.retrieve", "agent.v2.yaml", GoalDirectedAgentManifest
         )
+
+    def goal_manifest_for(self, handoff: AgentHandoffV2) -> GoalDirectedAgentManifest:
+        if handoff.target_agent_version == self.legacy_goal_manifest.agent.version:
+            return self.legacy_goal_manifest
+        return self.goal_manifest
 
     async def _intake_goal(self, handoff: AgentHandoffV2, budget: RetrievalBudget) -> RetrieveInput:
         if self.source_turns is None:
@@ -199,19 +212,39 @@ class RetrieveHarness:
             return GoalDirectedAgentResult.model_validate(
                 {
                     **result.model_dump(),
-                    "agent_version": self.goal_manifest.agent.version,
+                    "agent_version": self.goal_manifest_for(handoff).agent.version,
                     "resolved_action": "retrieval.summarize_web"
                     if result.tool_calls_used
+                    or (
+                        handoff.target_agent_version == "1.2.0"
+                        and result.status is AgentRunStatus.COMPLETED
+                    )
                     else None,
                 }
             )
         return result
 
     async def _run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
-        runner = _RetrieveRun(self, handoff)
+        from work_management_ai.agents.retrieve.tool_loop import RetrieveToolRun
+
+        manifest = (
+            self.goal_manifest_for(handoff)
+            if isinstance(handoff, AgentHandoffV2)
+            else self.manifest
+        )
+        runner = (
+            RetrieveToolRun(self, handoff)
+            if isinstance(handoff, AgentHandoffV2) and manifest is self.goal_manifest
+            else RetrieveRun(self, handoff)
+        )
         try:
-            async with asyncio.timeout(min(25, handoff.budget.timeout_seconds)):
+            async with asyncio.timeout(
+                min(manifest.runtime.timeout_seconds, handoff.budget.timeout_seconds)
+            ):
                 await runner.guard()
+                if isinstance(runner, RetrieveToolRun):
+                    assert isinstance(manifest, GoalDirectedAgentManifest)
+                    return await runner.run_loop(manifest)
                 if isinstance(handoff, AgentHandoffV2):
                     runner.budget = await RetrievalBudget.start(
                         handoff=handoff, limits=RetrieveLimits(), usage_port=self.usage
@@ -219,6 +252,16 @@ class RetrieveHarness:
                     runner.value = await self._intake_goal(handoff, runner.budget)
                 else:
                     runner.value = RetrieveInput.model_validate(handoff.typed_input)
+                    assert isinstance(manifest, CapabilityAgentManifest)
+                    legacy_limits = {
+                        **manifest.retrieval_limits.model_dump(),
+                        **manifest.runtime.model_dump(include=set(RetrieveLimits.model_fields)),
+                    }
+                    if any(
+                        getattr(runner.value.limits, field) > cap
+                        for field, cap in legacy_limits.items()
+                    ):
+                        raise ValueError("RETRIEVAL_LEGACY_LIMIT_INVALID")
                     runner.budget = await RetrievalBudget.start(
                         handoff=handoff, limits=runner.value.limits, usage_port=self.usage
                     )
@@ -247,7 +290,7 @@ class RetrieveHarness:
                 )
             )
         except (AgentPolicyError, RetrievalBudgetError) as error:
-            return runner.failure(_safe(str(error)))
+            return runner.failure(safe_retrieval_code(str(error)))
         except (ValueError, TypeError):
             return runner.failure("RETRIEVAL_INPUT_OR_SOURCE_INVALID")
         except Exception:
@@ -256,7 +299,7 @@ class RetrieveHarness:
             )
 
 
-class _RetrieveRun:
+class RetrieveRun:
     def __init__(self, harness: RetrieveHarness, handoff: AgentHandoff | AgentHandoffV2):
         self.harness, self.handoff = harness, handoff
         self.value: RetrieveInput
@@ -273,7 +316,7 @@ class _RetrieveRun:
             PolicyGuard().authorize_goal_action(
                 current_actor=actor,
                 handoff=self.handoff,
-                manifest=self.harness.goal_manifest,
+                manifest=self.harness.goal_manifest_for(self.handoff),
                 activation=self.harness.activation,
                 resolved_action="retrieval.summarize_web",
                 action_risk=RiskLevel.READ_ONLY,
@@ -371,13 +414,14 @@ class _RetrieveRun:
         call_id: str,
         *,
         replay: bool = False,
+        resume_pending: bool = False,
     ) -> ToolExecutionResult:
         await self.guard()
         current = self.budget.checkpoint
         saved = next((item for item in current.tool_calls if item.call_id == call_id), None)
         if saved is not None and (saved.tool_id != tool_id or saved.typed_input != body):
             raise AgentPolicyError("RETRIEVAL_CHECKPOINT_MISMATCH")
-        if saved is not None and saved.status == "PENDING":
+        if saved is not None and saved.status == "PENDING" and not resume_pending:
             raise RetrievalBudgetError("RETRIEVAL_RESULT_UNKNOWN")
         if saved is None:
             limits = self.budget.limits
@@ -402,6 +446,17 @@ class _RetrieveRun:
                 page_reads=current.page_reads + pages,
                 provider_requests=current.provider_requests + requests,
             )
+        result = await self.dispatch_tool(saved, replay=replay)
+        if result.status == "REJECTED":
+            raise AgentPolicyError(
+                safe_retrieval_code(result.safe_error_code, "RETRIEVAL_ACCESS_REJECTED")
+            )
+        await self.settle_tool(saved, result)
+        return result
+
+    async def dispatch_tool(self, saved: SavedToolCall, *, replay: bool) -> ToolExecutionResult:
+        await self.guard()
+        tool_id, body, call_id = saved.tool_id, saved.typed_input, saved.call_id
         remaining = await self.budget.remaining_seconds(
             retrieval=tool_id != "web.revalidate" and not replay
         )
@@ -420,8 +475,6 @@ class _RetrieveRun:
                 )
             )
         await self.guard()
-        if result.status == "REJECTED":
-            raise AgentPolicyError(_safe(result.safe_error_code, "RETRIEVAL_ACCESS_REJECTED"))
         if result.status == "SUCCEEDED" and tool_id == "web.search":
             value = WebSearchInput.model_validate(body)
             output = WebSearchOutput.model_validate(result.typed_output)
@@ -439,19 +492,29 @@ class _RetrieveRun:
                 for source in page_output.evidence
             ):
                 raise AgentPolicyError("RETRIEVAL_TOOL_OUTPUT_INVALID")
+        return result
+
+    async def settle_tool(self, saved: SavedToolCall, result: ToolExecutionResult) -> None:
         bindings = tuple(
             SourceBinding(evidence_id=ref.resource_id, fingerprint=ref.fingerprint)
             for ref in result.evidence
             if ref.fingerprint is not None
         )
-        updated = saved.model_copy(update={"status": result.status, "sources": bindings})
+        updated = saved.model_copy(
+            update={
+                "status": result.status,
+                "sources": bindings,
+                "safe_code": safe_retrieval_code(result.safe_error_code)
+                if result.safe_error_code
+                else None,
+            }
+        )
         await self.budget.save(
             tool_calls=tuple(
-                updated if item.call_id == call_id else item
+                updated if item.call_id == saved.call_id else item
                 for item in self.budget.checkpoint.tool_calls
             )
         )
-        return result
 
     def accept(
         self,
@@ -515,14 +578,19 @@ class _RetrieveRun:
                 f"search:{index}",
             )
             if result.status == "FAILED":
-                await self.warn(_safe(result.safe_error_code), partial=True, source_failed=True)
+                await self.warn(
+                    safe_retrieval_code(result.safe_error_code), partial=True, source_failed=True
+                )
                 continue
             self.accept(result, "web.search")
             output = WebSearchOutput.model_validate(result.typed_output)
             if output.limitations:
                 # An empty successful search is a normal result, not a provider outage.
                 await self.warn(
-                    *(_safe(code, "SOURCE_LIMITATION") for code in output.limitations),
+                    *(
+                        safe_retrieval_code(code, "SOURCE_LIMITATION")
+                        for code in output.limitations
+                    ),
                     partial=bool(set(output.limitations) - {"NOT_FOUND"}),
                 )
 
@@ -540,44 +608,23 @@ class _RetrieveRun:
                 f"page:{index}",
             )
             if result.status == "FAILED":
-                await self.warn(_safe(result.safe_error_code), partial=True)
+                await self.warn(safe_retrieval_code(result.safe_error_code), partial=True)
                 continue
             self.accept(result, "web.read_pages")
             output = WebReadPagesOutput.model_validate(result.typed_output)
             if output.limitations:
                 await self.warn(
-                    *(_safe(code, "SOURCE_LIMITATION") for code in output.limitations), partial=True
+                    *(
+                        safe_retrieval_code(code, "SOURCE_LIMITATION")
+                        for code in output.limitations
+                    ),
+                    partial=True,
                 )
 
     async def pack(self) -> None:
         eligible: list[WebEvidence] = []
-        filters = self.value.filters
         for source in self.state.sources:
-            from urllib.parse import urlsplit
-
-            host = (urlsplit(source.canonical_url).hostname or "").lower()
-
-            def matches(domain: str, hostname: str = host) -> bool:
-                domain = domain.encode("idna").decode().lower()
-                return hostname == domain or hostname.endswith("." + domain)
-
-            if (
-                (filters.include_domains and not any(matches(d) for d in filters.include_domains))
-                or any(matches(d) for d in filters.exclude_domains)
-                or (
-                    filters.published_after
-                    and (
-                        source.published_at is None or source.published_at < filters.published_after
-                    )
-                )
-                or (
-                    filters.published_before
-                    and (
-                        source.published_at is None
-                        or source.published_at > filters.published_before
-                    )
-                )
-            ):
+            if not source_matches_filters(source, self.value.filters):
                 await self.warn("REQUIRED_FILTER_UNVERIFIED", partial=True)
                 continue
             eligible.append(source)
@@ -613,7 +660,7 @@ class _RetrieveRun:
             )
             self.state.stopped = True
 
-    async def revalidate(self, label: str) -> None:
+    async def revalidate(self, label: str, *, resume_pending: bool = False) -> None:
         pack = self.state.pack
         if pack is None or not pack.sources:
             return
@@ -626,7 +673,10 @@ class _RetrieveRun:
             )
         )
         result = await self.tool(
-            "web.revalidate", cast(dict[str, JsonValue], value.model_dump(mode="json")), label
+            "web.revalidate",
+            cast(dict[str, JsonValue], value.model_dump(mode="json")),
+            label,
+            resume_pending=resume_pending,
         )
         output = WebRevalidateOutput.model_validate(result.typed_output)
         if result.status != "SUCCEEDED" or set(output.valid_evidence_ids) != {
@@ -804,11 +854,11 @@ class _RetrieveRun:
             safe_error_code=output.safe_error_code,
         )
 
-    async def publish(self) -> AgentResult:
+    async def publish(self, *, resume_pending: bool = False) -> AgentResult:
         await self.guard()
         if await self.budget.remaining_seconds() <= 0:
             raise RetrievalBudgetError("RETRIEVAL_DEADLINE_EXCEEDED")
-        await self.revalidate("publish")
+        await self.revalidate("publish", resume_pending=resume_pending)
         checkpoint = self.budget.checkpoint
         pack = self.state.pack
         sources = pack.sources if pack else ()
@@ -842,7 +892,11 @@ class _RetrieveRun:
             if self.state.question is None
             else ()
         )
-        document_only = self.value.source_mode == "DOCUMENTS" and self.harness.document_readiness
+        document_only = (
+            isinstance(self.handoff, AgentHandoff)
+            and self.value.source_mode == "DOCUMENTS"
+            and self.harness.document_readiness
+        )
         if document_only:
             coverage = (
                 SourceCoverage(

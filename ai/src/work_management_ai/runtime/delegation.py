@@ -5,9 +5,11 @@ never delegate to peers or self. Server-bound identity, tenant scope, authorizat
 context-use validation and conserved budget reservations are enforced in Python.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, Literal, Protocol, Union
+from hashlib import sha256
+from typing import Any, Literal, Protocol, Union, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -18,6 +20,7 @@ from work_management_ai.agents.assignment.contracts import (
 )
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
 from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
+from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -53,6 +56,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     DeferredToolResult,
     PayloadReference,
     RejectedToolResult,
+    RunLease,
     RunScope,
     ToolInvocationContext,
     ToolLoopUsage,
@@ -640,6 +644,57 @@ def _child_interval(allocation_id: UUID) -> UsageReservation:
     )
 
 
+_RESUMABLE_GOAL = (AgentId.RETRIEVE, "1.2.0")
+
+
+def _child_allocation_id(receipt_id: UUID, *, resumable: bool = False) -> UUID:
+    if resumable:
+        # The database also derives this identity when it authorizes lease takeover.
+        return UUID(bytes=sha256(f"retrieve-child-budget:{receipt_id}".encode()).digest()[:16])
+    return uuid5(receipt_id, "child-budget")
+
+
+@runtime_checkable
+class _InlineChildBudgetRecovery(Protocol):
+    async def resume_inline_child(
+        self, scope: RunScope, reservation: UsageReservation, *, lease: RunLease
+    ) -> BudgetReceipt | None: ...
+
+
+@asynccontextmanager
+async def _use_child_interval(
+    context: ToolInvocationContext,
+    binding: CandidateBudget,
+    interval: BudgetReceipt,
+    brief: DelegationBrief,
+    *,
+    resumable: bool,
+) -> AsyncGenerator[None]:
+    allocation_id = interval.reservation.allocation_id
+    assert allocation_id is not None
+    child_binding = CandidateBudget(
+        scope=context.scope,
+        lease=context.lease,
+        store=binding.store,
+        interval_id=interval.reservation.operation_id,
+        allocation_id=allocation_id,
+        delegation_brief=brief,
+    )
+    interrupted = False
+    try:
+        with candidate_budget(child_binding):
+            yield
+    except asyncio.CancelledError:
+        interrupted = resumable
+        raise
+    finally:
+        if not interrupted:
+            try:
+                await binding.store.settle(context.scope, interval, None)
+            finally:
+                await binding.store.close_child(context.scope, allocation_id, lease=context.lease)
+
+
 @asynccontextmanager
 async def _inline_child_budget(
     context: ToolInvocationContext,
@@ -649,6 +704,7 @@ async def _inline_child_budget(
     brief: DelegationBrief,
     *,
     allow_job: bool = False,
+    resumable: bool = False,
 ) -> AsyncGenerator[None]:
     try:
         rem = await binding.store.remaining(context.scope)
@@ -682,30 +738,22 @@ async def _inline_child_budget(
             _child_interval(allocation_id),
             lease=context.lease,
         )
-        try:
-            child_binding = CandidateBudget(
-                scope=context.scope,
-                lease=context.lease,
-                store=binding.store,
-                interval_id=child_interval.reservation.operation_id,
-                allocation_id=allocation_id,
-                delegation_brief=brief,
-            )
-            with candidate_budget(child_binding):
-                yield
-        finally:
-            await binding.store.settle(context.scope, child_interval, None)
-    finally:
+    except BaseException:
         await binding.store.close_child(context.scope, allocation_id, lease=context.lease)
+        raise
+    async with _use_child_interval(context, binding, child_interval, brief, resumable=resumable):
+        yield
 
 
-async def _settle_replayed_child(context: ToolInvocationContext) -> None:
+async def _settle_replayed_child(
+    context: ToolInvocationContext, *, resumable: bool = False
+) -> None:
     binding = current_candidate_budget()
     if binding is None:
         return
     if binding.scope != context.scope or binding.lease != context.lease:
         raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
-    allocation_id = uuid5(context.receipt_id, "child-budget")
+    allocation_id = _child_allocation_id(context.receipt_id, resumable=resumable)
     await binding.store.settle(
         context.scope,
         BudgetReceipt(
@@ -1069,6 +1117,11 @@ class GoalSpecialistRunnerPort(Protocol):
     ) -> tuple[UUID, GoalDirectedAgentResult] | None: ...
 
 
+def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
+    """Exact version with durable, read-only recovery and verified final publication."""
+    return (handoff.target_agent_id, handoff.target_agent_version) == _RESUMABLE_GOAL
+
+
 class DelegationReferencesPort(Protocol):
     """Resolve and recheck current, server-verified references within the specified run."""
 
@@ -1280,7 +1333,8 @@ class DelegationAdapterV2:
             raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
         if binding.allocation_id is not None:
             raise DelegationError("DELEGATION_PEER_FORBIDDEN", stop_segment=True)
-        allocation_id = uuid5(context.receipt_id, "child-budget")
+        resumable = supports_inline_goal_recovery(handoff)
+        allocation_id = _child_allocation_id(context.receipt_id, resumable=resumable)
         async with _inline_child_budget(
             context,
             binding,
@@ -1288,6 +1342,7 @@ class DelegationAdapterV2:
             handoff.budget,
             handoff.brief,
             allow_job=handoff.target_agent_id in {AgentId.PLANNING, AgentId.REPORTING},
+            resumable=resumable,
         ):
             record = await runner.run(handoff)
         if handoff.target_agent_id is AgentId.DAILY_UPDATE:
@@ -1300,18 +1355,25 @@ class DelegationAdapterV2:
     async def reconcile(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult | None:
-        recovered = await self._recover(context, arguments)
+        recovered = await self._recover(context, arguments, resume_child=True)
         if recovered is not None and (
             recovered.wait_ref is None or recovered.wait_ref.kind != "WORKFLOW_RESULT"
         ):
-            await _settle_replayed_child(context)
+            output = recovered.output
+            await _settle_replayed_child(
+                context,
+                resumable=isinstance(output, DelegateAgentOutputV2)
+                and (output.agent_id, output.agent_version) == _RESUMABLE_GOAL,
+            )
         return recovered
 
     async def _recover(
-        self, context: ToolInvocationContext, arguments: BaseModel
+        self, context: ToolInvocationContext, arguments: BaseModel, *, resume_child: bool = False
     ) -> BackendToolResult | None:
         handoff, manifest, runner = await self._prepare(context, arguments, receipt_read=True)
         record = await runner.reconcile(handoff)
+        if record is None and resume_child and supports_inline_goal_recovery(handoff):
+            record = await self._resume_inline_child(context, handoff, runner)
         if handoff.target_agent_id is AgentId.DAILY_UPDATE:
             record = await self._recover_goal_daily(context, handoff, record)
         committed = None
@@ -1353,6 +1415,31 @@ class DelegationAdapterV2:
         ):
             await self._references.revalidate(context.scope, handoff.context_references)
         return await self._normalize(context, manifest, record, committed=committed)
+
+    async def _resume_inline_child(
+        self,
+        context: ToolInvocationContext,
+        handoff: AgentHandoffV2,
+        runner: GoalSpecialistRunnerPort,
+    ) -> tuple[UUID, GoalDirectedAgentResult] | None:
+        binding = current_candidate_budget()
+        if (
+            binding is None
+            or binding.scope != context.scope
+            or binding.lease != context.lease
+            or binding.allocation_id is not None
+        ):
+            raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
+        if not isinstance(binding.store, _InlineChildBudgetRecovery):
+            return None
+        allocation_id = _child_allocation_id(context.receipt_id, resumable=True)
+        interval = await binding.store.resume_inline_child(
+            context.scope, _child_interval(allocation_id), lease=context.lease
+        )
+        if interval is None:
+            return None
+        async with _use_child_interval(context, binding, interval, handoff.brief, resumable=True):
+            return await runner.run(handoff)
 
     async def _recover_goal_daily(
         self,
@@ -1526,6 +1613,17 @@ class DelegationAdapterV2:
             action is None and output.interaction_outcome is not InteractionOutcome.NEEDS_INPUT
         ):
             raise DelegationError("DELEGATION_UNVERIFIED_RESULT", stop_segment=True)
+        if (result.agent_id, result.agent_version) == _RESUMABLE_GOAL and output.evidence:
+            # The child retains full snapshots. The parent needs the verified claims
+            # and citation metadata within its session payload and model budgets.
+            retrieval = RetrieveOutput.model_validate(output.typed_output)
+            output = output.model_copy(
+                update={
+                    "typed_output": retrieval.model_dump(
+                        mode="json", exclude={"evidence": {"__all__": {"excerpt"}}}
+                    )
+                }
+            )
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )

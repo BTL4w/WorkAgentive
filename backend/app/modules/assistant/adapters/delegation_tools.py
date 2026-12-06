@@ -47,6 +47,7 @@ from work_management_ai.runtime.delegation import (
     DelegationAdapter,
     DelegationAdapterV2,
     DelegationToolBackend,
+    supports_inline_goal_recovery,
 )
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
@@ -179,9 +180,12 @@ class PostgreSQLGoalSpecialistRunner:
         recorded = await self._recorder.start_agent_run(handoff)
         if recorded.existing:
             recovered = await self.reconcile(handoff)
-            if recovered is None:
+            if recovered is not None:
+                return recovered
+            if recorded.status is not AgentRunStatus.RUNNING or not supports_inline_goal_recovery(
+                handoff
+            ):
                 raise ToolPolicyError("DELEGATION_RECEIPT_REQUIRED", stop_segment=True)
-            return recovered
         result = await self._harness.run(handoff)
         if not isinstance(result, GoalDirectedAgentResult):
             raise ToolPolicyError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)

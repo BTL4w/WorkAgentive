@@ -10,6 +10,278 @@ from tests.retrieval_fixtures import RetrievalHarness, pytestmark, retrieval_har
 __all__ = ["pytestmark", "retrieval_harness"]
 
 
+async def _enable_tool_loop(h: RetrievalHarness) -> None:
+    import json
+
+    from work_management_ai.runtime.manifests import (
+        canonical_manifest_fingerprint,
+        load_agent_manifest_resource,
+    )
+
+    manifest = load_agent_manifest_resource("work_management_ai.agents.retrieve", "agent.v2.yaml")
+    budget = manifest.runtime.model_dump(mode="json")
+    await h.sql(
+        "UPDATE orchestration_runs SET budget=CAST(:budget AS jsonb) WHERE id=:id",
+        {"id": h.orchestration_id, "budget": json.dumps({**budget, "timeout_seconds": 180})},
+    )
+    await h.sql(
+        "UPDATE agent_runs SET agent_version='1.2.0',manifest_fingerprint=:fingerprint,"
+        "capability='orchestration.goal',typed_input=jsonb_build_object('source_turn_ref',"
+        "(SELECT turn_id FROM orchestration_runs WHERE id=:parent)),"
+        "budget=CAST(:budget AS jsonb) WHERE id=:id",
+        {
+            "id": h.run_id,
+            "parent": h.orchestration_id,
+            "fingerprint": canonical_manifest_fingerprint(manifest),
+            "budget": json.dumps(budget),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_loop_queries_follow_model_steps_and_get_separate_provider_deadlines(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    from datetime import timedelta
+
+    from app.modules.retrieval.domain.models import PublicSearchRequest, RetrievalPolicyError
+
+    h = retrieval_harness
+    await _enable_tool_loop(h)
+    await h.sql(
+        "UPDATE agent_runs SET started_at=started_at-interval '9 seconds' WHERE id=:id",
+        {"id": h.run_id},
+    )
+    service = h.service()
+    state = await service.start_run(h.actor, h.run_id, h.lease())
+    assert state.caps["model_attempts"] == 5
+    assert state.caps["queries"] == 3
+    assert state.deadline == state.started_at + timedelta(seconds=40)
+    request = PublicSearchRequest("community planning publications")
+    with pytest.raises(RetrievalPolicyError, match="PUBLIC_QUERY_PROVENANCE_REQUIRED"):
+        await service.reserve_attempt(
+            h.actor, h.run_id, "initial", 1, "SEARCH", lease=h.lease(), request=request
+        )
+    attempt = await service.reserve_attempt(
+        h.actor, h.run_id, "step:1", 1, "MODEL", lease=h.lease(), token_bounds=(1500, 800)
+    )
+    await service.record_attempt_result(
+        h.actor,
+        attempt,
+        lease=h.lease(),
+        metadata={"safe_code": "MODEL_TIMEOUT", "retryable": True},
+    )
+    with pytest.raises(RetrievalPolicyError, match="PUBLIC_QUERY_PROVENANCE_REQUIRED"):
+        await service.reserve_attempt(
+            h.actor, h.run_id, "initial", 1, "SEARCH", lease=h.lease(), request=request
+        )
+    retry = await service.reserve_attempt(
+        h.actor, h.run_id, "step:1", 2, "MODEL", lease=h.lease(), token_bounds=(1500, 800)
+    )
+    await service.record_attempt_result(h.actor, retry, lease=h.lease(), metadata={})
+    first = await service.reserve_attempt(
+        h.actor, h.run_id, "initial", 1, "SEARCH", lease=h.lease(), request=request
+    )
+    assert first.deadline > state.started_at + timedelta(seconds=16)
+    await service.authorize(h.actor, first, request)
+    await service.record_attempt_result(h.actor, first, lease=h.lease(), metadata={})
+
+    refined = PublicSearchRequest("municipal planning guidelines")
+    second = await service.reserve_attempt(
+        h.actor, h.run_id, "refined", 1, "SEARCH", lease=h.lease(), request=refined
+    )
+    assert first.deadline < second.deadline <= state.deadline
+    await service.authorize(h.actor, second, refined)
+    await service.record_attempt_result(h.actor, second, lease=h.lease(), metadata={})
+
+    await service.reserve_attempt(
+        h.actor, h.run_id, "last", 1, "SEARCH", lease=h.lease(), request=refined
+    )
+    with pytest.raises(RetrievalPolicyError, match="RETRIEVAL_BUDGET_EXCEEDED"):
+        await service.reserve_attempt(
+            h.actor, h.run_id, "overflow", 1, "SEARCH", lease=h.lease(), request=refined
+        )
+
+
+@pytest.mark.asyncio
+async def test_tool_loop_protects_dynamic_queries_and_rejects_unproven_urls(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    import json
+
+    from app.modules.retrieval.domain.models import (
+        PublicPageRequest,
+        PublicSearchRequest,
+        RetrievalPolicyError,
+    )
+    from app.modules.retrieval.domain.public_urls import validate_public_url
+
+    h = retrieval_harness
+    await _enable_tool_loop(h)
+    await h.sql(
+        "UPDATE assistant_messages SET content_blocks=CAST(:body AS jsonb) WHERE id=:id",
+        {
+            "id": h.message_id,
+            "body": json.dumps(
+                [
+                    {
+                        "kind": "text",
+                        "text": "Choose a source from https://example.org/one "
+                        "https://example.org/two https://example.org/three "
+                        "https://example.org/guide",
+                    }
+                ]
+            ),
+        },
+    )
+    await h.sql(
+        "INSERT INTO projects(id,organization_id,name,created_by_membership_id,"
+        "updated_by_membership_id) VALUES(:id,:org,'Project Alpha',:member,:member)",
+        {"id": uuid4(), "org": h.actor.organization_id, "member": h.actor.membership_id},
+    )
+    service = h.service()
+    await service.start_run(h.actor, h.run_id, h.lease())
+    attempt = await service.reserve_attempt(
+        h.actor, h.run_id, "step:1", 1, "MODEL", lease=h.lease(), token_bounds=(1000, 500)
+    )
+    await service.record_attempt_result(h.actor, attempt, lease=h.lease(), metadata={})
+    with pytest.raises(RetrievalPolicyError, match="PUBLIC_QUERY_PROTECTED_VALUE"):
+        await service.reserve_attempt(
+            h.actor,
+            h.run_id,
+            "private",
+            1,
+            "SEARCH",
+            lease=h.lease(),
+            request=PublicSearchRequest("public guide to Project Alpha"),
+        )
+    with pytest.raises(RetrievalPolicyError, match="PUBLIC_URL_PROVENANCE_REQUIRED"):
+        await service.reserve_attempt(
+            h.actor,
+            h.run_id,
+            "injected",
+            1,
+            "PAGE_READ",
+            lease=h.lease(),
+            request=PublicPageRequest(validate_public_url("https://evil.example/injected")),
+        )
+    explicit = PublicPageRequest(validate_public_url("https://example.org/guide"))
+    receipt = await service.reserve_attempt(
+        h.actor, h.run_id, "explicit", 1, "PAGE_READ", lease=h.lease(), request=explicit
+    )
+    await service.authorize(h.actor, receipt, explicit)
+
+
+@pytest.mark.asyncio
+async def test_tool_loop_records_provider_timeout_without_refunding_or_reopening_receipt(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.modules.retrieval.domain.models import PublicSearchRequest, RetrievalPolicyError
+
+    h = retrieval_harness
+    await _enable_tool_loop(h)
+    service = h.service()
+    await service.start_run(h.actor, h.run_id, h.lease())
+    decision = await service.reserve_attempt(
+        h.actor, h.run_id, "step:1", 1, "MODEL", lease=h.lease(), token_bounds=(1000, 500)
+    )
+    await service.record_attempt_result(h.actor, decision, lease=h.lease(), metadata={})
+    request = PublicSearchRequest("public planning")
+    receipt = await service.reserve_attempt(
+        h.actor, h.run_id, "timeout", 1, "SEARCH", lease=h.lease(), request=request
+    )
+    await service.authorize(h.actor, receipt, request)
+    await asyncio.sleep(max(0, (receipt.deadline - datetime.now(UTC)).total_seconds()))
+    with pytest.raises(RetrievalPolicyError, match="RETRIEVAL_DEADLINE_EXCEEDED"):
+        await service.authorize(h.actor, receipt, request)
+    with pytest.raises(RetrievalPolicyError, match="RETRIEVAL_DEADLINE_EXCEEDED"):
+        await service.record_attempt_result(h.actor, receipt, lease=h.lease(), metadata={})
+    assert not await service.record_attempt_result(
+        h.actor,
+        receipt,
+        lease=h.lease(),
+        metadata={"safe_code": "RETRIEVAL_TIMEOUT", "provider_requests": 1, "retryable": True},
+    )
+    state = await service.start_run(h.actor, h.run_id, h.lease())
+    assert state.reserved["provider_requests"] == 1
+    assert (
+        await h.sql(
+            "SELECT status FROM retrieval_attempt_reservations WHERE id=:id",
+            {"id": receipt.id},
+        )
+    ).scalar_one() == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_reclaimed_job_revalidates_completed_tool_loop_without_renewing_budget(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    from app.modules.retrieval.domain.models import RetrievalPolicyError
+    from tests.test_retrieval_replay_integration import executor_parts
+    from work_management_ai.runtime.contracts import ActorReference, ToolExecutionRequest
+
+    h = retrieval_harness
+    await _enable_tool_loop(h)
+    service = h.service()
+    original = await service.start_run(h.actor, h.run_id, h.lease())
+    decision = await service.reserve_attempt(
+        h.actor, h.run_id, "step:1", 1, "MODEL", lease=h.lease(), token_bounds=(1000, 500)
+    )
+    await service.record_attempt_result(h.actor, decision, lease=h.lease(), metadata={})
+    executor, _ = executor_parts(h)
+    result = await executor.execute(
+        ToolExecutionRequest(
+            agent_run_id=h.run_id,
+            tool_id="web.search",
+            tool_version="1.0.0",
+            call_id="reclaim-source",
+            actor=ActorReference(
+                organization_id=h.actor.organization_id, membership_id=h.actor.membership_id
+            ),
+            typed_input={"query": "public planning"},
+            idempotency_key="retrieve:reclaim-source",
+        )
+    )
+    assert result.status == "SUCCEEDED", result.safe_error_code
+    source = result.evidence[0]
+    assert source.fingerprint is not None
+
+    await h.sql(
+        "UPDATE assistant_jobs SET attempt_count=2,locked_by='new-worker' WHERE id=:id",
+        {"id": h.job_id},
+    )
+    new_lease = h.lease("new-worker", 2)
+    with pytest.raises(RetrievalPolicyError, match="RETRIEVAL_JOB_CLAIM_LOST"):
+        await service.validate_run(h.actor, h.run_id, new_lease, allow_terminal=True)
+    await h.sql(
+        "UPDATE agent_runs SET status='COMPLETED',completed_at=clock_timestamp() WHERE id=:id",
+        {"id": h.run_id},
+    )
+    await service.validate_run(
+        h.actor, h.run_id, new_lease, allow_terminal=True, expected_agent_version="1.2.0"
+    )
+    evidence = await service.load_evidence(
+        h.actor,
+        (source.resource_id,),
+        expected_hashes=(source.fingerprint,),
+        lease=new_lease,
+        expected_run_id=h.run_id,
+    )
+    assert evidence[0].id == source.resource_id
+    with pytest.raises(RetrievalPolicyError, match="RETRIEVAL_RUN_STOPPED"):
+        await service.reserve_attempt(h.actor, h.run_id, "new-tool", 1, "TOOL", lease=new_lease)
+    state = (
+        await h.sql(
+            "SELECT job_attempt, deadline, fencing_token FROM retrieval_run_budgets "
+            "WHERE agent_run_id=:id",
+            {"id": h.run_id},
+        )
+    ).one()
+    assert tuple(state) == (1, original.deadline, original.fencing_token)
+
+
 @pytest.mark.parametrize(
     ("kind", "maximum", "bounds"),
     [
@@ -614,3 +886,82 @@ async def test_claim_expiring_while_waiting_for_parent_cannot_dispatch(
         if authorization is not None and not authorization.done():
             authorization.cancel()
             await asyncio.gather(authorization, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_tool_loop_preserves_page_snapshot_after_more_than_eight_search_results(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    import hashlib
+    from dataclasses import replace
+
+    from app.modules.retrieval.adapters.mock import MockRetrievalAdapter
+    from app.modules.retrieval.domain.models import PublicSearchRequest, SearchBatch
+    from app.modules.retrieval.domain.public_urls import validate_public_url
+    from tests.test_retrieval_replay_integration import executor_parts
+    from work_management_ai.runtime.contracts import ActorReference, ToolExecutionRequest
+
+    class ManyResults(MockRetrievalAdapter):
+        async def search(
+            self, request: PublicSearchRequest, *, timeout_seconds: float
+        ) -> SearchBatch:
+            batch = await super().search(request, timeout_seconds=timeout_seconds)
+            prototype = batch.sources[0]
+            candidates = [prototype]
+            for index in range(4):
+                text = f"Public result {index} for {request.query}"
+                candidates.append(
+                    replace(
+                        prototype,
+                        url=validate_public_url(f"https://example.org/{index}"),
+                        text=text,
+                        fingerprint=hashlib.sha256(text.encode()).hexdigest(),
+                    )
+                )
+            return replace(batch, sources=tuple(candidates))
+
+    h = retrieval_harness
+    await _enable_tool_loop(h)
+    budgets = h.service()
+    await budgets.start_run(h.actor, h.run_id, h.lease())
+    decision = await budgets.reserve_attempt(
+        h.actor, h.run_id, "step:1", 1, "MODEL", lease=h.lease(), token_bounds=(1000, 500)
+    )
+    await budgets.record_attempt_result(h.actor, decision, lease=h.lease(), metadata={})
+    executor, _ = executor_parts(h, ManyResults())
+    actor = ActorReference(
+        organization_id=h.actor.organization_id, membership_id=h.actor.membership_id
+    )
+    for index in range(2):
+        search = await executor.execute(
+            ToolExecutionRequest(
+                agent_run_id=h.run_id,
+                tool_id="web.search",
+                tool_version="1.0.0",
+                call_id=f"search:{index}",
+                actor=actor,
+                typed_input={"query": f"public planning topics {index}"},
+                idempotency_key=f"retrieve:search:{index}",
+            )
+        )
+        assert len(search.evidence) == 5
+
+    page = await executor.execute(
+        ToolExecutionRequest(
+            agent_run_id=h.run_id,
+            tool_id="web.read_pages",
+            tool_version="1.0.0",
+            call_id="page:1",
+            actor=actor,
+            typed_input={"urls": ["https://example.org/guide"]},
+            idempotency_key="retrieve:page:1",
+        )
+    )
+    assert len(page.evidence) == 1
+    count = (
+        await h.sql(
+            "SELECT count(*) FROM retrieval_source_snapshots WHERE agent_run_id=:id",
+            {"id": h.run_id},
+        )
+    ).scalar_one()
+    assert count == 11

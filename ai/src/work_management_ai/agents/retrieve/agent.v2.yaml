@@ -3,7 +3,7 @@ delegation_summary: Find public web sources and return a grounded answer when pu
 agent:
   id: retrieve
   name: Retrieve Agent
-  version: "1.1.0"
+  version: "1.2.0"
   owner: knowledge-retrieval
   activation_phase: 5
 activation:
@@ -20,22 +20,22 @@ permissions:
   tenant_scope: actor_membership
   risk_ceiling: READ_ONLY
 runtime:
-  workflow: retrieve.web.v1
-  max_model_attempts: 2
-  max_input_tokens: 12000
-  max_output_tokens: 3200
-  max_iterations: 12
-  max_tool_calls: 8
+  workflow: retrieve.tool_loop.v2
+  max_model_attempts: 5
+  max_input_tokens: 32000
+  max_output_tokens: 6400
+  max_iterations: 16
+  max_tool_calls: 10
   max_handoffs: 0
   max_replans: 0
-  timeout_seconds: 25
+  timeout_seconds: 40
   checkpoint: durable
   model_policy: grounded_web_synthesis
 retrieval_limits:
-  max_queries: 2
+  max_queries: 3
   results_per_query: 5
   max_page_reads: 3
-  max_provider_requests: 8
+  max_provider_requests: 10
   max_sources: 8
   max_evidence_tokens: 4000
   max_output_tokens_per_attempt: 1600

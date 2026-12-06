@@ -46,7 +46,7 @@ class RiskLevel(StrEnum):
 
 
 class AgentBudget(_StrictFrozenModel):
-    max_model_attempts: int = Field(default=3, ge=0, le=3)
+    max_model_attempts: int = Field(default=3, ge=0, le=5)
     max_input_tokens: int = Field(default=24000, ge=0, le=48000)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     max_iterations: int = Field(ge=1, le=16)
@@ -168,7 +168,7 @@ class AgentResult(_StrictFrozenModel):
     proposed_actions: tuple[ProposedAction, ...] = ()
     verifier_results: tuple[VerifierResult, ...] = ()
     requested_handoff: RequestedHandoff | None = None
-    model_attempts_used: int = Field(default=0, ge=0, le=3)
+    model_attempts_used: int = Field(default=0, ge=0, le=5)
     iterations_used: int = Field(default=0, ge=0, le=16)
     tool_calls_used: int = Field(default=0, ge=0, le=32)
     stop_reason: str = Field(min_length=1, max_length=100)

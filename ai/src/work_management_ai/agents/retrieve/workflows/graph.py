@@ -1,4 +1,4 @@
-"""Only explicit nodes; source/model text cannot add edges or tools."""
+"""Pinned Retrieve 1.0/1.1 workflow and shared evidence state."""
 
 from dataclasses import dataclass, field
 from itertools import pairwise

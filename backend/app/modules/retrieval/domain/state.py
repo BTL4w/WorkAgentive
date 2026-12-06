@@ -15,7 +15,7 @@ from app.modules.retrieval.domain.models import (
     RetrievedSource,
 )
 
-HARD_CAPS = {
+LEGACY_HARD_CAPS = {
     "queries": 2,
     "page_reads": 3,
     "provider_requests": 8,
@@ -24,6 +24,16 @@ HARD_CAPS = {
     "model_attempts": 2,
     "input_tokens": 12000,
     "output_tokens": 3200,
+}
+HARD_CAPS = {
+    **LEGACY_HARD_CAPS,
+    "queries": 3,
+    "provider_requests": 10,
+    "tool_calls": 10,
+    "nodes": 16,
+    "model_attempts": 5,
+    "input_tokens": 32000,
+    "output_tokens": 6400,
 }
 PARENT_KEYS = {
     "tool_calls": ("max_tool_calls", "tool_calls"),
@@ -69,7 +79,7 @@ def charge_for(kind: str, bounds: tuple[int, int]) -> dict[str, int]:
         if (
             type(inputs) is not int
             or type(outputs) is not int
-            or not 1 <= inputs <= 12000
+            or not 1 <= inputs <= HARD_CAPS["input_tokens"]
             or not 1 <= outputs <= 1600
         ):
             raise RetrievalPolicyError("RETRIEVAL_TOKEN_BUDGET_EXCEEDED")
@@ -101,6 +111,15 @@ class RetrievalRunScope:
     lease_until: datetime | None
     protected_terms: tuple[str, ...] = ()
     agent_version: str = "1.0.0"
+    completed_child_replay: bool = False
+
+    @property
+    def uses_tool_loop(self) -> bool:
+        return self.agent_version == "1.2.0"
+
+    @property
+    def timeout_ceiling(self) -> int:
+        return 40 if self.uses_tool_loop else 25
 
 
 @dataclass(frozen=True, slots=True)

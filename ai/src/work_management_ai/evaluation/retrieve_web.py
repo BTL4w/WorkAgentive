@@ -252,7 +252,7 @@ class EvaluationUsage:
         attempt_no: int,
         input_tokens: int,
         output_tokens: int,
-        operation: Literal["intake", "synthesis"] = "synthesis",
+        operation: str = "synthesis",
     ) -> ModelReservation:
         if (
             attempt_no in self.reservations

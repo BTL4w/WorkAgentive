@@ -57,21 +57,21 @@ type SafeCode = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}
 
 
 class RetrieveLimits(RetrievalContract):
-    max_queries: int = Field(default=2, ge=0, le=2, strict=True)
+    max_queries: int = Field(default=2, ge=0, le=3, strict=True)
     results_per_query: int = Field(default=5, ge=0, le=5, strict=True)
     max_page_reads: int = Field(default=3, ge=0, le=3, strict=True)
-    max_tool_calls: int = Field(default=8, ge=0, le=8, strict=True)
-    max_provider_requests: int = Field(default=8, ge=0, le=8, strict=True)
+    max_tool_calls: int = Field(default=8, ge=0, le=10, strict=True)
+    max_provider_requests: int = Field(default=8, ge=0, le=10, strict=True)
     max_sources: int = Field(default=8, ge=0, le=8, strict=True)
     max_evidence_tokens: int = Field(default=4000, ge=0, le=4000, strict=True)
-    max_model_attempts: int = Field(default=2, ge=0, le=2, strict=True)
-    max_input_tokens: int = Field(default=12000, ge=0, le=12000, strict=True)
-    max_output_tokens: int = Field(default=3200, ge=0, le=3200, strict=True)
+    max_model_attempts: int = Field(default=2, ge=0, le=5, strict=True)
+    max_input_tokens: int = Field(default=12000, ge=0, le=32000, strict=True)
+    max_output_tokens: int = Field(default=3200, ge=0, le=6400, strict=True)
     max_output_tokens_per_attempt: int = Field(default=1600, ge=0, le=1600, strict=True)
     retrieval_timeout_seconds: int = Field(default=8, ge=0, le=8, strict=True)
     synthesis_timeout_seconds: int = Field(default=20, ge=0, le=20, strict=True)
-    timeout_seconds: int = Field(default=25, ge=0, le=25, strict=True)
-    max_iterations: int = Field(default=12, ge=0, le=12, strict=True)
+    timeout_seconds: int = Field(default=25, ge=0, le=40, strict=True)
+    max_iterations: int = Field(default=12, ge=0, le=16, strict=True)
     max_handoffs: Literal[0] = 0
     max_replans: Literal[0] = 0
 
@@ -180,6 +180,24 @@ class GroundedSummary(RetrievalContract):
     claims: tuple[GroundedClaim, ...] = Field(default=(), max_length=12)
     limitations: tuple[ShortText, ...] = Field(default=(), max_length=16)
     insufficient_evidence: bool = False
+
+
+class RetrieveFinalResponse(RetrievalContract):
+    decision: Literal["ANSWER", "NEEDS_INPUT", "INSUFFICIENT_EVIDENCE", "EVIDENCE_ONLY"]
+    answer_mode: Literal["SUMMARY", "EVIDENCE_ONLY"] = "SUMMARY"
+    summary: GroundedSummary | None = None
+    question: ShortText | None = None
+
+    @model_validator(mode="after")
+    def consistent_decision(self) -> Self:
+        if (
+            (self.decision == "ANSWER") != (self.summary is not None)
+            or (self.decision == "NEEDS_INPUT") != (self.question is not None)
+            or (self.decision == "ANSWER" and self.answer_mode != "SUMMARY")
+            or (self.decision == "EVIDENCE_ONLY" and self.answer_mode != "EVIDENCE_ONLY")
+        ):
+            raise ValueError("RETRIEVE_FINAL_DECISION_INVALID")
+        return self
 
 
 class RetrieveUsage(RetrievalContract):

@@ -1,10 +1,12 @@
 """Real atomic conservation and tenant/lease boundaries; synthetic providers only."""
 
 import asyncio
+import json
 import os
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 from sqlalchemy import text
@@ -515,6 +517,161 @@ async def test_full_active_budget_and_child_resume_identity(journal: Journal) ->
     assert (await store.remaining(scope)).usage.active_seconds == 720
     with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
         await interval(store, scope, fresh)
+
+
+@pytest.mark.asyncio
+async def test_inline_child_recovery_conserves_an_unsettled_model_charge(journal: Journal) -> None:
+    from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
+    from app.modules.assistant.domain.models import AgentHandoffRecord, AgentRun
+    from app.modules.retrieval.domain.state import HARD_CAPS
+    from work_management_ai.runtime.session_log import EventDraft, InvocationDescriptor
+
+    engine, sessions, actor, recorder, scope, lease, _, job_id = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    invocation_id = uuid4()
+    arguments = await recorder.put_payload(
+        scope,
+        {"agent_id": "retrieve"},
+        classification="RAW_CONTEXT",
+        kind="TOOL_ARGUMENTS",
+        lease=lease,
+    )
+    await recorder.append(
+        scope,
+        EventDraft(
+            event_id=uuid4(),
+            kind="tool.requested",
+            invocation=InvocationDescriptor(
+                invocation_id=invocation_id,
+                call_id="retrieve-child",
+                tool_reference="delegate_agent@2",
+                tool_version="2.0.0",
+                arguments_fingerprint=arguments.fingerprint,
+            ),
+            payload_ref=arguments,
+        ),
+        expected_sequence=0,
+        lease=lease,
+    )
+    receipt = await recorder.get_invocation(scope, invocation_id)
+    assert receipt is not None and await recorder.start_invocation(scope, receipt, lease=lease)
+    allocation = ChildAllocation(
+        allocation_id=UUID(
+            bytes=sha256(f"retrieve-child-budget:{invocation_id}".encode()).digest()[:16]
+        ),
+        allowance=ToolLoopUsage(total_model_requests=2, segments=1, active_seconds=180),
+    )
+    await store.allocate_child(scope, allocation, lease=lease)
+    child_interval = UsageReservation(
+        operation_id=uuid5(allocation.allocation_id, "interval"),
+        kind="INTERVAL",
+        allocation_id=allocation.allocation_id,
+    )
+    await store.reserve(scope, child_interval, lease=lease)
+    abandoned = UsageReservation(
+        kind="MODEL",
+        interval_id=child_interval.operation_id,
+        allocation_id=allocation.allocation_id,
+    )
+    await store.reserve(scope, abandoned, lease=lease)
+    assert await store.resume_inline_child(scope, child_interval, lease=lease) is None
+
+    async with PostgreSQLAssistantTransactionFactory(sessions)(actor) as tx:
+        parent = AgentRun.create(
+            organization_id=scope.organization_id,
+            orchestration_run_id=scope.orchestration_run_id,
+            agent_id="orchestrator",
+            agent_version="2.0.0",
+            manifest_fingerprint="a" * 64,
+            capability="orchestration.delegate",
+            typed_input={},
+            budget={},
+        ).mark_running()
+        handoff = AgentHandoffRecord(
+            id=uuid4(),
+            organization_id=scope.organization_id,
+            orchestration_run_id=scope.orchestration_run_id,
+            parent_agent_run_id=parent.id,
+            target_agent_id="retrieve",
+            target_agent_version="1.2.0",
+            capability="orchestration.goal",
+            objective="Research public guidance",
+            typed_input={"source_turn_ref": str(scope.turn_id)},
+            context_references=(),
+            budget={},
+            step_id=f"delegate:{invocation_id}",
+            idempotency_key=f"goal-delegate:{invocation_id}",
+            dedupe_key=f"goal-delegate:{invocation_id}",
+        )
+        child = AgentRun.create(
+            organization_id=scope.organization_id,
+            orchestration_run_id=scope.orchestration_run_id,
+            parent_agent_run_id=parent.id,
+            inbound_handoff_id=handoff.id,
+            agent_id="retrieve",
+            agent_version="1.2.0",
+            manifest_fingerprint="b" * 64,
+            capability="orchestration.goal",
+            typed_input=handoff.typed_input,
+            budget={},
+        ).mark_running()
+        await tx.repository.append_agent_run(run=parent)
+        await tx.repository.append_handoff(handoff=handoff)
+        await tx.repository.append_agent_run(run=child)
+        await tx.commit()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE orchestration_runtime_states SET lease_until=clock_timestamp()-interval"
+                " '1 second' WHERE organization_id=:org"
+            ),
+            {"org": scope.organization_id},
+        )
+        await conn.execute(
+            text(
+                "UPDATE assistant_jobs SET status='RUNNING', locked_by='resume', attempt_count=2, "
+                "lease_until=clock_timestamp()+interval '120 seconds' WHERE id=:job"
+            ),
+            {"job": job_id},
+        )
+        await conn.execute(
+            text("""INSERT INTO retrieval_run_budgets (
+                organization_id, agent_run_id, orchestration_run_id, owner_membership_id,
+                job_id, worker_id, job_attempt, fencing_token, scope, caps, reserved,
+                started_at, deadline, expires_at
+            ) VALUES (
+                :org, :child, :run, :member, :job, 'worker-a', 1, :fence,
+                '{}', CAST(:caps AS jsonb), CAST(:reserved AS jsonb),
+                now(), now()+interval '40 seconds', now()+interval '30 days'
+            )"""),
+            {
+                "org": scope.organization_id,
+                "child": child.id,
+                "run": scope.orchestration_run_id,
+                "member": scope.membership_id,
+                "job": job_id,
+                "fence": uuid4(),
+                "caps": json.dumps(HARD_CAPS),
+                "reserved": json.dumps(dict.fromkeys(HARD_CAPS, 0)),
+            },
+        )
+    fresh = await recorder.claim(
+        scope, job_id=job_id, worker_id="resume", lease_seconds=60, job_attempt=2
+    )
+    reopened = await store.resume_inline_child(scope, child_interval, lease=fresh)
+    assert reopened is not None and reopened.replayed
+    assert reopened.reservation == child_interval
+    assert (await store.remaining(scope)).usage.total_model_requests == 1
+    assert (await store.remaining(scope)).usage.segments == 1
+    assert (await store.reserve(scope, abandoned, lease=fresh)).replayed
+
+    last = abandoned.model_copy(update={"operation_id": uuid4()})
+    final_attempt = await store.reserve(scope, last, lease=fresh)
+    with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
+        await store.reserve(scope, last.model_copy(update={"operation_id": uuid4()}), lease=fresh)
+    await store.settle(scope, final_attempt, None)
+    await store.settle(scope, reopened, None)
+    await store.close_child(scope, allocation.allocation_id, lease=fresh)
 
 
 @pytest.mark.asyncio

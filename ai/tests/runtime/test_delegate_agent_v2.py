@@ -118,7 +118,7 @@ def test_exact_legacy_specialist_pin_resolves_after_registering_v2(agent: AgentI
     current = registry.register_resource(
         f"work_management_ai.agents.{agent.value}", "agent.v2.yaml"
     )
-    assert current.manifest.agent.version == "1.1.0"
+    assert current.manifest.agent.version == ("1.2.0" if agent is AgentId.RETRIEVE else "1.1.0")
     assert current.manifest.permissions == previous.manifest.permissions
     assert current.manifest.capabilities == previous.manifest.capabilities
     assert current.fingerprint != previous.fingerprint
@@ -127,6 +127,19 @@ def test_exact_legacy_specialist_pin_resolves_after_registering_v2(agent: AgentI
         entry["agent_version"] == "1.0.0"
         for entry in registry.planning_catalog(role="MANAGER", activation=activation)
     )
+
+
+def test_saved_retrieve_goal_pin_retains_its_published_fingerprint():
+    registry = _agent_registry(enable_retrieve=True)
+    package = "work_management_ai.agents.retrieve"
+    registry.register_resource(package, "agent.v1_1.yaml")
+    registry.register_resource(package, "agent.v2.yaml")
+    (legacy,) = registry.specialist_pins(goal_directed=True, versions={AgentId.RETRIEVE: "1.1.0"})
+    (native,) = registry.specialist_pins(goal_directed=True, versions={AgentId.RETRIEVE: "1.2.0"})
+    assert legacy.version == "1.1.0"
+    assert legacy.fingerprint == "cfa859c94d2a6a03d3949ebbc93feddd2075c432718f041b5c9896342456d0dd"
+    assert native.version == "1.2.0"
+    assert native.fingerprint != legacy.fingerprint
 
 
 def test_goal_handoff_policy_checks_selected_operation_and_risk_before_tool():

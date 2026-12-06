@@ -499,7 +499,7 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
         core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
     )
     registry, tools = build_agent_registry(activation=activation)
-    registry.register_resource("work_management_ai.agents.retrieve", "agent.v2.yaml")
+    registry.register_resource("work_management_ai.agents.retrieve", "agent.v1_1.yaml")
     sessions = create_session_factory(h.engine)
     transactions = PostgreSQLAssistantTransactionFactory(sessions)
     actors = CurrentActorResolver(CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions)))

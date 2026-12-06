@@ -210,7 +210,10 @@ class PostgreSQLRetrievalRepository:
             )
         except ValueError:
             raise RetrievalPolicyError("RETRIEVAL_CONTEXT_EXPIRED") from None
-        goal = (agent.agent_version, agent.capability) == ("1.1.0", "orchestration.goal")
+        resources = {"1.0.0": "agent.yaml", "1.1.0": "agent.v1_1.yaml", "1.2.0": "agent.v2.yaml"}
+        goal = (
+            agent.agent_version in {"1.1.0", "1.2.0"} and agent.capability == "orchestration.goal"
+        )
         legacy = agent.agent_version == "1.0.0" and agent.capability in {
             "retrieval.search_web",
             "retrieval.summarize_web",
@@ -231,17 +234,15 @@ class PostgreSQLRetrievalRepository:
             raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
         from work_management_ai.agents.retrieve.contracts import RetrieveInput
         from work_management_ai.runtime.manifests import (
+            GoalDirectedAgentManifest,
             canonical_manifest_fingerprint,
             load_agent_manifest_resource,
         )
 
-        expected = canonical_manifest_fingerprint(
-            load_agent_manifest_resource(
-                "work_management_ai.agents.retrieve",
-                "agent.v2.yaml" if goal else "agent.yaml",
-            )
+        manifest = load_agent_manifest_resource(
+            "work_management_ai.agents.retrieve", resources[agent.agent_version]
         )
-        if agent.manifest_fingerprint != expected:
+        if agent.manifest_fingerprint != canonical_manifest_fingerprint(manifest):
             raise RetrievalPolicyError("RETRIEVAL_MANIFEST_MISMATCH")
         allowed_statuses = {"RUNNING"}
         if allow_terminal:
@@ -264,6 +265,13 @@ class PostgreSQLRetrievalRepository:
             if not isinstance(original, str) or not original:
                 raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID")
             typed_input = {}
+            if agent.agent_version == "1.2.0":
+                assert isinstance(manifest, GoalDirectedAgentManifest)
+                assert manifest.retrieval_limits is not None
+                typed_input["limits"] = {
+                    **manifest.runtime.model_dump(mode="json"),
+                    **manifest.retrieval_limits.model_dump(mode="json"),
+                }
         else:
             try:
                 typed_input = RetrieveInput.model_validate(agent.typed_input).model_dump(
@@ -293,6 +301,7 @@ class PostgreSQLRetrievalRepository:
             lease_until,
             await self.protected_terms(),
             agent_version=agent.agent_version,
+            completed_child_replay=agent.status == "COMPLETED" and parent.status == "RUNNING",
         )
 
     async def get_budget(self, run_id: UUID, *, lock: bool = True) -> RetrievalBudgetState | None:
@@ -481,6 +490,24 @@ class PostgreSQLRetrievalRepository:
             )
         ) is not None
 
+    async def has_completed_model_step(self, run_id: UUID) -> bool:
+        return (
+            await self.session.scalar(
+                select(RetrievalAttemptModel.id)
+                .where(
+                    RetrievalAttemptModel.organization_id == self.actor.organization_id,
+                    RetrievalAttemptModel.agent_run_id == run_id,
+                    RetrievalAttemptModel.owner_membership_id == self.actor.membership_id,
+                    RetrievalAttemptModel.kind == "MODEL",
+                    RetrievalAttemptModel.operation_key.startswith("step:"),
+                    RetrievalAttemptModel.status == "COMPLETED",
+                    RetrievalAttemptModel.completed_at.is_not(None),
+                    RetrievalAttemptModel.metadata_payload["safe_code"].astext.is_(None),
+                )
+                .limit(1)
+            )
+        ) is not None
+
     async def store_sources(
         self, state: RetrievalBudgetState, invocation_id: UUID, sources: tuple[RetrievedSource, ...]
     ) -> tuple[RetrievalSnapshot, ...]:
@@ -503,6 +530,9 @@ class PostgreSQLRetrievalRepository:
             )
         ).all()
         by_id = {row.id: row for row in existing}
+        snapshot_limit = state.scope.get(
+            "max_snapshots", min(8, state.scope.get("limits", {}).get("max_sources", 8))
+        )
         selected: list[RetrievalSnapshot] = []
         for source in sources:
             identity = uuid5(
@@ -512,7 +542,7 @@ class PostgreSQLRetrievalRepository:
             if identity in by_id:
                 selected.append(_snapshot(by_id[identity]))
                 continue
-            if len(by_id) >= min(8, state.scope.get("limits", {}).get("max_sources", 8)):
+            if len(by_id) >= snapshot_limit:
                 break
             payload = {
                 "title": source.title,
@@ -573,11 +603,26 @@ class PostgreSQLRetrievalRepository:
         return (
             await self.session.scalar(
                 select(RetrievalSourceSnapshotModel.id)
+                .join(
+                    ToolInvocationModel,
+                    (
+                        ToolInvocationModel.organization_id
+                        == RetrievalSourceSnapshotModel.organization_id
+                    )
+                    & (
+                        ToolInvocationModel.agent_run_id
+                        == RetrievalSourceSnapshotModel.agent_run_id
+                    )
+                    & (ToolInvocationModel.id == RetrievalSourceSnapshotModel.tool_invocation_id),
+                )
                 .where(
                     RetrievalSourceSnapshotModel.organization_id == self.actor.organization_id,
                     RetrievalSourceSnapshotModel.agent_run_id == run_id,
+                    RetrievalSourceSnapshotModel.owner_membership_id == self.actor.membership_id,
                     RetrievalSourceSnapshotModel.canonical_url == url,
                     RetrievalSourceSnapshotModel.expires_at > now,
+                    ToolInvocationModel.tool_id == "web.search",
+                    ToolInvocationModel.status == "SUCCEEDED",
                 )
                 .limit(1)
             )
@@ -609,7 +654,9 @@ class PostgreSQLRetrievalRepository:
             .where(
                 AgentCheckpointModel.organization_id == self.actor.organization_id,
                 AgentCheckpointModel.agent_run_id == run_id,
-                AgentCheckpointModel.checkpoint_version == "retrieve.web.v1",
+                AgentCheckpointModel.checkpoint_version.in_(
+                    ("retrieve.web.v1", "retrieve.tool_loop.v2")
+                ),
             )
             .order_by(AgentCheckpointModel.sequence.desc())
             .limit(1)
@@ -647,7 +694,9 @@ class PostgreSQLRetrievalRepository:
                 sequence=value["version"],
                 node="retrieve",
                 typed_state=value,
-                checkpoint_version="retrieve.web.v1",
+                checkpoint_version=(
+                    "retrieve.tool_loop.v2" if run.agent_version == "1.2.0" else "retrieve.web.v1"
+                ),
             )
         )
 

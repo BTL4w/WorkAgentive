@@ -1007,8 +1007,14 @@ async def test_retrieval_enabled_turn_has_finite_parent_allocation() -> None:
         request_id="retrieve-message",
         idempotency_key="retrieve-message",
     )
-    assert result.run.budget["max_model_attempts"] == 2
-    assert result.run.budget["max_tool_calls"] == 8
+    assert result.run.budget == {
+        "max_model_attempts": 5,
+        "max_input_tokens": 32000,
+        "max_output_tokens": 6400,
+        "max_tool_calls": 10,
+        "max_iterations": 16,
+        "timeout_seconds": 120,
+    }
     assert result.run.usage == dict(
         model_attempts=0, input_tokens=0, output_tokens=0, iterations=0, tool_calls=0
     )
