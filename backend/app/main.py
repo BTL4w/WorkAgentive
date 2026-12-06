@@ -29,8 +29,15 @@ from app.modules.identity.application.current_actor_service import CurrentActorS
 from app.modules.optimization.adapters.redis_runtime import create_redis_runtime
 from app.modules.optimization.application.admission import AIAdmissionService
 from app.modules.optimization.application.login_throttle import LoginThrottle
+from app.modules.organization.adapters.configuration_repository import (
+    SqlAlchemyOrganizationConfigurationTransactions,
+)
 from app.modules.organization.adapters.member_repository import SqlAlchemyMemberTransactionFactory
+from app.modules.organization.api.configuration import router as organization_configuration_router
 from app.modules.organization.api.members import router as member_router
+from app.modules.organization.application.configuration_service import (
+    OrganizationConfigurationService,
+)
 from app.modules.organization.application.member_service import MemberService
 from app.modules.people_capacity.adapters.repository import (
     SqlAlchemyPeopleCapacityTransactionFactory,
@@ -363,6 +370,9 @@ def create_app(
     app.state.evidence_service = evidence_service
     if database_engine is None:
         database_engine = create_database_engine(resolved_settings)
+    app.state.organization_configuration_service = OrganizationConfigurationService(
+        SqlAlchemyOrganizationConfigurationTransactions(create_session_factory(database_engine))
+    )
     app.state.weekly_progress_service = WeeklyProgressService(
         SqlAlchemyProgressTransactionFactory(create_session_factory(database_engine))
     )
@@ -557,6 +567,7 @@ def create_app(
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(project_router, prefix="/api/v1")
     app.include_router(task_router, prefix="/api/v1")
+    app.include_router(organization_configuration_router, prefix="/api/v1")
     app.include_router(member_router, prefix="/api/v1")
     app.include_router(people_capacity_router, prefix="/api/v1")
     app.include_router(team_requirement_router, prefix="/api/v1")

@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.execution_fence import assert_execution_fence
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
-from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.planning_runs.adapters.database_models import OutboxEventModel
 from app.modules.progress.adapters.daily_update_models import (
     DailyUpdateDraftModel,
@@ -60,13 +60,7 @@ class SqlAlchemyDailyUpdateRepository:
             {"org": self.org, "member": self.actor.membership_id},
         ):
             raise DailyUpdateError("FORBIDDEN", 403)
-        active = await self.session.scalar(
-            select(MembershipModel.is_active).where(
-                MembershipModel.organization_id == self.org,
-                MembershipModel.id == self.actor.membership_id,
-                MembershipModel.user_id == self.actor.user_id,
-            )
-        )
+        active = await self.session.scalar(select(active_actor_scope(self.actor)))
         if active is not True:
             raise DailyUpdateError("FORBIDDEN", 403)
 

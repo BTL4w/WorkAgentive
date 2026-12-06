@@ -61,7 +61,7 @@ from app.modules.assistant.domain.models import (
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
 from app.modules.feedback.adapters.payload_repository import assert_context_live, live_payload
-from app.modules.identity.adapters.active_scope import active_actor_scope
+from app.modules.identity.adapters.active_scope import active_actor_scope, organization_is_active
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.optimization.application.admission import NewWorkGuard
 from app.modules.planning_runs.adapters.database_models import OutboxEventModel, WorkflowEventModel
@@ -2050,9 +2050,14 @@ class PostgreSQLAssistantRepository:
             )
             .with_for_update()
         )
-        at = await self._session.scalar(text("SELECT clock_timestamp()"))
+        at, organization_active = (
+            await self._session.execute(
+                select(func.clock_timestamp(), organization_is_active(job.organization_id))
+            )
+        ).one()
         if (
             model is None
+            or organization_active is not True
             or model.status != "RUNNING"
             or model.locked_by != job.locked_by
             or model.attempt_count != job.attempt_count

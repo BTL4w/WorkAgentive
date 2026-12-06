@@ -49,12 +49,14 @@ def test_metadata_has_stable_constraint_naming_convention() -> None:
     assert NAMING_CONVENTION["fk"].startswith("fk_%(table_name)s")
 
 
-def test_alembic_environment_has_one_organization_configuration_head() -> None:
+def test_alembic_environment_has_one_active_organization_authority_head() -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0056_organization_configuration"]
+    assert scripts.get_heads() == ["0057_active_org_authority"]
+    authority = scripts.get_revision("0057_active_org_authority")
+    assert authority is not None and authority.down_revision == "0056_organization_configuration"
     configuration = scripts.get_revision("0056_organization_configuration")
     assert (
         configuration is not None and configuration.down_revision == "0055_adaptive_planning_review"

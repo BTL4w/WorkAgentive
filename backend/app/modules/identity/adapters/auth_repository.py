@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import organization_is_active
 from app.modules.identity.adapters.database_models import AuthSessionModel, UserModel
 from app.modules.identity.application.ports import AuthRepository
 from app.modules.identity.domain.auth import AuthenticatedActor, LoginIdentity
@@ -72,6 +73,7 @@ class SqlAlchemyAuthRepository:
                     MembershipModel.organization_id == organization_id,
                     MembershipModel.user_id == identity.user_id,
                     MembershipModel.is_active.is_(True),
+                    organization_is_active(organization_id),
                 )
             )
         ).one_or_none()
@@ -103,6 +105,7 @@ class SqlAlchemyAuthRepository:
                     MembershipModel.id == membership_id,
                     MembershipModel.is_active.is_(True),
                     UserModel.is_active.is_(True),
+                    organization_is_active(organization_id),
                 )
             )
         ).one_or_none()
@@ -142,26 +145,34 @@ class SqlAlchemyAuthRepository:
     async def find_active_session_actor(
         self, *, organization_id: UUID, token_hash: str, now: datetime
     ) -> AuthenticatedActor | None:
-        row = (
-            await self._session.execute(
-                select(AuthSessionModel, MembershipModel, UserModel, OrganizationModel.name)
-                .join(
-                    MembershipModel,
-                    (MembershipModel.organization_id == AuthSessionModel.organization_id)
-                    & (MembershipModel.id == AuthSessionModel.membership_id),
-                )
-                .join(UserModel, UserModel.id == MembershipModel.user_id)
-                .join(OrganizationModel, OrganizationModel.id == AuthSessionModel.organization_id)
-                .where(
-                    AuthSessionModel.organization_id == organization_id,
-                    AuthSessionModel.token_hash == token_hash,
-                    AuthSessionModel.revoked_at.is_(None),
-                    AuthSessionModel.expires_at > now,
-                    MembershipModel.is_active.is_(True),
-                    UserModel.is_active.is_(True),
-                )
+        return await self._find_session_actor(
+            organization_id=organization_id, token_hash=token_hash, now=now, require_active_org=True
+        )
+
+    async def _find_session_actor(
+        self, *, organization_id: UUID, token_hash: str, now: datetime, require_active_org: bool
+    ) -> AuthenticatedActor | None:
+        query = (
+            select(AuthSessionModel, MembershipModel, UserModel, OrganizationModel.name)
+            .join(
+                MembershipModel,
+                (MembershipModel.organization_id == AuthSessionModel.organization_id)
+                & (MembershipModel.id == AuthSessionModel.membership_id),
             )
-        ).one_or_none()
+            .join(UserModel, UserModel.id == MembershipModel.user_id)
+            .join(OrganizationModel, OrganizationModel.id == AuthSessionModel.organization_id)
+            .where(
+                AuthSessionModel.organization_id == organization_id,
+                AuthSessionModel.token_hash == token_hash,
+                AuthSessionModel.revoked_at.is_(None),
+                AuthSessionModel.expires_at > now,
+                MembershipModel.is_active.is_(True),
+                UserModel.is_active.is_(True),
+            )
+        )
+        if require_active_org:
+            query = query.where(organization_is_active(organization_id))
+        row = (await self._session.execute(query)).one_or_none()
         if row is None:
             return None
         session, membership, user, organization_name = row
@@ -179,8 +190,11 @@ class SqlAlchemyAuthRepository:
     async def revoke_session(
         self, *, organization_id: UUID, token_hash: str, now: datetime
     ) -> AuthenticatedActor | None:
-        actor = await self.find_active_session_actor(
-            organization_id=organization_id, token_hash=token_hash, now=now
+        actor = await self._find_session_actor(
+            organization_id=organization_id,
+            token_hash=token_hash,
+            now=now,
+            require_active_org=False,
         )
         if actor is None:
             return None

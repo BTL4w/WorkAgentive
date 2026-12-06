@@ -42,6 +42,7 @@ from app.modules.assistant.domain.session import (
 from app.modules.assistant.domain.session_usage import POOL_ID
 from app.modules.feedback.adapters.payload_models import RetentionPayloadModel
 from app.modules.feedback.adapters.payload_repository import live_payload
+from app.modules.identity.adapters.active_scope import organization_is_active
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
@@ -80,6 +81,7 @@ class PostgreSQLSessionRepository:
                 m.is_active.is_(True),
                 u.is_active.is_(True),
                 m.user_id == actor.user_id,
+                organization_is_active(scope.organization_id),
             )
         )
         if lock:

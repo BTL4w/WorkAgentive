@@ -80,6 +80,8 @@ async def test_openapi_document_is_available() -> None:
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
         "/api/v1/me",
+        "/api/v1/organization/current",
+        "/api/v1/organization/current/setup",
         "/api/v1/projects",
         "/api/v1/projects/{project_id}",
         "/api/v1/projects/{project_id}/planning-outline",
