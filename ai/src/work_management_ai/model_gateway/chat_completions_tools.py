@@ -439,7 +439,6 @@ class ChatCompletionsToolGateway:
                     )
                     for native_call in raw.tool_calls
                 )
-                validate_response_calls(request, calls)
                 if text_to_final is None and text.strip():
                     try:
                         request.response_schema.model_validate_json(text)
@@ -447,6 +446,7 @@ class ChatCompletionsToolGateway:
                         pass
                     else:
                         raise ValueError("call and final are mutually exclusive")
+                validate_response_calls(request, calls, usage=usage)
                 return ToolModelResponse[OutputT](
                     tool_calls=calls,
                     commentary=(text or None) if text_to_final is None else None,

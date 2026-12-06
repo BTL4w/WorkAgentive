@@ -6,8 +6,15 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
+from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
+from work_management_ai.evaluation.tool_loop_harness import (
+    FIXTURE_TIME,
+    FixtureToolBackend,
+    make_harness,
+)
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -19,8 +26,10 @@ from work_management_ai.runtime.contracts import (
     DelegationBrief,
     GoalDirectedAgentResult,
     InteractionOutcome,
+    JsonValue,
     ResolvedActorContext,
     RiskLevel,
+    TextResponseBlock,
 )
 from work_management_ai.runtime.delegation import (
     CanonicalWorkflowState,
@@ -32,9 +41,14 @@ from work_management_ai.runtime.delegation import (
 from work_management_ai.runtime.manifests import load_tool_manifest_resource
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
 from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
-from work_management_ai.runtime.tool_loop_contracts import RunScope
+from work_management_ai.runtime.tool_loop_contracts import (
+    BackendToolResult,
+    RunScope,
+    ToolInvocationContext,
+)
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentInputV2
 
 from .test_delegate_agent import (
@@ -234,6 +248,181 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
     assert seen[0].source_turn_ref == scope.turn_id
     assert seen[0].parent_agent_run_id == parent_id
     assert seen[0].target_agent_version == "1.1.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "action", "data"),
+    [
+        (AgentId.REPORTING, None, {"question": "Which project should the report cover?"}),
+        (AgentId.ASSIGNMENT, None, {"question": "Who should be assigned to the task?"}),
+        (AgentId.RETRIEVE, "retrieval.summarize_web", {"question": "Which sources should I use?"}),
+        (AgentId.DAILY_UPDATE, None, {"question_key": "dailyUpdate.chat.clarify"}),
+    ],
+)
+async def test_specialist_clarification_is_replayable_without_a_wait(
+    agent: AgentId, action: str | None, data: dict[str, JsonValue]
+) -> None:
+    registry = _agent_registry(enable_retrieve=True)
+    registry.register_resource(f"work_management_ai.agents.{agent}", "agent.v2.yaml")
+    scope, child_id = _scope(), uuid4()
+
+    class Runner:
+        calls = 0
+
+        async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            self.calls += 1
+            return await self.reconcile(handoff)
+
+        async def reconcile(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            return child_id, GoalDirectedAgentResult(
+                agent_id=agent,
+                agent_version=handoff.target_agent_version,
+                status=AgentRunStatus.AWAITING_INPUT,
+                interaction_outcome=InteractionOutcome.NEEDS_INPUT,
+                typed_output=data,
+                stop_reason="CHILD_CONTEXT_REQUIRED",
+                resolved_action=action,
+            )
+
+    class NoDraft:
+        async def recover_goal_draft(
+            self,
+            scope: RunScope,
+            *,
+            receipt_id: UUID,
+            task_id: UUID | None,
+            task_version: int | None,
+        ) -> None:
+            raise AssertionError("A clarification does not create a Daily Update draft")
+
+    runner = Runner()
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="en",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        runners={agent: runner},
+        activation=ActivationContext(
+            core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+        ),
+        daily_update_goal_receipts=NoDraft(),
+    )
+    arguments = DelegateAgentInputV2(
+        agent_id=agent, objective="Address the user's request", expected_result="Result"
+    )
+    context = _context(scope, arguments, version="2.0.0").model_copy(
+        update={"tool_reference": "delegate_agent@2"}
+    )
+    context = context.model_copy(
+        update={"limits": context.limits.model_copy(update={"segment_seconds": 90})}
+    )
+    binding = CandidateBudget(
+        scope=scope, lease=context.lease, store=_FakeBudget(), interval_id=uuid4()
+    )
+    with candidate_budget(binding):
+        result = await adapter.execute(context, arguments)
+        assert result.wait_ref is None
+        assert result.output is not None
+        assert result.output.model_dump()["typed_output"] == data
+        assert result.output.model_dump()["interaction_outcome"] is InteractionOutcome.NEEDS_INPUT
+        await adapter.revalidate_result(context, result)
+        assert await adapter.reconcile(context, arguments) == result
+    assert runner.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_more", [False, True], ids=["specific-question", "context-read"])
+async def test_orchestrator_reassesses_a_risk_specialists_question(read_more: bool) -> None:
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
+    question = "Which task should I assess for risk?"
+    answer = "I checked the available context." if read_more else question
+    child_id = uuid4()
+
+    class Runner:
+        async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            return await self.reconcile(handoff)
+
+        async def reconcile(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            return child_id, GoalDirectedAgentResult(
+                agent_id=AgentId.RISK,
+                agent_version=handoff.target_agent_version,
+                status=AgentRunStatus.AWAITING_INPUT,
+                interaction_outcome=InteractionOutcome.NEEDS_INPUT,
+                typed_output={"question": question},
+                stop_reason="RISK_TASK_REQUIRED",
+            )
+
+    async def read(ctx: ToolInvocationContext, _args: BaseModel) -> BackendToolResult:
+        return BackendToolResult(
+            output=ContextReadObservation(
+                scope=ctx.scope,
+                objective_ref=ctx.scope.turn_id,
+                invocation_id=ctx.invocation_id,
+                tool_reference="read_actor_context@1",
+                tool_version=ctx.tool_version,
+                observed_at=FIXTURE_TIME,
+                outcome="OK",
+            )
+        )
+
+    handoff = {
+        "tool_call": {
+            "call_id": "ask-risk",
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": "risk",
+                "objective": "Explain risk for the user's task",
+                "expected_result": "Risk explanation",
+            },
+        }
+    }
+    context_call = {
+        "tool_call": {
+            "call_id": "read-context",
+            "name": "read_actor_context",
+            "arguments": {"sections": ["identity"]},
+        }
+    }
+    responses = (
+        (handoff, context_call, {"final": answer}) if read_more else (handoff, {"final": answer})
+    )
+    backend = FixtureToolBackend(read)
+    orch, value, scope, lease, gateway, store, _, _ = make_harness(
+        responses=responses,
+        specialists=((AgentId.RISK, "Explains verified risks."),),
+        backends={"read_actor_context@1": backend},
+        message="Check the risk for my task",
+        locale="en",
+    )
+    orch.pipeline.backends["delegate_agent@2"] = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="en",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        runners={AgentId.RISK: Runner()},
+    )
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert result.output.blocks == (TextResponseBlock(text=answer),)
+    assert len(backend.calls) == int(read_more)
+    assert not any(record.kind == "run.waiting" for record in store.records)
+    gateway.assert_complete()
+    item = gateway.step_requests[1].items[-1]
+    assert item.kind == "tool_result" and item.call_id == "ask-risk"
+    assert isinstance(item.content, dict)
+    assert item.content["interaction_outcome"] == "NEEDS_INPUT"
+    assert item.content["typed_output"] == {"question": question}
 
 
 @pytest.mark.asyncio

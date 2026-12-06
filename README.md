@@ -45,6 +45,16 @@ run budget and has its own authorization checks and durable receipt. The next
 model request includes the results in call order. Delegation and operations
 that change run state are requested individually.
 
+An unknown tool name or invalid arguments reject the full batch before execution.
+The next model request includes a `tool_result` for each call ID. Argument
+errors include declared field paths and validation codes. The model can retry
+with fresh call IDs within the turn's repair and model request limits.
+
+When a Specialist needs clarification without a pending workflow, its question
+is returned in the tool result. The Orchestrator can check available context
+in the same turn and ask the user a focused question if information is still
+missing.
+
 The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
 `APP_RETRIEVAL_CORE_EXIT_VERIFIED` are true and the configured retrieval provider
 is ready. New agent manifests can omit `activation_phase`. Existing manifests

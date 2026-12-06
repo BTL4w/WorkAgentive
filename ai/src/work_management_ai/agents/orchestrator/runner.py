@@ -43,11 +43,14 @@ from work_management_ai.model_gateway.errors import (
     ModelUnavailableError,
 )
 from work_management_ai.model_gateway.tool_contracts import (
+    ModelInvalidToolCallsError,
     NativeToolGateway,
     ToolCall,
     ToolItem,
     ToolModelRequest,
     ToolSchema,
+    validate_response_calls,
+    validate_tool_calls,
 )
 from work_management_ai.runtime.context_exploration import ExplorationProjector
 from work_management_ai.runtime.contracts import (
@@ -97,7 +100,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     ToolOutcome,
     WaitReference,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
+from work_management_ai.runtime.tool_pipeline import ToolPipeline
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 from work_management_ai.workflows.planning.planning_review_signals import (
@@ -200,6 +203,7 @@ class _SegmentRun:
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
     step_tools: tuple[ToolSchema, ...] = ()
+    tool_repair_items: tuple[ToolItem, ...] = ()
     parallel_reads: tuple[str, ...] = ()
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
@@ -831,14 +835,24 @@ class _GraphHandlers:
                     "route": "fallback",
                 }
             wire_name = projected.pending_call.tool_reference.rsplit("@", 1)[0].replace(".", "__")
-            return {
-                "pending_calls": (
-                    ToolCall(
-                        call_id=projected.pending_call.call_id,
-                        name=wire_name,
-                        arguments=args_payload.arguments,
-                    ),
+            calls = (
+                ToolCall(
+                    call_id=projected.pending_call.call_id,
+                    name=wire_name,
+                    arguments=args_payload.arguments,
                 ),
+            )
+            try:
+                validate_tool_calls(self._run.step_tools, calls)
+            except ModelInvalidToolCallsError as error:
+                # A pending invocation belongs to reconciliation, not model repair.
+                return {
+                    "fallback_code": error.code,
+                    "fallback_stop_reason": error.code,
+                    "route": "fallback",
+                }
+            return {
+                "pending_calls": calls,
                 "recovered_batch": args_payload.batch,
                 "route": "execute_tool",
             }
@@ -883,6 +897,7 @@ class _GraphHandlers:
                 prompt_version=self._orch.prompt_version,
             ),
             *projected.items,
+            *self._run.tool_repair_items,
         )
         return {"route": "model"}
 
@@ -929,24 +944,35 @@ class _GraphHandlers:
         try:
             with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
                 response = await self._orch.gateway.generate_step(req)
-        except ModelInvalidOutputError:
+            # Recheck the current filtered catalog even for gateways that skip validation.
+            validate_response_calls(req, response.tool_calls, usage=response.usage)
+        except ModelInvalidOutputError as error:
             await self._run.abort_preview()
             if manual_receipt is not None:
-                await self._orch.budget.settle(self._run.scope, manual_receipt, None)
+                await self._orch.budget.settle(self._run.scope, manual_receipt, error.usage)
+            code = "MODEL_INVALID_OUTPUT"
+            hint = (
+                "Return valid permitted tool calls according to the tool instructions, "
+                "or answer the user directly in Markdown."
+            )
+            if isinstance(error, ModelInvalidToolCallsError):
+                code = error.code
+                hint = (
+                    "The previous tool calls were rejected before execution. Use the tool results "
+                    "to correct the calls with new call IDs, or answer directly in Markdown."
+                )
+                self._run.tool_repair_items = error.items
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
                 return {
                     "step": step,
                     "repair_attempts": state["repair_attempts"] + 1,
-                    "repair_hint": (
-                        "Return valid permitted tool calls according to the tool instructions, "
-                        "or answer the user directly in Markdown."
-                    ),
+                    "repair_hint": hint,
                     "route": "prepare",
                 }
             return {
                 "step": step,
-                "fallback_code": "MODEL_INVALID_OUTPUT",
-                "fallback_stop_reason": "MODEL_INVALID_OUTPUT",
+                "fallback_code": code,
+                "fallback_stop_reason": code,
                 "route": "fallback",
             }
         except (ModelTimeoutError, ModelUnavailableError):
@@ -1011,6 +1037,7 @@ class _GraphHandlers:
                     }
             if call.name != "delegate_agent" or call.arguments.get("agent_id") != AgentId.PLANNING:
                 await self._run.abort_preview()
+            self._run.tool_repair_items = ()
             return {
                 "step": step,
                 "repair_attempts": 0,
@@ -1039,23 +1066,6 @@ class _GraphHandlers:
                 "fallback_stop_reason": "TOOL_RUNTIME_UNAVAILABLE",
                 "route": "fallback",
             }
-        try:
-            # Enforce the filtered schema for every call before any tool is dispatched.
-            schemas = {schema.wire_name: schema for schema in self._run.step_tools}
-            for call in calls:
-                schema = schemas.get(call.name)
-                if schema is None:
-                    raise ToolPolicyError("UNKNOWN_TOOL")
-                if schema.input_contract is not None:
-                    schema.input_contract.model_validate_json(
-                        json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                        strict=True,
-                    )
-        except Exception as error:
-            self._run.close_admitted()
-            code = error.code if isinstance(error, ToolPolicyError) else "TOOL_ARGUMENTS_INVALID"
-            return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
-
         try:
             if len(calls) == 1:
                 outcomes = (

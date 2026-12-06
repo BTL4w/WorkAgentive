@@ -56,6 +56,7 @@ from work_management_ai.model_gateway.chat_completions_tools import ChatCompleti
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError
 from work_management_ai.model_gateway.tool_contracts import (
+    ToolCall,
     ToolModelRequest,
     ToolModelResponse,
 )
@@ -657,6 +658,92 @@ async def test_batch_checks_tool_eligibility_and_budget_before_dispatch(mixed: b
         assert "Group only independent read tools" in str(gateway.step_requests[1].items[0].content)
     else:
         assert result.output.stop_reason == "BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_name", ["unknown_read", "read_actor_context"])
+async def test_rejected_batch_allows_a_corrected_call(first_name: str) -> None:
+    async def read(ctx: ToolInvocationContext, _args: BaseModel) -> BackendToolResult:
+        return BackendToolResult(
+            output=ContextReadObservation(
+                scope=ctx.scope,
+                objective_ref=ctx.scope.turn_id,
+                invocation_id=ctx.invocation_id,
+                tool_reference="read_actor_context@1",
+                tool_version=ctx.tool_version,
+                observed_at=_NOW,
+                outcome="OK",
+            )
+        )
+
+    valid_call: dict[str, JsonValue] = {
+        "call_id": "valid-sibling",
+        "name": "read_actor_context",
+        "arguments": {"sections": ["identity"]},
+    }
+    backend = _SimpleToolBackend(read)
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(
+            {
+                "tool_calls": [
+                    {
+                        "call_id": "rejected",
+                        "name": first_name,
+                        "arguments": {"sections": "private-argument"},
+                    },
+                    valid_call,
+                ]
+            },
+            {"tool_call": {**valid_call, "call_id": "corrected"}},
+            _answer_fixture("I checked the available context."),
+        ),
+        backends={"read_actor_context@1": backend},
+    )
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    gateway.assert_complete()
+    items = [item for item in gateway.step_requests[1].items if item.kind != "message"]
+    assert [item.call.call_id for item in items[:2] if item.call] == ["rejected", "valid-sibling"]
+    assert [item.call_id for item in items[2:]] == ["rejected", "valid-sibling"]
+    assert isinstance(items[2].content, dict)
+    assert isinstance(items[3].content, dict)
+    assert items[3].content["safe_code"] == "TOOL_BATCH_REJECTED"
+    if first_name == "unknown_read":
+        assert items[2].content["safe_code"] == "UNKNOWN_TOOL"
+    else:
+        assert items[2].content["safe_code"] == "TOOL_ARGUMENTS_INVALID"
+        assert items[2].content["issues"] == [{"field": "sections", "rule": "tuple_type"}]
+    assert not any("private-argument" in item.model_dump_json() for item in items)
+    assert [
+        event.invocation.call_id
+        for event in store.records
+        if event.kind == "tool.requested" and event.invocation is not None
+    ] == ["corrected"]
+    assert len(backend.calls) == 1
+    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 1
+    assert result.output.evidence_call_ids == ("corrected",)
+
+
+@pytest.mark.asyncio
+async def test_repeated_invalid_tool_calls_stop_at_the_repair_limit() -> None:
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=tuple(
+            {"tool_call": {"call_id": call_id, "name": "unknown_read", "arguments": {}}}
+            for call_id in ("first-try", "second-try")
+        ),
+        limits=ToolLoopLimits(repair_per_response=1),
+    )
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.FAILED
+    assert result.output.stop_reason == "UNKNOWN_TOOL"
+    assert len(gateway.step_requests) == 2
+    assert not any(event.kind == "tool.requested" for event in store.records)
 
 
 @pytest.mark.asyncio
@@ -1839,8 +1926,6 @@ async def test_capability_details_are_not_projected_after_specialist_access_chan
 
 @pytest.mark.asyncio
 async def test_filtered_delegate_specialists_block_excluded_branch_at_dispatch() -> None:
-    from work_management_ai.model_gateway.tool_contracts import ToolCall
-
     def _allowed(_scope: RunScope) -> tuple[tuple[AgentId, str], ...]:
         return ((AgentId.WORK_INTELLIGENCE, "Answers work questions from evidence."),)
 
@@ -1854,7 +1939,11 @@ async def test_filtered_delegate_specialists_block_excluded_branch_at_dispatch()
     class _BypassGateway:
         """Simulates a provider returning an excluded tool branch despite schema filtering."""
 
-        async def generate_step(self, request: ToolModelRequest[Any]) -> ToolModelResponse[Any]:
+        async def generate_step[OutputT: BaseModel](
+            self, request: ToolModelRequest[OutputT]
+        ) -> ToolModelResponse[OutputT]:
+            if any(item.kind == "tool_result" for item in request.items):
+                return await gateway.generate_step(request)
             return ToolModelResponse(
                 model_ref="mock:bypass-v2",
                 usage=ModelUsage(input_tokens=10, output_tokens=5),
@@ -1873,8 +1962,8 @@ async def test_filtered_delegate_specialists_block_excluded_branch_at_dispatch()
                 ),
             )
 
-    orch, value, scope, lease, _, _, _, _ = _make_harness(
-        responses=(),
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        responses=(_answer_fixture("I can answer work questions."),),
         backends={"delegate_agent@2": _SimpleToolBackend(_delegate)},
         message="Create plan",
         locale="en",
@@ -1885,8 +1974,12 @@ async def test_filtered_delegate_specialists_block_excluded_branch_at_dispatch()
 
     assert called == 0
     assert isinstance(result, PublishedResponse)
-    assert result.output.status is OrchestratorStatus.FAILED
-    assert result.output.stop_reason == "TOOL_ARGUMENTS_INVALID"
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    feedback = gateway.step_requests[0].items[-1]
+    assert feedback.kind == "tool_result" and feedback.call_id == "call-excluded-1"
+    assert isinstance(feedback.content, dict)
+    assert feedback.content["safe_code"] == "TOOL_ARGUMENTS_INVALID"
+    assert feedback.content["issues"] == [{"field": "agent_id", "rule": "literal_error"}]
 
 
 @pytest.mark.asyncio

@@ -111,7 +111,21 @@ class DailyUpdateHarness:
             code = "AWAIT_OWNER"
             outcome = InteractionOutcome.ACTION_REVIEW_REQUIRED
         elif status is AgentRunStatus.AWAITING_INPUT:
-            output = {"question_key": "dailyUpdate.chat.clarify"}
+            value = state["value"]
+            if value is None:
+                assert isinstance(handoff, AgentHandoffV2)
+                question = (
+                    "Bạn muốn cập nhật công việc hoặc bản nháp nào?"
+                    if handoff.locale == "vi"
+                    else "Which task or draft would you like to update?"
+                )
+            else:
+                question = (
+                    "Bạn đã làm được gì và tiến độ hiện tại là bao nhiêu phần trăm?"
+                    if value.locale == "vi"
+                    else "What have you completed, and what percentage is done?"
+                )
+            output = {"question_key": "dailyUpdate.chat.clarify", "question": question}
             code = "NEEDS_INPUT"
             outcome = InteractionOutcome.NEEDS_INPUT
         else:

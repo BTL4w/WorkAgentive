@@ -19,6 +19,7 @@ from work_management_ai.model_gateway.errors import (
     ModelUnavailableError,
 )
 from work_management_ai.model_gateway.tool_contracts import (
+    ModelInvalidToolCallsError,
     ToolCall,
     ToolItem,
     ToolModelRequest,
@@ -335,6 +336,53 @@ INVALID_CALLS: list[object] = [
         ],
     ),
 ]
+
+
+@pytest.mark.asyncio
+async def test_native_call_schema_error_preserves_safe_field_details_and_usage() -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": "call-invalid",
+                    "name": "automation__preview",
+                    "args": {"section": ["private-argument"]},
+                }
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+        )
+    )
+
+    req = request()
+    with pytest.raises(ModelInvalidToolCallsError) as caught:
+        await adapter.generate_step(req)
+
+    assert caught.value.usage == ModelUsage(20, 5)
+    assert caught.value.schema_issues == (
+        ("project_reference", "missing"),
+        ("section", "string_type"),
+    )
+
+    next_adapter, stub, _ = gateway(final_message())
+    repaired = await next_adapter.generate_step(
+        req.model_copy(update={"items": (*req.items, *caught.value.items)})
+    )
+    assert repaired.final == Answer(text="20 nhân viên")
+    assert stub.messages is not None
+    call, result = stub.messages[-2:]
+    assert isinstance(call, AIMessage) and call.tool_calls[0]["id"] == "call-invalid"
+    assert call.tool_calls[0]["args"] == {}
+    assert isinstance(result, ToolMessage) and result.tool_call_id == "call-invalid"
+    assert json.loads(str(result.content)) == {
+        "status": "REJECTED",
+        "safe_code": "TOOL_ARGUMENTS_INVALID",
+        "issues": [
+            {"field": "project_reference", "rule": "missing"},
+            {"field": "section", "rule": "string_type"},
+        ],
+    }
 
 
 @pytest.mark.asyncio

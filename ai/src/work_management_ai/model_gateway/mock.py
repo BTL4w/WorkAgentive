@@ -109,7 +109,7 @@ class MockModelGateway:
                     "usage": self._usage_fixtures.get(request.invocation_key),
                 }
             )
-            validate_response_calls(request, response.tool_calls)
+            validate_response_calls(request, response.tool_calls, usage=response.usage)
         except (TypeError, ValidationError, ValueError) as error:
             raise ModelInvalidOutputError(
                 "model output failed schema validation",

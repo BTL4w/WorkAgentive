@@ -967,7 +967,7 @@ def test_normalize_specialist_result_distinguishes_draft_wait_workflow_and_unver
     )
     assert isinstance(outcome, CompletedToolResult)
 
-    # 2) NEEDS_INPUT -> DeferredToolResult(kind="USER_INPUT")
+    # 2) Inline NEEDS_INPUT -> CompletedToolResult for the parent to assess
     needs_input = AgentResult(
         agent_id=AgentId.PLANNING,
         agent_version="1.0.0",
@@ -976,15 +976,16 @@ def test_normalize_specialist_result_distinguishes_draft_wait_workflow_and_unver
         typed_output={"question": "Target launch date?"},
         stop_reason="NEEDS_INPUT",
     )
-    wait_input = normalize_specialist_result(
+    clarification = normalize_specialist_result(
         scope,
         needs_input,
         invocation_id=inv_id,
         call_id="c2",
         child_run_id=child_run_id,
+        payload_ref=payload_ref,
     )
-    assert isinstance(wait_input, DeferredToolResult)
-    assert wait_input.wait_ref.kind == "USER_INPUT"
+    assert isinstance(clarification, CompletedToolResult)
+    assert clarification.payload_ref == payload_ref
 
     # 3) ACTION_REVIEW_REQUIRED with versioned proposal -> HUMAN_DECISION wait
     proposal_id = uuid4()
@@ -1016,7 +1017,7 @@ def test_normalize_specialist_result_distinguishes_draft_wait_workflow_and_unver
     assert wait_human.wait_ref.resource_id == proposal_id
     assert wait_human.wait_ref.resource_version == 2
 
-    # 4) Verified running workflow -> WORKFLOW_RESULT wait
+    # 4) A verified workflow retains its own wait and exact resource binding.
     wf_id = uuid4()
     queued_result = AgentResult(
         agent_id=AgentId.PLANNING,
@@ -1036,6 +1037,23 @@ def test_normalize_specialist_result_distinguishes_draft_wait_workflow_and_unver
     assert isinstance(wait_wf, DeferredToolResult)
     assert wait_wf.wait_ref.kind == "WORKFLOW_RESULT"
     assert wait_wf.wait_ref.resource_id == wf_id
+
+    workflow_input = normalize_specialist_result(
+        scope,
+        needs_input.model_copy(
+            update={"typed_output": {**needs_input.typed_output, "workflow_run_id": str(wf_id)}}
+        ),
+        invocation_id=inv_id,
+        call_id="c6",
+        child_run_id=child_run_id,
+        workflow_state=CanonicalWorkflowState(
+            workflow_run_id=wf_id, status="NEEDS_INPUT", version=2
+        ),
+    )
+    assert isinstance(workflow_input, DeferredToolResult)
+    assert workflow_input.wait_ref.kind == "USER_INPUT"
+    assert workflow_input.wait_ref.resource_id == wf_id
+    assert workflow_input.wait_ref.resource_version == 2
 
     # 5) Legacy AWAITING_HUMAN WITHOUT verified proposal/workflow must NOT fabricate HUMAN_DECISION
     unverified_legacy = AgentResult(
@@ -1104,11 +1122,11 @@ async def test_commit_before_parent_result_reconciles_same_child_run_without_dup
     ):
         first = await backend.execute(ctx, args)
     assert len(runner.handoffs) == 1
-    assert first.wait_ref is not None
-    assert first.wait_ref.kind == "USER_INPUT"
+    assert first.wait_ref is None
+    assert isinstance(first.output, DelegateAgentOutput)
+    assert first.output.typed_output["question"] == "Which project?"
 
     # Reconcile with same receipt_id must return same receipt without invoking runner again
     reconciled = await backend.reconcile(ctx, args)
-    assert reconciled is not None
-    assert reconciled.wait_ref == first.wait_ref
+    assert reconciled == first
     assert len(runner.handoffs) == 1

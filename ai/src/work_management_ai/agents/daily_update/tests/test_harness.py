@@ -304,6 +304,7 @@ async def test_goal_without_single_exact_task_and_draft_binding_needs_input(miss
 
     assert result.status is AgentRunStatus.AWAITING_INPUT
     assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+    assert result.typed_output["question"] == "Bạn muốn cập nhật công việc hoặc bản nháp nào?"
     assert not tools.calls
     assert not gateway.messages
 
@@ -468,6 +469,10 @@ async def test_ambiguous_report_asks_for_input_without_draft_write():
         actor_resolver=Actors(),
     ).run(handoff(tools))
     assert result.status is AgentRunStatus.AWAITING_INPUT
+    assert (
+        result.typed_output["question"]
+        == "Bạn đã làm được gì và tiến độ hiện tại là bao nhiêu phần trăm?"
+    )
     assert len(tools.calls) == 1
 
 

@@ -1,12 +1,14 @@
 """Provider-neutral native tool steps; separate from the structured v1 API."""
 
+import json
 from collections import deque
 from collections.abc import Callable
 from typing import Literal, Protocol, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError, output_schema_issues
 from work_management_ai.runtime.contracts import JsonValue
 
 MAX_TOOL_CALLS_PER_STEP = 4
@@ -171,19 +173,86 @@ class ToolModelResponse[OutputT: BaseModel](_Contract):
         return self
 
 
-def validate_response_calls[OutputT: BaseModel](
-    request: ToolModelRequest[OutputT], calls: tuple[ToolCall, ...]
+class ModelInvalidToolCallsError(ModelInvalidOutputError):
+    """A well-formed batch was rejected before dispatch and can be repaired."""
+
+    def __init__(
+        self,
+        code: str,
+        items: tuple[ToolItem, ...],
+        *,
+        usage: ModelUsage | None,
+        schema_issues: tuple[tuple[str, str], ...],
+    ) -> None:
+        super().__init__(code, usage=usage, schema_issues=schema_issues)
+        self.code = code
+        self.items = items
+
+
+def validate_tool_calls(
+    tools: tuple[ToolSchema, ...], calls: tuple[ToolCall, ...], *, usage: ModelUsage | None = None
 ) -> None:
-    """Check all proposed calls against the declarations and IDs of this step."""
-    declarations = {tool.wire_name: tool for tool in request.tools}
-    used = {item.call.call_id for item in request.items if item.call is not None}
+    """Validate every call against the filtered declarations before any dispatch."""
+    declarations = {tool.wire_name: tool for tool in tools}
+    rejected: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {}
     for call in calls:
         schema = declarations.get(call.name)
-        if schema is None or call.call_id in used:
-            raise ValueError("unadmitted tool or reused call ID")
-        if schema.input_contract is not None:
-            schema.input_contract.model_validate(call.arguments)
+        if schema is None:
+            rejected[call.call_id] = ("UNKNOWN_TOOL", ())
+        elif schema.input_contract is not None:
+            try:
+                # Strict JSON matches dispatch while accepting UUID and date strings.
+                schema.input_contract.model_validate_json(
+                    json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                    strict=True,
+                )
+            except ValidationError as error:
+                rejected[call.call_id] = (
+                    "TOOL_ARGUMENTS_INVALID",
+                    output_schema_issues(error, schema.input_contract),
+                )
+
+    if not rejected:
+        return
+    # Only replay call identity. Invalid arguments may contain sensitive values or keys.
+    call_items = tuple(
+        ToolItem(kind="tool_call", call=call.model_copy(update={"arguments": {}})) for call in calls
+    )
+    results: list[ToolItem] = []
+    for call in calls:
+        code, issues = rejected.get(call.call_id, ("TOOL_BATCH_REJECTED", ()))
+        results.append(
+            ToolItem(
+                kind="tool_result",
+                call_id=call.call_id,
+                content={
+                    "status": "REJECTED",
+                    "safe_code": code,
+                    "issues": [{"field": field, "rule": rule} for field, rule in issues],
+                },
+            )
+        )
+    raise ModelInvalidToolCallsError(
+        next(iter(rejected.values()))[0],
+        (*call_items, *results),
+        usage=usage,
+        schema_issues=tuple(issue for _, issues in rejected.values() for issue in issues),
+    )
+
+
+def validate_response_calls[OutputT: BaseModel](
+    request: ToolModelRequest[OutputT],
+    calls: tuple[ToolCall, ...],
+    *,
+    usage: ModelUsage | None = None,
+) -> None:
+    """Check all proposed calls against the declarations and IDs of this step."""
+    used = {item.call.call_id for item in request.items if item.call is not None}
+    for call in calls:
+        if call.call_id in used:
+            raise ModelInvalidOutputError("reused tool call ID", usage=usage)
         used.add(call.call_id)
+    validate_tool_calls(request.tools, calls, usage=usage)
 
 
 class NativeToolGateway(Protocol):
