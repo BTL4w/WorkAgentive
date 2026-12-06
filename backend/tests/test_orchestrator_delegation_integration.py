@@ -470,7 +470,7 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
     await budget.settle(scope, interval, None)
 
 
-@pytest.mark.parametrize("case", ["success", "protected", "publication_rejected"])
+@pytest.mark.parametrize("case", ["success", "slow_intake", "protected", "publication_rejected"])
 async def test_goal_retrieve_runs_and_replays_with_postgresql(
     retrieval_harness: RetrievalHarness, case: str
 ) -> None:
@@ -545,11 +545,12 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
             "updated_by_membership_id) VALUES(:id,:org,'public planning',:member,:member)",
             {"id": uuid4(), "org": scope.organization_id, "member": scope.membership_id},
         )
+    query = "public planning details" if case == "slow_intake" else "public planning"
     await h.sql(
         "UPDATE assistant_messages SET content_blocks="
-        '\'[{"kind":"text","text":"Search public web for public planning"}]\'::jsonb'
+        "jsonb_build_array(jsonb_build_object('kind', 'text', 'text', CAST(:message AS text)))"
         " WHERE id=:id",
-        {"id": h.message_id},
+        {"id": h.message_id, "message": f"Search public web for {query}"},
     )
     handoff = AgentHandoffV2(
         orchestration_run_id=scope.orchestration_run_id,
@@ -597,8 +598,15 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
 
         class Harness:
             async def run(self, handoff: AgentHandoffV2) -> AgentResult:
+                run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
+                if case == "slow_intake":
+                    # Model intake finishes outside the original eight-second window.
+                    await h.sql(
+                        "UPDATE agent_runs SET started_at=clock_timestamp()-interval '9 seconds'"
+                        " WHERE id=:id",
+                        {"id": run_id},
+                    )
                 if case == "success":
-                    run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
                     await budgets.start_run(h.actor, run_id, h.lease())
                     for query in ("Public planning", "the public web"):
                         with pytest.raises(
@@ -624,12 +632,13 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
         run_id, result = await runner.run(handoff)
         expected = {
             "success": AgentRunStatus.COMPLETED,
+            "slow_intake": AgentRunStatus.COMPLETED,
             "protected": AgentRunStatus.AWAITING_INPUT,
             "publication_rejected": AgentRunStatus.FAILED,
         }[case]
         assert result.status is expected, result
         assert isinstance(result, GoalDirectedAgentResult) and result.agent_version == "1.1.0"
-        assert bool(result.evidence) == (case == "success")
+        assert bool(result.evidence) == (case in {"success", "slow_intake"})
         if case == "success":
             assert result.typed_output["outcome"] == "ANSWER_READY"
         if case == "protected":
@@ -657,7 +666,7 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
             replay = await runner.reconcile(handoff)
             assert replay is not None
             assert replay[1].status is AgentRunStatus.FAILED and not replay[1].evidence
-    assert searches == ([] if case == "protected" else ["public planning"])
+    assert searches == ([] if case == "protected" else [query])
     row = (
         await h.sql("SELECT status, typed_input FROM agent_runs WHERE id=:id", {"id": run_id})
     ).one()
@@ -675,6 +684,20 @@ async def test_goal_retrieve_runs_and_replays_with_postgresql(
         .all()
     )
     assert attempts == (["intake"] if case == "protected" else ["intake", "synthesis"])
+    if case == "slow_intake":
+        reads = (
+            await h.sql(
+                "SELECT read.kind, read.deadline = LEAST(budget.deadline, "
+                "intake.completed_at + interval '8 seconds') AS deadline_matches "
+                "FROM retrieval_attempt_reservations AS read "
+                "JOIN retrieval_attempt_reservations AS intake USING (agent_run_id) "
+                "JOIN retrieval_run_budgets AS budget USING (agent_run_id) "
+                "WHERE read.agent_run_id=:id AND read.kind IN ('SEARCH', 'PAGE_READ') "
+                "AND intake.operation_key='intake' ORDER BY read.kind",
+                {"id": run_id},
+            )
+        ).all()
+        assert reads == [("PAGE_READ", True), ("SEARCH", True)]
 
 
 async def test_goal_reporting_checks_job_claim_when_starting(

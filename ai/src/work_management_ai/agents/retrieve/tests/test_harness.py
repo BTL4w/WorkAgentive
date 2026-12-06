@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel
 
+from work_management_ai.agents.retrieve import budget as budget_module
 from work_management_ai.agents.retrieve.budget import ModelReservation
 from work_management_ai.agents.retrieve.contracts import (
     GroundedClaim,
@@ -98,9 +99,17 @@ from work_management_ai.runtime.contracts import (
     ],
 )
 @pytest.mark.asyncio
+@pytest.mark.parametrize("intake_seconds", [0.0, 9.0], ids=["fast-intake", "slow-intake"])
 async def test_goal_retrieve_egress_requires_original_turn_text(
-    enabled: bool, objective: str, original: str, query: str | None
+    enabled: bool,
+    objective: str,
+    original: str,
+    query: str | None,
+    intake_seconds: float,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    elapsed = 0.0
+    monkeypatch.setattr(budget_module, "monotonic", lambda: elapsed)
     legacy = handoff()
     goal = AgentHandoffV2.model_validate(
         {
@@ -120,9 +129,18 @@ async def test_goal_retrieve_egress_requires_original_turn_text(
             assert handoff.source_turn_ref == goal.source_turn_ref
             return original
 
+    class IntakeGateway(Gateway):
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            nonlocal elapsed
+            if request.invocation_key == "retrieve.public_intent.v1":
+                elapsed += intake_seconds
+            return await super().generate_structured(request)
+
     sources = (source(),)
     tools = Tools(legacy, sources)
-    gateway = Gateway(
+    gateway = IntakeGateway(
         sources,
         public_intent={
             "search_queries": [query],

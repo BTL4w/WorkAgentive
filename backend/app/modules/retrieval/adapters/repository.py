@@ -384,7 +384,13 @@ class PostgreSQLRetrievalRepository:
             row.kind,
         )
         return RetrievalAttempt(
-            receipt, row.request_hash, row.charged, row.status, row.dispatched, row.metadata_payload
+            receipt,
+            row.request_hash,
+            row.charged,
+            row.status,
+            row.dispatched,
+            row.metadata_payload,
+            completed_at=row.completed_at,
         )
 
     async def insert_attempt(self, attempt: RetrievalAttempt) -> None:

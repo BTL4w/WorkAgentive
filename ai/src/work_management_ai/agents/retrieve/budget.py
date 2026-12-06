@@ -107,10 +107,14 @@ class RetrievalBudget:
         usage_port: RetrievalUsagePort,
         checkpoint: RetrievalCheckpoint,
         remaining: float,
+        defer_retrieval_window: bool = False,
     ):
         self.limits, self.port, self.checkpoint = limits, usage_port, checkpoint
-        self._deadline = monotonic() + remaining
-        self._retrieval_deadline = monotonic() + min(remaining, limits.retrieval_timeout_seconds)
+        now = monotonic()
+        self._deadline = now + remaining
+        self._retrieval_deadline = (
+            None if defer_retrieval_window else now + limits.retrieval_timeout_seconds
+        )
         self._bounds: dict[str, tuple[int, int]] = {}
 
     @classmethod
@@ -153,6 +157,7 @@ class RetrievalBudget:
             usage_port=usage_port,
             checkpoint=checkpoint,
             remaining=min(remaining, limits.timeout_seconds),
+            defer_retrieval_window=isinstance(handoff, AgentHandoffV2),
         )
 
     async def save(self, **changes: Any) -> None:
@@ -170,8 +175,15 @@ class RetrievalBudget:
         remote = await self.port.remaining_seconds(retrieval=retrieval)
         if not math.isfinite(remote) or remote < 0:
             raise RetrievalBudgetError("RETRIEVAL_BUDGET_UNAVAILABLE")
-        local = min(self._deadline, self._retrieval_deadline) if retrieval else self._deadline
-        return max(0.0, min(remote, local - monotonic()))
+        now = monotonic()
+        local = self._deadline
+        if retrieval:
+            if self._retrieval_deadline is None:
+                # Goal-directed retrieval starts after intake. Storage supplies the
+                # original retrieval deadline on every check, including recovery.
+                self._retrieval_deadline = now + self.limits.retrieval_timeout_seconds
+            local = min(local, self._retrieval_deadline)
+        return max(0.0, min(remote, local - now))
 
     async def enter_node(self, name: str) -> None:
         if await self.remaining_seconds() <= 0:

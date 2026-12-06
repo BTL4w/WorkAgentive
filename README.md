@@ -54,6 +54,8 @@ Public web search interprets only the current user message in a bounded model
 call. The backend checks query text and filters for protected workspace data,
 validates public URLs, and binds search requests to the authorized assistant
 run before sending them to the provider.
+For goal-directed Retrieve, search and page reads share a window timed from
+intake completion, bounded by the original total run deadline.
 
 Approved Skill resources are verified against their declared UTF-8 byte size
 and SHA-256 digest. Skill results use the same 64 KiB persisted session payload

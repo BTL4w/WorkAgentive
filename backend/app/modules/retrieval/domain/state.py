@@ -128,6 +128,7 @@ class RetrievalAttempt:
     status: str = "RESERVED"
     dispatched: bool = False
     metadata: dict[str, Any] = field(default_factory=dict[str, Any])
+    completed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

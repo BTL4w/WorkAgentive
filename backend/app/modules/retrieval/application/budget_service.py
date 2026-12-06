@@ -5,7 +5,7 @@ import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
@@ -257,6 +257,28 @@ class RetrievalBudgetService:
         return scope, state
 
     @staticmethod
+    async def _intake_completed_at(repo: RetrievalRepository, run_id: UUID) -> datetime:
+        intake = await repo.get_attempt(run_id, "intake", 1)
+        if (
+            intake is None
+            or intake.status != "COMPLETED"
+            or intake.receipt.kind != "MODEL"
+            or intake.metadata.get("safe_code") is not None
+            or intake.completed_at is None
+        ):
+            raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+        return intake.completed_at
+
+    async def _retrieval_deadline(
+        self, repo: RetrievalRepository, scope: RetrievalRunScope, state: RetrievalBudgetState
+    ) -> datetime:
+        started_at = state.started_at
+        if scope.agent_version == "1.1.0":
+            started_at = await self._intake_completed_at(repo, state.agent_run_id)
+        seconds = state.scope.get("limits", {}).get("retrieval_timeout_seconds", 8)
+        return min(state.deadline, started_at + timedelta(seconds=seconds))
+
+    @staticmethod
     def _goal_requests(
         checkpoint: dict[str, Any] | None,
         scope: RetrievalRunScope,
@@ -365,11 +387,7 @@ class RetrievalBudgetService:
             )
             deadline = state.deadline
             if kind in {"SEARCH", "PAGE_READ"}:
-                deadline = min(
-                    deadline,
-                    state.started_at
-                    + timedelta(seconds=limits.get("retrieval_timeout_seconds", 8)),
-                )
+                deadline = await self._retrieval_deadline(repo, scope, state)
             elif kind == "MODEL":
                 deadline = min(
                     deadline,
@@ -531,15 +549,9 @@ class RetrievalBudgetService:
         await self.start_run(actor, run_id, lease)
         async with self._transaction(actor, run_id) as repo:
             scope, state = await self._state(repo, run_id, lease)
-            deadline = state.deadline
-            if retrieval:
-                deadline = min(
-                    deadline,
-                    state.started_at
-                    + timedelta(
-                        seconds=state.scope.get("limits", {}).get("retrieval_timeout_seconds", 8)
-                    ),
-                )
+            deadline = (
+                await self._retrieval_deadline(repo, scope, state) if retrieval else state.deadline
+            )
             return max(0.0, (deadline - scope.now).total_seconds())
 
     async def load_checkpoint(
@@ -564,14 +576,7 @@ class RetrievalBudgetService:
                     ) != value.get("goal_message_hash"):
                         raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
                 elif goal_input is not None:
-                    intake = await repo.get_attempt(run_id, "intake", 1)
-                    if (
-                        intake is None
-                        or intake.status != "COMPLETED"
-                        or intake.receipt.kind != "MODEL"
-                        or intake.metadata.get("safe_code") is not None
-                    ):
-                        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+                    await self._intake_completed_at(repo, run_id)
                     self._goal_requests(value, scope, state)
             await repo.save_checkpoint(run_id, value)
 
