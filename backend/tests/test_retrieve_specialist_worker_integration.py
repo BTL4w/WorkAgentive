@@ -84,7 +84,14 @@ pytestmark = [
 
 GUIDE_URL = "https://example.org/guide"
 INJECTED_URL = "https://evil.example/collect"
-FULL_PAGE = ("Review the goal and constraints. " * 2200)[:65536]
+PAGE_QUOTE = "OpenAI planning guidance starts with reviewing the goal and constraints."
+FULL_PAGE = (
+    ("Home\nMenu\nHelp\n" * 110)
+    + "\n"
+    + PAGE_QUOTE
+    + "\n\n"
+    + ("Further documentation is available. " * 2000)
+)[:65536]
 
 
 class Provider(MockRetrievalAdapter):
@@ -182,6 +189,7 @@ class NativeRetrieve:
         else:
             assert step == 5
             evidence_id = None
+            quote_binding: dict[str, JsonValue] | None = None
             for item in request.items:
                 if isinstance(item.content, dict):
                     sources = item.content.get("untrusted_data")
@@ -189,7 +197,29 @@ class NativeRetrieve:
                         for source in sources:
                             if isinstance(source, dict) and source.get("method") == "PAGE_CONTENT":
                                 evidence_id = source["evidence_id"]
-            assert isinstance(evidence_id, str)
+                                passages = source["passages"]
+                                assert isinstance(passages, list)
+                                for passage in passages:
+                                    assert isinstance(passage, dict)
+                                    text, start, end = (
+                                        passage["text"],
+                                        passage["start"],
+                                        passage["end"],
+                                    )
+                                    assert isinstance(text, str)
+                                    assert isinstance(start, int) and isinstance(end, int)
+                                    assert text == FULL_PAGE[start:end] and len(text) <= 1000
+                                    if PAGE_QUOTE in text:
+                                        quote_start = start + text.index(PAGE_QUOTE)
+                                        assert quote_start > 200
+                                        quote_binding = {
+                                            "evidence_id": evidence_id,
+                                            "fingerprint": source["fingerprint"],
+                                            "start": quote_start,
+                                            "end": quote_start + len(PAGE_QUOTE),
+                                            "text": PAGE_QUOTE,
+                                        }
+            assert isinstance(evidence_id, str) and quote_binding is not None
             final = request.response_schema.model_validate(
                 {
                     "decision": "ANSWER",
@@ -198,6 +228,7 @@ class NativeRetrieve:
                             {
                                 "text": "Review the goal and constraints.",
                                 "evidence_ids": [evidence_id],
+                                "quote": quote_binding,
                             }
                         ]
                     },

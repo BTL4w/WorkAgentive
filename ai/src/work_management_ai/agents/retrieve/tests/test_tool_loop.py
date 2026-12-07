@@ -1,6 +1,7 @@
 """Native Retrieve from original turn through verified publication and replay."""
 
 import asyncio
+import hashlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import cast
@@ -9,10 +10,15 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel
 
-from work_management_ai.agents.retrieve.budget import ModelReservation, RetrievalCheckpoint
+from work_management_ai.agents.retrieve.budget import (
+    ModelReservation,
+    RetrievalBudget,
+    RetrievalCheckpoint,
+)
 from work_management_ai.agents.retrieve.contracts import (
     GroundedClaim,
     GroundedSummary,
+    RetrieveLimits,
     RetrieveOutput,
 )
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
@@ -366,3 +372,195 @@ async def test_filtered_search_keeps_eligible_snippet_when_page_date_is_unknown(
     output = RetrieveOutput.model_validate(result.typed_output)
     assert output.evidence == (snippet,)
     assert "REQUIRED_FILTER_UNVERIFIED" in output.limitations
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True])
+async def test_page_passages_use_search_terms_and_preserve_original_quote_offsets(
+    resume: bool,
+) -> None:
+    request = goal().model_copy(update={"locale": "vi"})
+    snippet_text = "Tài liệu API công khai. " * 54 + "Điều khoản di chuyển ở cuối đoạn."
+    snippet = source(snippet_text)
+    quote = "The API v1 retirement date is 30 June 2027."
+    introduction = ("Home\nMenu\nLinks\n" * 52) + "\n" + ("General documentation. " * 80)
+    page = source(
+        introduction + "\n\n" + quote + "\n\n" + ("More information. " * 40),
+        method="PAGE_CONTENT",
+    )
+
+    class VietnameseSource:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            return "Khi nào dịch vụ hết hỗ trợ phiên bản trước?"
+
+    class InterruptUsage(StepUsage):
+        interrupt = resume
+
+        async def save_checkpoint(self, checkpoint: RetrievalCheckpoint) -> None:
+            if self.interrupt and any(
+                call.tool_id == "web.read_pages" and call.status == "SUCCEEDED"
+                for call in checkpoint.tool_calls
+            ):
+                self.interrupt = False
+                raise asyncio.CancelledError
+            await super().save_checkpoint(checkpoint)
+
+    def read_page(step: ToolModelRequest[BaseModel]) -> ToolCall:
+        observation = next(item.content for item in step.items if item.call_id == "search")
+        assert isinstance(observation, dict)
+        observed = observation["untrusted_data"]
+        assert isinstance(observed, list) and isinstance(observed[0], dict)
+        assert observed[0]["highlight"] == snippet_text
+        return ToolCall(
+            call_id="page",
+            name="web__read_pages",
+            arguments={"urls": [page.canonical_url]},
+        )
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        observation = next(item.content for item in step.items if item.call_id == "page")
+        assert isinstance(observation, dict)
+        observed = observation["untrusted_data"]
+        assert isinstance(observed, list) and isinstance(observed[0], dict)
+        passages = observed[0]["passages"]
+        assert isinstance(passages, list)
+        passage = next(
+            item for item in passages if isinstance(item, dict) and quote in str(item["text"])
+        )
+        start, end, text = passage["start"], passage["end"], passage["text"]
+        assert isinstance(start, int) and isinstance(end, int) and isinstance(text, str)
+        assert start > 200 and page.excerpt[start:end] == text
+        quote_start = start + text.index(quote)
+        assert quote_start == len(introduction) + 2
+        return {
+            "decision": "ANSWER",
+            "summary": {
+                "claims": [
+                    {
+                        "text": "API v1 hết hỗ trợ ngày 30/06/2027.",
+                        "evidence_ids": [str(page.evidence_id)],
+                        "quote": {
+                            "evidence_id": str(page.evidence_id),
+                            "fingerprint": page.fingerprint,
+                            "start": quote_start,
+                            "end": quote_start + len(quote),
+                            "text": quote,
+                        },
+                    }
+                ],
+            },
+        }
+
+    tools, usage = Tools(handoff(), (snippet,), (page,)), InterruptUsage()
+    tools.actor = request.actor
+    first = Native(lambda _: search("search", "API v1 retirement date"), read_page, finish)
+    running = harness(first, tools, usage, request)
+    running.source_turns = VietnameseSource()
+    if resume:
+        with pytest.raises(asyncio.CancelledError):
+            await running.run(request)
+        running = harness(Native(finish), tools, usage, request)
+        running.source_turns = VietnameseSource()
+    result = await running.run(request)
+    output = RetrieveOutput.model_validate(result.typed_output)
+    assert output.summary is not None
+    assert result.verifier_results[0].passed
+    assert output.evidence == (page,)
+    assert usage.checkpoint and page.excerpt not in usage.checkpoint.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_existing_checkpoint_replays_with_legacy_highlight() -> None:
+    request = goal()
+    snippet = source("An existing cached excerpt. " * 25)
+    tools, usage = Tools(handoff(), (snippet,)), StepUsage()
+    tools.actor = request.actor
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        assert snippet.excerpt[:200] in step.model_dump_json()
+        assert snippet.excerpt[:210] not in step.model_dump_json()
+        assert "highlights start at 0" in step.model_dump_json()
+        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+
+    native = Native(lambda _: search("saved", "public planning"), finish)
+    running = harness(native, tools, usage, request)
+    manifest = running.goal_manifest
+    assert manifest.retrieval_limits is not None
+    budget = await RetrievalBudget.start(
+        handoff=request,
+        limits=RetrieveLimits.model_validate(
+            {
+                **manifest.runtime.model_dump(include=set(RetrieveLimits.model_fields)),
+                **manifest.retrieval_limits.model_dump(),
+            }
+        ),
+        usage_port=usage,
+    )
+    original = await SourceTurn().read(request)
+    await budget.save(goal_message_hash=hashlib.sha256(original.encode()).hexdigest())
+    result = await running.run(request)
+    assert RetrieveOutput.model_validate(result.typed_output).evidence == (snippet,)
+    assert usage.checkpoint and usage.checkpoint.observation_format is None
+
+
+@pytest.mark.asyncio
+async def test_oversized_snippet_keeps_locator_without_cutting_its_text() -> None:
+    request = goal()
+    snippet = source("Oversized provider snippet. " * 1700)
+    tools, usage = Tools(handoff(), (snippet,)), StepUsage()
+    tools.actor = request.actor
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        observation = next(item.content for item in step.items if item.call_id == "long")
+        assert isinstance(observation, dict)
+        sources = observation["untrusted_data"]
+        assert isinstance(sources, list) and isinstance(sources[0], dict)
+        observed = sources[0]
+        assert observed["url"] == snippet.canonical_url
+        assert observed["content_omitted"] is True and "highlight" not in observed
+        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+
+    native = Native(lambda _: search("long", "public planning"), finish)
+    result = await harness(native, tools, usage, request).run(request)
+    assert RetrieveOutput.model_validate(result.typed_output).evidence == (snippet,)
+
+
+@pytest.mark.asyncio
+async def test_page_batch_still_delivers_passages_after_a_large_search() -> None:
+    request = goal()
+    snippets = tuple(
+        source("A page about the public text of a plan. " * 22, url=f"https://example.org/{i}")
+        for i in range(5)
+    )
+    pages = tuple(
+        source(
+            "Review policies and public details. " * 83,
+            url=snippet.canonical_url,
+            method="PAGE_CONTENT",
+        )
+        for snippet in snippets[:3]
+    )
+    tools, usage = Tools(handoff(), snippets, pages), StepUsage()
+    tools.actor = request.actor
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        observation = next(item.content for item in step.items if item.call_id == "read")
+        assert isinstance(observation, dict)
+        results = observation["untrusted_data"]
+        assert isinstance(results, list)
+        assert any(isinstance(item, dict) and item.get("passages") for item in results)
+        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+
+    native = Native(
+        lambda _: search("search0", "Review public plan 0"),
+        lambda _: ToolCall(
+            call_id="read",
+            name="web__read_pages",
+            arguments={"urls": [page.canonical_url for page in pages]},
+        ),
+        finish,
+    )
+    result = await harness(native, tools, usage, request).run(request)
+    output = RetrieveOutput.model_validate(result.typed_output)
+    assert output.outcome.value == "EVIDENCE_READY"
+    assert output.evidence[0].method == "PAGE_CONTENT"

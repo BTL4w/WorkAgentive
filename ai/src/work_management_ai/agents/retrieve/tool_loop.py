@@ -35,7 +35,13 @@ from work_management_ai.agents.retrieve.harness import (
     RetrieveRun,
     safe_retrieval_code,
 )
-from work_management_ai.agents.retrieve.prompts.system_v1 import SYSTEM_V2, TOOL_LOOP_INVOCATION_KEY
+from work_management_ai.agents.retrieve.observation import evidence_priority, evidence_within_budget
+from work_management_ai.agents.retrieve.passages import select_page_passages
+from work_management_ai.agents.retrieve.prompts.system_v1 import (
+    SYSTEM_V2,
+    SYSTEM_V3,
+    TOOL_LOOP_INVOCATION_KEY,
+)
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
@@ -111,6 +117,16 @@ def _pack_token_bound(sources: tuple[WebEvidence, ...]) -> int:
     return len(json.dumps([_highlight(source) for source in sources], ensure_ascii=False).encode())
 
 
+def _input_bound(request: ToolModelRequest[RetrieveFinalResponse]) -> int:
+    return (
+        len(request.model_dump_json(exclude_none=True).encode())
+        + len(
+            json.dumps(request.response_schema.model_json_schema(), separators=(",", ":")).encode()
+        )
+        + 512
+    )
+
+
 def _normalize_arguments(call: ToolCall, args: dict[str, JsonValue]) -> JsonValue:
     if call.name == "web__search":
         search = WebSearchInput.model_validate(args)
@@ -134,6 +150,17 @@ def _normalize_arguments(call: ToolCall, args: dict[str, JsonValue]) -> JsonValu
     return list[JsonValue](
         sorted({canonical_source_key(url) for url in WebReadPagesInput.model_validate(args).urls})
     )
+
+
+def _compact_call(item: ToolItem) -> ToolItem:
+    call = item.call
+    if call is None or not call.arguments:
+        return item
+    contract = _MODEL_TOOLS[call.name.replace("__", ".")][1]
+    arguments = contract.model_validate(call.arguments).model_dump(
+        mode="json", exclude_defaults=True
+    )
+    return item.model_copy(update={"call": call.model_copy(update={"arguments": arguments})})
 
 
 def _explicit_urls(original: str) -> list[str]:
@@ -179,7 +206,7 @@ class RetrieveToolRun(RetrieveRun):
         digest = hashlib.sha256(self._original.encode()).hexdigest()
         checkpoint = self.budget.checkpoint
         if checkpoint.goal_message_hash is None:
-            await self.budget.save(goal_message_hash=digest)
+            await self.budget.save(goal_message_hash=digest, observation_format="passages.v1")
         elif checkpoint.goal_message_hash != digest:
             raise AgentPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
 
@@ -276,12 +303,21 @@ class RetrieveToolRun(RetrieveRun):
             if repair_hint
             else ()
         )
-        return ToolModelRequest[RetrieveFinalResponse](
+        use_passages = saved.observation_format == "passages.v1"
+        if use_passages:
+            # Render live calls and checkpoint calls with the same canonical defaults.
+            history = tuple(_compact_call(item) for item in history)
+        prompt = (
+            ToolItem(
+                kind="message", role="system", content=SYSTEM_V3 if use_passages else SYSTEM_V2
+            ),
+            ToolItem(kind="message", role="user", content=content),
+        )
+        request = ToolModelRequest[RetrieveFinalResponse](
             invocation_key=f"{TOOL_LOOP_INVOCATION_KEY}:step:{step}",
             items=(
-                ToolItem(kind="message", role="system", content=SYSTEM_V2),
-                ToolItem(kind="message", role="user", content=content),
-                *history,
+                *prompt,
+                *(evidence_within_budget(history, 0) if use_passages else history),
                 *tool_repair_items,
                 *repair,
             ),
@@ -290,6 +326,31 @@ class RetrieveToolRun(RetrieveRun):
             response_schema=RetrieveFinalResponse,
             timeout_seconds=seconds,
             max_output_tokens=output,
+        )
+        if not use_passages:
+            return request
+        remaining_input = limits.max_input_tokens - saved.input_reserved
+        # Keep room for another decision with no tools after reading new evidence.
+        final_request = request.model_copy(update={"tools": (), "parallel_tool_calls": False})
+        final_bound = _input_bound(final_request)
+        text_budget = remaining_input - _input_bound(request) - (final_bound if tools else 0)
+        fitted = evidence_within_budget(history, min(limits.max_evidence_tokens, text_budget))
+        if tools and (text_budget < 0 or evidence_priority(fitted) < evidence_priority(history)):
+            # Give the current decision the evidence already paid for when a further
+            # tool step would leave only metadata of that evidence in the prompt.
+            request = final_request
+            fitted = evidence_within_budget(
+                history, min(limits.max_evidence_tokens, remaining_input - final_bound)
+            )
+        return request.model_copy(
+            update={
+                "items": (
+                    *prompt,
+                    *fitted,
+                    *tool_repair_items,
+                    *repair,
+                ),
+            }
         )
 
     async def reserve_model_step(
@@ -302,17 +363,8 @@ class RetrieveToolRun(RetrieveRun):
         try:
             await self.budget.enter_node(node)
             assert request.max_output_tokens is not None
-            input_bound = (
-                len(request.model_dump_json(exclude_none=True).encode())
-                + len(
-                    json.dumps(
-                        RetrieveFinalResponse.model_json_schema(), separators=(",", ":")
-                    ).encode()
-                )
-                + 512
-            )
             return await self.budget.reserve_model(
-                input_tokens=input_bound,
+                input_tokens=_input_bound(request),
                 output_tokens=request.max_output_tokens,
                 operation=f"step:{step}",
                 step=step,
@@ -431,14 +483,16 @@ class RetrieveToolRun(RetrieveRun):
                     partial=bool(degraded and eligible),
                     source_failed=bool(degraded and not sources),
                 )
-        return self._observation(result.status, code, eligible, warnings)
+        return self._observation(result.status, code, eligible, warnings, step=saved.step)
 
-    @staticmethod
     def _observation(
+        self,
         status: str,
         code: str | None,
         sources: tuple[WebEvidence, ...] = (),
         warnings: tuple[str, ...] = (),
+        *,
+        step: int | None = None,
     ) -> ToolObservation:
         if status == "SUCCEEDED" and not sources:
             code = warnings[0] if warnings else "NOT_FOUND"
@@ -447,11 +501,57 @@ class RetrieveToolRun(RetrieveRun):
                 "status": status,
                 "safe_code": code,
                 "limitations": list[JsonValue](warnings),
-                "untrusted_data": list[JsonValue](_highlight(source) for source in sources),
+                "untrusted_data": list[JsonValue](
+                    self._observed_source(source, step) for source in sources
+                ),
             },
             succeeded=status == "SUCCEEDED" and (bool(sources) or code == "NOT_FOUND"),
             expose_arguments=status != "REJECTED",
         )
+
+    def _observed_source(self, source: WebEvidence, step: int | None) -> dict[str, JsonValue]:
+        view = _highlight(source)
+        if self.budget.checkpoint.observation_format != "passages.v1":
+            return view
+        if source.method == "SEARCH_SNIPPET":
+            view["highlight"] = source.excerpt
+            return view
+        assert step is not None
+        selected = select_page_passages(
+            source.excerpt,
+            self._page_query(source, step),
+            max_chars=1000,
+        )
+        del view["highlight"]
+        # Preserve ranking for context budgeting. Model history returns source order.
+        view["passages"] = [
+            {"start": passage.start, "end": passage.end, "text": passage.text}
+            for passage in sorted(selected, key=lambda passage: passage.rank)
+        ]
+        return view
+
+    def _page_query(self, source: WebEvidence, step: int) -> str:
+        key = canonical_source_key(source.canonical_url)
+        matching_ids = {
+            item.evidence_id
+            for item in self.state.sources
+            if item.method == "SEARCH_SNIPPET" and canonical_source_key(item.canonical_url) == key
+        }
+        earlier = [
+            call
+            for call in self.budget.checkpoint.tool_calls
+            if call.tool_id == "web.search"
+            and call.status == "SUCCEEDED"
+            and call.step is not None
+            and call.step < step
+        ]
+        matching = [
+            call for call in earlier if any(ref.evidence_id in matching_ids for ref in call.sources)
+        ]
+        queries = (
+            WebSearchInput.model_validate(call.typed_input).query for call in matching or earlier
+        )
+        return "\n".join(dict.fromkeys((*queries, self._original)))
 
     async def _restore_calls(self) -> tuple[tuple[ToolItem, ...], tuple[ToolCall, ...]]:
         history: list[ToolItem] = []

@@ -67,6 +67,13 @@ workspace data. Page reads require a URL from the original message or a
 search result saved for the same run. Each provider request has up to eight
 seconds within the original 40-second run deadline.
 
+Retrieve keeps each Exa search snippet intact when it fits the remaining model
+budget. For a page, it ranks passages locally with BM25 using the search query
+that surfaced the URL and the original request. It sends up to three passages
+of up to 1,000 characters each with their offsets into the original snapshot.
+When the remaining budget is tight, it keeps whole snippets or passages and
+marks omitted source text in the tool result.
+
 Runtime checks the retained snapshots before publishing grounded claims or
 returning verified evidence alone. On worker reclaim, the specialist restores
 settled calls from receipts and retains charges for uncertain provider work.

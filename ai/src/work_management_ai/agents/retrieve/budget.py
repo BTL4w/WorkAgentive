@@ -73,6 +73,7 @@ class RetrievalCheckpoint(RetrievalContract):
     source_failed: bool = False
     goal_input: RetrieveInput | None = None
     goal_message_hash: Fingerprint | None = None
+    observation_format: Literal["passages.v1"] | None = None
     loop_step: int = Field(default=0, ge=0, le=5)
     loop_attempt: int = Field(default=0, ge=0, le=2)
     loop_final: RetrieveFinalResponse | None = None
