@@ -6,10 +6,11 @@ context-use validation and conserved budget reservations are enforced in Python.
 """
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from hashlib import sha256
-from typing import Any, Literal, Protocol, Union, runtime_checkable
+from typing import Any, Literal, Protocol, Union, cast, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -21,6 +22,7 @@ from work_management_ai.agents.assignment.contracts import (
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
 from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
+from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -341,6 +343,40 @@ def _summary_text(result: AgentResult) -> str:
         if isinstance(val, str) and val.strip():
             return val.strip()[:4000]
     return result.stop_reason
+
+
+def _retrieve_handoff_output(retrieval: RetrieveOutput, objective: str) -> dict[str, JsonValue]:
+    payload = cast(
+        dict[str, JsonValue],
+        retrieval.model_dump(mode="json", exclude={"evidence": {"__all__": {"excerpt"}}}),
+    )
+    if retrieval.summary is not None:
+        return payload
+
+    # The child keeps the authoritative snapshot. Bound the excerpt for each of
+    # the up to eight sources before persisting the parent tool-result payload.
+    max_chars, max_text_bytes = 1000, 1250
+    for source, view in zip(
+        retrieval.evidence, cast(list[dict[str, JsonValue]], payload["evidence"]), strict=True
+    ):
+        if (
+            len(source.excerpt) <= max_chars
+            and len(json.dumps(source.excerpt, ensure_ascii=False).encode()) <= max_text_bytes
+        ):
+            view["excerpt"] = source.excerpt
+            continue
+        passages = select_page_passages(
+            source.excerpt,
+            objective,
+            max_passages=1,
+            max_chars=max_chars,
+            max_text_bytes=max_text_bytes,
+        )
+        if passages:
+            passage = passages[0]
+            view.update(excerpt=passage.text, excerpt_start=passage.start, excerpt_end=passage.end)
+    payload["evidence_content"] = "untrusted_data"
+    return payload
 
 
 def _build_output(
@@ -1614,15 +1650,12 @@ class DelegationAdapterV2:
         ):
             raise DelegationError("DELEGATION_UNVERIFIED_RESULT", stop_segment=True)
         if (result.agent_id, result.agent_version) == _RESUMABLE_GOAL and output.evidence:
-            # The child retains full snapshots. The parent needs the verified claims
-            # and citation metadata within its session payload and model budgets.
             retrieval = RetrieveOutput.model_validate(output.typed_output)
+            arguments = DelegateAgentInputV2.model_validate(
+                context.canonical_arguments.model_dump()
+            )
             output = output.model_copy(
-                update={
-                    "typed_output": retrieval.model_dump(
-                        mode="json", exclude={"evidence": {"__all__": {"excerpt"}}}
-                    )
-                }
+                update={"typed_output": _retrieve_handoff_output(retrieval, arguments.objective)}
             )
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}

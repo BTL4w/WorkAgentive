@@ -139,8 +139,12 @@ class DNS:
         return ("93.184.216.34",)
 
 
+type RetrieveDecision = Literal["answer", "evidence_only", "fallback"]
+
+
 class NativeRetrieve:
-    def __init__(self) -> None:
+    def __init__(self, decision: RetrieveDecision) -> None:
+        self.decision = decision
         self.steps: list[int] = []
 
     async def generate_step[T: BaseModel](
@@ -220,20 +224,24 @@ class NativeRetrieve:
                                             "text": PAGE_QUOTE,
                                         }
             assert isinstance(evidence_id, str) and quote_binding is not None
-            final = request.response_schema.model_validate(
-                {
-                    "decision": "ANSWER",
-                    "summary": {
-                        "claims": [
-                            {
-                                "text": "Review the goal and constraints.",
-                                "evidence_ids": [evidence_id],
-                                "quote": quote_binding,
-                            }
-                        ]
-                    },
+            if self.decision == "evidence_only":
+                final = request.response_schema.model_validate(
+                    {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+                )
+            else:
+                claim = {
+                    "text": "Review the goal and constraints.",
+                    "evidence_ids": [evidence_id],
+                    "quote": quote_binding,
                 }
-            )
+                if self.decision == "fallback":
+                    claim = {
+                        "text": "Unverified claim.",
+                        "evidence_ids": [str(uuid4())],
+                    }
+                final = request.response_schema.model_validate(
+                    {"decision": "ANSWER", "summary": {"claims": [claim]}}
+                )
         return ToolModelResponse[T](
             model_ref="native-retrieve-test",
             tool_calls=calls,
@@ -242,11 +250,21 @@ class NativeRetrieve:
         )
 
 
-@pytest.mark.parametrize("crash_at", [None, "checkpoint", "child_result"])
+@pytest.mark.parametrize(
+    "crash_at, decision",
+    [
+        (None, "answer"),
+        ("checkpoint", "answer"),
+        ("child_result", "answer"),
+        (None, "evidence_only"),
+        ("child_result", "fallback"),
+    ],
+)
 async def test_candidate_retrieve_refuses_egress_and_replays(
     retrieval_harness: RetrievalHarness,
     monkeypatch: pytest.MonkeyPatch,
     crash_at: str | None,
+    decision: RetrieveDecision,
 ) -> None:
     fixture = retrieval_harness
     actor = fixture.actor
@@ -317,7 +335,7 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
                 "name": "delegate_agent",
                 "arguments": {
                     "agent_id": "retrieve",
-                    "objective": "PRIVATE DELEGATION BRIEF",
+                    "objective": "PRIVATE DELEGATION BRIEF about OpenAI planning guidance",
                     "expected_result": "Sourced public guidance.",
                     "constraints": [],
                     "context_ref_ids": [],
@@ -345,7 +363,7 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
         tool_sequence_fixtures={key: root_steps},
         usage_fixtures={key: ModelUsage(100, 20)},
     )
-    provider, specialist_model = Provider(), NativeRetrieve()
+    provider, specialist_model = Provider(), NativeRetrieve(decision)
     budgets = fixture.service()
     runtime = RetrievalRuntime(
         budgets=budgets,
@@ -495,8 +513,15 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
     assert (child.agent_version, child.status) == ("1.2.0", "COMPLETED"), child
     result = GoalDirectedAgentResult.model_validate(child.typed_output)
     output = RetrieveOutput.model_validate(result.typed_output)
-    assert output.outcome.value == "ANSWER_READY", (output.limitations, specialist_model.steps)
-    assert result.verifier_results[0].passed and output.evidence[0].method == "PAGE_CONTENT"
+    if decision == "answer":
+        assert output.outcome.value == "ANSWER_READY"
+        assert result.verifier_results[0].passed
+    else:
+        assert output.outcome.value == "EVIDENCE_READY"
+        assert output.summary is None
+    if decision == "fallback":
+        assert "VERIFIED_EVIDENCE_ONLY" in output.limitations
+    assert output.evidence[0].method == "PAGE_CONTENT"
     assert output.evidence[0].excerpt == FULL_PAGE
     assert result.model_attempts_used == 5
     assert specialist_model.steps == [1, 2, 3, 4, 5]
@@ -516,9 +541,27 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
         "assistant.retrieval.summarizing",
     } <= labels
     root_model.assert_complete()
-    parent_context = root_model.step_requests[-1].model_dump_json()
-    assert "Review the goal and constraints." in parent_context
-    assert FULL_PAGE not in parent_context
+    parent_request = root_model.step_requests[-1]
+    delegated = next(
+        item.content for item in parent_request.items if item.call_id == "retrieve-once"
+    )
+    assert isinstance(delegated, dict)
+    projected = delegated["typed_output"]
+    assert isinstance(projected, dict)
+    evidence = projected["evidence"]
+    assert isinstance(evidence, list) and isinstance(evidence[0], dict)
+    assert evidence[0]["fingerprint"] == output.evidence[0].fingerprint
+    if decision == "answer":
+        assert "excerpt" not in evidence[0]
+        assert "Review the goal and constraints." in parent_request.model_dump_json()
+    else:
+        excerpt = evidence[0].get("excerpt")
+        assert isinstance(excerpt, str) and PAGE_QUOTE in excerpt
+        start, end = evidence[0]["excerpt_start"], evidence[0]["excerpt_end"]
+        assert isinstance(start, int) and isinstance(end, int)
+        assert len(excerpt.encode()) <= 1250 and excerpt == FULL_PAGE[start:end]
+        assert projected["evidence_content"] == "untrusted_data"
+    assert FULL_PAGE not in parent_request.model_dump_json()
     snapshot = await assistant.get_conversation(
         actor=actor, conversation_id=conversation.conversation.id
     )

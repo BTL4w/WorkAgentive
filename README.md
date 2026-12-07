@@ -77,8 +77,10 @@ whole, Retrieve can send a shorter relevant excerpt and mark the omission.
 The source URL can still be used for a page read.
 
 Runtime checks the retained snapshots before publishing grounded claims or
-returning verified evidence alone. On worker reclaim, the specialist restores
-settled calls from receipts and retains charges for uncertain provider work.
+returning verified evidence alone. The Orchestrator receives source metadata
+with a grounded summary and bounded source excerpts for an evidence-only result.
+On worker reclaim, the specialist restores settled calls from receipts and
+retains charges for uncertain provider work.
 Retrieve `1.0.0` and `1.1.0` continue to replay through their pinned workflow.
 Apply the Retrieve budget and interval recovery migrations before starting
 updated workers.
