@@ -1,5 +1,6 @@
 """Passage selection keeps source coordinates for citation verification."""
 
+import json
 from itertools import pairwise
 
 import pytest
@@ -83,3 +84,12 @@ def test_ranked_passages_have_stable_order_and_nonoverlapping_offsets() -> None:
 @pytest.mark.parametrize(("text", "limit"), [("", 3), ("\t \n", 3), ("Article", 0)])
 def test_empty_passage_selection(text: str, limit: int) -> None:
     assert select_page_passages(text, "article", max_passages=limit) == ()
+
+
+def test_passage_byte_bound_accounts_for_unicode_and_json_escaping() -> None:
+    text = ('Triển khai "giai đoạn mới" 📅.\n' * 100).strip()
+    passages = select_page_passages(text, "triển khai", max_chars=1000, max_text_bytes=1250)
+    assert passages
+    for passage in passages:
+        assert text[passage.start : passage.end] == passage.text
+        assert len(json.dumps(passage.text, ensure_ascii=False).encode()) <= 1250

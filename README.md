@@ -71,8 +71,10 @@ Retrieve keeps each Exa search snippet intact when it fits the remaining model
 budget. For a page, it ranks passages locally with BM25 using the search query
 that surfaced the URL and the original request. It sends up to three passages
 of up to 1,000 characters each with their offsets into the original snapshot.
-When the remaining budget is tight, it keeps whole snippets or passages and
-marks omitted source text in the tool result.
+It also caps each passage by its encoded size so three passages from a
+multibyte page can fit the evidence budget. If a search snippet cannot fit
+whole, Retrieve can send a shorter relevant excerpt and mark the omission.
+The source URL can still be used for a page read.
 
 Runtime checks the retained snapshots before publishing grounded claims or
 returning verified evidence alone. On worker reclaim, the specialist restores

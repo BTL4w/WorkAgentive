@@ -25,8 +25,8 @@ def _evidence_priority(item: ToolItem) -> int:
     )
 
 
-def evidence_priority(history: tuple[ToolItem, ...]) -> int:
-    return max(map(_evidence_priority, history), default=0)
+def has_page_passages(history: tuple[ToolItem, ...]) -> bool:
+    return any(_evidence_priority(item) == 2 for item in history)
 
 
 def evidence_within_budget(history: tuple[ToolItem, ...], text_budget: int) -> tuple[ToolItem, ...]:
@@ -44,6 +44,7 @@ def evidence_within_budget(history: tuple[ToolItem, ...], text_budget: int) -> t
         selected: list[JsonValue] = []
         for source in sources:
             view = dict(source)
+            shorter = view.pop("fallback_highlight", None)
             if isinstance(highlight := view.pop("highlight", None), str):
                 cost = _value_cost(highlight, "highlight")
                 if cost <= text_budget:
@@ -51,6 +52,11 @@ def evidence_within_budget(history: tuple[ToolItem, ...], text_budget: int) -> t
                     view["highlight"] = highlight
                 else:
                     view["content_omitted"] = True
+                    if isinstance(shorter, str):
+                        cost = _value_cost(shorter, "highlight")
+                        if cost <= text_budget:
+                            text_budget -= cost
+                            view["highlight"] = shorter
             elif isinstance(passages := view.pop("passages", None), list):
                 kept: list[tuple[int, dict[str, JsonValue]]] = []
                 # Internally passages are stored by rank. The model sees source order.

@@ -35,7 +35,7 @@ from work_management_ai.agents.retrieve.harness import (
     RetrieveRun,
     safe_retrieval_code,
 )
-from work_management_ai.agents.retrieve.observation import evidence_priority, evidence_within_budget
+from work_management_ai.agents.retrieve.observation import evidence_within_budget, has_page_passages
 from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.retrieve.prompts.system_v1 import (
     SYSTEM_V2,
@@ -99,6 +99,8 @@ _BUDGET_STOPS = frozenset(
 )
 _URL = TypeAdapter[str](PublicURL)
 _EMPTY_RESULTS = frozenset({"NOT_FOUND", "CACHE_UNAVAILABLE", "SOURCE_FILTER_MISMATCH"})
+# Leave room for the offsets and JSON keys of three passages inside 4,000 bytes.
+_PASSAGE_TEXT_BYTES = 1250
 
 
 def _highlight(source: WebEvidence) -> dict[str, JsonValue]:
@@ -335,7 +337,9 @@ class RetrieveToolRun(RetrieveRun):
         final_bound = _input_bound(final_request)
         text_budget = remaining_input - _input_bound(request) - (final_bound if tools else 0)
         fitted = evidence_within_budget(history, min(limits.max_evidence_tokens, text_budget))
-        if tools and (text_budget < 0 or evidence_priority(fitted) < evidence_priority(history)):
+        if tools and (
+            text_budget < 0 or (has_page_passages(history) and not has_page_passages(fitted))
+        ):
             # Give the current decision the evidence already paid for when a further
             # tool step would leave only metadata of that evidence in the prompt.
             request = final_request
@@ -483,7 +487,7 @@ class RetrieveToolRun(RetrieveRun):
                     partial=bool(degraded and eligible),
                     source_failed=bool(degraded and not sources),
                 )
-        return self._observation(result.status, code, eligible, warnings, step=saved.step)
+        return self._observation(result.status, code, eligible, warnings, saved=saved)
 
     def _observation(
         self,
@@ -492,7 +496,7 @@ class RetrieveToolRun(RetrieveRun):
         sources: tuple[WebEvidence, ...] = (),
         warnings: tuple[str, ...] = (),
         *,
-        step: int | None = None,
+        saved: SavedToolCall | None = None,
     ) -> ToolObservation:
         if status == "SUCCEEDED" and not sources:
             code = warnings[0] if warnings else "NOT_FOUND"
@@ -502,25 +506,39 @@ class RetrieveToolRun(RetrieveRun):
                 "safe_code": code,
                 "limitations": list[JsonValue](warnings),
                 "untrusted_data": list[JsonValue](
-                    self._observed_source(source, step) for source in sources
+                    self._observed_source(source, saved) for source in sources
                 ),
             },
             succeeded=status == "SUCCEEDED" and (bool(sources) or code == "NOT_FOUND"),
             expose_arguments=status != "REJECTED",
         )
 
-    def _observed_source(self, source: WebEvidence, step: int | None) -> dict[str, JsonValue]:
+    def _observed_source(
+        self, source: WebEvidence, saved: SavedToolCall | None
+    ) -> dict[str, JsonValue]:
         view = _highlight(source)
         if self.budget.checkpoint.observation_format != "passages.v1":
             return view
+        assert saved is not None and saved.step is not None
         if source.method == "SEARCH_SNIPPET":
             view["highlight"] = source.excerpt
+            if len(source.excerpt.encode()) > _PASSAGE_TEXT_BYTES:
+                query = WebSearchInput.model_validate(saved.typed_input).query
+                shorter = select_page_passages(
+                    source.excerpt,
+                    query,
+                    max_passages=1,
+                    max_chars=1000,
+                    max_text_bytes=_PASSAGE_TEXT_BYTES,
+                )
+                if shorter:
+                    view["fallback_highlight"] = shorter[0].text
             return view
-        assert step is not None
         selected = select_page_passages(
             source.excerpt,
-            self._page_query(source, step),
+            self._page_query(source, saved.step),
             max_chars=1000,
+            max_text_bytes=_PASSAGE_TEXT_BYTES,
         )
         del view["highlight"]
         # Preserve ranking for context budgeting. Model history returns source order.

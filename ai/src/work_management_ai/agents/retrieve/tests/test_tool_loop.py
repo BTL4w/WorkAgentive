@@ -504,25 +504,41 @@ async def test_existing_checkpoint_replays_with_legacy_highlight() -> None:
 
 
 @pytest.mark.asyncio
-async def test_oversized_snippet_keeps_locator_without_cutting_its_text() -> None:
+async def test_oversized_snippet_supplies_relevant_text_and_keeps_page_reads_available() -> None:
     request = goal()
-    snippet = source("Oversized provider snippet. " * 1700)
-    tools, usage = Tools(handoff(), (snippet,)), StepUsage()
+    snippet = source(
+        "Navigation and archive links. " * 170 + "\n\nThe public planning deadline is 30 June."
+    )
+    page = source("The public planning deadline is 30 June.", method="PAGE_CONTENT")
+    tools, usage = Tools(handoff(), (snippet,), (page,)), StepUsage()
     tools.actor = request.actor
 
-    def finish(step: ToolModelRequest[BaseModel]) -> object:
+    def read_page(step: ToolModelRequest[BaseModel]) -> ToolCall:
         observation = next(item.content for item in step.items if item.call_id == "long")
         assert isinstance(observation, dict)
         sources = observation["untrusted_data"]
         assert isinstance(sources, list) and isinstance(sources[0], dict)
         observed = sources[0]
         assert observed["url"] == snippet.canonical_url
-        assert observed["content_omitted"] is True and "highlight" not in observed
-        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+        assert observed["content_omitted"] is True
+        highlight = observed["highlight"]
+        assert isinstance(highlight, str) and "deadline is 30 June" in highlight
+        assert 0 < len(highlight.encode()) <= 1500
+        assert "fallback_highlight" not in observed
+        assert "web.read_pages@1" in {tool.reference for tool in step.tools}
+        return ToolCall(
+            call_id="read",
+            name="web__read_pages",
+            arguments={"urls": [page.canonical_url]},
+        )
 
-    native = Native(lambda _: search("long", "public planning"), finish)
+    native = Native(
+        lambda _: search("long", "public planning deadline"),
+        read_page,
+        lambda _: {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"},
+    )
     result = await harness(native, tools, usage, request).run(request)
-    assert RetrieveOutput.model_validate(result.typed_output).evidence == (snippet,)
+    assert RetrieveOutput.model_validate(result.typed_output).evidence == (page,)
 
 
 @pytest.mark.asyncio
@@ -564,3 +580,39 @@ async def test_page_batch_still_delivers_passages_after_a_large_search() -> None
     output = RetrieveOutput.model_validate(result.typed_output)
     assert output.outcome.value == "EVIDENCE_READY"
     assert output.evidence[0].method == "PAGE_CONTENT"
+
+
+@pytest.mark.asyncio
+async def test_vietnamese_page_fits_three_passages_under_evidence_budget() -> None:
+    request = goal().model_copy(update={"locale": "vi"})
+    snippet = source("Thời hạn triển khai dự án.")
+    paragraph = "Việc triển khai dự án cần được kiểm tra kỹ lưỡng trước thời hạn. "
+    page = source(paragraph * 80, method="PAGE_CONTENT")
+    tools, usage = Tools(handoff(), (snippet,), (page,)), StepUsage()
+    tools.actor = request.actor
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        observation = next(item.content for item in step.items if item.call_id == "read")
+        assert isinstance(observation, dict)
+        sources = observation["untrusted_data"]
+        assert isinstance(sources, list) and isinstance(sources[0], dict)
+        passages = sources[0]["passages"]
+        assert isinstance(passages, list) and len(passages) == 3
+        for passage in passages:
+            assert isinstance(passage, dict)
+            start, end, text = passage["start"], passage["end"], passage["text"]
+            assert isinstance(start, int) and isinstance(end, int) and isinstance(text, str)
+            assert text == page.excerpt[start:end] and len(text) <= 1000
+        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+
+    native = Native(
+        lambda _: search("vietnamese", "thời hạn triển khai dự án"),
+        lambda _: ToolCall(
+            call_id="read",
+            name="web__read_pages",
+            arguments={"urls": [page.canonical_url]},
+        ),
+        finish,
+    )
+    result = await harness(native, tools, usage, request).run(request)
+    assert RetrieveOutput.model_validate(result.typed_output).evidence == (page,)

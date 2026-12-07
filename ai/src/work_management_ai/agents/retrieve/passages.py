@@ -1,5 +1,6 @@
 """Rank original page slices locally and retain their citation offsets."""
 
+import json
 import re
 import unicodedata
 from collections import Counter
@@ -30,12 +31,31 @@ def _slice(text: str, start: int, end: int) -> PagePassage:
     return PagePassage(start, start + len(trimmed), trimmed)
 
 
-def _windows(text: str, start: int, max_chars: int) -> Iterator[PagePassage]:
+def _fit_end(text: str, start: int, end: int, max_text_bytes: int | None) -> int:
+    if max_text_bytes is None or _json_text_size(text[start:end]) <= max_text_bytes:
+        return end
+    low = start
+    while low + 1 < end:
+        middle = (low + end) // 2
+        if _json_text_size(text[start:middle]) <= max_text_bytes:
+            low = middle
+        else:
+            end = middle
+    return low
+
+
+def _json_text_size(value: str) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def _windows(
+    text: str, start: int, max_chars: int, max_text_bytes: int | None
+) -> Iterator[PagePassage]:
     overlap = min(100, max_chars // 4)
     while start < len(text):
-        end = min(start + max_chars, len(text))
+        end = _fit_end(text, start, min(start + max_chars, len(text)), max_text_bytes)
         if end < len(text):
-            search_start = end - overlap
+            search_start = end - min(overlap, (end - start) // 4)
             newline = text.rfind("\n", search_start, end)
             sentence_end = max(
                 text.rfind(separator, search_start, end) for separator in (". ", "! ", "? ")
@@ -52,7 +72,7 @@ def _windows(text: str, start: int, max_chars: int) -> Iterator[PagePassage]:
             yield passage
         if end == len(text):
             break
-        start = end - overlap
+        start = end - min(overlap, (end - start) // 4)
 
 
 def _rank(passages: tuple[PagePassage, ...], query: str) -> list[PagePassage]:
@@ -84,12 +104,17 @@ def _rank(passages: tuple[PagePassage, ...], query: str) -> list[PagePassage]:
 
 
 def select_page_passages(
-    text: str, query: str, *, max_passages: int = 3, max_chars: int = 800
+    text: str,
+    query: str,
+    *,
+    max_passages: int = 3,
+    max_chars: int = 800,
+    max_text_bytes: int | None = None,
 ) -> tuple[PagePassage, ...]:
     """Return nonoverlapping, exact excerpts in source order."""
-    if max_passages <= 0 or max_chars <= 0:
+    if max_passages <= 0 or max_chars <= 0 or (max_text_bytes is not None and max_text_bytes < 8):
         return ()
-    windows = tuple(_windows(text, 0, max_chars))
+    windows = tuple(_windows(text, 0, max_chars, max_text_bytes))
     ranked = _rank(windows, query)
     if not ranked:
         # Skip short navigation lines when a more substantial line is available.
@@ -97,7 +122,7 @@ def select_page_passages(
             trimmed = line[0].strip()
             if len(trimmed) >= min(80, max_chars):
                 start = line.start() + len(line[0]) - len(line[0].lstrip())
-                return (next(_windows(text, start, max_chars)),)
+                return (next(_windows(text, start, max_chars, max_text_bytes)),)
         return windows[:1]
 
     selected: list[PagePassage] = []
