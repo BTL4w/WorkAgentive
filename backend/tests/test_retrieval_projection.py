@@ -1,8 +1,10 @@
 """Real snapshot projection for transcript/replay; no provider I/O during hydration."""
 
 # pyright: reportPrivateUsage=false
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 
@@ -10,6 +12,84 @@ from tests.retrieval_fixtures import RetrievalHarness, pytestmark, retrieval_har
 from tests.test_retrieval_replay_integration import _executor_parts, _request
 
 __all__ = ["pytestmark", "retrieval_harness"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url_path_length", [200, 1900], ids=["shorten", "redact-overflow"])
+async def test_hydrated_retrieval_cards_fit_message_limit(
+    retrieval_harness: RetrievalHarness, monkeypatch: pytest.MonkeyPatch, url_path_length: int
+) -> None:
+    from app.modules.assistant.adapters.retrieval_projection import RetrievalBlockProjector
+    from app.modules.assistant.domain.models import AssistantMessage, MessageRole
+    from app.modules.identity.domain.auth import AuthenticatedActor
+    from work_management_ai.runtime.contracts import RetrievalAnswerResponseBlock, RetrievalSource
+
+    h = retrieval_harness
+    excerpt = "B" * 200 + "😀" * 260
+    hydrated = {
+        str(card.context_run_id): card.model_dump(mode="json")
+        for card in (
+            RetrievalAnswerResponseBlock(
+                context_run_id=uuid4(),
+                outcome="EVIDENCE_READY",
+                sources=tuple(
+                    RetrievalSource(
+                        evidence_id=uuid4(),
+                        title="A" * 120 + "😀" * 380,
+                        canonical_url=f"https://example.org/{index}/" + "a" * url_path_length,
+                        method="SEARCH_SNIPPET",
+                        excerpt=excerpt,
+                    )
+                    for index in range(5)
+                ),
+                observed_at=datetime.now(UTC),
+            )
+            for _ in range(4)
+        )
+    }
+    stored = tuple(
+        {
+            "kind": "retrieval_answer",
+            "context_run_id": card_id,
+            "source_refs": [
+                {"evidence_id": source["evidence_id"], "fingerprint": "a" * 64}
+                for source in card["sources"]
+            ],
+        }
+        for card_id, card in hydrated.items()
+    )
+
+    async def hydrate(
+        self: RetrievalBlockProjector,
+        actor: AuthenticatedActor,
+        value: dict[str, Any],
+        *,
+        display: bool,
+    ) -> dict[str, Any]:
+        assert actor == h.actor and display
+        return hydrated[value["context_run_id"]]
+
+    monkeypatch.setattr(RetrievalBlockProjector, "_hydrate", hydrate)
+    projector = RetrievalBlockProjector(h.service())
+    message = AssistantMessage(
+        id=h.message_id,
+        organization_id=h.actor.organization_id,
+        conversation_id=h.job.conversation_id,
+        sequence=1,
+        role=MessageRole.ASSISTANT,
+        content_blocks=stored,
+    )
+    published = replace(message, content_blocks=tuple(await projector.project(h.actor, stored)))
+    cards = tuple(RetrievalAnswerResponseBlock.model_validate(b) for b in published.content_blocks)
+    assert tuple(str(card.context_run_id) for card in cards) == tuple(hydrated)
+    if url_path_length == 200:
+        assert all(card.availability == "AVAILABLE" and len(card.sources) == 5 for card in cards)
+        assert cards[0].sources[0].excerpt == excerpt
+        assert cards[-1].sources[0].excerpt == excerpt[:200]
+    else:
+        assert cards[0].availability == "AVAILABLE" and len(cards[0].sources) == 5
+        assert cards[-1].availability == "UNAVAILABLE" and not cards[-1].sources
+    assert hydrated[str(cards[-1].context_run_id)]["sources"][0]["excerpt"] == excerpt
 
 
 @pytest.mark.asyncio

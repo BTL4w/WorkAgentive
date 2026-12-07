@@ -1,19 +1,24 @@
 """Existing evidence blocks are projected through current source access on every read."""
 
+import json
 from typing import Any, Literal, cast
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.modules.assistant.domain.models import MAX_PUBLIC_PAYLOAD_BYTES, json_payload_bytes
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.retrieval.application.budget_service import RetrievalBudgetService
 from app.modules.retrieval.domain.state import RetrievalSnapshot
 from work_management_ai.agents.retrieve.contracts import SourceBinding
+from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.runtime.contracts import (
     RetrievalAnswerResponseBlock,
     RetrievalClaim,
     RetrievalSource,
 )
+
+_SHORT_EXCERPT_CHARS = 200
 
 
 def _source(snapshot: RetrievalSnapshot) -> RetrievalSource:
@@ -27,6 +32,66 @@ def _source(snapshot: RetrievalSnapshot) -> RetrievalSource:
         published_at=source.published_at,
         source_fetched_at=source.source_fetched_at,
     )
+
+
+def _display_source(source: RetrievalSource, claims: tuple[RetrievalClaim, ...]) -> RetrievalSource:
+    # Keep full snapshots out of the size-limited conversation and event views.
+    if (
+        len(source.excerpt) <= 1000
+        and len(json.dumps(source.excerpt, ensure_ascii=False).encode()) <= 1250
+    ):
+        return source
+    query = " ".join(claim.text for claim in claims if source.evidence_id in claim.evidence_ids)
+    passages = select_page_passages(
+        source.excerpt, query or source.title, max_passages=1, max_chars=1000, max_text_bytes=1250
+    )
+    return source.model_copy(
+        update={"excerpt": passages[0].text if passages else source.excerpt[:_SHORT_EXCERPT_CHARS]}
+    )
+
+
+def _fit_retrieval_cards(blocks: list[Any]) -> list[Any]:
+    indexes = [
+        index
+        for index, block in enumerate(blocks)
+        if isinstance(block, dict)
+        and cast(dict[str, Any], block).get("kind") == "retrieval_answer"
+        and cast(dict[str, Any], block).get("availability") == "AVAILABLE"
+    ]
+    if not indexes:
+        return blocks
+    # Ref-only storage can fit even when the same message expands past the public limit.
+    excess = json_payload_bytes(blocks) - MAX_PUBLIC_PAYLOAD_BYTES
+    if excess <= 0:
+        return blocks
+    for index in reversed(indexes):
+        block = cast(dict[str, Any], blocks[index])
+        sources = cast(list[dict[str, Any]], block["sources"])
+        compact: dict[str, Any] = {
+            **block,
+            "sources": [
+                {**source, "excerpt": source["excerpt"][:_SHORT_EXCERPT_CHARS]}
+                for source in sources
+            ],
+        }
+        blocks[index] = compact
+        excess -= json_payload_bytes(block) - json_payload_bytes(compact)
+        if excess <= 0:
+            return blocks
+    for index in reversed(indexes):
+        block = cast(dict[str, Any], blocks[index])
+        compact = {
+            **block,
+            "availability": "UNAVAILABLE",
+            "claims": [],
+            "sources": [],
+            "limitations": [],
+        }
+        blocks[index] = compact
+        excess -= json_payload_bytes(block) - json_payload_bytes(compact)
+        if excess <= 0:
+            break
+    return blocks
 
 
 class StoredRetrievalAnswer(BaseModel):
@@ -109,7 +174,14 @@ class RetrievalBlockProjector:
             return await self.previous.project(actor, prepared)
         return prepared
 
-    async def _hydrate(self, actor: AuthenticatedActor, value: dict[str, Any]) -> dict[str, Any]:
+    async def recover_retrieval_answer(
+        self, actor: AuthenticatedActor, value: dict[str, Any], /
+    ) -> dict[str, Any]:
+        return await self._hydrate(actor, value, display=False)
+
+    async def _hydrate(
+        self, actor: AuthenticatedActor, value: dict[str, Any], *, display: bool
+    ) -> dict[str, Any]:
         stored = StoredRetrievalAnswer.model_validate(value)
         try:
             snapshots = await self.budgets.projection_sources(
@@ -119,6 +191,8 @@ class RetrievalBlockProjector:
                 expected_hashes=tuple(ref.fingerprint for ref in stored.source_refs),
             )
             sources = tuple(_source(snapshot) for snapshot in snapshots)
+            if display:
+                sources = tuple(_display_source(source, stored.claims) for source in sources)
             return RetrievalAnswerResponseBlock.model_validate(
                 {**stored.model_dump(exclude={"source_refs"}), "sources": sources}
             ).model_dump(mode="json")
@@ -142,7 +216,8 @@ class RetrievalBlockProjector:
 
     async def project(self, actor: AuthenticatedActor, value: Any) -> Any:
         if isinstance(value, (list, tuple)):
-            return [await self.project(actor, item) for item in cast(list[Any], value)]
+            blocks = [await self.project(actor, item) for item in cast(list[Any], value)]
+            return _fit_retrieval_cards(blocks)
         if not isinstance(value, dict):
             return value
         value = cast(dict[str, Any], value)
@@ -159,7 +234,7 @@ class RetrievalBlockProjector:
                     if "source_refs" in value
                     else await self.prepare_for_storage(actor, value)
                 )
-                return await self._hydrate(actor, stored)
+                return await self._hydrate(actor, stored, display=True)
             except ValueError:
                 return {
                     "kind": "text",

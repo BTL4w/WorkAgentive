@@ -188,6 +188,40 @@ class ModelInvalidToolCallsError(ModelInvalidOutputError):
         self.code = code
         self.items = items
 
+    @classmethod
+    def from_rejections(
+        cls,
+        calls: tuple[ToolCall, ...],
+        rejected: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
+        *,
+        usage: ModelUsage | None,
+    ) -> Self:
+        # Invalid arguments may contain sensitive values or keys. Replay only call identity.
+        call_items = tuple(
+            ToolItem(kind="tool_call", call=call.model_copy(update={"arguments": {}}))
+            for call in calls
+        )
+        results: list[ToolItem] = []
+        for call in calls:
+            code, issues = rejected.get(call.call_id, ("TOOL_BATCH_REJECTED", ()))
+            results.append(
+                ToolItem(
+                    kind="tool_result",
+                    call_id=call.call_id,
+                    content={
+                        "status": "REJECTED",
+                        "safe_code": code,
+                        "issues": [{"field": field, "rule": rule} for field, rule in issues],
+                    },
+                )
+            )
+        return cls(
+            next(iter(rejected.values()))[0],
+            (*call_items, *results),
+            usage=usage,
+            schema_issues=tuple(issue for _, issues in rejected.values() for issue in issues),
+        )
+
 
 def validate_tool_calls(
     tools: tuple[ToolSchema, ...], calls: tuple[ToolCall, ...], *, usage: ModelUsage | None = None
@@ -212,32 +246,18 @@ def validate_tool_calls(
                     output_schema_issues(error, schema.input_contract),
                 )
 
-    if not rejected:
-        return
-    # Only replay call identity. Invalid arguments may contain sensitive values or keys.
-    call_items = tuple(
-        ToolItem(kind="tool_call", call=call.model_copy(update={"arguments": {}})) for call in calls
-    )
-    results: list[ToolItem] = []
+    if rejected:
+        raise ModelInvalidToolCallsError.from_rejections(calls, rejected, usage=usage)
+
+
+def validate_response_call_ids(
+    items: tuple[ToolItem, ...], calls: tuple[ToolCall, ...], *, usage: ModelUsage | None
+) -> None:
+    used = {item.call.call_id for item in items if item.call is not None}
     for call in calls:
-        code, issues = rejected.get(call.call_id, ("TOOL_BATCH_REJECTED", ()))
-        results.append(
-            ToolItem(
-                kind="tool_result",
-                call_id=call.call_id,
-                content={
-                    "status": "REJECTED",
-                    "safe_code": code,
-                    "issues": [{"field": field, "rule": rule} for field, rule in issues],
-                },
-            )
-        )
-    raise ModelInvalidToolCallsError(
-        next(iter(rejected.values()))[0],
-        (*call_items, *results),
-        usage=usage,
-        schema_issues=tuple(issue for _, issues in rejected.values() for issue in issues),
-    )
+        if call.call_id in used:
+            raise ModelInvalidOutputError("reused tool call ID", usage=usage)
+        used.add(call.call_id)
 
 
 def validate_response_calls[OutputT: BaseModel](
@@ -247,11 +267,7 @@ def validate_response_calls[OutputT: BaseModel](
     usage: ModelUsage | None = None,
 ) -> None:
     """Check all proposed calls against the declarations and IDs of this step."""
-    used = {item.call.call_id for item in request.items if item.call is not None}
-    for call in calls:
-        if call.call_id in used:
-            raise ModelInvalidOutputError("reused tool call ID", usage=usage)
-        used.add(call.call_id)
+    validate_response_call_ids(request.items, calls, usage=usage)
     validate_tool_calls(request.tools, calls, usage=usage)
 
 

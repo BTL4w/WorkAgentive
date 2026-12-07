@@ -283,7 +283,9 @@ class RetrievalBudgetService:
             raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
         if state.scope["message_hash"] != hashlib.sha256(scope.user_text.encode()).hexdigest():
             raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-        if scope.now >= _run_deadline(scope, state):
+        if scope.now >= _run_deadline(scope, state) and not (
+            allow_terminal and scope.uses_tool_loop and scope.completed_child_replay
+        ):
             raise RetrievalPolicyError("RETRIEVAL_DEADLINE_EXCEEDED")
         return scope, state
 
@@ -600,7 +602,10 @@ class RetrievalBudgetService:
                     if (
                         state is None
                         or not _accepts_lease(scope, state, lease, allow_terminal=True)
-                        or scope.now >= _run_deadline(scope, state)
+                        or (
+                            scope.now >= _run_deadline(scope, state)
+                            and not (scope.uses_tool_loop and scope.completed_child_replay)
+                        )
                     ):
                         raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
             await repo.audit("RETRIEVAL_EVIDENCE_REVALIDATED", expected_run_id)

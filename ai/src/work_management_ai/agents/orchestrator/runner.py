@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Protocol
 from uuid import UUID, uuid4, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import (
@@ -21,6 +22,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     PROMPT_VERSION,
     build_conversation_prompt,
 )
+from work_management_ai.agents.orchestrator.retrieval_projection import project_retrieval_answer
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     ModelFinalResponse,
     ObservedArtifactState,
@@ -33,6 +35,7 @@ from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
 )
+from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.model_gateway.answer_preview import (
     AnswerPreviewSink,
     answer_preview_scope,
@@ -56,12 +59,14 @@ from work_management_ai.runtime.context_exploration import ExplorationProjector
 from work_management_ai.runtime.contracts import (
     ActivityResponseBlock,
     AgentId,
+    AgentRunStatus,
     ContextReference,
     DailySummaryResponseBlock,
     InteractionOutcome,
     JsonValue,
     QuestionResponseBlock,
     ResponseBlock,
+    RetrievalAnswerResponseBlock,
     SafeErrorResponseBlock,
     TextResponseBlock,
     WorkEvidenceResponseBlock,
@@ -230,8 +235,38 @@ class _SegmentRun:
             self.admitted = None
 
 
-def _collect_delegation_evidence(run: _SegmentRun, result: DelegateAgentOutputV2) -> None:
+class RetrievalAnswerProjection(Protocol):
+    async def load_result(
+        self, result: DelegateAgentOutputV2, invocation_id: UUID, /
+    ) -> RetrieveOutput | None: ...
+
+    async def prepare_for_storage(
+        self, block: RetrievalAnswerResponseBlock, /
+    ) -> dict[str, JsonValue]: ...
+
+
+async def _collect_delegation_evidence(
+    run: _SegmentRun,
+    result: DelegateAgentOutputV2,
+    invocation_id: UUID,
+    retrieval_projection: RetrievalAnswerProjection | None,
+) -> None:
     run.observed_evidence.extend(result.evidence)
+    if (
+        retrieval_projection is not None
+        and result.agent_id is AgentId.RETRIEVE
+        and result.status is AgentRunStatus.COMPLETED
+        and not any(
+            isinstance(block, RetrievalAnswerResponseBlock)
+            and block.context_run_id == result.child_agent_run_id
+            for block in run.verified_blocks
+        )
+    ):
+        retrieval = await retrieval_projection.load_result(result, invocation_id)
+        if retrieval is not None and retrieval.question is None:
+            run.verified_blocks.append(
+                project_retrieval_answer(retrieval, context_run_id=result.child_agent_run_id)
+            )
     review = result.typed_output.get("planning_review")
     if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
         suggestion = ReviewSignalResult.model_validate(review).suggestion
@@ -372,6 +407,7 @@ class OrchestratorRunner:
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
         preview_factory: Callable[[], AnswerPreviewSink] | None = None,
+        retrieval_projection: RetrievalAnswerProjection | None = None,
     ) -> None:
         self.gateway = gateway
         self.catalog = catalog
@@ -391,6 +427,7 @@ class OrchestratorRunner:
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
         self.preview_factory = preview_factory
+        self.retrieval_projection = retrieval_projection
         self.limits: ToolLoopLimits = catalog.agent.manifest.runtime.limits
 
     async def run_segment(
@@ -666,7 +703,12 @@ class OrchestratorRunner:
                         _collect_context_evidence(run, obs)
                     elif record.invocation.tool_reference == "delegate_agent@2":
                         delegation = DelegateAgentOutputV2.model_validate(payload.output)
-                        _collect_delegation_evidence(run, delegation)
+                        await _collect_delegation_evidence(
+                            run,
+                            delegation,
+                            record.invocation.invocation_id,
+                            self.retrieval_projection,
+                        )
                         if self.evidence_sink is not None:
                             self.evidence_sink((*delegation.evidence, *delegation.artifact_refs))
                     elif record.invocation.tool_reference == "automation.preview@1":
@@ -1199,7 +1241,9 @@ class _GraphHandlers:
                 self._orch.projector.apply(head, obs)
         elif tool_ref == "delegate_agent@2":
             value = DelegateAgentOutputV2.model_validate(payload.output)
-            _collect_delegation_evidence(self._run, value)
+            await _collect_delegation_evidence(
+                self._run, value, outcome.invocation_id, self._orch.retrieval_projection
+            )
             if self._orch.evidence_sink is not None:
                 self._orch.evidence_sink((*value.evidence, *value.artifact_refs))
         elif tool_ref == "automation.preview@1":
@@ -1311,6 +1355,15 @@ class _GraphHandlers:
                 "route": "fallback",
             }
 
+        publication = published.model_dump(mode="json")
+        retrieval_projection = self._orch.retrieval_projection
+        if retrieval_projection is not None:
+            publication["output"]["blocks"] = [
+                await retrieval_projection.prepare_for_storage(block)
+                if isinstance(block, RetrievalAnswerResponseBlock)
+                else block.model_dump(mode="json")
+                for block in published.output.blocks
+            ]
         records = await self._orch.store.read(self._run.scope, after_sequence=0)
         seq = records[-1].sequence if records else 0
         msg_ref = await self._orch.store.put_payload(
@@ -1319,7 +1372,7 @@ class _GraphHandlers:
                 role="assistant",
                 text=candidate.summary,
                 references=model_evidence,
-                verified_publication=published.model_dump(mode="json"),
+                verified_publication=publication,
             ).model_dump(mode="json"),
             classification="RAW_CONTEXT",
             kind="MODEL_OUTPUT",

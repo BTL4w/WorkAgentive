@@ -69,6 +69,10 @@ class StubChat:
         self.messages: list[BaseMessage] | None = None
         self.calls = 0
 
+    def bind(self, **kwargs: object) -> "StubChat":
+        self.binding = kwargs
+        return self
+
     def bind_tools(
         self,
         tools: list[dict[str, object]],
@@ -827,23 +831,14 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "extra_tool, arguments",
-    [(True, {"text": "valid"}), (False, {})],
-    ids=["mixed-with-an-action", "invalid-final-arguments"],
-)
-async def test_openrouter_rejects_invalid_final_tool_responses(
-    extra_tool: bool, arguments: dict[str, str]
-) -> None:
-    calls = [{"name": "_submit_final", "args": arguments, "id": "final"}]
-    if extra_tool:
-        calls.append(
-            {"name": "automation__preview", "args": {"project_reference": "a"}, "id": "read"}
-        )
+async def test_openrouter_rejects_final_tool_mixed_with_an_action() -> None:
     adapter, _, _ = gateway(
         AIMessage(
             content="",
-            tool_calls=calls,
+            tool_calls=[
+                {"name": "_submit_final", "args": {"text": "valid"}, "id": "final"},
+                {"name": "automation__preview", "args": {"project_reference": "a"}, "id": "read"},
+            ],
             response_metadata={"finish_reason": "tool_calls"},
             usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
         ),
@@ -853,6 +848,63 @@ async def test_openrouter_rejects_invalid_final_tool_responses(
         await adapter.generate_step(request())
     assert type(exc.value) is ModelInvalidOutputError
     assert exc.value.usage == ModelUsage(20, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_only", [False, True], ids=["tool-loop", "final-only"])
+async def test_openrouter_final_tool_schema_error_can_be_repaired(final_only: bool) -> None:
+    adapter, stub, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "_submit_final",
+                    "args": {"text": ["private-value"], "private-field": "private-value"},
+                    "id": "invalid-final",
+                },
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+        ),
+        provider="openrouter",
+    )
+    req = request()
+    with pytest.raises(ModelInvalidToolCallsError) as caught:
+        await adapter.generate_step(req)
+    error = caught.value
+    assert error.code == "TOOL_ARGUMENTS_INVALID"
+    assert error.usage == ModelUsage(20, 5)
+    assert set(error.schema_issues) == {("text", "string_type"), ("?", "extra_forbidden")}
+
+    stub.outcome = (
+        AIMessage(content='{"text":"repaired"}', response_metadata={"finish_reason": "stop"})
+        if final_only
+        else AIMessage(
+            content="",
+            tool_calls=[{"name": "_submit_final", "args": {"text": "repaired"}, "id": "new-final"}],
+            response_metadata={"finish_reason": "tool_calls"},
+        )
+    )
+    result = await adapter.generate_step(
+        req.model_copy(
+            update={"items": (*req.items, *error.items), "tools": () if final_only else req.tools}
+        )
+    )
+    assert result.final == Answer(text="repaired")
+    assert result.tool_calls == ()
+    assert ("response_format" in stub.binding) is final_only
+    assert stub.messages is not None
+    call, observation = stub.messages[-2:]
+    assert isinstance(call, AIMessage)
+    assert call.tool_calls[0]["name"] == "_submit_final"
+    assert call.tool_calls[0]["id"] == "invalid-final"
+    assert call.tool_calls[0]["args"] == {}
+    assert isinstance(observation, ToolMessage) and observation.tool_call_id == "invalid-final"
+    assert json.loads(str(observation.content)) == {
+        "status": "REJECTED",
+        "safe_code": "TOOL_ARGUMENTS_INVALID",
+        "issues": [{"field": field, "rule": rule} for field, rule in error.schema_issues],
+    }
 
 
 @pytest.mark.asyncio

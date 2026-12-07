@@ -69,8 +69,22 @@ seconds within the original 40-second run deadline.
 
 On OpenRouter, a Retrieve step with web tools submits its typed final response
 through an internal function. The gateway validates the response and returns
-it to Retrieve for verification. Steps without web tools use JSON Schema
-response formatting.
+it to Retrieve for verification. If validation fails, the repair step receives
+the field names and validation rules without the rejected arguments. When the
+read budget is exhausted, the final Retrieve step uses strict JSON Schema
+response formatting without tool declarations. To test the final step against
+the configured `APP_OPENROUTER_ENDPOINT` with synthetic evidence, run the
+hosted probe from `ai/`.
+
+```bash
+RUN_RETRIEVE_HOSTED_PILOT=1 uv run --locked python -m pytest -q -m live_provider \
+  tests/test_orchestrator_tool_loop_hosted.py::test_hosted_retrieve_final_without_tools
+```
+
+The Orchestrator tool loop publishes a source card from the verified Retrieve
+result. The conversation stores source references and resolves them against
+current permissions when it displays the card. When several cards share a
+message, source displays fit within the conversation's payload limit.
 
 Retrieve keeps each Exa search snippet intact when it fits the remaining model
 budget. For a page, it ranks passages locally with BM25 using the search query

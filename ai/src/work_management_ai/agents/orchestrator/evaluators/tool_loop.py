@@ -18,6 +18,7 @@ from work_management_ai.runtime.contracts import (
     PublicEvidenceReference,
     QuestionResponseBlock,
     ResponseBlock,
+    RetrievalAnswerResponseBlock,
     TextResponseBlock,
     WorkEvidenceResponseBlock,
 )
@@ -115,10 +116,20 @@ def verify_final_candidate(
             verified = tuple(_verify_citation(c, observed_index) for c in block.citations)
             blocks.append(WorkEvidenceResponseBlock(summary=block.text, evidence=verified))
 
-    # Append any server-verified structured artifact blocks (drafts, proposals, etc.).
-    for verified_block in observed_artifacts.verified_blocks:
-        if len(blocks) < 16:
+    # Preserve space for retrieval cards when other verified artifacts fill the response.
+    verified_blocks = observed_artifacts.verified_blocks
+    retrieval_count = sum(
+        isinstance(block, RetrievalAnswerResponseBlock) for block in verified_blocks
+    )
+    other_slots = max(0, 16 - len(blocks) - retrieval_count)
+    for verified_block in verified_blocks:
+        if len(blocks) == 16:
+            break
+        if isinstance(verified_block, RetrievalAnswerResponseBlock):
             blocks.append(verified_block)
+        elif other_slots:
+            blocks.append(verified_block)
+            other_slots -= 1
 
     # 4) Map outcome to existing public OrchestratorStatus + server-owned WaitReference.
     wait_ref: WaitReference | None = None

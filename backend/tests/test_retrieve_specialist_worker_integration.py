@@ -2,8 +2,10 @@
 
 import asyncio
 import hashlib
+import json
 import os
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -24,6 +26,7 @@ from app.modules.assistant.adapters.delegation_tools import (
     PostgreSQLGoalSpecialistRunner,
 )
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
+from app.modules.assistant.adapters.retrieval_projection import RetrievalBlockProjector
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime, RetrievalUsageAdapter
 from app.modules.assistant.adapters.tool_loop_runtime import (
     CandidateBackends,
@@ -42,6 +45,7 @@ from app.modules.identity.adapters.current_actor import CurrentActorResolver
 from app.modules.identity.application.current_actor_service import CurrentActorService
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.retrieval.adapters.mock import MockRetrievalAdapter
+from app.modules.retrieval.application import budget_service
 from app.modules.retrieval.application.service import RetrievalService
 from app.modules.retrieval.domain.models import (
     PageReadResult,
@@ -52,6 +56,7 @@ from app.modules.retrieval.domain.models import (
 from tests.retrieval_fixtures import RetrievalHarness
 from tests.retrieval_fixtures import retrieval_harness as retrieval_harness
 from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot
+from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
 from work_management_ai.agents.retrieve.budget import RetrievalCheckpoint
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
@@ -256,6 +261,7 @@ class NativeRetrieve:
         (None, "answer"),
         ("checkpoint", "answer"),
         ("child_result", "answer"),
+        ("final_publication", "answer"),
         (None, "evidence_only"),
         ("child_result", "fallback"),
     ],
@@ -302,6 +308,8 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
     registry, tools = build_agent_registry(activation=activation)
     register_candidate_specialists(registry, retrieval_enabled=True)
     admission = DriverAdmission(settings, artifacts)
+    budgets = fixture.service()
+    block_projector = RetrievalBlockProjector(budgets)
     assistant = AssistantService(
         transaction_factory=transactions,
         planning_snapshot=PlanningSnapshot(),
@@ -309,6 +317,7 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
         orchestrator_fingerprint="legacy",
         driver_admission=admission,
         retrieval_enabled=True,
+        block_projector=block_projector,
     )
     conversation = await assistant.create_conversation(
         actor=actor,
@@ -364,7 +373,6 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
         usage_fixtures={key: ModelUsage(100, 20)},
     )
     provider, specialist_model = Provider(), NativeRetrieve(decision)
-    budgets = fixture.service()
     runtime = RetrievalRuntime(
         budgets=budgets,
         service=RetrievalService(search=provider, pages=provider, access=budgets, dns=DNS()),
@@ -401,6 +409,20 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
             return value
 
         monkeypatch.setattr(PostgreSQLExecutionRecorder, "finish_goal_agent_run", interrupt_result)
+    if crash_at == "final_publication":
+        public_blocks = ToolLoopTurnExecutor._public_blocks  # pyright: ignore[reportPrivateUsage]
+        crashed = False
+
+        async def interrupt_publication(
+            self: ToolLoopTurnExecutor, actor: AuthenticatedActor, result: PublishedResponse
+        ) -> tuple[dict[str, object], ...]:
+            nonlocal crashed
+            if not crashed:
+                crashed = True
+                raise asyncio.CancelledError
+            return await public_blocks(self, actor, result)
+
+        monkeypatch.setattr(ToolLoopTurnExecutor, "_public_blocks", interrupt_publication)
 
     async def backends(
         actor: AuthenticatedActor,
@@ -469,6 +491,7 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
             backend_factory=backends,
             activation=activation,
             retrieval_runtime=runtime,
+            block_projector=block_projector,
         )
         execution = AssistantExecutionService(actor_resolver=actor_resolver, runtime=executor)
 
@@ -499,6 +522,13 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
             "WHERE id=:id",
             {"id": submitted.job.id},
         )
+        if crash_at == "final_publication":
+            past_deadline = datetime.now(UTC) - timedelta(seconds=1)
+
+            def elapsed_deadline(_scope: object, _state: object) -> datetime:
+                return past_deadline
+
+            monkeypatch.setattr(budget_service, "_run_deadline", elapsed_deadline)
     assert await worker().run_once(worker_id="restarted", organization_id=actor.organization_id)
     if unexpected:
         raise unexpected[0]
@@ -566,3 +596,39 @@ async def test_candidate_retrieve_refuses_egress_and_replays(
         actor=actor, conversation_id=conversation.conversation.id
     )
     assert snapshot.turns[-1].status.value == "COMPLETED"
+    cards = [
+        block
+        for message in snapshot.messages
+        for block in message.content_blocks
+        if block.get("kind") == "retrieval_answer"
+    ]
+    assert len(cards) == 1
+    assert cards[0]["context_run_id"] == str(child.id)
+    assert cards[0]["outcome"] == output.outcome.value
+    display_excerpt = cards[0]["sources"][0]["excerpt"]
+    assert display_excerpt in FULL_PAGE and PAGE_QUOTE in display_excerpt
+    assert len(json.dumps(display_excerpt, ensure_ascii=False).encode()) <= 1250
+    if decision == "answer":
+        assert cards[0]["claims"] == [
+            {
+                "text": "Review the goal and constraints.",
+                "evidence_ids": [str(output.evidence[0].evidence_id)],
+            }
+        ]
+    else:
+        assert cards[0]["claims"] == []
+    receipt = (
+        await fixture.sql(
+            "SELECT body->'verified_publication' FROM orchestration_session_payloads "
+            "WHERE orchestration_run_id=:id AND kind='MODEL_OUTPUT'",
+            {"id": submitted.run.id},
+        )
+    ).scalar_one()
+    stored = next(
+        block for block in receipt["output"]["blocks"] if block["kind"] == "retrieval_answer"
+    )
+    assert "sources" not in stored and FULL_PAGE not in str(receipt)
+    assert stored["source_refs"][0] == {
+        "evidence_id": str(output.evidence[0].evidence_id),
+        "fingerprint": output.evidence[0].fingerprint,
+    }

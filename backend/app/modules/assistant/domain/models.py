@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 _SAFE_ERROR = re.compile(r"^[A-Z][A-Z0-9_]{0,99}$")
 _MAX_MESSAGE_TEXT = 8_000
-_MAX_EVENT_BYTES = 64 * 1024
+MAX_PUBLIC_PAYLOAD_BYTES = 64 * 1024
 _MAX_PLAN_STEPS = 8
 
 
@@ -109,7 +109,7 @@ def _safe_error(value: str | None) -> str | None:
     return value
 
 
-def _json_bytes(value: object) -> int:
+def json_payload_bytes(value: object) -> int:
     try:
         return len(
             json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
@@ -218,7 +218,7 @@ class AssistantMessage:
             raise AssistantDomainError("MESSAGE_SEQUENCE_INVALID")
         if not self.content_blocks or _message_text_size(self.content_blocks) > _MAX_MESSAGE_TEXT:
             raise AssistantDomainError("MESSAGE_TEXT_LIMIT_EXCEEDED")
-        if _json_bytes(self.content_blocks) > _MAX_EVENT_BYTES:
+        if json_payload_bytes(self.content_blocks) > MAX_PUBLIC_PAYLOAD_BYTES:
             raise AssistantDomainError("MESSAGE_PAYLOAD_LIMIT_EXCEEDED")
 
 
@@ -701,7 +701,7 @@ class AssistantEvent:
     def __post_init__(self) -> None:
         if self.sequence < 1:
             raise AssistantDomainError("EVENT_SEQUENCE_INVALID")
-        if _json_bytes(self.public_payload) > _MAX_EVENT_BYTES:
+        if json_payload_bytes(self.public_payload) > MAX_PUBLIC_PAYLOAD_BYTES:
             raise AssistantDomainError("EVENT_PAYLOAD_LIMIT_EXCEEDED")
 
 

@@ -37,6 +37,7 @@ from work_management_ai.agents.orchestrator.prompts.retrieval_v1 import (
     PUBLIC_INTAKE_KEY,
     public_intake_messages,
 )
+from work_management_ai.agents.orchestrator.retrieval_projection import project_retrieve_result
 from work_management_ai.agents.orchestrator.workflows.graph import (
     OrchestratorGraph,
     OrchestratorState,
@@ -72,7 +73,6 @@ from work_management_ai.runtime.contracts import (
     QuestionResponseBlock,
     ReportResponseBlock,
     ResponseBlock,
-    RetrievalAnswerResponseBlock,
     RiskResponseBlock,
     SafeErrorResponseBlock,
     TeamRecommendationResponseBlock,
@@ -127,53 +127,6 @@ def resolve_interaction_outcome(result: AgentResult) -> InteractionOutcome | Non
     ):
         raise ValueError("needs input requires one question without an action")
     return outcome
-
-
-def project_retrieve_result(
-    result: RetrieveOutput, *, context_run_id: UUID
-) -> tuple[ResponseBlock, ...]:
-    if result.question:
-        return (TextResponseBlock(text=result.question),)
-    return (
-        RetrievalAnswerResponseBlock.model_validate(
-            dict(
-                context_run_id=context_run_id,
-                outcome=result.outcome.value,
-                claims=[
-                    dict(text=claim.text, evidence_ids=claim.evidence_ids)
-                    for claim in result.summary.claims
-                ]
-                if result.summary
-                else [],
-                sources=[
-                    {
-                        key: getattr(source, key)
-                        for key in (
-                            "evidence_id",
-                            "title",
-                            "canonical_url",
-                            "method",
-                            "excerpt",
-                            "published_at",
-                            "source_fetched_at",
-                        )
-                    }
-                    for source in result.evidence
-                ],
-                limitations=tuple(
-                    item
-                    for item in dict.fromkeys(
-                        (
-                            *result.limitations,
-                            *(result.summary.limitations if result.summary else ()),
-                        )
-                    )
-                    if item != "MODEL_USAGE_UNAVAILABLE"
-                )[:16],
-                observed_at=result.observed_at,
-            )
-        ),
-    )
 
 
 class PublicQueryError(ValueError):

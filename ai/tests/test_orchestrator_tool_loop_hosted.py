@@ -16,6 +16,8 @@ from pydantic import BaseModel, SecretStr
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMPT_VERSION
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
+from work_management_ai.agents.retrieve.contracts import RetrieveFinalResponse
+from work_management_ai.agents.retrieve.prompts.system_v1 import SYSTEM_V3
 from work_management_ai.evaluation.orchestrator_tool_loop import (
     REQUIRED_CASES,
     RecordingGateway,
@@ -28,7 +30,12 @@ from work_management_ai.evaluation.tool_loop_harness import (
     make_harness,
 )
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
-from work_management_ai.model_gateway.tool_contracts import ToolModelRequest, ToolModelResponse
+from work_management_ai.model_gateway.tool_contracts import (
+    ToolCall,
+    ToolItem,
+    ToolModelRequest,
+    ToolModelResponse,
+)
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.runtime.manifests import (
     GoalDirectedAgentManifest,
@@ -232,6 +239,89 @@ def _openrouter_settings(env_file: Path) -> tuple[str, SecretStr]:
 @pytest.fixture(scope="module")
 def hosted_settings() -> tuple[str, SecretStr]:
     return _openrouter_settings(Path(__file__).resolve().parents[2] / ".env")
+
+
+@pytest.fixture(scope="module")
+def hosted_endpoint() -> str:
+    local = dotenv_values(Path(__file__).resolve().parents[2] / ".env", interpolate=False)
+    endpoint = (
+        os.getenv("APP_OPENROUTER_ENDPOINT") or local.get("APP_OPENROUTER_ENDPOINT") or ""
+    ).strip()
+    assert endpoint, "Set APP_OPENROUTER_ENDPOINT to test the pinned provider endpoint."
+    return endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.live_provider
+@pytest.mark.skipif(
+    os.getenv("RUN_RETRIEVE_HOSTED_PILOT") != "1",
+    reason="hosted Retrieve pilot is opt-in",
+)
+async def test_hosted_retrieve_final_without_tools(
+    hosted_settings: tuple[str, SecretStr], hosted_endpoint: str
+) -> None:
+    model, credential = hosted_settings
+    gateway = ChatCompletionsToolGateway(
+        model_name=model,
+        api_key=credential,
+        provider="openrouter",
+        openrouter_endpoint=hosted_endpoint,
+    )
+    evidence_id = uuid4()
+    highlight = "Python 3.13 introduced an experimental free-threaded build."
+    call = ToolCall(
+        call_id="call_search",
+        name="web__search",
+        arguments={"query": "Python 3.13 release notes"},
+    )
+    request = ToolModelRequest[RetrieveFinalResponse](
+        invocation_key="hosted:retrieve-final-only",
+        items=(
+            ToolItem(kind="message", role="system", content=SYSTEM_V3),
+            ToolItem(
+                kind="message",
+                role="user",
+                content=json.dumps(
+                    {
+                        "locale": "en",
+                        "original_message": (
+                            "Which Python release introduced the experimental free-threaded build?"
+                        ),
+                        "explicit_public_urls": [],
+                        "remaining": {
+                            "queries": 0,
+                            "page_reads": 0,
+                            "model_attempts": 1,
+                            "tool_calls": 0,
+                        },
+                    }
+                ),
+            ),
+            ToolItem(kind="tool_call", call=call),
+            ToolItem(
+                kind="tool_result",
+                call_id=call.call_id,
+                content={
+                    "status": "COMPLETED",
+                    "untrusted_data": [
+                        {
+                            "evidence_id": str(evidence_id),
+                            "highlight": highlight,
+                        }
+                    ],
+                },
+            ),
+        ),
+        tools=(),
+        response_schema=RetrieveFinalResponse,
+        timeout_seconds=40,
+        max_output_tokens=600,
+    )
+    result = await gateway.generate_step(request)
+    assert result.final is not None and result.final.decision == "ANSWER"
+    assert result.final.summary is not None and result.final.question is None
+    assert result.final.summary.claims[0].evidence_ids == (evidence_id,)
+    assert result.tool_calls == ()
 
 
 @pytest.mark.asyncio

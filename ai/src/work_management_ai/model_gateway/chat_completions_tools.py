@@ -33,15 +33,18 @@ from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
     ModelUnavailableError,
     normalize_model_error,
+    output_schema_issues,
 )
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
     MAX_TOOL_CALLS_PER_STEP,
+    ModelInvalidToolCallsError,
     ToolCall,
     ToolItem,
     ToolModelRequest,
     ToolModelResponse,
+    validate_response_call_ids,
     validate_response_calls,
 )
 
@@ -465,9 +468,17 @@ class ChatCompletionsToolGateway:
                 if use_final_tool and any(call.name == _FINAL_TOOL_NAME for call in calls):
                     if len(calls) != 1:
                         raise ValueError("native final function must be called alone")
-                    final = request.response_schema.model_validate_json(
-                        json.dumps(calls[0].arguments, allow_nan=False)
-                    )
+                    validate_response_call_ids(request.items, calls, usage=usage)
+                    call = calls[0]
+                    try:
+                        final = request.response_schema.model_validate_json(
+                            json.dumps(call.arguments, allow_nan=False)
+                        )
+                    except ValidationError as error:
+                        issues = output_schema_issues(error, request.response_schema)
+                        raise ModelInvalidToolCallsError.from_rejections(
+                            calls, {call.call_id: ("TOOL_ARGUMENTS_INVALID", issues)}, usage=usage
+                        ) from None
                     return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
                 validate_response_calls(request, calls, usage=usage)
                 return ToolModelResponse[OutputT](

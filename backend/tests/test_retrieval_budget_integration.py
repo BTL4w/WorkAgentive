@@ -215,9 +215,13 @@ async def test_tool_loop_records_provider_timeout_without_refunding_or_reopening
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [False, True], ids=["within-deadline", "elapsed-deadline"])
 async def test_reclaimed_job_revalidates_completed_tool_loop_without_renewing_budget(
-    retrieval_harness: RetrievalHarness,
+    retrieval_harness: RetrievalHarness, monkeypatch: pytest.MonkeyPatch, elapsed: bool
 ) -> None:
+    from datetime import datetime
+
+    from app.modules.retrieval.application import budget_service
     from app.modules.retrieval.domain.models import RetrievalPolicyError
     from tests.test_retrieval_replay_integration import executor_parts
     from work_management_ai.runtime.contracts import ActorReference, ToolExecutionRequest
@@ -259,6 +263,12 @@ async def test_reclaimed_job_revalidates_completed_tool_loop_without_renewing_bu
         "UPDATE agent_runs SET status='COMPLETED',completed_at=clock_timestamp() WHERE id=:id",
         {"id": h.run_id},
     )
+    if elapsed:
+
+        def elapsed_deadline(_scope: object, _budget: object) -> datetime:
+            return original.started_at
+
+        monkeypatch.setattr(budget_service, "_run_deadline", elapsed_deadline)
     await service.validate_run(
         h.actor, h.run_id, new_lease, allow_terminal=True, expected_agent_version="1.2.0"
     )

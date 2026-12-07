@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from secrets import token_bytes
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel
@@ -74,6 +74,7 @@ from work_management_ai.agents.planning.contracts import (
     ADAPTIVE_PLANNING_MANIFESTS,
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
 )
+from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
@@ -90,8 +91,12 @@ from work_management_ai.runtime.continuation import ResolvedContextBinding
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentId,
+    AgentRunStatus,
     ContextReference,
+    GoalDirectedAgentResult,
+    JsonValue,
     ProposalResponseBlock,
+    RetrievalAnswerResponseBlock,
     TextResponseBlock,
 )
 from work_management_ai.runtime.manifests import (
@@ -127,6 +132,7 @@ from work_management_ai.tools.agent_capabilities.backend import (
     AgentCapabilitiesBackend,
 )
 from work_management_ai.tools.context.contracts import ContextReadObservation
+from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 
 _TOOL_RESOURCES = (
     CAPABILITIES_TOOL_RESOURCE,
@@ -377,6 +383,45 @@ class ResponseBlockProjector(Protocol):
     async def prepare_for_storage(
         self, actor: AuthenticatedActor, blocks: tuple[dict[str, object], ...], /
     ) -> tuple[dict[str, object], ...]: ...
+
+    async def recover_retrieval_answer(
+        self, actor: AuthenticatedActor, value: dict[str, JsonValue], /
+    ) -> dict[str, JsonValue]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateRetrievalProjection:
+    actor: AuthenticatedActor
+    recorder: PostgreSQLExecutionRecorder
+    projector: ResponseBlockProjector
+
+    async def load_result(
+        self, result: DelegateAgentOutputV2, invocation_id: UUID, /
+    ) -> RetrieveOutput | None:
+        # The parent observation has a bounded view. The scoped, revalidated child
+        # receipt supplies canonical sources without exposing them to the parent model.
+        recorded = await self.recorder.lookup_agent_run(f"goal-delegate:{invocation_id}")
+        if recorded is None or recorded.id != result.child_agent_run_id:
+            return None
+        child = recorded.replayed_result
+        if (
+            not isinstance(child, GoalDirectedAgentResult)
+            or child.agent_id is not AgentId.RETRIEVE
+            or child.agent_version != result.agent_version
+            or child.status is not AgentRunStatus.COMPLETED
+            or child.resolved_action != result.resolved_action
+            or child.evidence != result.evidence
+        ):
+            return None
+        return RetrieveOutput.model_validate(child.typed_output)
+
+    async def prepare_for_storage(
+        self, block: RetrievalAnswerResponseBlock, /
+    ) -> dict[str, JsonValue]:
+        (stored,) = await self.projector.prepare_for_storage(
+            self.actor, (block.model_dump(mode="json"),)
+        )
+        return cast(dict[str, JsonValue], stored)
 
 
 type ActiveContextSeed = Callable[
@@ -660,9 +705,14 @@ class ToolLoopTurnExecutor:
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
             preview_factory=preview_factory,
+            retrieval_projection=(
+                _CandidateRetrievalProjection(actor, recorder, self._block_projector)
+                if self._retrieval_runtime is not None and self._block_projector is not None
+                else None
+            ),
         )
         recovered = (
-            await self._recover_publication(scope, log, lease, checkpoint, access)
+            await self._recover_publication(actor, scope, log, lease, checkpoint, access)
             if job.attempt_count > 1
             else None
         )
@@ -891,6 +941,7 @@ class ToolLoopTurnExecutor:
 
     async def _recover_publication(
         self,
+        actor: AuthenticatedActor,
         scope: RunScope,
         log: PostgreSQLToolLoopRecorder,
         lease: RunLease,
@@ -912,7 +963,23 @@ class ToolLoopTurnExecutor:
         if message.role != "assistant" or message.verified_publication is None:
             raise SessionError("PUBLICATION_RECEIPT_INVALID")
         await access.assert_refs(scope, message.references)
-        result = PublishedResponse.model_validate(message.verified_publication)
+        publication = message.verified_publication
+        output = publication.get("output")
+        blocks = output.get("blocks") if isinstance(output, dict) else None
+        if (
+            self._block_projector is not None
+            and isinstance(output, dict)
+            and isinstance(blocks, list)
+        ):
+            output["blocks"] = [
+                await self._block_projector.recover_retrieval_answer(actor, block)
+                if isinstance(block, dict)
+                and block.get("kind") == "retrieval_answer"
+                and "source_refs" in block
+                else block
+                for block in blocks
+            ]
+        result = PublishedResponse.model_validate(publication)
         if result.wait_ref is not None and result.wait_ref.scope != scope:
             raise SessionError("PUBLICATION_RECEIPT_INVALID")
         if record.sequence > checkpoint.sequence:

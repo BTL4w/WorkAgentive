@@ -22,6 +22,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     EVALUATOR_ID,
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
     evaluate_orchestrator_tool_loop,
+    verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     PREVIOUS_PROMPT_VERSION,
@@ -29,10 +30,20 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     build_conversation_prompt,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
+    ModelFinalBlock,
+    ModelFinalResponse,
+    ObservedArtifactState,
     PublishedResponse,
     SuspendedWorkflow,
 )
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
+from work_management_ai.agents.retrieve.contracts import (
+    GroundedClaim,
+    GroundedSummary,
+    RetrieveOutcome,
+    RetrieveOutput,
+    WebEvidence,
+)
 from work_management_ai.evaluation.tool_loop_harness import (
     FIXTURE_TIME as _NOW,
 )
@@ -66,7 +77,9 @@ from work_management_ai.runtime.contracts import (
     ContextReference,
     InteractionOutcome,
     JsonValue,
+    RetrievalAnswerResponseBlock,
     TextResponseBlock,
+    WorkEvidenceResponseBlock,
 )
 from work_management_ai.runtime.delegation import VerifiedDelegationReferences
 from work_management_ai.runtime.manifests import (
@@ -1092,6 +1105,190 @@ async def test_actual_driver_handles_narrow_explore_scenarios(scenario: str) -> 
 # --- 9) Deferred workflow result suspends cleanly without terminalizing ---
 
 
+def test_verifier_reserves_space_for_retrieval_cards() -> None:
+    scope = RunScope(
+        organization_id=uuid4(),
+        membership_id=uuid4(),
+        conversation_id=uuid4(),
+        turn_id=uuid4(),
+        orchestration_run_id=uuid4(),
+    )
+    card = RetrievalAnswerResponseBlock(
+        context_run_id=uuid4(), outcome="NOT_FOUND", observed_at=_NOW
+    )
+    other_artifacts = tuple(
+        WorkEvidenceResponseBlock(summary=f"Work item {index}", evidence=()) for index in range(8)
+    )
+    candidate = ModelFinalResponse(
+        outcome="ANSWER",
+        summary="Public web search results",
+        blocks=tuple(ModelFinalBlock(kind="text", text=f"Section {index}") for index in range(8)),
+        artifact_state="NONE",
+        stop_reason="ANSWERED",
+    )
+    response = verify_final_candidate(
+        candidate,
+        scope=scope,
+        observed_evidence=(),
+        observed_call_ids=(),
+        observed_artifacts=ObservedArtifactState(verified_blocks=(*other_artifacts, card)),
+        model_refs=(),
+    )
+
+    assert len(response.output.blocks) == 16
+    assert response.output.blocks[-1] == card
+    assert response.output.blocks[8:-1] == other_artifacts[:-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True])
+async def test_verified_retrieval_card_is_published_after_live_and_replayed_delegations(
+    resume: bool,
+) -> None:
+    child_id, source_id, workflow_id = uuid4(), uuid4(), uuid4()
+    excerpt = "Canonical excerpt for the source card."
+    claim = "Public guidance supports the plan."
+    source = WebEvidence(
+        evidence_id=source_id,
+        canonical_url="https://example.org/guide",
+        title="Public guide",
+        excerpt=excerpt,
+        method="SEARCH_SNIPPET",
+        fingerprint="a" * 64,
+        observed_at=_NOW,
+        expires_at=_NOW + timedelta(days=1),
+        provider_version="fixture",
+    )
+    retrieval = RetrieveOutput(
+        outcome=RetrieveOutcome.ANSWER_READY,
+        strategy_used="WEB",
+        summary=GroundedSummary(claims=(GroundedClaim(text=claim, evidence_ids=(source_id,)),)),
+        evidence=(source,),
+        observed_at=_NOW,
+    )
+    handoff_view = retrieval.model_dump(mode="json", exclude={"evidence": {"__all__": {"excerpt"}}})
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2)
+        if args.agent_id is AgentId.PLANNING:
+            return BackendToolResult(
+                wait_ref=WaitReference(
+                    wait_id=uuid4(),
+                    scope=ctx.scope,
+                    kind="WORKFLOW_RESULT",
+                    source_invocation_id=ctx.invocation_id,
+                    resource_id=workflow_id,
+                    resource_version=1,
+                )
+            )
+        evidence = ContextReference(
+            reference_id=source_id,
+            organization_id=ctx.scope.organization_id,
+            resource_type="WEB_SOURCE_SNAPSHOT",
+            resource_id=source_id,
+            version=1,
+            fingerprint=source.fingerprint,
+            observed_at=_NOW,
+        )
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.RETRIEVE,
+                agent_version="1.2.0",
+                child_agent_run_id=child_id,
+                resolved_action="retrieval.summarize_web",
+                status=AgentRunStatus.COMPLETED,
+                typed_output=handoff_view,
+                evidence=(evidence,),
+                stop_reason="ANSWER_READY",
+            ),
+            evidence=(evidence,),
+        )
+
+    async def complete_workflow(_: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2) and args.agent_id is AgentId.PLANNING
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.PLANNING,
+                agent_version="2.0.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="planning.create",
+                status=AgentRunStatus.COMPLETED,
+                stop_reason="COMPLETED",
+            )
+        )
+
+    def call(call_id: str, agent_id: str) -> dict[str, object]:
+        return {
+            "tool_call": {
+                "call_id": call_id,
+                "name": "delegate_agent",
+                "arguments": {
+                    "agent_id": agent_id,
+                    "objective": f"Gather evidence for {call_id}",
+                    "expected_result": "Verified public guidance",
+                },
+            }
+        }
+
+    backend = _SimpleToolBackend(delegate, reconciler=complete_workflow)
+    markdown = "Here is the public guidance."
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(
+            call("first", "retrieve"),
+            call("repeat", "retrieve"),
+            *((call("workflow", "planning"),) if resume else ()),
+            _answer_fixture(markdown),
+        ),
+        backends={"delegate_agent@2": backend},
+        specialists=((AgentId.RETRIEVE, "Search public web"), (AgentId.PLANNING, "Create a plan")),
+    )
+
+    class RetrievalProjection:
+        async def load_result(
+            self, observation: DelegateAgentOutputV2, invocation_id: UUID
+        ) -> RetrieveOutput:
+            receipt = await store.get_invocation(scope, invocation_id)
+            assert receipt is not None and receipt.descriptor.call_id in {"first", "repeat"}
+            assert observation.child_agent_run_id == child_id
+            return retrieval
+
+        async def prepare_for_storage(
+            self, card: RetrievalAnswerResponseBlock
+        ) -> dict[str, JsonValue]:
+            return {
+                **card.model_dump(mode="json", exclude={"sources"}),
+                "source_refs": [{"evidence_id": str(source_id), "fingerprint": source.fingerprint}],
+            }
+
+    orch.retrieval_projection = RetrievalProjection()
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    if resume:
+        assert isinstance(result, SuspendedWorkflow)
+        result = await orch.run_segment(
+            value, scope=scope, checkpoint=None, lease=lease, resume_wait=result.wait_ref
+        )
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert result.output.blocks[0] == TextResponseBlock(text=markdown)
+    cards = [
+        block for block in result.output.blocks if isinstance(block, RetrievalAnswerResponseBlock)
+    ]
+    assert len(cards) == 1
+    assert cards[0].context_run_id == child_id
+    assert cards[0].claims[0].text == claim
+    assert cards[0].claims[0].evidence_ids == (source_id,)
+    assert cards[0].sources[0].excerpt == excerpt
+    assert all(excerpt not in request.model_dump_json() for request in gateway.step_requests)
+    assert excerpt not in json.dumps(tuple(store.payloads.values()))
+    publication = store.records[-1].payload_ref
+    assert publication is not None and "source_refs" in json.dumps(
+        store.payloads[publication.payload_id]
+    )
+    assert len(backend.calls) == (3 if resume else 2)
+    gateway.assert_complete()
+
+
 @pytest.mark.asyncio
 async def test_deferred_workflow_suspends_segment_with_workflow_wait() -> None:
     from work_management_ai.model_gateway.answer_preview import current_answer_preview
@@ -1223,7 +1420,6 @@ def test_conversation_prompt_separates_public_identity_from_agent_role(
 async def test_risk_review_signal_is_deduplicated_and_revalidated_at_delivery(
     stale_at_delivery: bool,
 ) -> None:
-    from work_management_ai.runtime.contracts import WorkEvidenceResponseBlock
     from work_management_ai.workflows.planning.planning_assessment import (
         AssessedOutlineSource,
         PlanningEvidenceSource,
