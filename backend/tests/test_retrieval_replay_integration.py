@@ -115,6 +115,28 @@ async def test_search_persists_app_owned_snapshot_and_replays_without_new_charge
     assert rows.scalar_one() == 1
 
 
+@pytest.mark.asyncio
+async def test_page_read_deduplicates_canonical_urls_before_reserving_and_replays(
+    retrieval_harness: RetrievalHarness,
+) -> None:
+    h = retrieval_harness
+    executor = _executor(h)
+    request = _request(h, "page-1").model_copy(
+        update={
+            "tool_id": "web.read_pages",
+            "typed_input": {"urls": ["HTTPS://EXAMPLE.ORG:443/guide", "https://example.org/guide"]},
+        }
+    )
+    first = await executor.execute(request)
+    assert first.status == "SUCCEEDED", first.safe_error_code
+    assert len(first.evidence) == 1
+    assert await executor.execute(request) == first
+    rows = await h.sql(
+        "SELECT reserved FROM retrieval_run_budgets WHERE agent_run_id=:id", {"id": h.run_id}
+    )
+    assert rows.scalar_one()["page_reads"] == 1
+
+
 @pytest.mark.parametrize(
     "reason", ["disabled", "revoked", "expired", "wrong-hash", "peer", "lease"]
 )

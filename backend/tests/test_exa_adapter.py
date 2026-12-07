@@ -422,8 +422,9 @@ async def test_cache_policy_violation_does_not_deliver_live_content() -> None:
     assert result.source is None and result.safe_code == "CACHE_POLICY_VIOLATION"
 
 
+@pytest.mark.parametrize("limit", [1, 2])
 @pytest.mark.asyncio
-async def test_search_deduplicates_canonical_urls_and_honors_lower_result_limit() -> None:
+async def test_search_deduplicates_canonical_urls_before_applying_result_limit(limit: int) -> None:
     from app.modules.retrieval.adapters.exa import ExaAdapter
     from app.modules.retrieval.domain.models import PublicSearchRequest
 
@@ -443,10 +444,15 @@ async def test_search_deduplicates_canonical_urls_and_honors_lower_result_limit(
         )
 
     batch = await ExaAdapter(SecretStr("test-key"), transport=httpx.MockTransport(handler)).search(
-        PublicSearchRequest("public", limit=2), timeout_seconds=1
+        PublicSearchRequest("public", limit=limit), timeout_seconds=1
     )
-    assert json.loads(captured[0].content)["numResults"] == 2
-    assert len(batch.sources) == 1
+    assert json.loads(captured[0].content)["numResults"] == limit
+    expected_urls = (
+        "https://example.org/guide",
+        "https://example.org/extra",
+    )
+    assert tuple(source.url.value for source in batch.sources) == expected_urls[:limit]
+    assert ("SOURCE_LIMIT_REACHED" in batch.warnings) == (limit == 1)
 
 
 @pytest.mark.parametrize(

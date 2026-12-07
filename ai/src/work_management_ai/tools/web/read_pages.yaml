@@ -24,8 +24,9 @@ description: >-
   Do not use this tool for private or internal URLs, unrestricted
   browsing, or content outside the authorized public lookup.
 
-  Returns available page evidence with source references, freshness,
-  limitations, and retrieval usage.
+  Reads each canonical URL at most once per call. Returns available page
+  evidence with source references, freshness, limitations (including
+  SOURCE_TRUNCATED when text is shortened locally), and retrieval usage.
 
   Requests go to the configured provider after public URL and egress
   checks. Retrieved evidence may be stored for the run.

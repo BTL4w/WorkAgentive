@@ -25,7 +25,7 @@ description: >-
   context to a provider, or fetch the full text of a page.
 
   Returns candidate evidence with source details and search snippets,
-  limits, and retrieval usage.
+  at most one result per canonical URL, limitations, and retrieval usage.
 
   The query goes to the configured provider under the public-egress
   policy. Search results may be stored as evidence for the run.

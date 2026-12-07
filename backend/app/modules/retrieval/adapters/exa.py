@@ -214,11 +214,13 @@ class ExaAdapter:
                 "PROVIDER_FILTERS_UNVERIFIED" if filters.is_active else "PROVIDER_NOTICE"
             )
         sources: dict[str, RetrievedSource] = {}
-        for result in raw.results[: request.limit]:
+        for result in raw.results:
             try:
                 url = validate_public_url(result.url)
             except ValueError:
                 warnings.append("INVALID_SOURCE_URL")
+                continue
+            if url.value in sources:
                 continue
             if not filters.accepts(url, _published(result.publishedDate)):
                 warnings.append("SOURCE_FILTER_MISMATCH")
@@ -233,9 +235,12 @@ class ExaAdapter:
             if not text:
                 warnings.append("EMPTY_SOURCE_CONTENT")
                 continue
+            if len(sources) == request.limit:
+                warnings.append("SOURCE_LIMIT_REACHED")
+                break
             if truncated:
                 warnings.append("SOURCE_TRUNCATED")
-            sources.setdefault(url.value, source)
+            sources[url.value] = source
         unavailable = not filters_verified or any(
             warning != "SOURCE_FILTER_MISMATCH" for warning in warnings
         )

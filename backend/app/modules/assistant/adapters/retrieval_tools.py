@@ -220,7 +220,8 @@ class RetrievalToolExecutor:
             except ValueError:
                 raise RetrievalPolicyError("PUBLIC_QUERY_PROTECTED_VALUE") from None
         else:
-            operations = tuple(PublicPageRequest(validate_public_url(url)) for url in value.urls)
+            urls = dict.fromkeys(validate_public_url(url) for url in value.urls)
+            operations = tuple(PublicPageRequest(url) for url in urls)
         for index, operation in enumerate(operations):
             receipt = await self._budgets.reserve_attempt(
                 actor,
