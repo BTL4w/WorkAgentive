@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from work_management_ai.agents.retrieve.contracts import RetrieveFinalResponse
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
@@ -30,6 +31,7 @@ from work_management_ai.runtime.delegation import filtered_delegate_v2_tool_sche
 from work_management_ai.runtime.manifests import ToolManifestV2, load_tool_manifest_resource
 from work_management_ai.runtime.tool_registry import ToolRegistry
 from work_management_ai.tools.context import contracts as context_contracts
+from work_management_ai.tools.web.contracts import WebReadPagesInput, WebSearchInput
 
 
 class Answer(BaseModel):
@@ -73,14 +75,15 @@ class StubChat:
         *,
         strict: bool,
         parallel_tool_calls: bool,
-        response_format: dict[str, object],
+        response_format: dict[str, object] | None = None,
     ) -> "StubChat":
         self.binding = dict(
             tools=tools,
             strict=strict,
             parallel_tool_calls=parallel_tool_calls,
-            response_format=response_format,
         )
+        if response_format is not None:
+            self.binding["response_format"] = response_format
         return self
 
     async def ainvoke(self, messages: list[BaseMessage]) -> object:
@@ -92,7 +95,11 @@ class StubChat:
         return self.outcome
 
 
-def gateway(outcome: object) -> tuple[ChatCompletionsToolGateway, StubChat, dict[str, object]]:
+def gateway(
+    outcome: object,
+    *,
+    provider: Literal["openai", "openrouter"] = "openai",
+) -> tuple[ChatCompletionsToolGateway, StubChat, dict[str, object]]:
     stub = StubChat(outcome)
     config: dict[str, object] = {}
 
@@ -102,7 +109,10 @@ def gateway(outcome: object) -> tuple[ChatCompletionsToolGateway, StubChat, dict
 
     return (
         ChatCompletionsToolGateway(
-            model_name="configured-model", api_key=SecretStr("fake-key"), chat_model_factory=factory
+            model_name="configured-model",
+            api_key=SecretStr("fake-key"),
+            chat_model_factory=factory,
+            provider=provider,
         ),
         stub,
         config,
@@ -707,7 +717,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert req.url == httpx.URL("https://openrouter.ai/api/v1/chat/completions")
         assert req.headers["Authorization"] == "Bearer router-fixture"
         captured.append(json.loads(req.content))
-        batch = len(captured) == 1
+        batch = len(captured) <= 2
         message: dict[str, object] = {"role": "assistant", "content": '{"text":"ok"}'}
         if batch:
             message.update(
@@ -724,6 +734,14 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
                     for index in range(2)
                 ],
             )
+        if len(captured) == 2:
+            message["tool_calls"] = [
+                {
+                    "id": "call-final",
+                    "type": "function",
+                    "function": {"name": "_submit_final", "arguments": '{"text":"ok"}'},
+                }
+            ]
         return httpx.Response(
             200,
             request=req,
@@ -754,6 +772,8 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     native_result = await native.generate_step(
         request().model_copy(update={"parallel_tool_calls": True})
     )
+    final_result = await native.generate_step(request())
+    final_without_tools = await native.generate_step(request().model_copy(update={"tools": ()}))
     structured_result = await structured.generate_structured(
         StructuredModelRequest(
             invocation_key="specialist-fixture",
@@ -764,9 +784,16 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     )
 
     assert [call.call_id for call in native_result.tool_calls] == ["call-0", "call-1"]
-    assert structured_result.parsed == Answer(text="ok")
+    assert (
+        final_result.final
+        == final_without_tools.final
+        == structured_result.parsed
+        == Answer(text="ok")
+    )
+    assert final_result.tool_calls == ()
+    assert final_result.usage == ModelUsage(10, 3)
     assert native_result.model_ref == structured_result.model_ref == f"openrouter:{model}"
-    assert len(captured) == 2
+    assert len(captured) == 4
     assert captured[0]["max_tokens"] == 120
     expected_routing: dict[str, object] = {
         "require_parameters": True,
@@ -781,7 +808,164 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert payload["reasoning"] == {"enabled": False}
         assert "max_completion_tokens" not in payload
         assert "parallel_tool_calls" not in payload
+    for payload in captured[:2]:
+        assert "response_format" not in payload
+        functions = [
+            tool["function"] for tool in cast(list[dict[str, dict[str, object]]], payload["tools"])
+        ]
+        assert [function["name"] for function in functions] == [
+            "automation__preview",
+            "_submit_final",
+        ]
+        assert all(function["strict"] is True for function in functions)
+        schema = cast(dict[str, object], functions[1]["parameters"])
+        assert schema["required"] == ["text"]
+        assert schema["additionalProperties"] is False
+    for payload in captured[2:]:
+        assert "tools" not in payload
         assert cast(dict[str, object], payload["response_format"])["type"] == "json_schema"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra_tool, arguments",
+    [(True, {"text": "valid"}), (False, {})],
+    ids=["mixed-with-an-action", "invalid-final-arguments"],
+)
+async def test_openrouter_rejects_invalid_final_tool_responses(
+    extra_tool: bool, arguments: dict[str, str]
+) -> None:
+    calls = [{"name": "_submit_final", "args": arguments, "id": "final"}]
+    if extra_tool:
+        calls.append(
+            {"name": "automation__preview", "args": {"project_reference": "a"}, "id": "read"}
+        )
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=calls,
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+        ),
+        provider="openrouter",
+    )
+    with pytest.raises(ModelInvalidOutputError) as exc:
+        await adapter.generate_step(request())
+    assert type(exc.value) is ModelInvalidOutputError
+    assert exc.value.usage == ModelUsage(20, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_web_tools", [True, False], ids=["tool-loop", "final-only"])
+async def test_openrouter_retrieve_final_wire_format(
+    monkeypatch: pytest.MonkeyPatch, with_web_tools: bool
+) -> None:
+    evidence_id = "029a4dd8-44ae-4b26-bb21-d78383635855"
+    final_json = json.dumps(
+        {
+            "decision": "ANSWER",
+            "answer_mode": "SUMMARY",
+            "summary": {
+                "claims": [
+                    {
+                        "text": "Release notes describe Python 3.13.",
+                        "evidence_ids": [evidence_id],
+                        "quote": None,
+                    },
+                ],
+                "limitations": [],
+                "insufficient_evidence": False,
+            },
+            "question": None,
+        }
+    )
+    captured: list[dict[str, object]] = []
+
+    async def send(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        captured.append(json.loads(req.content))
+        message: dict[str, object] = {"role": "assistant", "content": final_json}
+        if with_web_tools:
+            message.update(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call-final",
+                        "type": "function",
+                        "function": {"name": "_submit_final", "arguments": final_json},
+                    }
+                ],
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "configured-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls" if with_web_tools else "stop",
+                        "message": message,
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    adapter = ChatCompletionsToolGateway(
+        model_name="configured-model",
+        api_key=SecretStr("router-fixture"),
+        provider="openrouter",
+        openrouter_endpoint="sail-research/fp4",
+    )
+    tools = (
+        ToolSchema(
+            reference="web.search@1",
+            description="Search the web",
+            input_contract=WebSearchInput,
+        ),
+        ToolSchema(
+            reference="web.read_pages@1",
+            description="Read public pages",
+            input_contract=WebReadPagesInput,
+        ),
+    )
+    search = ToolCall(call_id="call-search", name="web__search", arguments={"query": "Python 3.13"})
+    result = await adapter.generate_step(
+        ToolModelRequest[RetrieveFinalResponse](
+            invocation_key="retrieve.step:2",
+            items=(
+                ToolItem(kind="message", role="user", content="Summarize the Python 3.13 release."),
+                ToolItem(kind="tool_call", call=search),
+                ToolItem(
+                    kind="tool_result",
+                    call_id=search.call_id,
+                    content={"untrusted_data": [{"evidence_id": evidence_id}]},
+                ),
+            ),
+            tools=tools if with_web_tools else (),
+            response_schema=RetrieveFinalResponse,
+        )
+    )
+    (payload,) = captured
+    if with_web_tools:
+        declarations = cast(list[dict[str, dict[str, object]]], payload["tools"])
+        functions = {row["function"]["name"]: row["function"] for row in declarations}
+        assert set(functions) == {"web__search", "web__read_pages", "_submit_final"}
+        assert all(function["strict"] is True for function in functions.values())
+        assert "response_format" not in payload
+    else:
+        assert "tools" not in payload
+        response_format = cast(dict[str, object], payload["response_format"])
+        assert response_format["type"] == "json_schema"
+        assert cast(dict[str, object], response_format["json_schema"])["strict"] is True
+    assert result.final is not None and result.final.summary is not None
+    assert str(result.final.summary.claims[0].evidence_ids[0]) == evidence_id
+    assert result.tool_calls == ()
 
 
 class Preview:
@@ -943,7 +1127,16 @@ async def test_only_native_final_text_streams_before_schema_validation(
     assert stub.calls == 0
 
     guarded = Preview()
-    stub.outcome = AIMessage(content=result.final.model_dump_json())
+    stub.outcome = (
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"id": "preview-final", "name": "_submit_final", "args": result.final.model_dump()}
+            ],
+        )
+        if provider == "openrouter"
+        else AIMessage(content=result.final.model_dump_json())
+    )
     with answer_preview_scope(guarded, ModelFinalResponse):
         await adapter.generate_step(req.model_copy(update={"tools": request().tools}))
     assert not guarded.parts

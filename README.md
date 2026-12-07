@@ -67,6 +67,11 @@ workspace data. Page reads require a URL from the original message or a
 search result saved for the same run. Each provider request has up to eight
 seconds within the original 40-second run deadline.
 
+On OpenRouter, a Retrieve step with web tools submits its typed final response
+through an internal function. The gateway validates the response and returns
+it to Retrieve for verification. Steps without web tools use JSON Schema
+response formatting.
+
 Retrieve keeps each Exa search snippet intact when it fits the remaining model
 budget. For a page, it ranks passages locally with BM25 using the search query
 that surfaced the URL and the original request. It sends up to three passages

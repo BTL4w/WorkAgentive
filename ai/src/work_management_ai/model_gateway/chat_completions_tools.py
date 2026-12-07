@@ -51,7 +51,8 @@ class _Runnable(Protocol):
     def astream(self, messages: list[BaseMessage]) -> AsyncGenerator[BaseMessage]: ...
 
 
-class _StreamOptions(TypedDict, total=False):
+class _BindingOptions(TypedDict, total=False):
+    response_format: dict[str, object]
     stream_usage: bool
 
 
@@ -118,6 +119,9 @@ _SCHEMA_KEYS = frozenset(
         "maxItems",
     }
 )
+
+# Registry-owned wire names start with a lowercase letter.
+_FINAL_TOOL_NAME = "_submit_final"
 
 
 def _strict_schema(schema: Mapping[str, object], *, root: bool = False) -> dict[str, object]:
@@ -349,6 +353,26 @@ class ChatCompletionsToolGateway:
                         },
                     }
                 )
+            # Avoid requiring both tool calling and JSON structured output on
+            # the selected OpenRouter endpoint when the model can use tools.
+            use_final_tool = (
+                self._provider == "openrouter" and bool(declarations) and final_schema is not None
+            )
+            if use_final_tool:
+                declarations.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": _FINAL_TOOL_NAME,
+                            "description": (
+                                "Call this function alone to return the final response or ask "
+                                "for clarification. Put the response in the function arguments."
+                            ),
+                            "strict": True,
+                            "parameters": final_schema,
+                        },
+                    }
+                )
             messages = _messages(request.items)
         except (TypeError, ValueError, RecursionError):
             raise ModelUnavailableError("native tool protocol is unsupported") from None
@@ -369,35 +393,26 @@ class ChatCompletionsToolGateway:
                     if final_schema is None or not declarations
                     else None
                 )
-                stream_options: _StreamOptions = {"stream_usage": True} if preview else {}
+                options: _BindingOptions = {"stream_usage": True} if preview else {}
+                if final_schema is not None and not use_final_tool:
+                    options["response_format"] = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "orchestrator_final",
+                            "strict": True,
+                            "schema": final_schema,
+                        },
+                    }
                 async with asyncio.timeout(request.timeout_seconds):
-                    if final_schema is not None:
-                        response_format: dict[str, object] = {
-                            "type": "json_schema",
-                            "json_schema": {
-                                "name": "orchestrator_final",
-                                "strict": True,
-                                "schema": final_schema,
-                            },
-                        }
-                        if preview is not None:
-                            runnable = chat.bind(response_format=response_format, stream_usage=True)
-                        else:
-                            runnable = chat.bind_tools(
-                                declarations,
-                                strict=True,
-                                parallel_tool_calls=request.parallel_tool_calls,
-                                response_format=response_format,
-                            )
-                    elif declarations:
+                    if declarations:
                         runnable = chat.bind_tools(
                             declarations,
                             strict=True,
                             parallel_tool_calls=request.parallel_tool_calls,
-                            **stream_options,
+                            **options,
                         )
                     else:
-                        runnable = chat.bind(**stream_options)
+                        runnable = chat.bind(**options)
                     raw = (
                         await _stream_final(
                             runnable, messages, preview, plain_text=text_to_final is not None
@@ -416,6 +431,7 @@ class ChatCompletionsToolGateway:
             if not isinstance(raw, AIMessage):
                 raise ValueError("invalid native response")
             usage = _usage(raw)
+            model_ref = f"{self._provider}:{self._model_name}"
             finish = raw.response_metadata.get("finish_reason")
             if (
                 finish not in (None, "stop", "tool_calls")
@@ -446,21 +462,28 @@ class ChatCompletionsToolGateway:
                         pass
                     else:
                         raise ValueError("call and final are mutually exclusive")
+                if use_final_tool and any(call.name == _FINAL_TOOL_NAME for call in calls):
+                    if len(calls) != 1:
+                        raise ValueError("native final function must be called alone")
+                    final = request.response_schema.model_validate_json(
+                        json.dumps(calls[0].arguments, allow_nan=False)
+                    )
+                    return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
                 validate_response_calls(request, calls, usage=usage)
                 return ToolModelResponse[OutputT](
                     tool_calls=calls,
                     commentary=(text or None) if text_to_final is None else None,
-                    model_ref=f"{self._provider}:{self._model_name}",
+                    model_ref=model_ref,
                     usage=usage,
                 )
+            if use_final_tool:
+                raise ValueError("native final function call is required")
             final = (
                 request.response_schema.model_validate_json(text)
                 if text_to_final is None
                 else text_to_final(text)
             )
-            return ToolModelResponse[OutputT](
-                final=final, model_ref=f"{self._provider}:{self._model_name}", usage=usage
-            )
+            return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
         except (TypeError, ValueError, KeyError):
             raise ModelInvalidOutputError(
                 "model output failed schema validation", usage=usage
