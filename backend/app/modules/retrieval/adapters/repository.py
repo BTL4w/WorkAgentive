@@ -50,9 +50,14 @@ from work_management_ai.runtime.manifests import (
     load_agent_manifest_resource,
 )
 from work_management_ai.runtime.specialist_retrieval import (
+    PLANNING_GROUNDED_MANIFEST,
+    PLANNING_GROUNDED_VERSION,
     PLANNING_RESEARCH_MANIFEST,
     PLANNING_RESEARCH_VERSION,
     specialist_evidence_budget,
+    specialist_evidence_input,
+    specialist_loop_limits,
+    specialist_retrieve_version,
     validate_specialist_evidence_input,
 )
 
@@ -245,7 +250,7 @@ class PostgreSQLRetrievalRepository:
         specialist = parent_agent.agent_id == "planning"
         specialist_deadline = None
         if specialist:
-            if agent.agent_version != "1.0.0" or agent.capability != "retrieval.search_web":
+            if agent.agent_version != specialist_retrieve_version(parent_agent.agent_version):
                 raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
             if member.role not in {"ADMIN", "MANAGER"}:
                 raise RetrievalPolicyError("RETRIEVAL_ACTOR_UNAVAILABLE")
@@ -281,7 +286,7 @@ class PostgreSQLRetrievalRepository:
             raise RetrievalPolicyError("RETRIEVAL_RUN_STOPPED")
         terms = await self.protected_terms()
         if goal or specialist:
-            if goal and agent.typed_input != {"source_turn_ref": str(turn.id)}:
+            if goal and not specialist and agent.typed_input != {"source_turn_ref": str(turn.id)}:
                 raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID")
             if message.created_at <= now - timedelta(days=30):
                 raise RetrievalPolicyError("RETRIEVAL_CONTEXT_EXPIRED")
@@ -294,10 +299,27 @@ class PostgreSQLRetrievalRepository:
             typed_input = {}
             if specialist:
                 try:
-                    value = RetrieveInput.model_validate(agent.typed_input)
-                    typed_input = value.model_dump(mode="json")
-                    if agent.typed_input != typed_input:
-                        raise ValueError("RETRIEVAL_INPUT_INVALID")
+                    if goal:
+                        topic = agent.typed_input.get("public_topic")
+                        if not isinstance(topic, str) or agent.typed_input != {
+                            "source_turn_ref": str(turn.id),
+                            "public_topic": topic,
+                        }:
+                            raise ValueError("RETRIEVAL_INPUT_INVALID")
+                        value = specialist_evidence_input(
+                            topic, "vi" if turn.locale == "vi" else "en"
+                        )
+                        if value.query != topic:
+                            raise ValueError("RETRIEVAL_INPUT_INVALID")
+                        typed_input = {
+                            "query": topic,
+                            "limits": specialist_loop_limits().model_dump(mode="json"),
+                        }
+                    else:
+                        value = RetrieveInput.model_validate(agent.typed_input)
+                        typed_input = value.model_dump(mode="json")
+                        if agent.typed_input != typed_input:
+                            raise ValueError("RETRIEVAL_INPUT_INVALID")
                 except ValueError:
                     raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID") from None
                 try:
@@ -305,6 +327,8 @@ class PostgreSQLRetrievalRepository:
                 except ValueError:
                     raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED") from None
                 validate_search_requests((value.query,), value.filters, terms)
+                if goal:
+                    original = value.query
             elif agent.agent_version == "1.2.0":
                 assert isinstance(manifest, GoalDirectedAgentManifest)
                 assert manifest.retrieval_limits is not None
@@ -357,15 +381,18 @@ class PostgreSQLRetrievalRepository:
     ) -> datetime:
         org = self.actor.organization_id
         manifest = load_agent_manifest_resource(
-            "work_management_ai.agents.planning", PLANNING_RESEARCH_MANIFEST
+            "work_management_ai.agents.planning",
+            PLANNING_GROUNDED_MANIFEST
+            if specialist.agent_version == PLANNING_GROUNDED_VERSION
+            else PLANNING_RESEARCH_MANIFEST,
         )
         source = {"source_turn_ref": str(turn.id)}
-        budget = specialist_evidence_budget().model_dump(mode="json")
+        budget = specialist_evidence_budget(agent.agent_version).model_dump(mode="json")
         root_id = uuid5(NAMESPACE_URL, f"orchestrator:{turn.id}")
         key = f"specialist-retrieve:{specialist.id}"
         child_handoff_id = uuid5(NAMESPACE_URL, f"handoff:{key}")
         if (
-            specialist.agent_version != PLANNING_RESEARCH_VERSION
+            specialist.agent_version not in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
             or specialist.manifest_fingerprint != canonical_manifest_fingerprint(manifest)
             or specialist.capability != "orchestration.goal"
             or specialist.typed_input != source
@@ -409,7 +436,7 @@ class PostgreSQLRetrievalRepository:
             or specialist.id != uuid5(NAMESPACE_URL, f"agent-run:{parent_handoff.idempotency_key}")
             or parent_handoff.parent_agent_run_id != root.id
             or parent_handoff.target_agent_id != "planning"
-            or parent_handoff.target_agent_version != PLANNING_RESEARCH_VERSION
+            or parent_handoff.target_agent_version != specialist.agent_version
             or parent_handoff.capability != "orchestration.goal"
             or parent_handoff.typed_input != source
             or parent_handoff.budget != specialist.budget

@@ -304,6 +304,7 @@ class CandidateSpecialists:
                     actors=actors,
                     source=source,
                     model=gateway,
+                    native=BudgetedToolLoopGateway(self.gateway, native=self.native_gateway),
                     scope=scope,
                     activation=self.activation,
                 )

@@ -295,4 +295,6 @@ class PostgreSQLRunBudget:
         available["root_model_requests"] = min(
             available["root_model_requests"], available["total_model_requests"]
         )
-        return RemainingBudget(usage=_usage(consumed), available=_usage(available))
+        return RemainingBudget(
+            usage=_usage(consumed), available=_usage(available), input_tokens_limited=False
+        )

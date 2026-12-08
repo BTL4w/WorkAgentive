@@ -135,12 +135,22 @@ class _AgentManifestFields(_ManifestModel):
             (AgentId.RETRIEVE, "1.2.0", "retrieve.tool_loop.v2"),
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
         }
-        if self.runtime.max_model_attempts > 3 and (
-            not isinstance(self, GoalDirectedAgentManifest)
-            or self.permissions.risk_ceiling is not RiskLevel.READ_ONLY
-            or (self.agent.id, self.agent.version, self.runtime.workflow) not in bounded_read_loops
-        ):
-            raise ValueError("agent model attempt limit exceeded")
+        if self.runtime.max_model_attempts > 3:
+            identity = (self.agent.id, self.agent.version, self.runtime.workflow)
+            # The Planning allocation includes the bounded, read-only Retrieve child.
+            bounded_research = (
+                identity == (AgentId.PLANNING, "2.4.0", "planning-agent.adaptive.v2")
+                and self.allowed_tools == ("retrieve_evidence@1",)
+                and self.permissions.risk_ceiling is RiskLevel.PROPOSAL_ONLY
+            )
+            bounded_read = (
+                identity in bounded_read_loops
+                and self.permissions.risk_ceiling is RiskLevel.READ_ONLY
+            )
+            if not isinstance(self, GoalDirectedAgentManifest) or not (
+                bounded_read or bounded_research
+            ):
+                raise ValueError("agent model attempt limit exceeded")
         return self
 
 

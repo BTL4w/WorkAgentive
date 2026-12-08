@@ -118,7 +118,7 @@ from work_management_ai.runtime.skill_loading import (
     SkillLoaderBackend,
 )
 from work_management_ai.runtime.skill_registry import SkillRegistry
-from work_management_ai.runtime.specialist_retrieval import PLANNING_RESEARCH_VERSION
+from work_management_ai.runtime.specialist_retrieval import PLANNING_GROUNDED_VERSION
 from work_management_ai.runtime.tool_catalog import CatalogAccess, ToolCatalog
 from work_management_ai.runtime.tool_loop_contracts import (
     RunLease,
@@ -355,7 +355,7 @@ class DriverAdmission:
             if settings.adaptive_planning_skills_enabled and capability_enabled(
                 "retrieval.search_web", RetrievalActivationPolicy(lambda: settings).context()
             ):
-                planning_version = PLANNING_RESEARCH_VERSION
+                planning_version = PLANNING_GROUNDED_VERSION
         return self._pin(planning_version=planning_version)
 
 

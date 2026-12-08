@@ -206,8 +206,10 @@ class RetrieveHarness:
             filters=intent.filters,
         )
 
-    async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
-        result = await self._run(handoff)
+    async def run(
+        self, handoff: AgentHandoff | AgentHandoffV2, *, evidence_topic: str | None = None
+    ) -> AgentResult:
+        result = await self._run(handoff, evidence_topic=evidence_topic)
         if isinstance(handoff, AgentHandoffV2):
             return GoalDirectedAgentResult.model_validate(
                 {
@@ -224,7 +226,9 @@ class RetrieveHarness:
             )
         return result
 
-    async def _run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
+    async def _run(
+        self, handoff: AgentHandoff | AgentHandoffV2, *, evidence_topic: str | None = None
+    ) -> AgentResult:
         from work_management_ai.agents.retrieve.tool_loop import RetrieveToolRun
 
         manifest = (
@@ -233,7 +237,7 @@ class RetrieveHarness:
             else self.manifest
         )
         runner = (
-            RetrieveToolRun(self, handoff)
+            RetrieveToolRun(self, handoff, evidence_topic=evidence_topic)
             if isinstance(handoff, AgentHandoffV2) and manifest is self.goal_manifest
             else RetrieveRun(self, handoff)
         )

@@ -827,6 +827,11 @@ class _GraphHandlers:
             + sum(len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas)
             + 512
         )
+        input_limit = (
+            remaining.available.input_tokens
+            if remaining.input_tokens_limited
+            else self._orch.limits.input_tokens
+        )
         projected = await self._orch.history.project(
             self._run.scope,
             records,
@@ -835,7 +840,7 @@ class _GraphHandlers:
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
-            available_input_bytes=remaining.available.input_tokens - input_overhead,
+            available_input_bytes=input_limit - input_overhead,
             compactable_tools=frozenset(
                 tool.reference
                 for tool in admitted_tools

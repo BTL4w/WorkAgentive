@@ -40,9 +40,13 @@ from work_management_ai.runtime.execution_engine import (
     RecordedAgentRun,
 )
 from work_management_ai.runtime.specialist_retrieval import (
+    NATIVE_RETRIEVE_VERSION,
+    PLANNING_GROUNDED_VERSION,
     PLANNING_RESEARCH_VERSION,
+    RetrieveEvidenceRequest,
     specialist_evidence_budget,
     specialist_evidence_input,
+    specialist_retrieve_version,
 )
 from work_management_ai.runtime.triggers import ChatTurnTrigger, ExecutionScope
 
@@ -280,32 +284,48 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         return await self._start_agent_run(handoff)
 
     async def start_specialist_retrieval(
-        self, caller: AgentHandoffV2, handoff: AgentHandoff
+        self, caller: AgentHandoffV2, handoff: AgentHandoff | AgentHandoffV2
     ) -> RecordedAgentRun:
         """Record the read-only Retrieval child of an authenticated Planning run."""
         self.check_handoff_scope(caller)
         parent_id = uuid5(NAMESPACE_URL, f"agent-run:{caller.idempotency_key}")
+        version = specialist_retrieve_version(caller.target_agent_version)
         if (
             caller.target_agent_id is not AgentId.PLANNING
-            or caller.target_agent_version != PLANNING_RESEARCH_VERSION
+            or caller.target_agent_version
+            not in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
             or handoff.parent_agent_run_id != parent_id
             or handoff.orchestration_run_id != caller.orchestration_run_id
             or handoff.actor != caller.actor
             or handoff.target_agent_id is not AgentId.RETRIEVE
-            or handoff.target_agent_version != "1.0.0"
-            or handoff.capability != "retrieval.search_web"
+            or handoff.target_agent_version != version
             or handoff.step_id != "retrieve_evidence"
             or handoff.idempotency_key != f"specialist-retrieve:{parent_id}"
             or handoff.context_references
-            or handoff.budget != specialist_evidence_budget()
+            or handoff.budget != specialist_evidence_budget(version)
         ):
             raise RuntimeError("AGENT_HANDOFF_SCOPE_MISMATCH")
         try:
-            value = RetrieveInput.model_validate(handoff.typed_input)
-            if handoff.typed_input != specialist_evidence_input(
-                value.query, caller.locale
-            ).model_dump(mode="json"):
-                raise ValueError("RETRIEVAL_INPUT_INVALID")
+            if isinstance(handoff, AgentHandoffV2):
+                topic = RetrieveEvidenceRequest(public_topic=handoff.brief.objective).public_topic
+                if (
+                    version != NATIVE_RETRIEVE_VERSION
+                    or handoff.source_turn_ref != caller.source_turn_ref
+                    or handoff.locale != caller.locale
+                    or handoff.timezone != caller.timezone
+                    or handoff.brief.constraints
+                    or topic != handoff.brief.objective
+                ):
+                    raise ValueError("RETRIEVAL_INPUT_INVALID")
+            else:
+                value = RetrieveInput.model_validate(handoff.typed_input)
+                if (
+                    version != "1.0.0"
+                    or handoff.capability != "retrieval.search_web"
+                    or handoff.typed_input
+                    != specialist_evidence_input(value.query, caller.locale).model_dump(mode="json")
+                ):
+                    raise ValueError("RETRIEVAL_INPUT_INVALID")
         except ValueError as error:
             raise RuntimeError("AGENT_HANDOFF_SCOPE_MISMATCH") from error
         return await self._start_agent_run(handoff, specialist_caller=caller)
@@ -333,7 +353,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             organization_id=actor.organization_id,
             run_id=uuid5(NAMESPACE_URL, f"agent-run:{caller.idempotency_key}"),
         )
-        planning = self._registry.resolve(AgentId.PLANNING, PLANNING_RESEARCH_VERSION)
+        planning = self._registry.resolve(AgentId.PLANNING, caller.target_agent_version)
         if (
             orchestration.status is not OrchestrationRunStatus.RUNNING
             or orchestration.trigger_kind != "CHAT_TURN"
@@ -354,7 +374,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             or parent.inbound_handoff_id
             != uuid5(NAMESPACE_URL, f"handoff:{caller.idempotency_key}")
             or parent.agent_id != AgentId.PLANNING.value
-            or parent.agent_version != PLANNING_RESEARCH_VERSION
+            or parent.agent_version != caller.target_agent_version
             or parent.manifest_fingerprint != planning.fingerprint
             or parent.capability != GOAL_HANDOFF_CAPABILITY
             or parent.typed_input != {"source_turn_ref": str(turn.id)}
@@ -375,6 +395,8 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             capability = GOAL_HANDOFF_CAPABILITY
             objective = "Goal-directed Specialist handoff"
             typed_input: dict[str, object] = {"source_turn_ref": str(handoff.source_turn_ref)}
+            if specialist_caller is not None:
+                typed_input["public_topic"] = handoff.brief.objective
         else:
             assert isinstance(handoff, AgentHandoff)
             capability = handoff.capability
@@ -424,15 +446,20 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                     ):
                         raise RuntimeError("AGENT_HANDOFF_SCOPE_MISMATCH")
                     await transaction.commit()
+                    replayed_goal = (
+                        GoalDirectedAgentResult.model_validate(existing.typed_output)
+                        if existing.typed_output is not None
+                        else None
+                    )
+                    if specialist_target is not None and replayed_goal is not None:
+                        revalidated = await self._revalidate_retrieval(existing.id, replayed_goal)
+                        assert isinstance(revalidated, GoalDirectedAgentResult)
+                        replayed_goal = revalidated
                     return RecordedAgentRun(
                         id=existing.id,
                         status=AgentRunStatus(existing.status.value),
                         existing=True,
-                        replayed_result=(
-                            GoalDirectedAgentResult.model_validate(existing.typed_output)
-                            if existing.typed_output is not None
-                            else None
-                        ),
+                        replayed_result=replayed_goal,
                     )
                 if (
                     existing.agent_id in {"daily_update", "reporting"}
@@ -556,7 +583,14 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                     raise RuntimeError("REPORTING_RESULT_REPLAY_MISMATCH")
                 await transaction.commit()
                 return result
-            if result.status is AgentRunStatus.COMPLETED:
+            queued_planning = (
+                isinstance(result, GoalDirectedAgentResult)
+                and result.agent_id is AgentId.PLANNING
+                and result.status in {AgentRunStatus.QUEUED, AgentRunStatus.RUNNING}
+                and run.workflow_run_id is not None
+                and result.typed_output.get("workflow_run_id") == str(run.workflow_run_id)
+            )
+            if result.status is AgentRunStatus.COMPLETED or queued_planning:
                 updated = run.mark_completed(
                     typed_output=result.model_dump(mode="json"),
                     stop_reason=result.stop_reason,

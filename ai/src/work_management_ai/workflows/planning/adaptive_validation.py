@@ -7,6 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Literal, cast
 from uuid import UUID
 
+from work_management_ai.runtime.specialist_retrieval import PlanningResearchEvidence
 from work_management_ai.schemas.adaptive_planning import (
     DraftConstraint,
     DraftWorkItem,
@@ -28,6 +29,8 @@ class PlanningValidationContext:
 
     permitted_source_refs: frozenset[str] = frozenset()
     trusted_constraints: tuple[DraftConstraint[UUID], ...] = ()
+    public_research: PlanningResearchEvidence | None = None
+    public_research_unavailable: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,13 +11,23 @@ from work_management_ai.agents.retrieve.contracts import (
     RetrieveInput,
     RetrieveLimits,
     RetrieveRequirement,
+    SourceBinding,
     WebEvidence,
 )
 from work_management_ai.runtime.contracts import AgentBudget, AgentHandoffV2, ContextReference
 
 PLANNING_RESEARCH_VERSION = "2.3.0"
 PLANNING_RESEARCH_MANIFEST = "agent.adaptive-skills.v3.yaml"
+PLANNING_GROUNDED_VERSION = "2.4.0"
+PLANNING_GROUNDED_MANIFEST = "agent.adaptive-skills.v4.yaml"
+NATIVE_RETRIEVE_VERSION = "1.2.0"
 RETRIEVE_EVIDENCE_TOOL = "retrieve_evidence@1"
+
+
+def specialist_retrieve_version(planning_version: str) -> str:
+    if planning_version == PLANNING_GROUNDED_VERSION:
+        return NATIVE_RETRIEVE_VERSION
+    return "1.0.0"
 
 
 class RetrieveEvidenceRequest(RetrievalContract):
@@ -32,7 +42,8 @@ class SpecialistEvidenceResult(RetrievalContract):
     evidence: tuple[ContextReference, ...] = Field(default=(), max_length=3)
     sources: tuple[WebEvidence, ...] = Field(default=(), max_length=3)
     limitations: tuple[str, ...] = Field(default=(), max_length=16)
-    tool_calls_used: int = Field(default=0, ge=0, le=2, strict=True)
+    tool_calls_used: int = Field(default=0, ge=0, le=4, strict=True)
+    model_attempts_used: int = Field(default=0, ge=0, le=3, strict=True)
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
@@ -53,6 +64,26 @@ class SpecialistEvidenceResult(RetrievalContract):
         return self
 
 
+class PlanningResearchEvidence(RetrievalContract):
+    """Verified findings and immutable source bindings for a queued plan."""
+
+    run_id: UUID
+    sources: tuple[SourceBinding, ...] = Field(min_length=1, max_length=3)
+    summary: GroundedSummary
+
+    @model_validator(mode="after")
+    def require_bound_claims(self) -> Self:
+        bound = {source.evidence_id for source in self.sources}
+        cited = {source_id for claim in self.summary.claims for source_id in claim.evidence_ids}
+        if len(bound) != len(self.sources) or not cited or bound != cited:
+            raise ValueError("RETRIEVAL_SOURCE_BINDING_INVALID")
+        return self
+
+    @staticmethod
+    def reference(evidence_id: UUID) -> str:
+        return f"web:{evidence_id}"
+
+
 class SpecialistEvidencePort(Protocol):
     async def available(self, handoff: AgentHandoffV2) -> bool: ...
 
@@ -68,7 +99,28 @@ class SpecialistEvidencePort(Protocol):
     ) -> None: ...
 
 
-def specialist_evidence_budget() -> AgentBudget:
+def specialist_loop_limits() -> RetrieveLimits:
+    return RetrieveLimits(
+        max_queries=2,
+        max_page_reads=1,
+        results_per_query=5,
+        max_provider_requests=3,
+        max_sources=3,
+        max_evidence_tokens=2400,
+        max_model_attempts=3,
+        max_input_tokens=24000,
+        max_output_tokens=3000,
+        max_output_tokens_per_attempt=1000,
+        max_tool_calls=4,
+        max_iterations=12,
+        timeout_seconds=35,
+    )
+
+
+def specialist_evidence_budget(version: str = "1.0.0") -> AgentBudget:
+    if version == NATIVE_RETRIEVE_VERSION:
+        limits = specialist_loop_limits()
+        return AgentBudget.model_validate(limits.model_dump(include=set(AgentBudget.model_fields)))
     return AgentBudget(
         max_model_attempts=0,
         max_input_tokens=0,

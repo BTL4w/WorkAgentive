@@ -331,8 +331,12 @@ class AssistantAdaptivePlanning:
             child_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
             key = f"assistant:adaptive-goal:{child_id}"
             if goal.operation is PlanningOperation.CREATE:
+                if goal.public_research is not None and goal.public_research.run_id != uuid5(
+                    NAMESPACE_URL, f"agent-run:specialist-retrieve:{child_id}"
+                ):
+                    raise AdaptivePlanningError("PLANNING_EVIDENCE_UNAVAILABLE")
                 # Web retrieval snapshots have an independent retention lifetime.
-                # Keep that content out of durable v2 drafts.
+                # Only the findings bound to this Planning run may become draft context.
                 if any(
                     ref.resource_type == "WEB_SOURCE_SNAPSHOT" for ref in handoff.context_references
                 ):
@@ -343,6 +347,7 @@ class AssistantAdaptivePlanning:
                     locale=handoff.locale,
                     request_id=key,
                     idempotency_key=f"assistant:{handoff.source_turn_ref}:planning:create:v2",
+                    public_research=goal.public_research,
                     planning_agent_version=(
                         handoff.target_agent_version
                         if handoff.target_agent_version in ADAPTIVE_PLANNING_MANIFESTS

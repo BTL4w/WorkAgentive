@@ -52,6 +52,7 @@ from work_management_ai.runtime.run_budget import (
     candidate_budget,
     current_candidate_budget,
 )
+from work_management_ai.runtime.specialist_retrieval import PLANNING_GROUNDED_VERSION
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     CompletedToolResult,
@@ -741,13 +742,15 @@ async def _inline_child_budget(
     *,
     allow_job: bool = False,
     resumable: bool = False,
+    job_model_attempts: int = 0,
 ) -> AsyncGenerator[None]:
     try:
         rem = await binding.store.remaining(context.scope)
         allowance = ToolLoopUsage(
             root_model_requests=0,
             total_model_requests=min(
-                child_budget.max_model_attempts, rem.available.total_model_requests
+                child_budget.max_model_attempts + job_model_attempts,
+                rem.available.total_model_requests,
             ),
             total_tool_calls=min(child_budget.max_tool_calls, rem.available.total_tool_calls),
             handoffs=0,
@@ -1379,6 +1382,10 @@ class DelegationAdapterV2:
             handoff.brief,
             allow_job=handoff.target_agent_id in {AgentId.PLANNING, AgentId.REPORTING},
             resumable=resumable,
+            job_model_attempts=3
+            if (handoff.target_agent_id, handoff.target_agent_version)
+            == (AgentId.PLANNING, PLANNING_GROUNDED_VERSION)
+            else 0,
         ):
             record = await runner.run(handoff)
         if handoff.target_agent_id is AgentId.DAILY_UPDATE:

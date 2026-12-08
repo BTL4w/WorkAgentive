@@ -55,6 +55,7 @@ from work_management_ai.runtime.manifests import (
     load_tool_manifest_resource,
 )
 from work_management_ai.runtime.policy_guard import AgentPolicyError
+from work_management_ai.runtime.specialist_retrieval import specialist_loop_limits
 from work_management_ai.runtime.specialist_tool_loop import (
     SpecialistLoopStop,
     SpecialistRepairRequired,
@@ -77,6 +78,7 @@ _SOFT_REJECTIONS = frozenset(
         "NOT_FOUND",
         "CACHE_UNAVAILABLE",
         "PUBLIC_QUERY_PROTECTED_VALUE",
+        "PUBLIC_QUERY_PROVENANCE_REQUIRED",
         "PUBLIC_URL_PROVENANCE_REQUIRED",
         "SOURCE_FILTER_MISMATCH",
         "PUBLIC_URL_INVALID",
@@ -178,9 +180,16 @@ def _explicit_urls(original: str) -> list[str]:
 class RetrieveToolRun(RetrieveRun):
     handoff: AgentHandoffV2
 
-    def __init__(self, harness: RetrieveHarness, handoff: AgentHandoffV2):
+    def __init__(
+        self,
+        harness: RetrieveHarness,
+        handoff: AgentHandoffV2,
+        *,
+        evidence_topic: str | None = None,
+    ):
         super().__init__(harness, handoff)
         self.handoff = handoff
+        self._evidence_topic = evidence_topic
         self._settling = asyncio.Lock()
         self._original: str
         self._urls: list[str]
@@ -193,15 +202,19 @@ class RetrieveToolRun(RetrieveRun):
             )
 
     async def run_loop(self, manifest: GoalDirectedAgentManifest) -> AgentResult:
-        if self.harness.source_turns is None:
-            raise AgentPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
-        self._original = await self.harness.source_turns.read(self.handoff)
-        self._urls = _explicit_urls(self._original)
         assert manifest.retrieval_limits is not None
-        runtime = manifest.runtime.model_dump(include=set(RetrieveLimits.model_fields))
-        limits = RetrieveLimits.model_validate(
-            {**runtime, **manifest.retrieval_limits.model_dump()}
-        )
+        if self._evidence_topic is not None:
+            self._original, self._urls = self._evidence_topic, []
+            limits = specialist_loop_limits()
+        else:
+            if self.harness.source_turns is None:
+                raise AgentPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+            self._original = await self.harness.source_turns.read(self.handoff)
+            self._urls = _explicit_urls(self._original)
+            runtime = manifest.runtime.model_dump(include=set(RetrieveLimits.model_fields))
+            limits = RetrieveLimits.model_validate(
+                {**runtime, **manifest.retrieval_limits.model_dump()}
+            )
         self.budget = await RetrievalBudget.start(
             handoff=self.handoff, limits=limits, usage_port=self.harness.usage
         )
@@ -291,6 +304,7 @@ class RetrieveToolRun(RetrieveRun):
                     "tool_calls": max(limits.max_tool_calls - len(saved.tool_calls) - 1, 0),
                     "seconds": round(seconds, 1),
                 },
+                **({"answer_mode": "EVIDENCE_ONLY"} if self._evidence_topic is not None else {}),
             },
             ensure_ascii=False,
         )
@@ -315,6 +329,18 @@ class RetrieveToolRun(RetrieveRun):
             ),
             ToolItem(kind="message", role="user", content=content),
         )
+        if self._evidence_topic is not None:
+            prompt += (
+                ToolItem(
+                    kind="message",
+                    role="developer",
+                    content=(
+                        "Return EVIDENCE_ONLY for the Planning caller. Refine queries by selecting "
+                        "or reordering terms from the supplied public topic. Read page URLs only "
+                        "from search results in this run."
+                    ),
+                ),
+            )
         request = ToolModelRequest[RetrieveFinalResponse](
             invocation_key=f"{TOOL_LOOP_INVOCATION_KEY}:step:{step}",
             items=(
@@ -638,6 +664,8 @@ class RetrieveToolRun(RetrieveRun):
         return pack_web_evidence(tuple(ordered), self.budget.limits, token_bound=_pack_token_bound)
 
     async def verify_final(self, candidate: RetrieveFinalResponse) -> AgentResult:
+        if self._evidence_topic is not None and candidate.summary is not None:
+            candidate = RetrieveFinalResponse(decision="EVIDENCE_ONLY", answer_mode="EVIDENCE_ONLY")
         pack = self._pack(candidate) if candidate.question is None else EvidencePack((), 0)
         self.state.pack = pack
         self.state.question = candidate.question

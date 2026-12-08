@@ -22,6 +22,7 @@ from work_management_ai.agents.retrieve.evaluators.grounding import verify_groun
 from work_management_ai.agents.retrieve.evidence import EvidencePack, source_token_bound
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.model_gateway.contracts import ModelGateway
+from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.activation import ActivationContext, capability_enabled
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
@@ -29,6 +30,8 @@ from work_management_ai.runtime.contracts import (
     AgentId,
     AgentResult,
     AgentRunStatus,
+    DelegationBrief,
+    GoalDirectedAgentResult,
     SourceTurnTextPort,
     ToolExecutionRequest,
     ToolExecutionResult,
@@ -39,11 +42,14 @@ from work_management_ai.runtime.run_budget import (
     specialist_tool_budget,
 )
 from work_management_ai.runtime.specialist_retrieval import (
+    NATIVE_RETRIEVE_VERSION,
+    PLANNING_GROUNDED_VERSION,
     PLANNING_RESEARCH_VERSION,
     RetrieveEvidenceRequest,
     SpecialistEvidenceResult,
     specialist_evidence_budget,
     specialist_evidence_input,
+    specialist_retrieve_version,
     validate_specialist_evidence_input,
 )
 from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopUsage
@@ -80,12 +86,14 @@ class PlanningSpecialistRetrieval:
     model: ModelGateway
     scope: RunScope
     activation: ActivationContext | None
+    native: NativeToolGateway | None = None
 
     def _bound_to_caller(self, handoff: AgentHandoffV2) -> bool:
         binding = current_candidate_budget()
         return (
             handoff.target_agent_id is AgentId.PLANNING
-            and handoff.target_agent_version == PLANNING_RESEARCH_VERSION
+            and handoff.target_agent_version
+            in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
             and handoff.orchestration_run_id == self.scope.orchestration_run_id
             and handoff.source_turn_ref == self.scope.turn_id
             and handoff.actor.organization_id == self.scope.organization_id
@@ -124,7 +132,14 @@ class PlanningSpecialistRetrieval:
             return False
         if allowance.total_model_requests < 2 or allowance.total_tool_calls < 1:
             return False
-        if allowance.total_tool_calls >= 3:
+        version = specialist_retrieve_version(handoff.target_agent_version)
+        budget = specialist_evidence_budget(version)
+        draft_slots = int(version == NATIVE_RETRIEVE_VERSION)
+        if (
+            (version != NATIVE_RETRIEVE_VERSION or self.native is not None)
+            and allowance.total_tool_calls >= 1 + budget.max_tool_calls + draft_slots
+            and allowance.total_model_requests >= 2 + budget.max_model_attempts + draft_slots
+        ):
             return True
         replay = await self.recorder.lookup_agent_run(_child_key(handoff))
         return replay is not None and replay.status is AgentRunStatus.COMPLETED
@@ -154,19 +169,40 @@ class PlanningSpecialistRetrieval:
             return SpecialistEvidenceResult(status="SCOPE_REQUIRED")
 
         key = _child_key(handoff)
-        child = AgentHandoff(
-            orchestration_run_id=handoff.orchestration_run_id,
-            parent_agent_run_id=uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}"),
-            target_agent_id=AgentId.RETRIEVE,
-            target_agent_version="1.0.0",
-            capability="retrieval.search_web",
-            objective="Retrieve public evidence for the current Planning decision",
-            typed_input=value.model_dump(mode="json"),
-            context_references=(),
-            actor=handoff.actor,
-            budget=specialist_evidence_budget(),
-            step_id="retrieve_evidence",
-            idempotency_key=key,
+        version = specialist_retrieve_version(handoff.target_agent_version)
+        budget = specialist_evidence_budget(version)
+        draft_slots = int(version == NATIVE_RETRIEVE_VERSION)
+        parent_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
+        child = (
+            handoff.model_copy(
+                update={
+                    "parent_agent_run_id": parent_id,
+                    "target_agent_id": AgentId.RETRIEVE,
+                    "target_agent_version": version,
+                    "brief": DelegationBrief(
+                        objective=value.query, expected_result="Public evidence"
+                    ),
+                    "context_references": (),
+                    "budget": budget,
+                    "step_id": "retrieve_evidence",
+                    "idempotency_key": key,
+                }
+            )
+            if version == NATIVE_RETRIEVE_VERSION
+            else AgentHandoff(
+                orchestration_run_id=handoff.orchestration_run_id,
+                parent_agent_run_id=parent_id,
+                target_agent_id=AgentId.RETRIEVE,
+                target_agent_version=version,
+                capability="retrieval.search_web",
+                objective="Retrieve public evidence for the current Planning decision",
+                typed_input=value.model_dump(mode="json"),
+                context_references=(),
+                actor=handoff.actor,
+                budget=budget,
+                step_id="retrieve_evidence",
+                idempotency_key=key,
+            )
         )
         try:
             # An existing immutable receipt is eligible for replay even when the original
@@ -183,7 +219,11 @@ class PlanningSpecialistRetrieval:
                     allocation_id=binding.allocation_id,
                     interval_id=binding.interval_id,
                 )
-                if allowance.total_tool_calls < 3 or allowance.total_model_requests < 1:
+                if (
+                    allowance.total_tool_calls < 1 + budget.max_tool_calls + draft_slots
+                    or allowance.total_model_requests < 1 + budget.max_model_attempts + draft_slots
+                    or (version == NATIVE_RETRIEVE_VERSION and self.native is None)
+                ):
                     return SpecialistEvidenceResult(status="UNAVAILABLE")
             recorded = await self.recorder.start_specialist_retrieval(handoff, child)
             if recorded.existing:
@@ -193,12 +233,16 @@ class PlanningSpecialistRetrieval:
                 return self._result(recorded.id, recorded.replayed_result)
             result = await RetrieveHarness(
                 model_gateway=self.model,
+                native_gateway=self.native,
                 tool_executor=_BudgetedReads(self.runtime),
                 usage_port=await self.runtime.usage(child),
                 actor_resolver=self.actors,
                 activation=self.activation,
-            ).run(child)
-            await self.recorder.finish_agent_run(recorded.id, result)
+            ).run(child, evidence_topic=value.query if version == NATIVE_RETRIEVE_VERSION else None)
+            if isinstance(result, GoalDirectedAgentResult):
+                result = await self.recorder.finish_goal_agent_run(recorded.id, result)
+            else:
+                await self.recorder.finish_agent_run(recorded.id, result)
             return self._result(recorded.id, result)
         except (BudgetError, SessionError, ValueError):
             return SpecialistEvidenceResult(status="UNAVAILABLE")
@@ -211,20 +255,28 @@ class PlanningSpecialistRetrieval:
     def _result(run_id: UUID, result: AgentResult) -> SpecialistEvidenceResult:
         if result.status is not AgentRunStatus.COMPLETED or not result.typed_output:
             return SpecialistEvidenceResult(
-                status="UNAVAILABLE", tool_calls_used=result.tool_calls_used
+                status="UNAVAILABLE",
+                tool_calls_used=result.tool_calls_used,
+                model_attempts_used=result.model_attempts_used,
             )
         output = RetrieveOutput.model_validate(result.typed_output)
         calls = result.tool_calls_used
         if output.outcome is RetrieveOutcome.NOT_FOUND:
             return SpecialistEvidenceResult(
-                status="NOT_FOUND", limitations=output.limitations, tool_calls_used=calls
+                status="NOT_FOUND",
+                limitations=output.limitations,
+                tool_calls_used=calls,
+                model_attempts_used=result.model_attempts_used,
             )
         if (
             output.outcome not in {RetrieveOutcome.EVIDENCE_READY, RetrieveOutcome.PARTIAL}
             or not output.evidence
         ):
             return SpecialistEvidenceResult(
-                status="UNAVAILABLE", limitations=output.limitations, tool_calls_used=calls
+                status="UNAVAILABLE",
+                limitations=output.limitations,
+                tool_calls_used=calls,
+                model_attempts_used=result.model_attempts_used,
             )
         return SpecialistEvidenceResult(
             status="READY",
@@ -233,6 +285,7 @@ class PlanningSpecialistRetrieval:
             sources=output.evidence,
             limitations=output.limitations,
             tool_calls_used=calls,
+            model_attempts_used=result.model_attempts_used,
         )
 
     async def publish(

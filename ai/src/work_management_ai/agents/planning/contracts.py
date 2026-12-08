@@ -17,8 +17,11 @@ from work_management_ai.runtime.contracts import (
     RequestedHandoff,
 )
 from work_management_ai.runtime.specialist_retrieval import (
+    PLANNING_GROUNDED_MANIFEST,
+    PLANNING_GROUNDED_VERSION,
     PLANNING_RESEARCH_MANIFEST,
     PLANNING_RESEARCH_VERSION,
+    PlanningResearchEvidence,
     RetrieveEvidenceRequest,
 )
 from work_management_ai.workflows.planning.adaptive_materialization import (
@@ -140,6 +143,7 @@ ADAPTIVE_PLANNING_MANIFESTS = {
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
     PLANNING_RESEARCH_VERSION: PLANNING_RESEARCH_MANIFEST,
+    PLANNING_GROUNDED_VERSION: PLANNING_GROUNDED_MANIFEST,
 }
 
 type AdaptivePlanningOperation = Literal[
@@ -208,6 +212,7 @@ class AdaptivePlanningGoal(_StrictFrozenModel):
     source_text: str = Field(min_length=1, max_length=8_000)
     target: ContextReference | None = None
     assess: bool = False
+    public_research: PlanningResearchEvidence | None = None
 
     @model_validator(mode="after")
     def validate_target(self) -> "AdaptivePlanningGoal":
@@ -215,6 +220,8 @@ class AdaptivePlanningGoal(_StrictFrozenModel):
             raise ValueError("PLANNING_SOURCE_TURN_EMPTY")
         if self.assess and self.operation is not PlanningOperation.EXPLAIN:
             raise ValueError("PLANNING_ASSESSMENT_REQUIRES_READ")
+        if self.public_research is not None and self.operation is not PlanningOperation.CREATE:
+            raise ValueError("PLANNING_RESEARCH_REQUIRES_CREATE")
         if self.operation is PlanningOperation.CREATE:
             if self.target is not None:
                 raise ValueError("PLANNING_TARGET_UNEXPECTED")

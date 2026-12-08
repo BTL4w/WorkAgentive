@@ -354,10 +354,18 @@ class RetrievalBudgetService:
                 _search_hash(value) for value in self._goal_requests(checkpoint, scope, state)
             ]
         if kind == "SEARCH":
-            if not isinstance(request, PublicSearchRequest) or (
-                scope.specialist_child and request.query != scope.typed_input["query"]
-            ):
+            if not isinstance(request, PublicSearchRequest):
                 raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+            if scope.specialist_child:
+                topic = scope.typed_input["query"]
+                if scope.uses_tool_loop:
+                    # Constrain egress to terms in the authorized public quote. The model
+                    # can choose which terms to retain, their order, and search filters.
+                    allowed = set(topic.casefold().split())
+                    if not set(request.query.casefold().split()) <= allowed:
+                        raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+                elif request.query != topic:
+                    raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
             filters = request.validated_filters
             if scope.uses_tool_loop:
                 if not await repo.has_completed_model_step(state.agent_run_id):
@@ -383,7 +391,7 @@ class RetrievalBudgetService:
                 raise RetrievalPolicyError("RETRIEVAL_BUDGET_EXCEEDED")
         elif kind == "PAGE_READ":
             if (
-                scope.specialist_child
+                (scope.specialist_child and not scope.uses_tool_loop)
                 or not isinstance(request, PublicPageRequest)
                 or (
                     request_hash(request) not in state.scope["explicit_url_hashes"]

@@ -31,6 +31,7 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStatus,
 )
 from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
+from work_management_ai.runtime.specialist_retrieval import PlanningResearchEvidence
 
 _WRITE_ROLES = frozenset({MembershipRole.ADMIN, MembershipRole.MANAGER})
 
@@ -103,6 +104,7 @@ class PlanningRunService:
         request_id: str,
         idempotency_key: str,
         planning_agent_version: str | None = None,
+        public_research: PlanningResearchEvidence | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor, action="planning_run.created", request_id=request_id
@@ -119,6 +121,16 @@ class PlanningRunService:
             pin_metadata = (
                 {"planning_agent_version": planning_agent_version}
                 if planning_agent_version is not None
+                else {}
+            )
+            if (
+                public_research is not None
+                and self._runtime.workflow_version != ADAPTIVE_WORKFLOW_VERSION
+            ):
+                raise ValueError("public research requires adaptive planning")
+            research_metadata = (
+                {"public_research": public_research.model_dump(mode="json")}
+                if public_research is not None
                 else {}
             )
             run = WorkflowRun.create(
@@ -141,10 +153,12 @@ class PlanningRunService:
                     "locale": locale,
                     "actor_role": actor.role.value,
                     **pin_metadata,
+                    **research_metadata,
                 },
             )
             request_fingerprint = fingerprint(
-                "planning_run.create", {"message": normalized, "locale": locale, **pin_metadata}
+                "planning_run.create",
+                {"message": normalized, "locale": locale, **pin_metadata, **research_metadata},
             )
             async with self._transaction_factory(actor) as transaction:
                 admission = self._admission

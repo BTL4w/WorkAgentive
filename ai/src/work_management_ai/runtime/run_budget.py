@@ -106,6 +106,7 @@ class ChildAllocation(_Contract):
 class RemainingBudget(_Contract):
     usage: ToolLoopUsage
     available: ToolLoopUsage
+    input_tokens_limited: bool = True
 
 
 class RunBudgetPort(Protocol):

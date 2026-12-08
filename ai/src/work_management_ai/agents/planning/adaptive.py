@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+from uuid import UUID
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.planning.contracts import (
@@ -21,13 +22,14 @@ from work_management_ai.agents.planning.contracts import (
     planning_target_kind,
 )
 from work_management_ai.agents.planning.skills import EVALUATE_PLAN, load_adaptive_skill
-from work_management_ai.agents.retrieve.contracts import GroundedSummary, RetrieveLimits
-from work_management_ai.agents.retrieve.evaluators.grounding import verify_grounded_summary
-from work_management_ai.agents.retrieve.evidence import (
-    EvidencePack,
-    pack_web_evidence,
-    synthesis_sources,
+from work_management_ai.agents.retrieve.contracts import (
+    GroundedSummary,
+    RetrieveLimits,
+    SourceBinding,
 )
+from work_management_ai.agents.retrieve.evaluators.grounding import verify_grounded_summary
+from work_management_ai.agents.retrieve.evidence import EvidencePack, pack_web_evidence
+from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
@@ -52,9 +54,11 @@ from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuar
 from work_management_ai.runtime.run_budget import BudgetError, specialist_tool_budget
 from work_management_ai.runtime.specialist_retrieval import (
     RETRIEVE_EVIDENCE_TOOL,
+    PlanningResearchEvidence,
     SpecialistEvidencePort,
     SpecialistEvidenceResult,
     specialist_evidence_budget,
+    specialist_retrieve_version,
 )
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 
@@ -128,18 +132,23 @@ class AdaptivePlanningHarness:
                         )
                         lookup = await research.retrieve_evidence(handoff, intent.retrieve_evidence)
                         calls = lookup.tool_calls_used
+                        attempts += lookup.model_attempts_used
                         if lookup.status != "READY":
                             return self._research_needs_input(
                                 handoff, lookup.status, attempts, calls, iterations
                             )
-                        pack = self._research_pack(handoff, lookup)
+                        pack, sources = self._research_pack(
+                            handoff, lookup, intent.retrieve_evidence.public_topic
+                        )
                         if not pack.sources:
                             return self._research_needs_input(
                                 handoff, "UNAVAILABLE", attempts, calls, iterations
                             )
                         attempts += 1
                         iterations += 1
-                        followup = await self._continue_with_evidence(handoff, source, intent, pack)
+                        followup = await self._continue_with_evidence(
+                            handoff, source, intent, pack, sources
+                        )
                         if followup is None:
                             return self._research_needs_input(
                                 handoff, "UNAVAILABLE", attempts, calls, iterations
@@ -154,6 +163,42 @@ class AdaptivePlanningHarness:
                                     handoff, "UNAVAILABLE", attempts, calls, iterations
                                 )
                         question = followup.question
+                        if (
+                            goal is not None
+                            and goal.operation is PlanningOperation.CREATE
+                            and research_summary is not None
+                            and research_summary.claims
+                            and question is None
+                        ):
+                            assert lookup.run_id is not None
+                            cited = {
+                                ref
+                                for claim in research_summary.claims
+                                for ref in claim.evidence_ids
+                            }
+                            goal = goal.model_copy(
+                                update={
+                                    "public_research": PlanningResearchEvidence(
+                                        run_id=lookup.run_id,
+                                        sources=tuple(
+                                            SourceBinding(
+                                                evidence_id=s.evidence_id,
+                                                fingerprint=s.fingerprint,
+                                            )
+                                            for s in pack.sources
+                                            if s.evidence_id in cited
+                                        ),
+                                        summary=research_summary.model_copy(
+                                            update={
+                                                "claims": tuple(
+                                                    claim.model_copy(update={"quote": None})
+                                                    for claim in research_summary.claims
+                                                )
+                                            }
+                                        ),
+                                    )
+                                }
+                            )
                     if question is not None or goal is None:
                         return self._with_research(
                             self._needs_input(
@@ -257,12 +302,15 @@ class AdaptivePlanningHarness:
     async def _available_research(self, handoff: AgentHandoffV2) -> SpecialistEvidencePort | None:
         port = self._specialist_retrieval
         budget = handoff.budget
+        retrieval_budget = specialist_evidence_budget(
+            specialist_retrieve_version(handoff.target_agent_version)
+        )
         if (
             port is None
             or RETRIEVE_EVIDENCE_TOOL not in self._manifest.allowed_tools
-            or budget.max_model_attempts < 2
+            or budget.max_model_attempts < 2 + retrieval_budget.max_model_attempts
             or budget.max_iterations < 2
-            or budget.max_tool_calls < 1 + specialist_evidence_budget().max_tool_calls
+            or budget.max_tool_calls < 1 + retrieval_budget.max_tool_calls
             or budget.max_input_tokens == 0
             or budget.max_output_tokens == 0
             or not await port.available(handoff)
@@ -339,18 +387,49 @@ class AdaptivePlanningHarness:
         return result.parsed
 
     @staticmethod
-    def _research_pack(handoff: AgentHandoffV2, lookup: SpecialistEvidenceResult) -> EvidencePack:
+    def _research_pack(
+        handoff: AgentHandoffV2, lookup: SpecialistEvidenceResult, topic: str
+    ) -> tuple[EvidencePack, list[dict[str, object]]]:
         if any(ref.organization_id != handoff.actor.organization_id for ref in lookup.evidence):
             raise AdaptivePlanningError("PLANNING_CONTEXT_TENANT_MISMATCH")
+        views: dict[UUID, dict[str, object]] = {}
+        for source in lookup.sources:
+            view: dict[str, object] = {
+                "evidence_id": str(source.evidence_id),
+                "method": source.method,
+                "fingerprint": source.fingerprint,
+                "observed_at": source.observed_at.isoformat(),
+            }
+            if source.method == "PAGE_CONTENT":
+                view["passages"] = [
+                    asdict(passage)
+                    for passage in select_page_passages(
+                        source.excerpt, topic, max_passages=2, max_text_bytes=300
+                    )
+                ]
+            else:
+                view["excerpt"] = source.excerpt
+            views[source.evidence_id] = view
         pack = pack_web_evidence(
             lookup.sources,
             RetrieveLimits(
                 max_sources=3,
                 max_evidence_tokens=min(2400, handoff.budget.max_input_tokens),
             ),
+            token_bound=lambda sources: len(
+                json.dumps(
+                    [views[source.evidence_id] for source in sources],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode()
+            ),
         )
-        return replace(
-            pack, limitations=tuple(dict.fromkeys((*lookup.limitations, *pack.limitations)))[:16]
+        return (
+            replace(
+                pack,
+                limitations=tuple(dict.fromkeys((*lookup.limitations, *pack.limitations)))[:16],
+            ),
+            [views[source.evidence_id] for source in pack.sources],
         )
 
     async def _continue_with_evidence(
@@ -359,11 +438,8 @@ class AdaptivePlanningHarness:
         source: str,
         intent: AdaptivePlanningResearchIntent,
         pack: EvidencePack,
+        public_sources: list[dict[str, object]],
     ) -> AdaptivePlanningResearchFollowup | None:
-        public_sources = [
-            {**item, "observed_at": evidence.observed_at.isoformat()}
-            for item, evidence in zip(synthesis_sources(pack.sources), pack.sources, strict=True)
-        ]
         try:
             response = await self._model.generate_structured(
                 StructuredModelRequest(

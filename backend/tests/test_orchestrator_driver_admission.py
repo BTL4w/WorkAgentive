@@ -101,7 +101,7 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     )
     assert (
         next(item.version for item in with_web.specialist_versions if item.reference == "planning")
-        == "2.3.0"
+        == "2.4.0"
     )
     assert rollback.resolve_saved(without_web) == without_web
     assert rollback.resolve_saved(with_web) == with_web

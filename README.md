@@ -22,8 +22,9 @@ assistant introduces itself as WorkAgentive and describes the capabilities
 available to the user in the current session.
 
 The Orchestrator fits the current run and prior turns into a shared limit of
-48 history items, 64 references, and a UTF-8 byte budget capped by the run's
-remaining input tokens after reserving room for the prompt and tool schemas.
+48 history items, 64 references, and a UTF-8 byte budget that reserves room for
+the prompt and tool schemas. The byte budget uses the manifest's input limit,
+or the remaining input tokens when the run enforces an aggregate token allowance.
 When any limit is reached, it compacts the oldest completed context reads.
 The compact view keeps call IDs, core facts, and up to four context references
 per read. It marks omitted source text and additional references. The full
@@ -352,6 +353,12 @@ text and verifies that it matches the Project and its first Week.
 Planning also asks about material gaps in the schedule or prerequisites before
 submitting a new proposal for approval. Task effort remains an estimate.
 The Assistant can start a new proposal from a brief before a Project exists.
+When Adaptive Planning and public web retrieval are enabled, Planning can call
+Retrieve 1.2 on a public topic authorized in the current turn. Retrieve can refine
+the query using terms from that topic and read pages returned by its own searches.
+The adaptive draft worker receives the verified findings and revalidates their
+source bindings before using them. Drafts can cite those bindings in their work
+breakdown and review checkpoints.
 When asked for a prompt to paste, it returns the wording for the requested task.
 When live preview is enabled, the assistant keeps the streamed introduction in
 the conversation when Planning accepts a workflow. The question or proposal

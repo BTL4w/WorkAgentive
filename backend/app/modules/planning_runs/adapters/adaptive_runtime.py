@@ -102,14 +102,32 @@ class AdaptiveContext:
                 context = await drafts.validation_context(self.actor, row)
         except (PlanningRunNotFoundError, PlanningRunForbiddenError, ValueError) as error:
             raise PermissionError("adaptive planning context is unavailable") from error
+        facts: dict[str, object] = {
+            "initial_goal": self.run.input_goal_text,
+            "initial_goal_source": f"brief:{self.run.id}",
+            "current_message_ref": f"message:{self.execution.job.id}",
+        }
+        research = context.public_research
+        if research is not None:
+            facts["public_research"] = {
+                "claims": [
+                    {
+                        "text": claim.text,
+                        "source_refs": [
+                            research.reference(source) for source in claim.evidence_ids
+                        ],
+                    }
+                    for claim in research.summary.claims
+                ],
+                "limitations": research.summary.limitations,
+                "insufficient_evidence": research.summary.insufficient_evidence,
+            }
+        elif context.public_research_unavailable:
+            facts["public_research_status"] = "REVALIDATION_REQUIRED"
         return PermittedPlanningContext(
             reference_ids=tuple(sorted(context.permitted_source_refs)),
             required_questions=(),
-            structured_facts={
-                "initial_goal": self.run.input_goal_text,
-                "initial_goal_source": f"brief:{self.run.id}",
-                "current_message_ref": f"message:{self.execution.job.id}",
-            },
+            structured_facts=facts,
         )
 
 

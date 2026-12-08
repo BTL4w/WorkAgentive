@@ -503,6 +503,9 @@ async def test_adaptive_research_previews_cited_findings_and_queues_original_tur
     assert summary.claims[0].evidence_ids == (research.source.evidence_id,)
     assert len(app.effects) == 1
     assert app.effects[0].source_text == app.source_text
+    assert app.effects[0].public_research is not None
+    assert app.effects[0].public_research.run_id == research.run_id
+    assert app.effects[0].public_research.summary.claims == summary.claims
     assert len(gateway.requests) == 2
     assert gateway.policies == ["structured_proposal_only"] * 2
     assert gateway.requests[0][1]

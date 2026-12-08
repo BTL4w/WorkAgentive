@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
 from app.modules.feedback.adapters.payload_repository import assert_context_live, live_payload
@@ -55,7 +56,11 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
+from app.modules.retrieval.adapters.repository import PostgreSQLRetrievalRepository
+from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
+from app.modules.retrieval.domain.models import RetrievalPolicyError
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
+from work_management_ai.runtime.specialist_retrieval import PlanningResearchEvidence
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_materialization import (
@@ -207,19 +212,59 @@ class PostgreSQLPlanningDraftReader:
         self, actor: AuthenticatedActor, run: WorkflowRunModel
     ) -> PlanningValidationContext:
         run_id = run.id
-        job_ids = await self._session.scalars(
-            select(WorkflowJobModel.id).where(
-                WorkflowJobModel.organization_id == actor.organization_id,
-                WorkflowJobModel.workflow_run_id == run_id,
-                WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
-                WorkflowJobModel.payload != {},
-                live_payload(WorkflowJobModel, "workflow_jobs"),
+        jobs = (
+            await self._session.execute(
+                select(
+                    WorkflowJobModel.id, WorkflowJobModel.job_type, WorkflowJobModel.payload
+                ).where(
+                    WorkflowJobModel.organization_id == actor.organization_id,
+                    WorkflowJobModel.workflow_run_id == run_id,
+                    WorkflowJobModel.job_type.in_(("planning.start", "planning.resume")),
+                    WorkflowJobModel.payload != {},
+                    live_payload(WorkflowJobModel, "workflow_jobs"),
+                )
             )
-        )
-        sources = {f"message:{job_id}" for job_id in job_ids}
+        ).all()
+        sources = {f"message:{job.id}" for job in jobs}
         if run.input_goal_text.strip():
             sources.add(f"brief:{run_id}")
-        return PlanningValidationContext(permitted_source_refs=frozenset(sources))
+        raw_research = next(
+            (
+                job.payload.get("public_research")
+                for job in jobs
+                if job.job_type == "planning.start"
+            ),
+            None,
+        )
+        research = None
+        if raw_research is not None:
+            try:
+                candidate = PlanningResearchEvidence.model_validate(raw_research)
+                RetrievalActivationPolicy(get_settings).ensure_enabled()
+                repository = PostgreSQLRetrievalRepository(self._session, actor)
+                scope = await repository.bind(candidate.run_id, None, allow_terminal=True)
+                if scope.specialist_child:
+                    snapshots = await repository.load_sources(
+                        tuple(source.evidence_id for source in candidate.sources)
+                    )
+                    if all(
+                        snapshot.agent_run_id == candidate.run_id
+                        and snapshot.owner_membership_id == actor.membership_id
+                        and snapshot.expires_at > scope.now
+                        and snapshot.source.fingerprint == binding.fingerprint
+                        and hashlib.sha256(snapshot.source.text.encode()).hexdigest()
+                        == binding.fingerprint
+                        for snapshot, binding in zip(snapshots, candidate.sources, strict=True)
+                    ):
+                        research = candidate
+                        sources.update(research.reference(s.evidence_id) for s in research.sources)
+            except (RetrievalPolicyError, ValueError):
+                pass
+        return PlanningValidationContext(
+            permitted_source_refs=frozenset(sources),
+            public_research=research,
+            public_research_unavailable=raw_research is not None and research is None,
+        )
 
 
 class PostgreSQLPlanningDraftRepository(PostgreSQLPlanningDraftReader):

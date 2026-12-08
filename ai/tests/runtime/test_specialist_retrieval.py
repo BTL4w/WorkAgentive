@@ -3,6 +3,7 @@ import pytest
 from work_management_ai.runtime.specialist_retrieval import (
     specialist_evidence_budget,
     specialist_evidence_input,
+    specialist_loop_limits,
     validate_specialist_evidence_input,
 )
 
@@ -24,3 +25,11 @@ def test_specialist_retrieval_uses_one_verbatim_topic_and_an_evidence_only_budge
         validate_specialist_evidence_input(
             value.model_copy(update={"read_source_pages": True}), text
         )
+
+
+def test_specialist_tool_loop_leaves_room_for_refinement_and_a_page_read() -> None:
+    limits = specialist_loop_limits()
+    assert limits.max_queries == 2
+    assert limits.max_page_reads == 1
+    assert limits.max_model_attempts == 3
+    assert limits.max_tool_calls == 4  # Two searches, one page and source revalidation.
