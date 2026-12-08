@@ -2,7 +2,7 @@
 
 import json
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -252,9 +252,14 @@ def validate_tool_calls(
 
 
 def validate_response_call_ids(
-    items: tuple[ToolItem, ...], calls: tuple[ToolCall, ...], *, usage: ModelUsage | None
+    items: tuple[ToolItem, ...],
+    calls: tuple[ToolCall, ...],
+    *,
+    usage: ModelUsage | None,
+    reserved_call_ids: Iterable[str] = (),
 ) -> None:
     used = {item.call.call_id for item in items if item.call is not None}
+    used.update(reserved_call_ids)
     for call in calls:
         if call.call_id in used:
             raise ModelInvalidOutputError("reused tool call ID", usage=usage)
@@ -266,9 +271,12 @@ def validate_response_calls[OutputT: BaseModel](
     calls: tuple[ToolCall, ...],
     *,
     usage: ModelUsage | None = None,
+    reserved_call_ids: Iterable[str] = (),
 ) -> None:
     """Check all proposed calls against the declarations and IDs of this step."""
-    validate_response_call_ids(request.items, calls, usage=usage)
+    validate_response_call_ids(
+        request.items, calls, usage=usage, reserved_call_ids=reserved_call_ids
+    )
     validate_tool_calls(request.tools, calls, usage=usage)
 
 

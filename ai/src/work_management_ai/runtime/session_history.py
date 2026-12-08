@@ -145,6 +145,7 @@ class HistoryGap(_Contract):
 class ModelHistory(_Contract):
     status: HistoryStatus
     items: tuple[ToolItem, ...] = ()
+    compacted_call_ids: tuple[str, ...] = ()
     catalog_fingerprint: str
     prompt_version: str
     tool_versions: tuple[VersionPin, ...] = ()
@@ -257,6 +258,59 @@ def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
     return without_runtime_versions(output)
 
 
+def _observation_message(observations: list[dict[str, JsonValue]]) -> ToolItem:
+    return ToolItem(
+        kind="message",
+        role="user",
+        content=json.dumps(
+            {"kind": "COMPACTED_TOOL_OBSERVATIONS", "observations": observations},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+    )
+
+
+def _history_items(
+    units: list[tuple[int, tuple[ToolItem, ...]]], *, max_items: int, compactable: set[str]
+) -> tuple[tuple[ToolItem, ...], tuple[str, ...]]:
+    """Fold the oldest eligible groups in place until the current projection fits."""
+    ordered = sorted(units, key=lambda unit: unit[0])
+    excess = sum(len(group) for _, group in ordered) - max_items
+    if excess <= 0:
+        return tuple(item for _, group in ordered for item in group), ()
+
+    items: list[ToolItem] = []
+    observations: list[dict[str, JsonValue]] = []
+    compacted_ids: list[str] = []
+    for _, group in ordered:
+        calls = [item.call for item in group if item.call is not None]
+        if excess > 0 and calls and all(call.call_id in compactable for call in calls):
+            if not observations:
+                excess += 1  # One message represents this consecutive span of observations.
+            for call, result in zip(calls, group[len(calls) :], strict=True):
+                assert result.kind == "tool_result" and result.call_id == call.call_id
+                observations.append(
+                    {
+                        "call_id": call.call_id,
+                        "tool": call.name,
+                        "arguments": call.arguments,
+                        "result": result.content,
+                    }
+                )
+                compacted_ids.append(call.call_id)
+            excess -= len(group)
+            continue
+        if observations:
+            items.append(_observation_message(observations))
+            observations = []
+        items.extend(group)
+    if excess > 0:
+        raise _Stop("HISTORY_LIMIT")
+    if observations:
+        items.append(_observation_message(observations))
+    return tuple(items), tuple(compacted_ids)
+
+
 class SessionHistory:
     def __init__(self, payloads: HistoryPayloadPort, *, now: Callable[[], datetime] | None = None):
         self.payloads = payloads
@@ -333,6 +387,7 @@ class SessionHistory:
         checkpoint: ToolLoopCheckpoint,
         prior_turns: tuple[PriorTurn, ...] = (),
         skill_access: SkillPinAccessPort | None = None,
+        compactable_tools: frozenset[str] = frozenset(),
     ) -> ModelHistory:
         """Return READY only when every retained pair/payload passed current gates."""
         checkpoint = ToolLoopCheckpoint.model_validate(checkpoint)
@@ -349,6 +404,7 @@ class SessionHistory:
             tool_versions=checkpoint.tool_versions,
         )
         units: list[tuple[int, tuple[ToolItem, ...]]] = []
+        compactable_calls: set[str] = set()
         try:
             if checkpoint.scope != scope or len(records) > limits.max_records:
                 raise _Stop("HISTORY_INVALID" if checkpoint.scope != scope else "HISTORY_LIMIT")
@@ -575,6 +631,8 @@ class SessionHistory:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")
                         skills.append(result.loaded_skill)
+                    elif desc.tool_reference in compactable_tools and invocation_id not in waits:
+                        compactable_calls.add(desc.call_id)
                 else:
                     output = {"status": settlement.status, "safe_code": settlement.safe_code}
                 arguments = args.arguments
@@ -620,10 +678,9 @@ class SessionHistory:
             if len(refs) + len(evidence) > limits.max_references:
                 raise _Stop("HISTORY_LIMIT")
             await self._access(scope, (*refs, *evidence), access)
-            items = tuple(item for _, group in sorted(units, key=lambda u: u[0]) for item in group)
-            # The model gateway reserves the input budget for the full request.
-            if len(items) > limits.max_items:
-                raise _Stop("HISTORY_LIMIT")
+            items, compacted_call_ids = _history_items(
+                units, max_items=limits.max_items, compactable=compactable_calls
+            )
             # Prior turns arrive from the application in chat order. Keep whole
             # user/final pairs after checking scope, access and retention.
             current_refs = tuple(refs)
@@ -680,6 +737,7 @@ class SessionHistory:
                 if pending_call
                 else "READY",
                 items=items,
+                compacted_call_ids=compacted_call_ids,
                 loaded_skills=tuple(dict.fromkeys(skills)),
                 references=tuple(refs),
                 evidence=tuple(evidence),

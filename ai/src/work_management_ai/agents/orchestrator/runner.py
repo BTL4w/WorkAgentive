@@ -67,6 +67,7 @@ from work_management_ai.runtime.contracts import (
     QuestionResponseBlock,
     ResponseBlock,
     RetrievalAnswerResponseBlock,
+    RiskLevel,
     SafeErrorResponseBlock,
     TextResponseBlock,
     WorkEvidenceResponseBlock,
@@ -209,6 +210,7 @@ class _SegmentRun:
     step_items: tuple[ToolItem, ...] = ()
     step_tools: tuple[ToolSchema, ...] = ()
     tool_repair_items: tuple[ToolItem, ...] = ()
+    compacted_call_ids: tuple[str, ...] = ()
     parallel_reads: tuple[str, ...] = ()
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
@@ -777,10 +779,11 @@ class _GraphHandlers:
                     }
             schemas.append(schema)
         self._run.step_tools = tuple(schemas)
+        admitted_tools = [admitted.resolve(schema.wire_name) for schema in schemas]
         self._run.parallel_reads = tuple(
-            schema.wire_name
-            for schema in schemas
-            if self._orch.pipeline.permits_parallel(admitted.resolve(schema.wire_name))
+            tool.schema.wire_name
+            for tool in admitted_tools
+            if self._orch.pipeline.permits_parallel(tool)
         )
 
         # Canonical Skill metadata comes strictly from pinned descriptors (0 body reads).
@@ -808,6 +811,12 @@ class _GraphHandlers:
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
+            compactable_tools=frozenset(
+                tool.reference
+                for tool in admitted_tools
+                if tool.risk is RiskLevel.READ_ONLY
+                and tool.output_contract is ContextReadObservation
+            ),
         )
         resumed = (
             self._run.resume_wait is not None
@@ -935,6 +944,7 @@ class _GraphHandlers:
 
         self._run.resume_wait = None
         self._run.history_evidence = projected.evidence
+        self._run.compacted_call_ids = projected.compacted_call_ids
         self._run.step_items = (
             build_conversation_prompt(
                 skills=skill_catalog,
@@ -942,6 +952,7 @@ class _GraphHandlers:
                 tools_available=bool(schemas),
                 parallel_read_tools=self._run.parallel_reads,
                 repair_hint=state["repair_hint"],
+                has_compacted_observations=bool(projected.compacted_call_ids),
                 prompt_version=self._orch.prompt_version,
             ),
             *projected.items,
@@ -996,7 +1007,12 @@ class _GraphHandlers:
             with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
                 response = await self._orch.gateway.generate_step(req)
             # Recheck the current filtered catalog even for gateways that skip validation.
-            validate_response_calls(req, response.tool_calls, usage=response.usage)
+            validate_response_calls(
+                req,
+                response.tool_calls,
+                usage=response.usage,
+                reserved_call_ids=self._run.compacted_call_ids,
+            )
         except ModelInvalidOutputError as error:
             await self._run.abort_preview()
             if manual_receipt is not None:

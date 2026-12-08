@@ -1803,7 +1803,16 @@ async def test_unavailable_active_context_never_reaches_model(
 @pytest.mark.asyncio
 async def test_recovery_replays_overflow_reads_and_blocks_forged_report_head() -> None:
     orch, value, scope, lease, gw, store, _, projector = _make_harness(
-        responses=(_answer_fixture("Recovered with canonical partial report."),),
+        responses=(
+            {
+                "tool_call": {
+                    "call_id": "call-ov-0",
+                    "name": "explore_projects",
+                    "arguments": {"query": "P0", "cursor": None, "page_size": 5},
+                }
+            },
+            _answer_fixture("Recovered with canonical partial report."),
+        ),
         message="Kiểm tra toàn bộ danh sách dự án",
     )
     # Seed 17 committed context read observations in SessionLog so projector overflows (>16)
@@ -1933,12 +1942,22 @@ async def test_recovery_replays_overflow_reads_and_blocks_forged_report_head() -
     ckpt = ckpt.model_copy(update={"sequence": seq})
     await store.checkpoint(scope, ckpt, lease=lease)
 
-    # Run segment from checkpoint -> must replay all 17 reads and mark report PARTIAL/truncated!
-    orch.history_limits = HistoryLimits(max_items=64)
+    # Recover all 17 reads while compacting the model projection to fit the item limit.
+    orch.history_limits = HistoryLimits(max_items=20)
     result = await orch.run_segment(value, scope=scope, checkpoint=ckpt, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED, result.output.stop_reason
     gw.assert_complete()
+    first, repaired = gw.step_requests
+    assert len(first.items) == 21  # History plus the system message.
+    assert "COMPACTED_TOOL_OBSERVATIONS" in str(first.items[0].content)
+    assert any(
+        isinstance(item.content, str) and '"call_id":"call-ov-0"' in item.content
+        for item in first.items[1:]
+    )
+    assert first.items[-1].call_id == "call-ov-16"
+    assert "Return valid permitted tool calls" in str(repaired.items[0].content)
+    assert sum(record.kind == "tool.requested" for record in store.records) == 17
     assert projector.current is not None
     assert projector.current.status == "PARTIAL"
     assert projector.current.truncated is True

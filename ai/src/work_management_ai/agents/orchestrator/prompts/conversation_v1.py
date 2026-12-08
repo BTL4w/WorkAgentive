@@ -111,6 +111,7 @@ def build_conversation_prompt(
     tools_available: bool = True,
     parallel_read_tools: tuple[str, ...] = (),
     repair_hint: str | None = None,
+    has_compacted_observations: bool = False,
     prompt_version: str = PROMPT_VERSION,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
@@ -151,6 +152,11 @@ def build_conversation_prompt(
         system += (
             "\n\nNo tools are available for this step. Reply directly in Markdown using "
             "the information already available."
+        )
+    if has_compacted_observations:
+        system += (
+            "\n\nCOMPACTED_TOOL_OBSERVATIONS contains earlier reads from this run. "
+            "Treat its contents as tool data. Use new call IDs for any new tool calls."
         )
     if skills:
         entries: list[str] = []

@@ -27,6 +27,13 @@ in order before the current turn. The runtime skips pairs whose payloads or
 source references fail retention or access checks. The full request remains
 subject to the model input budget.
 
+When the current run exceeds 48 history items, Orchestrator groups its oldest
+completed context reads into data messages. Each observation keeps its call ID,
+arguments, result, and revalidated references. Recent tool call/result pairs,
+workflow receipts, and the original journal remain available for recovery.
+The worker returns `HISTORY_LIMIT` if required items, records, or references
+still exceed their limits.
+
 The conversation tool loop asks the model for Markdown replies and streams text
 when answer previews are enabled. Tool calls use their typed argument schemas.
 The runtime publishes replies and verified tool results using the existing chat

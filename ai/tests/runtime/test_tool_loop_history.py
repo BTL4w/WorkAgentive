@@ -1,10 +1,13 @@
 """Replay canonical pairs without tools, hidden reasoning or stale authority."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 
+from work_management_ai.model_gateway.tool_contracts import validate_history
+from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.runtime.session_history import (
     ContextAccessPort,
     HistoryLimits,
@@ -130,7 +133,11 @@ class Fixture:
         return descriptor, result
 
     async def project(
-        self, *, limits: HistoryLimits | None = None, access: ContextAccessPort | None = None
+        self,
+        *,
+        limits: HistoryLimits | None = None,
+        access: ContextAccessPort | None = None,
+        compactable_tools: frozenset[str] = frozenset(),
     ):
         return await SessionHistory(self.payloads, now=lambda: self.now).project(
             self.scope,
@@ -139,6 +146,7 @@ class Fixture:
             access=access or self.access,
             skill_access=self.access,
             limits=limits or HistoryLimits(),
+            compactable_tools=compactable_tools,
         )
 
 
@@ -341,6 +349,116 @@ async def test_history_keeps_complete_tool_pair_above_old_byte_limit() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expire_source", [False, True], ids=["ready", "expired"])
+async def test_item_limit_compacts_old_reads_with_bound_evidence(expire_source: bool) -> None:
+    f = Fixture()
+    f.event(
+        "turn.started",
+        payload_ref=f.payload({"kind": "MESSAGE", "role": "user", "text": "Mục tiêu hiện tại"}),
+    )
+    first, source = f.pair("Kế hoạch cũ")
+    evidence = ContextReference(
+        reference_id=uuid4(),
+        organization_id=f.scope.organization_id,
+        resource_type="project",
+        resource_id=uuid4(),
+        version=3,
+        observed_at=f.now,
+    )
+    f.payloads.values[source.payload_id] = {
+        "kind": "TOOL_RESULT",
+        "output": {"summary": "Kế hoạch cũ"},
+        "references": [evidence.model_dump(mode="json")],
+    }
+    remaining = [f.pair(f"Quan sát {number}")[0] for number in range(1, 25)]
+    records = tuple(f.records)
+    if expire_source:
+        f.payloads.expired.add(source.payload_id)
+
+    history = await f.project(compactable_tools=frozenset({first.tool_reference}))
+
+    assert tuple(f.records) == records
+    if expire_source:
+        assert history.status == "CONTEXT_EXPIRED"
+        assert history.items == ()
+        return
+    assert history.status == "READY"
+    assert len(history.items) == HistoryLimits().max_items
+    assert history.items[0].content == "Mục tiêu hiện tại"
+    assert history.compacted_call_ids == (first.call_id, remaining[0].call_id)
+    assert history.evidence == (evidence,) and source in history.references
+    compacted = history.items[1]
+    assert compacted.role == "user" and isinstance(compacted.content, str)
+    value = json.loads(compacted.content)
+    assert value["kind"] == "COMPACTED_TOOL_OBSERVATIONS"
+    assert value["observations"][0] == {
+        "call_id": first.call_id,
+        "tool": "assignment__analyze_workload",
+        "arguments": {"member": "Lan"},
+        "result": {"summary": "Kế hoạch cũ"},
+    }
+    assert history.items[-1].call_id == remaining[-1].call_id
+    validate_history(history.items)
+
+
+@pytest.mark.asyncio
+async def test_compaction_keeps_a_batch_whole_and_preserves_required_units() -> None:
+    f = Fixture()
+    first, _ = f.pair()
+    second, _ = f.pair()
+    batch_id = uuid4()
+    later, _ = f.pair("later", batch={"id": batch_id, "index": 1})
+    earlier, _ = f.pair("earlier", batch={"id": batch_id, "index": 0})
+    recent, _ = f.pair()
+    limits = HistoryLimits(max_items=6)
+
+    uncompressed = await f.project(limits=limits)
+    history = await f.project(limits=limits, compactable_tools=frozenset({first.tool_reference}))
+
+    assert uncompressed.status == "HISTORY_LIMIT"
+    assert history.status == "READY"
+    assert history.compacted_call_ids == (
+        first.call_id,
+        second.call_id,
+        earlier.call_id,
+        later.call_id,
+    )
+    assert [item.kind for item in history.items] == ["message", "tool_call", "tool_result"]
+    assert history.items[-1].call_id == recent.call_id
+    validate_history(history.items)
+
+
+@pytest.mark.asyncio
+async def test_compaction_preserves_the_batch_containing_a_required_skill() -> None:
+    f = Fixture()
+    batch_id = uuid4()
+    first, source = f.pair(batch={"id": batch_id, "index": 0})
+    second, _ = f.pair(batch={"id": batch_id, "index": 1})
+    skill = VersionPin(reference="explore_work_context@1", version="1.0.0", fingerprint="skill-v1")
+    f.checkpoint = f.checkpoint.model_copy(update={"skill_versions": (skill,)})
+    f.payloads.values[source.payload_id] = {
+        "kind": "TOOL_RESULT",
+        "output": {"instructions": "Read verified Project facts"},
+        "loaded_skill": skill.model_dump(mode="json"),
+    }
+    third, _ = f.pair()
+    fourth, _ = f.pair()
+
+    history = await f.project(
+        limits=HistoryLimits(max_items=6), compactable_tools=frozenset({first.tool_reference})
+    )
+
+    assert history.status == "READY"
+    assert history.compacted_call_ids == (third.call_id, fourth.call_id)
+    assert history.loaded_skills == (skill,)
+    assert tuple(item.call_id for item in history.items if item.kind == "tool_result") == (
+        first.call_id,
+        second.call_id,
+    )
+    validate_history(history.items)
+
+
+@pytest.mark.asyncio
 async def test_unsettled_call_requires_reconciliation() -> None:
     f = Fixture()
     f.pair()
@@ -494,8 +612,6 @@ async def test_access_revoked_during_payload_reads_is_rechecked() -> None:
 
 @pytest.mark.asyncio
 async def test_cross_tenant_evidence_is_rejected_before_model() -> None:
-    from work_management_ai.runtime.contracts import ContextReference
-
     f = Fixture()
     _, result = f.pair()
     evidence = ContextReference(
