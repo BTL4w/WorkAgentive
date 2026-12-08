@@ -36,7 +36,10 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     PublishedResponse,
     SuspendedWorkflow,
 )
-from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
+from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
+    WORKFLOW_ID,
+    ToolLoopGraphState,
+)
 from work_management_ai.agents.retrieve.contracts import (
     GroundedClaim,
     GroundedSummary,
@@ -759,6 +762,54 @@ async def test_repeated_invalid_tool_calls_stop_at_the_repair_limit() -> None:
     assert result.output.stop_reason == "UNKNOWN_TOOL"
     assert len(gateway.step_requests) == 2
     assert not any(event.kind == "tool.requested" for event in store.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_final", [True, False], ids=["final_verifier", "invalid_output"])
+async def test_followup_repairs_only_include_feedback_from_the_latest_decision(
+    repair_final: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from work_management_ai.agents.orchestrator.runner import (
+        _GraphHandlers,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    prepare_step = _GraphHandlers.prepare_step
+
+    async def prepare_with_one_more_repair(
+        handlers: _GraphHandlers, state: ToolLoopGraphState
+    ) -> dict[str, object]:
+        prepared = await prepare_step(handlers, state)
+        # Exercise a later repair without changing the production limit or checkpoint.
+        if state["step"] == 1:
+            prepared["repair_attempts"] = 0
+        return prepared
+
+    monkeypatch.setattr(_GraphHandlers, "prepare_step", prepare_with_one_more_repair)
+    invalid_answer = _answer_fixture("I can help. What would you like to do?")
+    cast(dict[str, object], invalid_answer["final"])["outcome"] = "NEEDS_INPUT"
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(
+            {"tool_call": {"call_id": "rejected", "name": "unknown_read", "arguments": {}}},
+            invalid_answer if repair_final else ModelInvalidOutputError("Invalid model output"),
+            _answer_fixture("I can answer work questions."),
+        ),
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert not any(event.kind == "tool.requested" for event in store.records)
+    _, tool_repair, next_repair = gateway.step_requests
+    assert any(
+        item.kind == "tool_result" and item.call_id == "rejected" for item in tool_repair.items
+    )
+    expected_hint = (
+        "Previous answer could not be verified"
+        if repair_final
+        else "Return valid permitted tool calls"
+    )
+    assert expected_hint in str(next_repair.items[0].content)
+    assert all(item.kind == "message" for item in next_repair.items)
 
 
 @pytest.mark.asyncio

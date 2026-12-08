@@ -1013,6 +1013,8 @@ class _GraphHandlers:
                     "to correct the calls with new call IDs, or answer directly in Markdown."
                 )
                 self._run.tool_repair_items = error.items
+            else:
+                self._run.tool_repair_items = ()
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
                 return {
                     "step": step,
@@ -1058,6 +1060,7 @@ class _GraphHandlers:
         if response.model_ref not in self._run.model_refs:
             self._run.model_refs.append(response.model_ref)
 
+        self._run.tool_repair_items = ()
         calls = response.tool_calls
         if calls:
             call = calls[0]
@@ -1088,7 +1091,6 @@ class _GraphHandlers:
                     }
             if call.name != "delegate_agent" or call.arguments.get("agent_id") != AgentId.PLANNING:
                 await self._run.abort_preview()
-            self._run.tool_repair_items = ()
             return {
                 "step": step,
                 "repair_attempts": 0,
