@@ -125,6 +125,7 @@ _TOOL_RESOURCES = (
     ("work_management_ai.tools.daily_update", "tool.yaml"),
     ("work_management_ai.tools.work.read_my_tasks", "tool.yaml"),
     ("work_management_ai.tools.work.read_project_tasks", "tool.yaml"),
+    ("work_management_ai.tools.specialist_retrieval", "tool.yaml"),
     ("work_management_ai.tools.work.read_resource", "tool.yaml"),
     ("work_management_ai.tools.planning.manage_run", "tool.yaml"),
     ("work_management_ai.tools.assignment.manage_team", "tool.yaml"),

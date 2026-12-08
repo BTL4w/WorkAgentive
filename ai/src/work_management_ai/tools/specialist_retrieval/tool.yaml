@@ -1,0 +1,30 @@
+schema_version: "1.0"
+name: retrieve_evidence
+version: "1.0.0"
+owner: knowledge-retrieval
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER]
+risk_level: READ_ONLY
+input_contract: work_management_ai.runtime.specialist_retrieval.RetrieveEvidenceRequest
+output_contract: work_management_ai.runtime.specialist_retrieval.SpecialistEvidenceResult
+timeout_seconds: 25
+max_attempts: 1
+retry_policy: NONE
+idempotency: REQUIRED
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Retrieve verified public search excerpts for a planning decision within the current run.
+
+  Use when a public standard or fact is explicitly requested in the original user
+  turn. Supply the authorized public topic verbatim.
+
+  Do not use delegated wording, private project data, internal documents, or
+  guessed public topics as query authority.
+
+  Returns a bounded set of verified sources and their references, or a typed
+  status when no evidence is available or the public scope needs clarification.
+
+  This is read-only. It may make a public web search and records a scoped receipt.

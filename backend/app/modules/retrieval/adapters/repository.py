@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.assistant.adapters.database_models import (
+    AgentHandoffModel,
     AgentRunModel,
     AssistantConversationModel,
     AssistantJobModel,
@@ -27,6 +28,7 @@ from app.modules.retrieval.adapters.database_models import (
     RetrievalRunBudgetModel,
     RetrievalSourceSnapshotModel,
 )
+from app.modules.retrieval.application.query_policy import validate_search_requests
 from app.modules.retrieval.domain.models import (
     RetrievalPolicyError,
     RetrievalReservation,
@@ -40,6 +42,18 @@ from app.modules.retrieval.domain.state import (
     RetrievalLease,
     RetrievalRunScope,
     RetrievalSnapshot,
+)
+from work_management_ai.agents.retrieve.contracts import RetrieveInput
+from work_management_ai.runtime.manifests import (
+    GoalDirectedAgentManifest,
+    canonical_manifest_fingerprint,
+    load_agent_manifest_resource,
+)
+from work_management_ai.runtime.specialist_retrieval import (
+    PLANNING_RESEARCH_MANIFEST,
+    PLANNING_RESEARCH_VERSION,
+    specialist_evidence_budget,
+    validate_specialist_evidence_input,
 )
 
 
@@ -226,19 +240,31 @@ class PostgreSQLRetrievalRepository:
                 AgentRunModel.id == agent.parent_agent_run_id,
             )
         )
-        if (
-            parent_agent is None
-            or parent_agent.agent_id != "orchestrator"
-            or parent_agent.orchestration_run_id != parent.id
-        ):
+        if parent_agent is None or parent_agent.orchestration_run_id != parent.id:
             raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
-        from work_management_ai.agents.retrieve.contracts import RetrieveInput
-        from work_management_ai.runtime.manifests import (
-            GoalDirectedAgentManifest,
-            canonical_manifest_fingerprint,
-            load_agent_manifest_resource,
-        )
-
+        specialist = parent_agent.agent_id == "planning"
+        specialist_deadline = None
+        if specialist:
+            if agent.agent_version != "1.0.0" or agent.capability != "retrieval.search_web":
+                raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
+            if member.role not in {"ADMIN", "MANAGER"}:
+                raise RetrievalPolicyError("RETRIEVAL_ACTOR_UNAVAILABLE")
+            if job is not None and (
+                job.turn_id != turn.id or job.conversation_id != conversation.id
+            ):
+                raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
+            specialist_deadline = await self._bind_specialist_parent(
+                agent,
+                parent_agent,
+                parent,
+                turn,
+                leased=lease is not None,
+                allow_terminal=allow_terminal,
+            )
+            if lease is None and (not allow_terminal or agent.status != "COMPLETED"):
+                raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
+        elif parent_agent.agent_id != "orchestrator":
+            raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
         manifest = load_agent_manifest_resource(
             "work_management_ai.agents.retrieve", resources[agent.agent_version]
         )
@@ -253,8 +279,9 @@ class PostgreSQLRetrievalRepository:
             not allow_terminal and parent.status != "RUNNING"
         ):
             raise RetrievalPolicyError("RETRIEVAL_RUN_STOPPED")
-        if goal:
-            if agent.typed_input != {"source_turn_ref": str(turn.id)}:
+        terms = await self.protected_terms()
+        if goal or specialist:
+            if goal and agent.typed_input != {"source_turn_ref": str(turn.id)}:
                 raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID")
             if message.created_at <= now - timedelta(days=30):
                 raise RetrievalPolicyError("RETRIEVAL_CONTEXT_EXPIRED")
@@ -265,7 +292,20 @@ class PostgreSQLRetrievalRepository:
             if not isinstance(original, str) or not original:
                 raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID")
             typed_input = {}
-            if agent.agent_version == "1.2.0":
+            if specialist:
+                try:
+                    value = RetrieveInput.model_validate(agent.typed_input)
+                    typed_input = value.model_dump(mode="json")
+                    if agent.typed_input != typed_input:
+                        raise ValueError("RETRIEVAL_INPUT_INVALID")
+                except ValueError:
+                    raise RetrievalPolicyError("RETRIEVAL_INPUT_INVALID") from None
+                try:
+                    validate_specialist_evidence_input(value, original)
+                except ValueError:
+                    raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED") from None
+                validate_search_requests((value.query,), value.filters, terms)
+            elif agent.agent_version == "1.2.0":
                 assert isinstance(manifest, GoalDirectedAgentManifest)
                 assert manifest.retrieval_limits is not None
                 typed_input["limits"] = {
@@ -299,10 +339,121 @@ class PostgreSQLRetrievalRepository:
             parent.started_at or parent.created_at,
             now,
             lease_until,
-            await self.protected_terms(),
+            terms,
             agent_version=agent.agent_version,
             completed_child_replay=agent.status == "COMPLETED" and parent.status == "RUNNING",
+            specialist_deadline=specialist_deadline,
         )
+
+    async def _bind_specialist_parent(
+        self,
+        agent: AgentRunModel,
+        specialist: AgentRunModel,
+        orchestration: OrchestrationRunModel,
+        turn: AssistantTurnModel,
+        *,
+        leased: bool,
+        allow_terminal: bool,
+    ) -> datetime:
+        org = self.actor.organization_id
+        manifest = load_agent_manifest_resource(
+            "work_management_ai.agents.planning", PLANNING_RESEARCH_MANIFEST
+        )
+        source = {"source_turn_ref": str(turn.id)}
+        budget = specialist_evidence_budget().model_dump(mode="json")
+        root_id = uuid5(NAMESPACE_URL, f"orchestrator:{turn.id}")
+        key = f"specialist-retrieve:{specialist.id}"
+        child_handoff_id = uuid5(NAMESPACE_URL, f"handoff:{key}")
+        if (
+            specialist.agent_version != PLANNING_RESEARCH_VERSION
+            or specialist.manifest_fingerprint != canonical_manifest_fingerprint(manifest)
+            or specialist.capability != "orchestration.goal"
+            or specialist.typed_input != source
+            or specialist.parent_agent_run_id != root_id
+            or specialist.inbound_handoff_id is None
+            or agent.id != uuid5(NAMESPACE_URL, f"agent-run:{key}")
+            or agent.inbound_handoff_id != child_handoff_id
+            or agent.budget != budget
+        ):
+            raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
+        root = await self.session.scalar(
+            select(AgentRunModel).where(
+                AgentRunModel.organization_id == org, AgentRunModel.id == root_id
+            )
+        )
+        handoffs = {
+            row.id: row
+            for row in await self.session.scalars(
+                select(AgentHandoffModel).where(
+                    AgentHandoffModel.organization_id == org,
+                    AgentHandoffModel.orchestration_run_id == orchestration.id,
+                    AgentHandoffModel.id.in_((specialist.inbound_handoff_id, child_handoff_id)),
+                )
+            )
+        }
+        parent_handoff = handoffs.get(specialist.inbound_handoff_id)
+        child_handoff = handoffs.get(child_handoff_id)
+        if (
+            root is None
+            or root.orchestration_run_id != orchestration.id
+            or root.agent_id != "orchestrator"
+            or root.agent_version != orchestration.orchestrator_version
+            or root.manifest_fingerprint != orchestration.orchestrator_fingerprint
+            or root.parent_agent_run_id is not None
+            or root.inbound_handoff_id is not None
+            or root.capability != "orchestration.delegate"
+            or root.typed_input != {"kind": "CHAT_TURN", "turn_id": str(turn.id)}
+            or parent_handoff is None
+            or parent_handoff.id
+            != uuid5(NAMESPACE_URL, f"handoff:{parent_handoff.idempotency_key}")
+            or specialist.id != uuid5(NAMESPACE_URL, f"agent-run:{parent_handoff.idempotency_key}")
+            or parent_handoff.parent_agent_run_id != root.id
+            or parent_handoff.target_agent_id != "planning"
+            or parent_handoff.target_agent_version != PLANNING_RESEARCH_VERSION
+            or parent_handoff.capability != "orchestration.goal"
+            or parent_handoff.typed_input != source
+            or parent_handoff.budget != specialist.budget
+            or child_handoff is None
+            or child_handoff.parent_agent_run_id != specialist.id
+            or child_handoff.target_agent_id != "retrieve"
+            or child_handoff.target_agent_version != agent.agent_version
+            or child_handoff.capability != agent.capability
+            or child_handoff.step_id != "retrieve_evidence"
+            or child_handoff.idempotency_key != key
+            or child_handoff.dedupe_key != key
+            or child_handoff.context_references
+            or child_handoff.typed_input != agent.typed_input
+            or child_handoff.budget != budget
+        ):
+            raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
+        statuses = {root.status, specialist.status, orchestration.status}
+        settled_planning = (
+            allow_terminal
+            and agent.status == "COMPLETED"
+            and specialist.status in {"AWAITING_INPUT", "COMPLETED"}
+        )
+        if statuses & {"FAILED", "CANCELLED"} or (
+            leased
+            and (
+                root.status != "RUNNING"
+                or orchestration.status != "RUNNING"
+                or (specialist.status != "RUNNING" and not settled_planning)
+            )
+        ):
+            raise RetrievalPolicyError("RETRIEVAL_RUN_STOPPED")
+        if agent.status == "COMPLETED" and await self._has_attempt_with_status(
+            agent.id, ("RESERVED", "UNKNOWN")
+        ):
+            raise RetrievalPolicyError("RETRIEVAL_RESULT_UNKNOWN")
+        try:
+            await assert_context_live(self.session, org, "agent_runs", specialist.id)
+            await assert_context_live(self.session, org, "agent_runs", root.id)
+        except ValueError:
+            raise RetrievalPolicyError("RETRIEVAL_CONTEXT_EXPIRED") from None
+        timeout = specialist.budget.get("timeout_seconds")
+        if type(timeout) is not int or not 1 <= timeout <= manifest.runtime.timeout_seconds:
+            raise RetrievalPolicyError("PARENT_BUDGET_UNAVAILABLE")
+        return (specialist.started_at or specialist.created_at) + timedelta(seconds=timeout)
 
     async def get_budget(self, run_id: UUID, *, lock: bool = True) -> RetrievalBudgetState | None:
         query = (
@@ -478,13 +629,16 @@ class PostgreSQLRetrievalRepository:
         await self.session.flush()
 
     async def has_unknown(self, run_id: UUID) -> bool:
+        return await self._has_attempt_with_status(run_id, ("UNKNOWN",))
+
+    async def _has_attempt_with_status(self, run_id: UUID, statuses: tuple[str, ...]) -> bool:
         return (
             await self.session.scalar(
                 select(RetrievalAttemptModel.id)
                 .where(
                     RetrievalAttemptModel.organization_id == self.actor.organization_id,
                     RetrievalAttemptModel.agent_run_id == run_id,
-                    RetrievalAttemptModel.status == "UNKNOWN",
+                    RetrievalAttemptModel.status.in_(statuses),
                 )
                 .limit(1)
             )

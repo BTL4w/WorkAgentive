@@ -68,6 +68,14 @@ has up to five model attempts and eight tool calls including verification,
 within 90 seconds. Existing pins for Work Intelligence `1.1.0` keep their
 original workflow.
 
+With Adaptive Planning skills and Retrieve enabled, new Orchestrator tool-loop
+turns can pin Planning `2.3.0`. When the user requests public guidance, Planning
+can call `retrieve_evidence` within the same delegation and use the verified
+excerpts in a follow-up decision. The lookup uses a topic quoted from the
+original user message and permits one public search with up to three excerpts.
+Any published guidance appears in a cited conversation card. Source evidence
+stays in the conversation, outside the durable planning draft.
+
 New tool-loop delegations pin Retrieve `1.2.0`. The specialist reads the
 original user message and can refine a search or read selected pages over
 five model attempts. The backend checks queries and filters for protected

@@ -60,6 +60,7 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
 )
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
+from work_management_ai.runtime.specialist_retrieval import SpecialistEvidencePort
 
 _AGENT_PACKAGE = "work_management_ai.agents.planning"
 _TOOL_PACKAGE = "work_management_ai.tools.planning.manage_run"
@@ -84,6 +85,7 @@ class PlanningAgentHarness:
         goal_access: GoalActionAccessPort | None = None,
         source_turns: SourceTurnTextPort | None = None,
         adaptive_planning: AdaptivePlanningPort | None = None,
+        specialist_retrieval: SpecialistEvidencePort | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -103,6 +105,7 @@ class PlanningAgentHarness:
                 access=goal_access,
                 source_turns=source_turns,
                 application=adaptive_planning,
+                specialist_retrieval=specialist_retrieval,
                 manifest_file=filename,
             )
             for version, filename in ADAPTIVE_PLANNING_MANIFESTS.items()

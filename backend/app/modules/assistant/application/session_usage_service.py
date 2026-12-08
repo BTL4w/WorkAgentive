@@ -86,12 +86,33 @@ class RunUsageService:
         async with self.transaction(scope) as repo:
             return balances(await repo.usage_entries(scope))
 
+    async def child_available(
+        self, scope: SessionScope, lease: SessionLease, *, allocation_id: UUID, interval_id: UUID
+    ) -> dict[str, int]:
+        async with self.transaction(scope, lease) as repo:
+            if await repo.has_job(scope, allocation_id):
+                raise SessionError("ALLOCATION_OWNED_BY_JOB")
+            entries = await repo.usage_entries(scope)
+            await self.active(repo, entries, interval_id, allocation_id, lease)
+            return self._child_available(entries, allocation_id)
+
     @staticmethod
     def entry(entries: tuple[UsageEntry, ...], operation_id: UUID) -> UsageEntry:
         entry = next((e for e in entries if e.operation_id == operation_id), None)
         if entry is None:
             raise SessionError("BUDGET_OPERATION_NOT_FOUND")
         return entry
+
+    @staticmethod
+    def _child_available(entries: tuple[UsageEntry, ...], allocation_id: UUID) -> dict[str, int]:
+        allocation = RunUsageService.entry(entries, allocation_id)
+        if allocation.kind != "ALLOCATION" or allocation.closed:
+            raise SessionError("ALLOCATION_CLOSED")
+        spent = vector()
+        for entry in entries:
+            if entry.allocation_id == allocation_id:
+                spent = add(spent, entry.charge)
+        return subtract_budget(allocation.amount, spent)
 
     @staticmethod
     async def active(
@@ -228,14 +249,7 @@ class RunUsageService:
             if allocation_id is None:
                 _, available = balances(entries)
             else:
-                allocation = self.entry(entries, allocation_id)
-                if allocation.kind != "ALLOCATION" or allocation.closed:
-                    raise SessionError("ALLOCATION_CLOSED")
-                spent = vector()
-                for entry in entries:
-                    if entry.allocation_id == allocation_id:
-                        spent = add(spent, entry.charge)
-                available = subtract_budget(allocation.amount, spent)
+                available = self._child_available(entries, allocation_id)
             subtract_budget(available, amount)
             await repo.insert_usage(
                 scope,

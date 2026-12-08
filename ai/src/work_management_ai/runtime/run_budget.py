@@ -213,7 +213,9 @@ def current_candidate_budget() -> CandidateBudget | None:
 
 
 @asynccontextmanager
-async def specialist_tool_budget(actor: ActorReference) -> AsyncGenerator[None]:
+async def specialist_tool_budget(
+    actor: ActorReference, *, operation_id: UUID | None = None
+) -> AsyncGenerator[None]:
     """Charge a Specialist application call against the candidate child allocation."""
     binding = current_candidate_budget()
     if binding is None:
@@ -228,12 +230,15 @@ async def specialist_tool_budget(actor: ActorReference) -> AsyncGenerator[None]:
     receipt = await binding.store.reserve(
         binding.scope,
         UsageReservation(
+            operation_id=operation_id or uuid4(),
             kind="TOOL",
             allocation_id=binding.allocation_id,
             interval_id=binding.interval_id,
         ),
         lease=binding.lease,
     )
+    if receipt.replayed:
+        raise BudgetError("TOOL_ATTEMPT_ALREADY_RESERVED")
     try:
         async with asyncio.timeout(receipt.seconds_remaining):
             yield

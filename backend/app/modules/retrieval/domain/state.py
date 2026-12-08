@@ -112,6 +112,7 @@ class RetrievalRunScope:
     protected_terms: tuple[str, ...] = ()
     agent_version: str = "1.0.0"
     completed_child_replay: bool = False
+    specialist_deadline: datetime | None = None
 
     @property
     def uses_tool_loop(self) -> bool:
@@ -120,6 +121,14 @@ class RetrievalRunScope:
     @property
     def timeout_ceiling(self) -> int:
         return 40 if self.uses_tool_loop else 25
+
+    @property
+    def specialist_child(self) -> bool:
+        return self.specialist_deadline is not None
+
+    @property
+    def allows_completed_replay(self) -> bool:
+        return self.completed_child_replay and (self.uses_tool_loop or self.specialist_child)
 
 
 @dataclass(frozen=True, slots=True)

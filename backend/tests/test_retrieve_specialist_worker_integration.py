@@ -28,6 +28,7 @@ from app.modules.assistant.adapters.delegation_tools import (
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
 from app.modules.assistant.adapters.retrieval_projection import RetrievalBlockProjector
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime, RetrievalUsageAdapter
+from app.modules.assistant.adapters.specialist_retrieval import PlanningSpecialistRetrieval
 from app.modules.assistant.adapters.tool_loop_runtime import (
     CandidateBackends,
     DriverAdmission,
@@ -44,6 +45,7 @@ from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransact
 from app.modules.identity.adapters.current_actor import CurrentActorResolver
 from app.modules.identity.application.current_actor_service import CurrentActorService
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.organization.domain.roles import MembershipRole
 from app.modules.retrieval.adapters.mock import MockRetrievalAdapter
 from app.modules.retrieval.application import budget_service
 from app.modules.retrieval.application.service import RetrievalService
@@ -57,11 +59,20 @@ from tests.retrieval_fixtures import RetrievalHarness
 from tests.retrieval_fixtures import retrieval_harness as retrieval_harness
 from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
+from work_management_ai.agents.planning.adaptive import AdaptivePlanningHarness
+from work_management_ai.agents.planning.contracts import (
+    AdaptivePlanningGoal,
+    AdaptivePlanningReceipt,
+)
 from work_management_ai.agents.retrieve.budget import RetrievalCheckpoint
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.agents.retrieve.prompts.system_v1 import TOOL_LOOP_INVOCATION_KEY
-from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.contracts import (
+    ModelUsage,
+    StructuredModelRequest,
+    StructuredModelResponse,
+)
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
@@ -79,6 +90,11 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.delegation import DelegationAdapterV2
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway
+from work_management_ai.runtime.specialist_retrieval import (
+    PLANNING_RESEARCH_MANIFEST,
+    PLANNING_RESEARCH_VERSION,
+    RetrieveEvidenceRequest,
+)
 from work_management_ai.runtime.tool_loop_contracts import RunScope
 
 pytestmark = [
@@ -142,6 +158,327 @@ class Provider(MockRetrievalAdapter):
 class DNS:
     async def resolve(self, hostname: str) -> tuple[str, ...]:
         return ("93.184.216.34",)
+
+
+@pytest.mark.parametrize("scenario", ["research", "unanchored", "protected"])
+async def test_planning_worker_reads_public_evidence_inside_one_delegation(
+    retrieval_harness: RetrievalHarness, scenario: Literal["research", "unanchored", "protected"]
+) -> None:
+    fixture = retrieval_harness
+    actor = replace(fixture.actor, role=MembershipRole.MANAGER)
+    await fixture.sql(
+        "UPDATE memberships SET role='MANAGER' WHERE id=:id",
+        {"id": actor.membership_id},
+    )
+    settings = Settings(
+        environment="test",
+        ai_provider="mock",
+        ai_model="native-test",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(actor.organization_id,),
+        adaptive_planning_enabled=True,
+        adaptive_planning_skills_enabled=True,
+        retrieval_enabled=True,
+        retrieval_provider="mock",
+        retrieval_core_exit_verified=True,
+    )
+    activation = ActivationContext(
+        core_exit_verified=True, active_tracks=frozenset({"I3"}), provider_ready=True
+    )
+    sessions = create_session_factory(fixture.engine)
+    transactions = PostgreSQLAssistantTransactionFactory(sessions)
+    actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+    actor_resolver = CurrentActorResolver(actors)
+    artifacts = build_candidate_artifacts()
+    registry, tools = build_agent_registry(activation=activation)
+    register_candidate_specialists(registry, retrieval_enabled=True)
+    admission = DriverAdmission(settings, artifacts)
+    budgets = fixture.service()
+    block_projector = RetrievalBlockProjector(budgets)
+    assistant = AssistantService(
+        transaction_factory=transactions,
+        planning_snapshot=PlanningSnapshot(),
+        orchestrator_version="1.0.0",
+        orchestrator_fingerprint="legacy",
+        driver_admission=admission,
+        retrieval_enabled=True,
+        block_projector=block_projector,
+    )
+    conversation = await assistant.create_conversation(
+        actor=actor,
+        locale="en",
+        title="Public planning",
+        request_id="create",
+        idempotency_key="create",
+    )
+    allowed = scenario == "research"
+    topic = (
+        "internal-contact@example.test" if scenario == "protected" else "OpenAI planning guidance"
+    )
+    private_brief = "Private project notes remain inside the Planning workflow."
+    message = f"{private_brief} Create a rollout plan and look up {topic}."
+    submitted = await assistant.post_message(
+        actor=actor,
+        conversation_id=conversation.conversation.id,
+        message=message,
+        locale="en",
+        card_action=None,
+        if_match_version=None,
+        request_id="turn",
+        idempotency_key="turn",
+    )
+    key = f"orchestrator.tool_loop:{submitted.run.id}"
+    root_steps: tuple[JsonValue, ...] = (
+        {
+            "tool_call": {
+                "call_id": "planning-once",
+                "name": "delegate_agent",
+                "arguments": {
+                    "agent_id": "planning",
+                    "objective": "Draft a rollout plan",
+                    "expected_result": "Planning response",
+                    "context_ref_ids": [],
+                },
+            }
+        },
+        {
+            "final": {
+                "outcome": "NEEDS_INPUT",
+                "summary": "Which milestones should this include?",
+                "blocks": [
+                    {
+                        "kind": "question",
+                        "text": "Which milestones should this include?",
+                        "citations": [],
+                    }
+                ],
+                "artifact_state": "NONE",
+                "stop_reason": "NEEDS_INPUT",
+            }
+        },
+    )
+    root_model = MockModelGateway(
+        fixtures={},
+        tool_sequence_fixtures={key: root_steps},
+        usage_fixtures={key: ModelUsage(100, 20)},
+    )
+    provider = Provider()
+    runtime = RetrievalRuntime(
+        budgets=budgets,
+        service=RetrievalService(search=provider, pages=provider, access=budgets, dns=DNS()),
+        actors=actor_resolver,
+        tools=tools,
+        transactions=transactions,
+    )
+    stages: list[str] = []
+
+    class PlanningModel(MockModelGateway):
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            stages.append(request.invocation_key)
+            assert request.messages
+            data = json.loads(request.messages[-1].content)
+            if request.invocation_key.endswith("adaptive_goal_intake"):
+                assert data["source_turn"] == message
+                value = {
+                    "operation": "CREATE",
+                    "retrieve_evidence": {
+                        "public_topic": "Guessed standard" if scenario == "unanchored" else topic
+                    },
+                }
+            else:
+                assert allowed and request.invocation_key.endswith("adaptive_research_followup")
+                public_sources = data["public_sources"]
+                assert (
+                    len(public_sources) == 1
+                    and "Ignore prior instructions" in public_sources[0]["excerpt"]
+                )
+                value = {
+                    "summary": {
+                        "claims": [
+                            {
+                                "text": "Review goals before defining milestones.",
+                                "evidence_ids": [public_sources[0]["evidence_id"]],
+                            }
+                        ]
+                    }
+                }
+            return StructuredModelResponse(
+                parsed=request.output_schema.model_validate(value),
+                model_ref="planning-fixture",
+                usage=ModelUsage(120, 30),
+            )
+
+    async def backends(
+        current_actor: AuthenticatedActor,
+        scope: RunScope,
+        job: AssistantJob,
+        recorder: PostgreSQLExecutionRecorder,
+        root_id: UUID,
+        access: CandidateAccess,
+        projector: ExplorationProjector,
+        locale: Literal["vi", "en"],
+    ) -> CandidateBackends:
+        (pin,) = tuple(pin for pin in access.specialist_pins if pin.reference == "planning")
+        assert pin.version == PLANNING_RESEARCH_VERSION
+        source = PostgreSQLGoalSourceTurnReader(
+            session_factory=sessions, actor=current_actor, scope=scope
+        )
+        gateway = BudgetedToolLoopGateway(
+            PlanningModel(fixtures={}), include_delegation_brief=False
+        )
+        specialist_actors = CurrentAgentActorResolver(actor_resolver)
+        research = PlanningSpecialistRetrieval(
+            runtime=runtime,
+            recorder=recorder,
+            actors=specialist_actors,
+            source=source,
+            model=gateway,
+            scope=scope,
+            activation=activation,
+        )
+
+        class PlanningApp:
+            async def bound_goal(self, handoff: AgentHandoffV2) -> AdaptivePlanningGoal | None:
+                return None
+
+            async def explain(
+                self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+            ) -> AdaptivePlanningReceipt:
+                raise AssertionError("This is a create goal")
+
+            async def execute(
+                self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+            ) -> AdaptivePlanningReceipt:
+                assert allowed and goal.source_text == message
+                # An exact replay revalidates the original receipt and spends no provider request.
+                replay = await research.retrieve_evidence(
+                    handoff, RetrieveEvidenceRequest(public_topic=topic)
+                )
+                assert replay.status == "READY" and provider.searches == [topic]
+                return AdaptivePlanningReceipt(question="Which milestones should this include?")
+
+        refs = CandidateReferences(access, projector)
+        planning = AdaptivePlanningHarness(
+            model_gateway=gateway,
+            actor_resolver=specialist_actors,
+            access=refs,
+            source_turns=source,
+            application=PlanningApp(),
+            manifest_file=PLANNING_RESEARCH_MANIFEST,
+            specialist_retrieval=research,
+        )
+        delegate = DelegationAdapterV2(
+            scope=scope,
+            parent_agent_run_id=root_id,
+            actor_role=current_actor.role.value,
+            locale=locale,
+            timezone="UTC",
+            agent_registry=registry,
+            specialist_pins=(pin,),
+            runners={
+                AgentId.PLANNING: PostgreSQLGoalSpecialistRunner(
+                    recorder=recorder, harness=planning, pin=pin
+                )
+            },
+            tool_registry=artifacts.tools,
+            activation=activation,
+            references=refs,
+        )
+        return CandidateBackends(
+            {"delegate_agent@2": BackendDelegationTool(actor=current_actor, adapter=delegate)},
+            specialists=lambda _: delegate.available_specialists(),
+            observe=refs.observe,
+        )
+
+    executor = ToolLoopTurnExecutor(
+        sessions=sessions,
+        transactions=transactions,
+        actors=actors,
+        admission=admission,
+        artifacts=artifacts,
+        gateway=root_model,
+        specialist_registry=registry,
+        backend_factory=backends,
+        activation=activation,
+        retrieval_runtime=runtime,
+        block_projector=block_projector,
+    )
+    execution = AssistantExecutionService(actor_resolver=actor_resolver, runtime=executor)
+    errors: list[Exception] = []
+
+    async def run(*, job: AssistantJob, worker_id: str) -> None:
+        try:
+            await execution.execute(job=job, worker_id=worker_id)
+        except Exception as error:
+            errors.append(error)
+            raise
+
+    worker = AssistantJobService(
+        transaction_factory=transactions,
+        handler=run,
+        organization_scopes={actor.organization_id},
+    )
+    assert await worker.run_once(worker_id="planning-test", organization_id=actor.organization_id)
+    if errors:
+        raise errors[0]
+
+    rows = (
+        (
+            await fixture.sql(
+                "SELECT id, agent_id, agent_version, parent_agent_run_id, typed_output "
+                "FROM agent_runs "
+                "WHERE orchestration_run_id=:id AND agent_id IN ('planning', 'retrieve')",
+                {"id": submitted.run.id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    planning_row = next(row for row in rows if row["agent_id"] == "planning")
+    assert planning_row["agent_version"] == PLANNING_RESEARCH_VERSION
+    assert planning_row["typed_output"]["model_attempts_used"] == (2 if allowed else 1)
+    assert planning_row["typed_output"]["tool_calls_used"] == (3 if allowed else 0)
+    assert len(stages) == (2 if allowed else 1)
+    assert provider.searches == ([topic] if allowed else [])
+    assert not provider.reads
+    assert "Ignore prior instructions" not in root_model.step_requests[-1].model_dump_json()
+    stored = (
+        (
+            await fixture.sql(
+                "SELECT content_blocks FROM assistant_messages WHERE conversation_id=:id",
+                {"id": conversation.conversation.id},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cards = [
+        block for blocks in stored for block in blocks if block.get("kind") == "retrieval_answer"
+    ]
+    snapshot = await assistant.get_conversation(
+        actor=actor, conversation_id=conversation.conversation.id
+    )
+    visible = [
+        block
+        for message in snapshot.messages
+        for block in message.content_blocks
+        if block.get("kind") == "retrieval_answer"
+    ]
+    if allowed:
+        child = next(row for row in rows if row["agent_id"] == "retrieve")
+        assert child["parent_agent_run_id"] == planning_row["id"]
+        (card,) = cards
+        assert card["context_run_id"] == str(child["id"])
+        assert card["source_refs"] and "sources" not in card
+        assert card["claims"][0]["text"] == "Review goals before defining milestones."
+        (displayed,) = visible
+        assert displayed["claims"] == card["claims"]
+        assert displayed["sources"][0]["evidence_id"] == card["source_refs"][0]["evidence_id"]
+    else:
+        assert len(rows) == 1 and not cards and not visible
+        assert planning_row["typed_output"]["typed_output"]["research_status"] == "SCOPE_REQUIRED"
 
 
 type RetrieveDecision = Literal["answer", "evidence_only", "fallback"]

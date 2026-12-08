@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 import pytest
@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from work_management_ai.agents.planning import contracts
 from work_management_ai.agents.planning.contracts import PlanningAgentOutput, PlanningOperation
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
+from work_management_ai.agents.retrieve.contracts import GroundedSummary
+from work_management_ai.agents.retrieve.tests.fixtures import source
 from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
     StructuredModelResponse,
@@ -36,6 +38,12 @@ from .test_harness import (
     _tool_result,  # pyright: ignore[reportPrivateUsage]
 )
 
+if TYPE_CHECKING:
+    from work_management_ai.runtime.specialist_retrieval import (
+        RetrieveEvidenceRequest,
+        SpecialistEvidenceResult,
+    )
+
 
 class _AdaptiveApplication:
     def __init__(self, output: PlanningAgentOutput, *, denied: bool = False) -> None:
@@ -46,6 +54,7 @@ class _AdaptiveApplication:
         self.source_reads: list[AgentHandoffV2] = []
         self.bound: contracts.AdaptivePlanningGoal | None = None
         self.question: str | None = None
+        self.source_text = "The Manager's verified original turn."
         self.assessment_outline: SharedPlanOutline | None = None
         self.assessment_brief: str | None = None
 
@@ -55,7 +64,7 @@ class _AdaptiveApplication:
 
     async def read(self, handoff: AgentHandoffV2) -> str:
         self.source_reads.append(handoff)
-        return "The Manager's verified original turn."
+        return self.source_text
 
     async def bound_goal(self, handoff: AgentHandoffV2) -> contracts.AdaptivePlanningGoal | None:
         return self.bound
@@ -358,3 +367,279 @@ async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> N
     assert result.model_attempts_used == (2 if assess else 1)
     assert result.evidence == (ref,) and not app.effects
     gateway.assert_complete()
+
+
+_PUBLIC_TOPIC = "public accessibility checklist for course pilots"
+_RESEARCH_CLAIM = "Schedule an accessibility review before the course pilot."
+
+
+class _PlanningResearch:
+    def __init__(
+        self,
+        actor: ResolvedActorContext,
+        *,
+        status: Literal["READY", "NOT_FOUND", "SCOPE_REQUIRED", "UNAVAILABLE"] = "READY",
+        ready: bool = True,
+    ) -> None:
+        self.source = source(_RESEARCH_CLAIM, method="PAGE_CONTENT")
+        self.reference = ContextReference(
+            reference_id=uuid4(),
+            organization_id=actor.organization_id,
+            resource_type="WEB_SOURCE_SNAPSHOT",
+            resource_id=self.source.evidence_id,
+            version=1,
+            fingerprint=self.source.fingerprint,
+            observed_at=self.source.observed_at,
+        )
+        self.run_id = uuid4()
+        self.status: Literal["READY", "NOT_FOUND", "SCOPE_REQUIRED", "UNAVAILABLE"] = status
+        self.ready = ready
+        self.publication_fails = False
+        self.reads: list[tuple[AgentHandoffV2, str]] = []
+        self.publications: list[
+            tuple[AgentHandoffV2, SpecialistEvidenceResult, GroundedSummary]
+        ] = []
+
+    async def available(self, handoff: AgentHandoffV2) -> bool:
+        return self.ready
+
+    async def retrieve_evidence(
+        self, handoff: AgentHandoffV2, request: RetrieveEvidenceRequest
+    ) -> SpecialistEvidenceResult:
+        from work_management_ai.runtime.specialist_retrieval import SpecialistEvidenceResult
+
+        self.reads.append((handoff, request.public_topic))
+        if self.status != "READY":
+            return SpecialistEvidenceResult(
+                status=self.status, tool_calls_used=0 if self.status == "SCOPE_REQUIRED" else 1
+            )
+        return SpecialistEvidenceResult(
+            status="READY",
+            run_id=self.run_id,
+            evidence=(self.reference,),
+            sources=(self.source,),
+            tool_calls_used=2,
+        )
+
+    async def publish(
+        self,
+        handoff: AgentHandoffV2,
+        result: SpecialistEvidenceResult,
+        summary: GroundedSummary | None,
+    ) -> None:
+        if self.publication_fails:
+            raise ValueError("RETRIEVAL_SOURCE_UNAVAILABLE")
+        assert summary is not None
+        self.publications.append((handoff, result, summary))
+
+
+class _PlanningResearchModel(MockModelGateway):
+    def __init__(self, fixtures: dict[str, object]) -> None:
+        super().__init__(fixtures=fixtures)
+        self.requests: list[tuple[str, bool, str]] = []
+
+    async def generate_structured[T: BaseModel](
+        self, request: StructuredModelRequest[T]
+    ) -> StructuredModelResponse[T]:
+        self.requests.append(
+            (
+                request.invocation_key,
+                "retrieve_evidence" in request.output_schema.model_json_schema()["properties"],
+                request.messages[-1].content,
+            )
+        )
+        return await super().generate_structured(request)
+
+
+def _research_harness(
+    actor: ResolvedActorContext,
+    app: _AdaptiveApplication,
+    research: _PlanningResearch,
+    gateway: _PlanningResearchModel,
+) -> PlanningAgentHarness:
+    return PlanningAgentHarness(
+        model_gateway=gateway,
+        tool_executor=RecordingToolExecutor(_tool_result(_output(PlanningOperation.CREATE))),
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=app,
+        source_turns=app,
+        adaptive_planning=app,
+        specialist_retrieval=research,
+    )
+
+
+@pytest.mark.asyncio
+async def test_adaptive_research_previews_cited_findings_and_queues_original_turn() -> None:
+    actor = _actor()
+    research = _PlanningResearch(actor)
+    handoff = _adaptive_handoff(actor, version="2.3.0")
+    claim = {"text": _RESEARCH_CLAIM, "evidence_ids": [str(research.source.evidence_id)]}
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": {
+                "operation": "CREATE",
+                "retrieve_evidence": {"public_topic": _PUBLIC_TOPIC},
+            },
+            "planning_agent.en.adaptive_research_followup": {"summary": {"claims": [claim]}},
+        }
+    )
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+    app.source_text = f'Plan a course pilot. Search the web for "{_PUBLIC_TOPIC}".'
+
+    result = await _research_harness(actor, app, research, gateway).run(handoff)
+
+    assert result.status is AgentRunStatus.QUEUED
+    assert result.model_attempts_used == 2
+    assert result.tool_calls_used == 3
+    assert not result.evidence
+    assert _RESEARCH_CLAIM not in str(result.typed_output)
+    assert research.reads == [(handoff, _PUBLIC_TOPIC)]
+    assert len(research.publications) == 1
+    preview_handoff, lookup, summary = research.publications[0]
+    assert preview_handoff == handoff and lookup.run_id == research.run_id
+    assert summary.claims[0].text == _RESEARCH_CLAIM
+    assert summary.claims[0].evidence_ids == (research.source.evidence_id,)
+    assert len(app.effects) == 1
+    assert app.effects[0].source_text == app.source_text
+    assert len(gateway.requests) == 2
+    assert gateway.requests[0][1]
+    assert _RESEARCH_CLAIM not in gateway.requests[0][2]
+    assert _RESEARCH_CLAIM in gateway.requests[1][2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "ready", "max_model_attempts", "max_tool_calls"),
+    [
+        ("2.2.0", True, 3, 12),
+        ("2.3.0", False, 3, 12),
+        ("2.3.0", True, 1, 12),
+        ("2.3.0", True, 3, 2),
+    ],
+)
+async def test_adaptive_intake_keeps_ordinary_schema_without_eligible_research(
+    version: str, ready: bool, max_model_attempts: int, max_tool_calls: int
+) -> None:
+    actor = _actor()
+    research = _PlanningResearch(actor, ready=ready)
+    handoff = _adaptive_handoff(actor, version=version)
+    handoff = handoff.model_copy(
+        update={
+            "budget": handoff.budget.model_copy(
+                update={"max_model_attempts": max_model_attempts, "max_tool_calls": max_tool_calls}
+            )
+        }
+    )
+    gateway = _PlanningResearchModel(
+        {"planning_agent.en.adaptive_goal_intake": {"operation": "CREATE"}}
+    )
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+
+    result = await _research_harness(actor, app, research, gateway).run(handoff)
+
+    assert result.status is AgentRunStatus.QUEUED
+    assert result.model_attempts_used == result.tool_calls_used == len(gateway.requests) == 1
+    assert not gateway.requests[0][1]
+    assert not research.reads and not research.publications
+
+
+@pytest.mark.asyncio
+async def test_adaptive_research_can_ask_a_clarifying_question_with_cited_context() -> None:
+    actor = _actor()
+    research = _PlanningResearch(actor)
+    question = "Who will review accessibility before the pilot opens?"
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": {
+                "operation": "CREATE",
+                "retrieve_evidence": {"public_topic": _PUBLIC_TOPIC},
+            },
+            "planning_agent.en.adaptive_research_followup": {
+                "summary": {
+                    "claims": [
+                        {
+                            "text": _RESEARCH_CLAIM,
+                            "evidence_ids": [str(research.source.evidence_id)],
+                        }
+                    ]
+                },
+                "question": question,
+            },
+        }
+    )
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+
+    result = await _research_harness(actor, app, research, gateway).run(
+        _adaptive_handoff(actor, version="2.3.0")
+    )
+
+    assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+    assert result.typed_output == {"question": question, "public_summary": _RESEARCH_CLAIM}
+    assert result.evidence == (research.reference,)
+    assert result.tool_calls_used == 2
+    assert not app.effects
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "status", "attempts", "calls"),
+    [
+        ("scope", "SCOPE_REQUIRED", 1, 0),
+        ("no evidence", "NOT_FOUND", 1, 1),
+        ("provider", "UNAVAILABLE", 1, 1),
+        ("citation", "UNAVAILABLE", 2, 2),
+        ("quote", "UNAVAILABLE", 2, 2),
+        ("publication", "UNAVAILABLE", 2, 2),
+    ],
+)
+async def test_adaptive_research_clarifies_when_sources_cannot_support_a_note(
+    failure: str, status: str, attempts: int, calls: int
+) -> None:
+    actor = _actor()
+    lookup_status: Literal["READY", "NOT_FOUND", "SCOPE_REQUIRED", "UNAVAILABLE"] = "READY"
+    if failure == "scope":
+        lookup_status = "SCOPE_REQUIRED"
+    elif failure == "no evidence":
+        lookup_status = "NOT_FOUND"
+    elif failure == "provider":
+        lookup_status = "UNAVAILABLE"
+    research = _PlanningResearch(actor, status=lookup_status)
+    research.publication_fails = failure == "publication"
+    claim = {
+        "text": _RESEARCH_CLAIM,
+        "evidence_ids": [str(uuid4() if failure == "citation" else research.source.evidence_id)],
+        **(
+            {
+                "quote": {
+                    "evidence_id": str(research.source.evidence_id),
+                    "fingerprint": research.source.fingerprint,
+                    "start": 0,
+                    "end": 5,
+                    "text": "Other",
+                }
+            }
+            if failure == "quote"
+            else {}
+        ),
+    }
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": {
+                "operation": "CREATE",
+                "retrieve_evidence": {"public_topic": _PUBLIC_TOPIC},
+            },
+            "planning_agent.en.adaptive_research_followup": {"summary": {"claims": [claim]}},
+        }
+    )
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+
+    result = await _research_harness(actor, app, research, gateway).run(
+        _adaptive_handoff(actor, version="2.3.0")
+    )
+
+    assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+    assert isinstance(result.typed_output["question"], str)
+    assert result.typed_output["research_status"] == status
+    assert result.tool_calls_used == calls
+    assert result.model_attempts_used == len(gateway.requests) == attempts
+    assert not app.effects and not research.publications and not result.evidence

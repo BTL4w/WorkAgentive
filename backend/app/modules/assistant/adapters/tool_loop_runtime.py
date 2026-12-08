@@ -49,6 +49,7 @@ from app.modules.assistant.domain.session_usage import assistant_job_interval
 from app.modules.identity.application.current_actor_service import CurrentActorService
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.adapters.draft_repository import lock_planning_workflow
+from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
 from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
 from app.modules.work.application.project_service import ProjectService
 from work_management_ai.agents.orchestrator.contracts import (
@@ -85,7 +86,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolModelRequest,
     ToolModelResponse,
 )
-from work_management_ai.runtime.activation import ActivationContext
+from work_management_ai.runtime.activation import ActivationContext, capability_enabled
 from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredToolLoopAgent
 from work_management_ai.runtime.context_exploration import ExplorationProjector
 from work_management_ai.runtime.continuation import ResolvedContextBinding
@@ -117,6 +118,7 @@ from work_management_ai.runtime.skill_loading import (
     SkillLoaderBackend,
 )
 from work_management_ai.runtime.skill_registry import SkillRegistry
+from work_management_ai.runtime.specialist_retrieval import PLANNING_RESEARCH_VERSION
 from work_management_ai.runtime.tool_catalog import CatalogAccess, ToolCatalog
 from work_management_ai.runtime.tool_loop_contracts import (
     RunLease,
@@ -349,6 +351,10 @@ class DriverAdmission:
                 if settings.adaptive_planning_skills_enabled
                 else ADAPTIVE_PLANNING_AGENT_VERSION
             )
+            if settings.adaptive_planning_skills_enabled and capability_enabled(
+                "retrieval.search_web", RetrievalActivationPolicy(lambda: settings).context()
+            ):
+                planning_version = PLANNING_RESEARCH_VERSION
         return self._pin(planning_version=planning_version)
 
 

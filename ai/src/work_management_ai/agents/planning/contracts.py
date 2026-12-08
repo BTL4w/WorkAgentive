@@ -8,13 +8,18 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from work_management_ai.agents.retrieve.contracts import SourceBinding
+from work_management_ai.agents.retrieve.contracts import GroundedSummary, ShortText, SourceBinding
 from work_management_ai.agents.risk.contracts import RiskReplanRequest
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     ContextReference,
     JsonValue,
     RequestedHandoff,
+)
+from work_management_ai.runtime.specialist_retrieval import (
+    PLANNING_RESEARCH_MANIFEST,
+    PLANNING_RESEARCH_VERSION,
+    RetrieveEvidenceRequest,
 )
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
@@ -134,6 +139,7 @@ ADAPTIVE_PLANNING_MANIFESTS = {
     ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
+    PLANNING_RESEARCH_VERSION: PLANNING_RESEARCH_MANIFEST,
 }
 
 type AdaptivePlanningOperation = Literal[
@@ -174,6 +180,21 @@ class AdaptivePlanningIntent(_StrictFrozenModel):
 
 class AdaptivePlanningAssessmentIntent(AdaptivePlanningIntent):
     assess: bool = False
+
+
+class AdaptivePlanningResearchIntent(AdaptivePlanningAssessmentIntent):
+    retrieve_evidence: RetrieveEvidenceRequest | None = None
+
+
+class AdaptivePlanningResearchFollowup(_StrictFrozenModel):
+    summary: GroundedSummary | None = None
+    question: ShortText | None = None
+
+    @model_validator(mode="after")
+    def require_summary_or_question(self) -> "AdaptivePlanningResearchFollowup":
+        if self.summary is None and self.question is None:
+            raise ValueError("PLANNING_RESEARCH_CONTINUATION_REQUIRED")
+        return self
 
 
 class AdaptivePlanningAssessment(_StrictFrozenModel):

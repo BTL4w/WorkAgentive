@@ -69,11 +69,14 @@ def _public_scope(scope: RetrievalRunScope) -> dict[str, Any]:
             value.search_queries or (value.query,), value.filters, scope.protected_terms
         )
     explicit_url_hashes: list[str] = []
-    for raw in re.findall(r"https?://\S+", scope.user_text):
-        try:
-            explicit_url_hashes.append(request_hash(PublicPageRequest(validate_public_url(raw))))
-        except ValueError:
-            continue
+    if not scope.specialist_child:
+        for raw in re.findall(r"https?://\S+", scope.user_text):
+            try:
+                explicit_url_hashes.append(
+                    request_hash(PublicPageRequest(validate_public_url(raw)))
+                )
+            except ValueError:
+                continue
     if not scope.uses_tool_loop and len(explicit_url_hashes) > 3:
         raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
     limits = scope.typed_input.get("limits", {})
@@ -84,17 +87,20 @@ def _public_scope(scope: RetrievalRunScope) -> dict[str, Any]:
     }
     if scope.uses_tool_loop:
         # A page snapshot must still fit after all permitted searches have returned.
-        result["max_snapshots"] = (
-            limits.get("max_queries", HARD_CAPS["queries"]) * limits.get("results_per_query", 5)
-            + limits.get("max_page_reads", HARD_CAPS["page_reads"])
-        )
+        result["max_snapshots"] = limits.get("max_queries", HARD_CAPS["queries"]) * limits.get(
+            "results_per_query", 5
+        ) + limits.get("max_page_reads", HARD_CAPS["page_reads"])
     else:
         result["search_scope_hashes"] = [_search_hash(request) for request in searches]
     return result
 
 
 def _run_deadline(scope: RetrievalRunScope, state: RetrievalBudgetState) -> datetime:
-    return min(state.deadline, scope.started_at + timedelta(seconds=scope.timeout_ceiling))
+    return min(
+        state.deadline,
+        scope.specialist_deadline or state.deadline,
+        scope.started_at + timedelta(seconds=scope.timeout_ceiling),
+    )
 
 
 def _accepts_lease(
@@ -108,8 +114,7 @@ def _accepts_lease(
     # same job's completed child without reopening its reservations or deadline.
     return state.lease == lease or (
         allow_terminal
-        and scope.uses_tool_loop
-        and scope.completed_child_replay
+        and scope.allows_completed_replay
         and state.lease.job_id == lease.job_id
         and state.lease.attempt_no < lease.attempt_no
         and state.scope["message_hash"] == hashlib.sha256(scope.user_text.encode()).hexdigest()
@@ -229,6 +234,8 @@ class RetrievalBudgetService:
                 scope.parent_started_at + timedelta(seconds=parent_timeout),
                 scope.lease_until or scope.now,
             )
+            if scope.specialist_deadline is not None:
+                deadline = min(deadline, scope.specialist_deadline)
             if deadline <= scope.now:
                 raise RetrievalPolicyError("RETRIEVAL_DEADLINE_EXCEEDED")
             state = RetrievalBudgetState(
@@ -283,8 +290,10 @@ class RetrievalBudgetService:
             raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")
         if state.scope["message_hash"] != hashlib.sha256(scope.user_text.encode()).hexdigest():
             raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
+        if allow_terminal and scope.specialist_child and await repo.has_unknown(run_id):
+            raise RetrievalPolicyError("RETRIEVAL_RESULT_UNKNOWN")
         if scope.now >= _run_deadline(scope, state) and not (
-            allow_terminal and scope.uses_tool_loop and scope.completed_child_replay
+            allow_terminal and scope.allows_completed_replay
         ):
             raise RetrievalPolicyError("RETRIEVAL_DEADLINE_EXCEEDED")
         return scope, state
@@ -345,7 +354,9 @@ class RetrievalBudgetService:
                 _search_hash(value) for value in self._goal_requests(checkpoint, scope, state)
             ]
         if kind == "SEARCH":
-            if not isinstance(request, PublicSearchRequest):
+            if not isinstance(request, PublicSearchRequest) or (
+                scope.specialist_child and request.query != scope.typed_input["query"]
+            ):
                 raise RetrievalPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
             filters = request.validated_filters
             if scope.uses_tool_loop:
@@ -371,9 +382,13 @@ class RetrievalBudgetService:
             if request.limit > state.scope.get("limits", {}).get("results_per_query", 5):
                 raise RetrievalPolicyError("RETRIEVAL_BUDGET_EXCEEDED")
         elif kind == "PAGE_READ":
-            if not isinstance(request, PublicPageRequest) or (
-                request_hash(request) not in state.scope["explicit_url_hashes"]
-                and not await repo.source_url_allowed(state.agent_run_id, request.url.value)
+            if (
+                scope.specialist_child
+                or not isinstance(request, PublicPageRequest)
+                or (
+                    request_hash(request) not in state.scope["explicit_url_hashes"]
+                    and not await repo.source_url_allowed(state.agent_run_id, request.url.value)
+                )
             ):
                 raise RetrievalPolicyError("PUBLIC_URL_PROVENANCE_REQUIRED")
             ensure_public_values((request.url.value,), scope.protected_terms)
@@ -589,6 +604,8 @@ class RetrievalBudgetService:
             sources = await repo.load_sources(refs)
             for source, fingerprint in zip(sources, expected_hashes, strict=True):
                 scope = await repo.bind(source.agent_run_id, lease, allow_terminal=True)
+                if scope.specialist_child and await repo.has_unknown(source.agent_run_id):
+                    raise RetrievalPolicyError("RETRIEVAL_RESULT_UNKNOWN")
                 if (
                     source.source.fingerprint != fingerprint
                     or hashlib.sha256(source.source.text.encode()).hexdigest() != fingerprint
@@ -604,7 +621,7 @@ class RetrievalBudgetService:
                         or not _accepts_lease(scope, state, lease, allow_terminal=True)
                         or (
                             scope.now >= _run_deadline(scope, state)
-                            and not (scope.uses_tool_loop and scope.completed_child_replay)
+                            and not scope.allows_completed_replay
                         )
                     ):
                         raise RetrievalPolicyError("RETRIEVAL_JOB_CLAIM_LOST")

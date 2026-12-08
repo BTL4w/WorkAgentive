@@ -78,6 +78,33 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     )
     assert rollback.select(actor, verified_action=False, continuation_source=None) is None
     assert rollback.resolve_saved(pin) == pin
+    planning_settings = settings.model_copy(
+        update={
+            "adaptive_planning_enabled": True,
+            "adaptive_planning_skills_enabled": True,
+            "retrieval_enabled": True,
+            "retrieval_core_exit_verified": True,
+        }
+    )
+    without_web = DriverAdmission(
+        planning_settings.model_copy(update={"retrieval_provider": "disabled"}), artifacts
+    ).select(actor, verified_action=False, continuation_source=None)
+    with_web = DriverAdmission(
+        planning_settings.model_copy(update={"retrieval_provider": "mock"}), artifacts
+    ).select(actor, verified_action=False, continuation_source=None)
+    assert without_web is not None and with_web is not None
+    assert (
+        next(
+            item.version for item in without_web.specialist_versions if item.reference == "planning"
+        )
+        == "2.2.0"
+    )
+    assert (
+        next(item.version for item in with_web.specialist_versions if item.reference == "planning")
+        == "2.3.0"
+    )
+    assert rollback.resolve_saved(without_web) == without_web
+    assert rollback.resolve_saved(with_web) == with_web
     old_retrieve = retrieve.model_copy(
         update={
             "version": "1.1.0",

@@ -20,11 +20,16 @@ from app.modules.planning_runs.adapters.transaction import PostgreSQLPlanningRun
 from tests.test_orchestrator_session_log_integration import Journal
 from tests.test_orchestrator_session_log_integration import journal as journal
 from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.runtime.contracts import ActorReference
 from work_management_ai.runtime.run_budget import (
+    BudgetError,
     BudgetReceipt,
+    CandidateBudget,
     ChildAllocation,
     ChildJobClaim,
     UsageReservation,
+    candidate_budget,
+    specialist_tool_budget,
 )
 from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopUsage
 
@@ -85,6 +90,10 @@ async def test_job_budget_survives_parent_expiry_and_denies_reclaimed_attempt(
             ids,
         )
     await store.bind_job(scope, allocation.allocation_id, "PLANNING", job_id, lease=lease)
+    with pytest.raises(SessionError, match="ALLOCATION_OWNED_BY_JOB"):
+        await store.child_available(
+            scope, lease=lease, allocation_id=allocation.allocation_id, interval_id=uuid4()
+        )
     await store.close_child(scope, allocation.allocation_id, lease=lease)
     _, foreign_sessions, foreign_actor, _, _, _, _, _ = foreign_journal
     async with foreign_sessions() as foreign, foreign.begin():
@@ -235,6 +244,85 @@ async def interval(
     return await store.reserve(
         scope, UsageReservation(kind="INTERVAL", allocation_id=allocation_id), lease=lease
     )
+
+
+@pytest.mark.asyncio
+async def test_inline_child_available_uses_leased_allocation_balance(journal: Journal) -> None:
+    _, sessions, actor, _, scope, lease, _, _ = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    allocation_id = uuid4()
+    await store.allocate_child(
+        scope,
+        ChildAllocation(
+            allocation_id=allocation_id,
+            allowance=ToolLoopUsage(
+                total_model_requests=2, total_tool_calls=4, segments=1, active_seconds=180
+            ),
+        ),
+        lease=lease,
+    )
+    active = await interval(store, scope, lease, allocation_id)
+    interval_id = active.reservation.operation_id
+    model = await store.reserve(
+        scope,
+        UsageReservation(kind="MODEL", allocation_id=allocation_id, interval_id=interval_id),
+        lease=lease,
+    )
+    tool = await store.reserve(
+        scope,
+        UsageReservation(kind="TOOL", allocation_id=allocation_id, interval_id=interval_id),
+        lease=lease,
+    )
+    await store.settle(scope, tool, None)
+
+    assert await store.child_available(
+        scope, lease=lease, allocation_id=allocation_id, interval_id=interval_id
+    ) == ToolLoopUsage(total_model_requests=1, total_tool_calls=3)
+
+    with pytest.raises(SessionError, match="LEASE_LOST"):
+        await store.child_available(
+            scope,
+            lease=lease.model_copy(update={"fencing_token": lease.fencing_token + 1}),
+            allocation_id=allocation_id,
+            interval_id=interval_id,
+        )
+
+    await store.settle(scope, model, None)
+    await store.settle(scope, active, None)
+    with pytest.raises(SessionError, match="ACTIVE_INTERVAL_INVALID"):
+        await store.child_available(
+            scope, lease=lease, allocation_id=allocation_id, interval_id=interval_id
+        )
+
+
+@pytest.mark.asyncio
+async def test_specialist_tool_budget_replay_cannot_repeat_tool(journal: Journal) -> None:
+    _, sessions, actor, _, scope, lease, _, _ = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    allocation_id = uuid4()
+    await store.allocate_child(
+        scope,
+        ChildAllocation(
+            allocation_id=allocation_id,
+            allowance=ToolLoopUsage(total_tool_calls=2, segments=1, active_seconds=180),
+        ),
+        lease=lease,
+    )
+    active = await interval(store, scope, lease, allocation_id)
+    actor_ref = ActorReference(
+        organization_id=actor.organization_id, membership_id=actor.membership_id
+    )
+    binding = CandidateBudget(scope, lease, store, active.reservation.operation_id, allocation_id)
+    operation_id = uuid5(allocation_id, "test-specialist-tool")
+
+    with candidate_budget(binding):
+        async with specialist_tool_budget(actor_ref, operation_id=operation_id):
+            with pytest.raises(BudgetError, match="TOOL_ATTEMPT_ALREADY_RESERVED"):
+                async with specialist_tool_budget(actor_ref, operation_id=operation_id):
+                    pytest.fail("The replay dispatched the tool again")
+
+    assert (await store.remaining(scope)).usage.total_tool_calls == 1
+    await store.settle(scope, active, None)
 
 
 @pytest.mark.asyncio

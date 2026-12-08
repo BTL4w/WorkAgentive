@@ -35,6 +35,7 @@ from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutio
 from app.modules.assistant.adapters.orchestration_tools import ApplicationToolBackend
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime
 from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
+from app.modules.assistant.adapters.specialist_retrieval import PlanningSpecialistRetrieval
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -297,6 +298,17 @@ class CandidateSpecialists:
                 goal_access=refs,
                 adaptive_planning=adaptive_planning,
                 source_turns=source,
+                specialist_retrieval=PlanningSpecialistRetrieval(
+                    runtime=self.retrieval,
+                    recorder=recorder,
+                    actors=actors,
+                    source=source,
+                    model=gateway,
+                    scope=scope,
+                    activation=self.activation,
+                )
+                if self.retrieval is not None
+                else None,
             ),
             AgentId.ASSIGNMENT: AssignmentAgentHarness(
                 model_gateway=gateway,

@@ -207,6 +207,17 @@ class PostgreSQLRunBudget:
     async def close_child(self, scope: RunScope, allocation_id: UUID, *, lease: RunLease) -> None:
         await self.service.close_child(session_scope(scope), session_lease(lease), allocation_id)
 
+    async def child_available(
+        self, scope: RunScope, *, lease: RunLease, allocation_id: UUID, interval_id: UUID
+    ) -> ToolLoopUsage:
+        available = await self.service.child_available(
+            session_scope(scope),
+            session_lease(lease),
+            allocation_id=allocation_id,
+            interval_id=interval_id,
+        )
+        return _usage(available)
+
     async def resume_inline_child(
         self, scope: RunScope, reservation: UsageReservation, *, lease: RunLease
     ) -> BudgetReceipt | None:
