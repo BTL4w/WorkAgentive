@@ -15,6 +15,7 @@ from work_management_ai.schemas.progressive_planning import (
     PlanningGroundingResult,
     ProgressivePlanningCandidate,
 )
+from work_management_ai.workflows.planning import PLANNING_PROPOSAL_MODEL_POLICY
 from work_management_ai.workflows.planning.context import (
     PlanningContextPort,
     PlanningContextRequest,
@@ -77,6 +78,7 @@ async def run_progressive(
             response = await gateway.generate_structured(
                 StructuredModelRequest(
                     invocation_key=f"planning.progressive.{state.locale}.content",
+                    model_policy=PLANNING_PROPOSAL_MODEL_POLICY,
                     messages=build_progressive_messages(state, context, repair_codes=repair_codes),
                     output_schema=ProgressivePlanningCandidate,
                     timeout_seconds=120,

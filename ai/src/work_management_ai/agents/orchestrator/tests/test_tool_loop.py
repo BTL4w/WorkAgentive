@@ -263,6 +263,7 @@ async def test_no_tools_request_guides_plain_text_response() -> None:
 
     request = gateway.step_requests[0]
     assert request.tools == ()
+    assert request.model_policy is None
     prompt = str(request.items[0].content)
     assert "No tools are available for this step" in prompt
     assert "Reply directly in Markdown" in prompt
@@ -431,6 +432,7 @@ async def test_workload_observation_changes_next_model_decision_for_same_prompt(
     ] == ([AgentId.ASSIGNMENT] if hours == 32 else [AgentId.ASSIGNMENT, AgentId.PLANNING])
     # Request N+1 observed exact call ID & workload output before deciding
     assert len(gw.step_requests) == 2
+    assert gw.step_requests[0].model_policy == orch.catalog.agent.manifest.runtime.model_policy
     second_items = gw.step_requests[1].items
     observed = [
         i for i in second_items if i.kind == "tool_result" and i.call_id == "call-workload-1"

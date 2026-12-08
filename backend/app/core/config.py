@@ -15,6 +15,8 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from work_management_ai.model_gateway.contracts import ReasoningEffort
+
 _POSTGRESQL_ASYNC_URL_PREFIX = "postgresql+psycopg://"
 
 
@@ -141,6 +143,7 @@ class Settings(BaseSettings):
     ai_title_timeout_seconds: float = Field(default=3, gt=0, le=10)
     openai_api_key: SecretStr | None = None
     openrouter_endpoint: str = ""
+    openrouter_reasoning_by_policy: dict[str, ReasoningEffort] | None = None
     openrouter_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("OPENROUTER_API_KEY", "OPEN_ROUTER_API")
     )

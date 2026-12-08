@@ -18,6 +18,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.model_gateway.contracts import (
     ModelUsage,
+    ReasoningEffort,
     StructuredModelRequest,
     StructuredModelResponse,
     validate_request,
@@ -119,11 +120,13 @@ class StructuredOutputGateway:
         api_key: SecretStr,
         provider: Literal["openai", "openrouter"] = "openai",
         openrouter_endpoint: str = "",
+        openrouter_reasoning_by_policy: Mapping[str, ReasoningEffort] | None = None,
         chat_model_factory: _ChatModelFactory | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
+        self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
         default_factory = (
             partial(
                 cast(_ChatModelFactory, create_openrouter_chat_model),
@@ -132,7 +135,7 @@ class StructuredOutputGateway:
             if provider == "openrouter"
             else _create_chat_model
         )
-        self._chat_model_factory = chat_model_factory or default_factory
+        self._chat_model_factory: _ChatModelFactory = chat_model_factory or default_factory
 
     async def generate_structured[StructuredOutputT: BaseModel](
         self,
@@ -144,7 +147,12 @@ class StructuredOutputGateway:
         has_images = any(message.images for message in request.messages)
         private_request = has_images or self._provider == "openrouter"
         try:
-            generation_options = {"max_output_tokens": output_cap} if output_cap is not None else {}
+            generation_options: dict[str, object] = {}
+            if output_cap is not None:
+                generation_options["max_output_tokens"] = output_cap
+            effort = self._reasoning_by_policy.get(request.model_policy or "")
+            if self._provider == "openrouter" and effort is not None:
+                generation_options["reasoning_effort"] = effort
             chat_model = self._chat_model_factory(
                 model_name=self._model_name,
                 api_key=self._api_key,

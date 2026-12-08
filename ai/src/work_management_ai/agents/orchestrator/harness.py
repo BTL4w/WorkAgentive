@@ -81,6 +81,7 @@ from work_management_ai.runtime.contracts import (
     ToolExecutorPort,
     WorkEvidenceResponseBlock,
 )
+from work_management_ai.runtime.manifests import AgentManifest, load_yaml_resource
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
 
 _MAX_PLAN_REPAIRS = 1
@@ -156,6 +157,9 @@ class OrchestratorHarness:
         self._activation = activation
         self._public_query_validator = public_query_validator
         self._chat_context_resolver = chat_context_resolver
+        self._model_policy = load_yaml_resource(
+            "work_management_ai.agents.orchestrator", "agent.yaml", AgentManifest
+        ).runtime.model_policy
         self._graph = OrchestratorGraph(self)
         self._trigger_graph = OrchestratorTriggerGraph(self)
 
@@ -307,6 +311,7 @@ class OrchestratorHarness:
             ),
             output_schema=ExecutionPlanDraft,
             timeout_seconds=60,
+            model_policy=self._model_policy,
         )
         try:
             response = await self._model_gateway.generate_structured(request)
@@ -1151,6 +1156,7 @@ class OrchestratorHarness:
             messages=build_synthesis_messages(state["value"], plan, state["results"]),
             output_schema=OrchestratorSynthesis,
             timeout_seconds=60,
+            model_policy=self._model_policy,
         )
         try:
             response = await self._model_gateway.generate_structured(request)

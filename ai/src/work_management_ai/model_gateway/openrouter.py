@@ -6,6 +6,8 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
+from work_management_ai.model_gateway.contracts import ReasoningEffort
+
 
 class _OpenRouterChatOpenAI(ChatOpenAI):
     @override
@@ -36,6 +38,7 @@ def create_openrouter_chat_model(
     use_responses_api: bool,
     max_output_tokens: int | None = None,
     openrouter_endpoint: str = "",
+    reasoning_effort: ReasoningEffort = "off",
 ) -> _OpenRouterChatOpenAI:
     routing: dict[str, object] = {
         "require_parameters": True,
@@ -44,6 +47,12 @@ def create_openrouter_chat_model(
     }
     if endpoint := openrouter_endpoint.strip():
         routing["only"] = [endpoint]
+
+    reasoning: dict[str, object] = {"enabled": False}
+    if reasoning_effort == "on":
+        reasoning = {"enabled": True, "exclude": True}
+    elif reasoning_effort != "off":
+        reasoning = {"effort": reasoning_effort, "exclude": True}
 
     return _OpenRouterChatOpenAI(
         model=model_name,
@@ -55,6 +64,6 @@ def create_openrouter_chat_model(
         use_responses_api=use_responses_api,
         extra_body={
             "provider": routing,
-            "reasoning": {"enabled": False},
+            "reasoning": reasoning,
         },
     )

@@ -27,7 +27,7 @@ from work_management_ai.model_gateway.answer_preview import (
     AnswerTextExtractor,
     current_answer_preview,
 )
-from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
 from work_management_ai.model_gateway.errors import (
     ModelInvalidInputError,
     ModelInvalidOutputError,
@@ -309,12 +309,14 @@ class ChatCompletionsToolGateway:
         api_key: SecretStr,
         provider: Literal["openai", "openrouter"] = "openai",
         openrouter_endpoint: str = "",
+        openrouter_reasoning_by_policy: Mapping[str, ReasoningEffort] | None = None,
         chat_model_factory: Callable[..., object] | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
-        self._factory = chat_model_factory or (
+        self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
+        self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
             if provider == "openrouter"
             else _create_chat_model
@@ -380,6 +382,16 @@ class ChatCompletionsToolGateway:
         except (TypeError, ValueError, RecursionError):
             raise ModelUnavailableError("native tool protocol is unsupported") from None
         try:
+            generation_options: dict[str, object] = {}
+            effort = self._reasoning_by_policy.get(request.model_policy or "")
+            # The durable tool history omits provider reasoning blocks. Some OpenRouter
+            # models require those blocks when continuing a reasoning-enabled tool call.
+            if (
+                self._provider == "openrouter"
+                and effort is not None
+                and not any(item.kind == "tool_call" for item in request.items)
+            ):
+                generation_options["reasoning_effort"] = effort
             with private_provider_request():
                 chat = cast(
                     _ChatModel,
@@ -389,6 +401,7 @@ class ChatCompletionsToolGateway:
                         timeout_seconds=request.timeout_seconds,
                         max_output_tokens=request.max_output_tokens,
                         use_responses_api=False,
+                        **generation_options,
                     ),
                 )
                 preview = (

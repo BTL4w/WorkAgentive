@@ -968,6 +968,9 @@ class _GraphHandlers:
             text_to_final=ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
             max_output_tokens=None,
+            model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
+            if self._run.step_tools
+            else None,
         )
         manual_receipt = None
         if not isinstance(self._orch.gateway, BudgetedToolLoopGateway):

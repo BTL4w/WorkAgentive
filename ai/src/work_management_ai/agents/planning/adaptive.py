@@ -367,6 +367,7 @@ class AdaptivePlanningHarness:
             response = await self._model.generate_structured(
                 StructuredModelRequest(
                     invocation_key=f"planning_agent.{handoff.locale}.adaptive_research_followup",
+                    model_policy=self._manifest.runtime.model_policy,
                     output_schema=AdaptivePlanningResearchFollowup,
                     timeout_seconds=min(handoff.budget.timeout_seconds, 30),
                     max_output_tokens=min(handoff.budget.max_output_tokens, 1200),
@@ -514,6 +515,7 @@ class AdaptivePlanningHarness:
         result = await self._model.generate_structured(
             StructuredModelRequest(
                 invocation_key=f"planning_agent.{handoff.locale}.assess_plan",
+                model_policy=self._manifest.runtime.model_policy,
                 output_schema=AdaptivePlanningAssessment,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
                 messages=(

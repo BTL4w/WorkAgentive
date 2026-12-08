@@ -15,6 +15,7 @@ def test_ai_configuration_defaults_to_disabled_without_credentials() -> None:
     assert settings.ai_provider == "disabled"
     assert settings.ai_model == ""
     assert settings.openai_api_key is None
+    assert settings.openrouter_reasoning_by_policy is None
     assert settings.langsmith_tracing is False
     assert settings.langsmith_api_key is None
     assert settings.ai_raw_context_retention_days == 30
@@ -41,6 +42,39 @@ def test_openrouter_selects_separate_main_credentials(monkeypatch: pytest.Monkey
     assert settings.main_model_api_key == SecretStr("router-test-key")
     assert settings.openrouter_endpoint == "sail-research/fp4"
     assert settings.openai_api_key == SecretStr("title-test-key")
+
+
+def test_openrouter_loads_reasoning_by_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.assistant.adapters import tool_loop_runtime
+    from app.modules.planning_runs.adapters import ai_runtime
+
+    monkeypatch.setenv(
+        "APP_OPENROUTER_REASONING_BY_POLICY",
+        '{"structured_proposal_only":"low","native_tool_calling":"off"}',
+    )
+    settings = Settings(
+        ai_provider="openrouter", ai_model="test-model", openrouter_api_key=SecretStr("router-test")
+    )
+    expected = {
+        "structured_proposal_only": "low",
+        "native_tool_calling": "off",
+    }
+    assert settings.openrouter_reasoning_by_policy == expected
+    captured: list[object] = []
+
+    def create_gateway(**kwargs: object) -> object:
+        captured.append(kwargs["openrouter_reasoning_by_policy"])
+        return object()
+
+    monkeypatch.setattr(ai_runtime, "StructuredOutputGateway", create_gateway)
+    monkeypatch.setattr(tool_loop_runtime, "ChatCompletionsToolGateway", create_gateway)
+    ai_runtime.build_model_gateway(settings)
+    tool_loop_runtime.build_native_gateway(settings)
+    assert captured == [expected, expected]
+
+    monkeypatch.setenv("APP_OPENROUTER_REASONING_BY_POLICY", '{"native_tool_calling":"typo"}')
+    with pytest.raises(ValidationError, match="openrouter_reasoning_by_policy"):
+        Settings()
 
 
 @pytest.mark.parametrize(

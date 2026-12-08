@@ -705,9 +705,11 @@ async def test_text_observation_is_not_double_json_encoded() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["", "sail-research/fp4"])
+@pytest.mark.parametrize("configured", [False, True], ids=["default", "by_policy"])
 async def test_openrouter_uses_typed_completions_and_private_routing(
     monkeypatch: pytest.MonkeyPatch,
     endpoint: str,
+    configured: bool,
 ) -> None:
     from work_management_ai.model_gateway.contracts import ModelMessage, StructuredModelRequest
     from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
@@ -767,16 +769,38 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     credential = SecretStr("router-fixture")
+    reasoning: dict[str, Literal["low", "on"]] = (
+        {"native_tool_calling": "low", "structured_proposal_only": "on"} if configured else {}
+    )
     native = ChatCompletionsToolGateway(
-        model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
+        model_name=model,
+        api_key=credential,
+        provider="openrouter",
+        openrouter_endpoint=endpoint,
+        openrouter_reasoning_by_policy=reasoning,
     )
     structured = StructuredOutputGateway(
-        model_name=model, api_key=credential, provider="openrouter", openrouter_endpoint=endpoint
+        model_name=model,
+        api_key=credential,
+        provider="openrouter",
+        openrouter_endpoint=endpoint,
+        openrouter_reasoning_by_policy=reasoning,
     )
-    native_result = await native.generate_step(
-        request().model_copy(update={"parallel_tool_calls": True})
+    native_request = request().model_copy(
+        update={"model_policy": "native_tool_calling", "parallel_tool_calls": True}
     )
-    final_result = await native.generate_step(request())
+    native_result = await native.generate_step(native_request)
+    continued_items = (
+        *native_request.items,
+        *(ToolItem(kind="tool_call", call=call) for call in native_result.tool_calls),
+        *(
+            ToolItem(kind="tool_result", call_id=call.call_id, content={"status": "ok"})
+            for call in native_result.tool_calls
+        ),
+    )
+    final_result = await native.generate_step(
+        native_request.model_copy(update={"items": continued_items})
+    )
     final_without_tools = await native.generate_step(request().model_copy(update={"tools": ()}))
     structured_result = await structured.generate_structured(
         StructuredModelRequest(
@@ -784,6 +808,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
             messages=(ModelMessage(role="user", content="Return the typed answer."),),
             output_schema=Answer,
             timeout_seconds=5,
+            model_policy="structured_proposal_only",
         )
     )
 
@@ -809,9 +834,16 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     for payload in captured:
         assert payload["model"] == model
         assert payload["provider"] == expected_routing
-        assert payload["reasoning"] == {"enabled": False}
+        assert "model_policy" not in payload
         assert "max_completion_tokens" not in payload
         assert "parallel_tool_calls" not in payload
+    disabled = {"enabled": False}
+    assert [payload["reasoning"] for payload in captured] == [
+        {"effort": "low", "exclude": True} if configured else disabled,
+        disabled,
+        disabled,
+        {"enabled": True, "exclude": True} if configured else disabled,
+    ]
     for payload in captured[:2]:
         assert "response_format" not in payload
         functions = [

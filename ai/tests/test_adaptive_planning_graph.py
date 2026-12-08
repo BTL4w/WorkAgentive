@@ -165,6 +165,7 @@ async def test_graph_repair_points_to_invalid_field_without_echoing_candidate_te
         async def generate_structured[T: BaseModel](
             self, request: StructuredModelRequest[T]
         ) -> StructuredModelResponse[T]:
+            assert request.model_policy == "structured_proposal_only"
             self.repair_payload = json.loads(request.messages[-1].content)
             return await super().generate_structured(request)
 

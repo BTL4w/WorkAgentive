@@ -9,6 +9,8 @@ from pydantic import BaseModel
 
 from work_management_ai.model_gateway.errors import ModelInvalidInputError
 
+type ReasoningEffort = Literal["off", "on", "minimal", "low", "medium", "high", "xhigh", "max"]
+
 
 @dataclass(frozen=True, slots=True)
 class ModelImagePart:
@@ -109,6 +111,7 @@ class StructuredModelRequest[StructuredOutputT: BaseModel]:
     max_output_tokens: int | None = None
     limits: ModelRequestLimits | None = None
     prefer_json_object: bool = False
+    model_policy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

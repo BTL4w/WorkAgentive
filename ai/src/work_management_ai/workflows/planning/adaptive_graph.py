@@ -35,6 +35,7 @@ from work_management_ai.schemas.progressive_planning import (
     PlanningQuestion,
     StrictPlanningModel,
 )
+from work_management_ai.workflows.planning import PLANNING_PROPOSAL_MODEL_POLICY
 from work_management_ai.workflows.planning.adaptive_patch import (
     DraftPatch,
     DraftReferenceError,
@@ -373,6 +374,7 @@ async def run_adaptive_planning(
                     await gateway.generate_structured(
                         StructuredModelRequest(
                             invocation_key=f"planning.adaptive.{state.locale}.create",
+                            model_policy=PLANNING_PROPOSAL_MODEL_POLICY,
                             messages=messages,
                             output_schema=AdaptiveCreateDecision,
                             timeout_seconds=120,
@@ -385,6 +387,7 @@ async def run_adaptive_planning(
                     await gateway.generate_structured(
                         StructuredModelRequest(
                             invocation_key=f"planning.adaptive.{state.locale}.revise",
+                            model_policy=PLANNING_PROPOSAL_MODEL_POLICY,
                             messages=messages,
                             output_schema=AdaptiveRevisionDecision,
                             timeout_seconds=120,

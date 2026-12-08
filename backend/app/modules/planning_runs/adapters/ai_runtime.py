@@ -881,6 +881,7 @@ def build_model_gateway(settings: Settings) -> ModelGateway:
             api_key=api_key,
             provider=provider,
             openrouter_endpoint=settings.openrouter_endpoint,
+            openrouter_reasoning_by_policy=settings.openrouter_reasoning_by_policy,
         )
     if settings.ai_provider == "mock":
         return _Phase2MockModelGateway()

@@ -30,6 +30,7 @@ from work_management_ai.schemas.planning import (
     PlanningModelOutput,
 )
 from work_management_ai.tracing import NoopTracePort, TraceMetadata, TracePort, record_safely
+from work_management_ai.workflows.planning import PLANNING_PROPOSAL_MODEL_POLICY
 from work_management_ai.workflows.planning.calendar_evidence import start_date_question
 from work_management_ai.workflows.planning.context import (
     PermittedPlanningContext,
@@ -183,6 +184,7 @@ class PlanningGraph:
             raise PlanningRevisionError("REVISION_INSTRUCTION_INVALID")
         request = StructuredModelRequest(
             invocation_key=f"planning.{base.locale}.proposal_revision",
+            model_policy=PLANNING_PROPOSAL_MODEL_POLICY,
             messages=build_revision_messages(
                 locale=base.locale,
                 base=base.content,
@@ -387,6 +389,7 @@ class PlanningGraph:
         )
         request = StructuredModelRequest(
             invocation_key=f"planning.{state['locale']}.{mode}",
+            model_policy=PLANNING_PROPOSAL_MODEL_POLICY,
             messages=build_planning_messages(
                 locale=state["locale"],
                 structured_context=context.structured_facts,

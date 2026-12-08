@@ -238,6 +238,7 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
             api_key=api_key,
             provider=provider,
             openrouter_endpoint=settings.openrouter_endpoint,
+            openrouter_reasoning_by_policy=settings.openrouter_reasoning_by_policy,
         )
     return MockModelGateway(fixtures={}, model_ref=settings.ai_model or "mock")
 

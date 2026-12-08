@@ -80,6 +80,7 @@ class MockModelGateway:
                 timeout_seconds=request.timeout_seconds,
                 max_output_tokens=request.max_output_tokens,
                 parallel_tool_calls=request.parallel_tool_calls,
+                model_policy=request.model_policy,
             ).model_copy(deep=True)
         )
         if request.invocation_key in self._tool_sequences:

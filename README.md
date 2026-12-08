@@ -308,6 +308,23 @@ smaller LLM. OpenRouter routes it independently of the main model's endpoint
 pin. When the smaller LLM is unavailable, titles use a local fallback.
 `APP_AI_TITLE_MODEL` remains an environment alias for existing deployments.
 
+Set `APP_OPENROUTER_REASONING_BY_POLICY` to a JSON object to opt into reasoning
+for selected model requests. Planning draft generation, revision and assessment
+use `structured_proposal_only`. Legacy Orchestrator planning and synthesis use
+`structured_reasoning`. The Orchestrator tool loop uses `native_tool_calling`
+when tools are available and the request has no prior tool calls.
+
+```dotenv
+APP_OPENROUTER_REASONING_BY_POLICY='{"structured_proposal_only":"low","structured_reasoning":"low","native_tool_calling":"low"}'
+```
+
+Use `on` for the endpoint default, `off` to disable reasoning, or an effort the
+endpoint supports from `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+Unlisted policies, lightweight requests such as titles, and tool continuations
+run with reasoning off. Tool continuations use the saved tool calls and results,
+which contain no provider reasoning text. Reasoning can consume part of the
+request's existing output-token budget.
+
 Set `APP_AI_MODEL_CONTEXT_WINDOWS` to a JSON object mapping `provider:model` to the
 context limit published for that model and endpoint. The chat ring divides the
 latest measured input plus output tokens by that limit. An unconfigured model
