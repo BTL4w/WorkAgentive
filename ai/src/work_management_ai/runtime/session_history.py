@@ -6,7 +6,9 @@ not fabricated observations or provider-ready orphan calls.
 """
 
 import json
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID, uuid5
@@ -32,6 +34,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     VersionPin,
     WaitReference,
 )
+from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.skills.contracts import LoadedSkill
 from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
 
@@ -86,9 +89,10 @@ class HistoryPayloadPort(Protocol):
 
 
 class HistoryLimits(_Contract):
-    """Bounds for the current run journal. The gateway budgets the full request."""
+    """Journal scan limit and combined history projection budgets."""
 
     max_items: int = Field(default=48, ge=1, le=64, strict=True)
+    max_bytes: int = Field(default=48_000, ge=1, strict=True)
     max_records: int = Field(default=256, ge=1, le=512, strict=True)
     max_references: int = Field(default=64, ge=1, le=128, strict=True)
 
@@ -146,6 +150,7 @@ class ModelHistory(_Contract):
     status: HistoryStatus
     items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
+    omitted_prior_turns: int = 0
     catalog_fingerprint: str
     prompt_version: str
     tool_versions: tuple[VersionPin, ...] = ()
@@ -270,45 +275,148 @@ def _observation_message(observations: list[dict[str, JsonValue]]) -> ToolItem:
     )
 
 
-def _history_items(
-    units: list[tuple[int, tuple[ToolItem, ...]]], *, max_items: int, compactable: set[str]
-) -> tuple[tuple[ToolItem, ...], tuple[str, ...]]:
-    """Fold the oldest eligible groups in place until the current projection fits."""
-    ordered = sorted(units, key=lambda unit: unit[0])
-    excess = sum(len(group) for _, group in ordered) - max_items
-    if excess <= 0:
-        return tuple(item for _, group in ordered for item in group), ()
+def model_history_bytes(items: tuple[ToolItem, ...]) -> int:
+    """Measure UTF-8 bytes of the model-facing items, including JSON framing."""
+    return sum(len(item.model_dump_json(exclude_none=True).encode()) + 1 for item in items)
 
-    items: list[ToolItem] = []
-    observations: list[dict[str, JsonValue]] = []
-    compacted_ids: list[str] = []
-    for _, group in ordered:
-        calls = [item.call for item in group if item.call is not None]
-        if excess > 0 and calls and all(call.call_id in compactable for call in calls):
-            if not observations:
-                excess += 1  # One message represents this consecutive span of observations.
-            for call, result in zip(calls, group[len(calls) :], strict=True):
-                assert result.kind == "tool_result" and result.call_id == call.call_id
-                observations.append(
-                    {
-                        "call_id": call.call_id,
-                        "tool": call.name,
-                        "arguments": call.arguments,
-                        "result": result.content,
-                    }
+
+@dataclass(frozen=True, slots=True)
+class _CompactRead:
+    observation: dict[str, JsonValue]
+    payloads: tuple[PayloadReference, ...]
+    omitted_evidence: tuple[ContextReference, ...]
+
+
+def _compact_read(
+    call: ToolCall,
+    observation: ContextReadObservation,
+    args_ref: PayloadReference,
+    result_ref: PayloadReference,
+    arguments: ToolArgumentsPayload,
+    result: ToolResultPayload,
+) -> _CompactRead:
+    selected = {entity.selected_ref_id for entity in observation.entities}
+    refs = sorted(observation.context_refs, key=lambda ref: ref.ref_id not in selected)[:4]
+    kept = {ref.ref_id for ref in refs}
+    data: dict[str, JsonValue] = {
+        "call_id": call.call_id,
+        "tool": call.name,
+        "arguments": {
+            name: value
+            for name, value in call.arguments.items()
+            if name in {"query", "reference", "sections"}
+        },
+        "outcome": observation.outcome,
+        "context_refs": [
+            {
+                "ref_id": str(ref.ref_id),
+                "resource_type": ref.resource_type,
+                "resource_id": str(ref.resource_id),
+                "version": ref.version,
+            }
+            for ref in refs
+        ],
+        "facts": [
+            {"ref_id": str(fact.ref_id), "field": fact.field, "value": fact.value}
+            for fact in observation.facts
+            if fact.ref_id in kept
+        ],
+    }
+    if observation.entities:
+        data["entities"] = [
+            entity.model_dump(
+                mode="json", include={"resolution", "selected_ref_id"}, exclude_none=True
+            )
+            for entity in observation.entities
+        ]
+    if observation.coverage:
+        data["coverage"] = [
+            coverage.model_dump(mode="json", exclude={"query_fingerprint"}, exclude_none=True)
+            for coverage in observation.coverage
+        ]
+    if observation.gaps:
+        data["gaps"] = [gap.model_dump(mode="json") for gap in observation.gaps]
+    if len(refs) != len(observation.context_refs):
+        data["omitted_context_refs"] = len(observation.context_refs) - len(refs)
+    if observation.source_content_refs:
+        data["source_text_omitted"] = True
+    return _CompactRead(
+        data,
+        (args_ref, result_ref),
+        (
+            *arguments.references,
+            *(ref for ref in result.references if ref.reference_id not in kept),
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _CurrentHistory:
+    items: tuple[ToolItem, ...]
+    compacted_ids: tuple[str, ...]
+    refs: tuple[PayloadReference, ...]
+    evidence: tuple[ContextReference, ...]
+
+
+def _history_items(
+    units: list[tuple[int, tuple[ToolItem, ...]]],
+    *,
+    limits: HistoryLimits,
+    max_bytes: int,
+    compactable: dict[str, _CompactRead],
+    refs: list[PayloadReference],
+    evidence: list[ContextReference],
+) -> _CurrentHistory:
+    """Compact oldest complete groups until the model view fits all three budgets."""
+    groups = [group for _, group in sorted(units, key=lambda unit: unit[0])]
+    payload_counts, evidence_counts = Counter(refs), Counter(evidence)
+    compacted: dict[int, tuple[str, ...]] = {}
+
+    def render() -> _CurrentHistory:
+        items: list[ToolItem] = []
+        observations: list[dict[str, JsonValue]] = []
+        for index, group in enumerate(groups):
+            if index in compacted:
+                observations.extend(
+                    compactable[call_id].observation for call_id in compacted[index]
                 )
-                compacted_ids.append(call.call_id)
-            excess -= len(group)
-            continue
+                continue
+            if observations:
+                items.append(_observation_message(observations))
+                observations = []
+            items.extend(group)
         if observations:
             items.append(_observation_message(observations))
-            observations = []
-        items.extend(group)
-    if excess > 0:
-        raise _Stop("HISTORY_LIMIT")
-    if observations:
-        items.append(_observation_message(observations))
-    return tuple(items), tuple(compacted_ids)
+        return _CurrentHistory(
+            items=tuple(items),
+            compacted_ids=tuple(call_id for ids in compacted.values() for call_id in ids),
+            refs=tuple(ref for ref, count in payload_counts.items() if count > 0),
+            evidence=tuple(ref for ref, count in evidence_counts.items() if count > 0),
+        )
+
+    def fits(history: _CurrentHistory) -> bool:
+        return (
+            len(history.items) <= limits.max_items
+            and len(history.refs) + len(history.evidence) <= limits.max_references
+            and model_history_bytes(history.items) <= max_bytes
+        )
+
+    history = render()
+    if fits(history):
+        return history
+    for index, group in enumerate(groups):
+        ids = tuple(item.call.call_id for item in group if item.call is not None)
+        if not ids or any(call_id not in compactable for call_id in ids):
+            continue
+        compacted[index] = ids
+        for call_id in ids:
+            read = compactable[call_id]
+            payload_counts.subtract(read.payloads)
+            evidence_counts.subtract(read.omitted_evidence)
+        history = render()
+        if fits(history):
+            return history
+    raise _Stop("HISTORY_LIMIT")
 
 
 class SessionHistory:
@@ -377,6 +485,71 @@ class SessionHistory:
             raise _Stop("CONTEXT_UNAVAILABLE", ref) from None
         return payload
 
+    async def _prior_history(
+        self,
+        scope: RunScope,
+        prior_turns: tuple[PriorTurn, ...],
+        *,
+        current: _CurrentHistory,
+        limits: HistoryLimits,
+        max_bytes: int,
+        access: ContextAccessPort,
+        gaps: list[HistoryGap],
+    ) -> tuple[tuple[ToolItem, ...], tuple[PayloadReference, ...], int]:
+        for prior in prior_turns:
+            if (
+                (
+                    prior.scope.organization_id,
+                    prior.scope.membership_id,
+                    prior.scope.conversation_id,
+                )
+                != (scope.organization_id, scope.membership_id, scope.conversation_id)
+                or prior.scope.turn_id == scope.turn_id
+                or prior.scope.orchestration_run_id == scope.orchestration_run_id
+            ):
+                raise _Stop("HISTORY_INVALID")
+        remaining_items = limits.max_items - len(current.items)
+        remaining_refs = limits.max_references - len(current.refs) - len(current.evidence)
+        remaining_bytes = max_bytes - model_history_bytes(current.items)
+        retained: list[tuple[tuple[ToolItem, ToolItem], tuple[PayloadReference, ...]]] = []
+        omitted = 0
+        for index, prior in enumerate(reversed(prior_turns)):
+            if remaining_items < 2 or remaining_refs < 2 or remaining_bytes <= 0:
+                omitted = len(prior_turns) - index
+                break
+            try:
+                user = await self._read(prior.scope, prior.request_ref, MessagePayload, access)
+                final = await self._read(prior.scope, prior.response_ref, MessagePayload, access)
+                if user.role != "user" or final.role != "assistant":
+                    raise _Stop("HISTORY_INVALID")
+                payloads = (prior.request_ref, prior.response_ref)
+                bindings = tuple(dict.fromkeys((*payloads, *user.references, *final.references)))
+                await self._access(prior.scope, bindings, access)
+                if any(ref.expires_at <= self.now() for ref in payloads):
+                    raise _Stop("CONTEXT_EXPIRED")
+            except _Stop as stop:
+                gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
+                continue
+            pair = (
+                ToolItem(kind="message", role="user", content=user.text),
+                ToolItem(kind="message", role="assistant", content=_prior_response_text(final)),
+            )
+            size = model_history_bytes(pair)
+            if size > remaining_bytes or len(bindings) > remaining_refs:
+                omitted = len(prior_turns) - index
+                break
+            retained.append((pair, payloads))
+            remaining_items -= len(pair)
+            remaining_bytes -= size
+            remaining_refs -= len(bindings)
+        if omitted:
+            gaps.append(HistoryGap(reason="HISTORY_LIMIT"))
+        return (
+            tuple(item for pair, _ in reversed(retained) for item in pair),
+            tuple(ref for _, payloads in reversed(retained) for ref in payloads),
+            omitted,
+        )
+
     async def project(
         self,
         scope: RunScope,
@@ -388,6 +561,7 @@ class SessionHistory:
         prior_turns: tuple[PriorTurn, ...] = (),
         skill_access: SkillPinAccessPort | None = None,
         compactable_tools: frozenset[str] = frozenset(),
+        available_input_bytes: int | None = None,
     ) -> ModelHistory:
         """Return READY only when every retained pair/payload passed current gates."""
         checkpoint = ToolLoopCheckpoint.model_validate(checkpoint)
@@ -404,7 +578,7 @@ class SessionHistory:
             tool_versions=checkpoint.tool_versions,
         )
         units: list[tuple[int, tuple[ToolItem, ...]]] = []
-        compactable_calls: set[str] = set()
+        compactable_calls: dict[str, _CompactRead] = {}
         try:
             if checkpoint.scope != scope or len(records) > limits.max_records:
                 raise _Stop("HISTORY_INVALID" if checkpoint.scope != scope else "HISTORY_LIMIT")
@@ -620,19 +794,17 @@ class SessionHistory:
                 settlement = terminal.settlement
                 assert settlement is not None
                 output: JsonValue
-                if settlement.payload_ref is not None:
-                    result = await self._read(
-                        scope, settlement.payload_ref, ToolResultPayload, access
-                    )
-                    refs.append(settlement.payload_ref)
+                result = None
+                result_ref = settlement.payload_ref
+                if result_ref is not None:
+                    result = await self._read(scope, result_ref, ToolResultPayload, access)
+                    refs.append(result_ref)
                     evidence.extend(result.references)
                     output = _model_tool_output(desc.tool_reference, result.output)
                     if result.loaded_skill is not None:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")
                         skills.append(result.loaded_skill)
-                    elif desc.tool_reference in compactable_tools and invocation_id not in waits:
-                        compactable_calls.add(desc.call_id)
                 else:
                     output = {"status": settlement.status, "safe_code": settlement.safe_code}
                 arguments = args.arguments
@@ -648,6 +820,29 @@ class SessionHistory:
                         arguments=arguments,
                     ),
                 )
+                if (
+                    result is not None
+                    and result_ref is not None
+                    and result.loaded_skill is None
+                    and desc.tool_reference in compactable_tools
+                    and invocation_id not in waits
+                ):
+                    try:
+                        observation = ContextReadObservation.model_validate(result.output)
+                    except ValidationError:
+                        observation = None  # Older output shapes stay in their native pair.
+                    if observation is not None:
+                        if (
+                            observation.scope != scope
+                            or observation.invocation_id != invocation_id
+                            or observation.tool_reference != desc.tool_reference
+                            or observation.tool_version != desc.tool_version
+                        ):
+                            raise _Stop("HISTORY_INVALID", result_ref)
+                        assert call_item.call is not None
+                        compactable_calls[desc.call_id] = _compact_read(
+                            call_item.call, observation, args_ref, result_ref, args, result
+                        )
                 result_item = ToolItem(kind="tool_result", call_id=desc.call_id, content=output)
                 if batch is None:
                     units.append((requested.sequence, (call_item, result_item)))
@@ -668,61 +863,40 @@ class SessionHistory:
                 and checkpoint.pending_invocation_id not in requests
             ):
                 raise _Stop("HISTORY_INVALID")
-            refs = list(dict.fromkeys(refs))
             unique_evidence: dict[UUID, ContextReference] = {}
             for ref in evidence:
                 if ref.reference_id in unique_evidence and unique_evidence[ref.reference_id] != ref:
                     raise _Stop("HISTORY_INVALID")
                 unique_evidence[ref.reference_id] = ref
-            evidence = list(unique_evidence.values())
-            if len(refs) + len(evidence) > limits.max_references:
-                raise _Stop("HISTORY_LIMIT")
-            await self._access(scope, (*refs, *evidence), access)
-            items, compacted_call_ids = _history_items(
-                units, max_items=limits.max_items, compactable=compactable_calls
+            current_refs = tuple(dict.fromkeys(refs))
+            current_evidence = tuple(unique_evidence.values())
+            max_bytes = limits.max_bytes
+            if available_input_bytes is not None and pending_call is None and pending_wait is None:
+                max_bytes = min(max_bytes, max(0, available_input_bytes))
+            current = _history_items(
+                units,
+                limits=limits,
+                max_bytes=max_bytes,
+                compactable=compactable_calls,
+                refs=refs,
+                evidence=evidence,
             )
-            # Prior turns arrive from the application in chat order. Keep whole
-            # user/final pairs after checking scope, access and retention.
-            current_refs = tuple(refs)
-            prior_items: list[ToolItem] = []
-            for prior in prior_turns:
-                if (
-                    (
-                        prior.scope.organization_id,
-                        prior.scope.membership_id,
-                        prior.scope.conversation_id,
-                    )
-                    != (scope.organization_id, scope.membership_id, scope.conversation_id)
-                    or prior.scope.turn_id == scope.turn_id
-                    or prior.scope.orchestration_run_id == scope.orchestration_run_id
-                ):
-                    raise _Stop("HISTORY_INVALID")
-                try:
-                    user = await self._read(prior.scope, prior.request_ref, MessagePayload, access)
-                    final = await self._read(
-                        prior.scope, prior.response_ref, MessagePayload, access
-                    )
-                    if user.role != "user" or final.role != "assistant":
-                        raise _Stop("HISTORY_INVALID")
-                    prior_evidence = (*user.references, *final.references)
-                    payload_refs = (prior.request_ref, prior.response_ref)
-                    await self._access(prior.scope, (*payload_refs, *prior_evidence), access)
-                    if any(ref.expires_at <= self.now() for ref in payload_refs):
-                        raise _Stop("CONTEXT_EXPIRED")
-                except _Stop as stop:
-                    gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
-                    continue
-                prior_items.extend(
-                    (
-                        ToolItem(kind="message", role="user", content=user.text),
-                        ToolItem(
-                            kind="message", role="assistant", content=_prior_response_text(final)
-                        ),
-                    )
-                )
-                refs.extend(payload_refs)
-            items = (*prior_items, *items)
-            await self._access(scope, (*current_refs, *evidence), access)
+            await self._access(scope, (*current_refs, *current_evidence), access)
+            # Same-conversation pairs share the budget. Prefer the current turn and
+            # then the newest complete prior turns.
+            prior_items, prior_refs, omitted_prior_turns = await self._prior_history(
+                scope,
+                prior_turns,
+                current=current,
+                limits=limits,
+                max_bytes=max_bytes,
+                access=access,
+                gaps=gaps,
+            )
+            refs = [*current.refs, *prior_refs]
+            evidence = list(current.evidence)
+            items = (*prior_items, *current.items)
+            await self._access(scope, (*current_refs, *current_evidence), access)
             for ref in current_refs:
                 if ref.expires_at <= self.now():
                     raise _Stop("CONTEXT_EXPIRED", ref)
@@ -737,7 +911,8 @@ class SessionHistory:
                 if pending_call
                 else "READY",
                 items=items,
-                compacted_call_ids=compacted_call_ids,
+                compacted_call_ids=current.compacted_ids,
+                omitted_prior_turns=omitted_prior_turns,
                 loaded_skills=tuple(dict.fromkeys(skills)),
                 references=tuple(refs),
                 evidence=tuple(evidence),
@@ -750,7 +925,7 @@ class SessionHistory:
             gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
             return ModelHistory(
                 status=stop.code,
-                references=tuple(refs[: limits.max_references]),
+                references=tuple(dict.fromkeys(refs))[: limits.max_references],
                 gaps=tuple(gaps),
                 pending_call=pending_call,
                 pending_wait=pending_wait,

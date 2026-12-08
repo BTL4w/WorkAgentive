@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Protocol
 from uuid import UUID, uuid4, uuid5
 
@@ -91,6 +92,7 @@ from work_management_ai.runtime.session_history import (
     ToolArgumentsPayload,
     ToolBatchPosition,
     ToolResultPayload,
+    model_history_bytes,
 )
 from work_management_ai.runtime.session_log import EventDraft, SessionLogPort
 from work_management_ai.runtime.skill_loading import SkillLoader, SkillLoadingError
@@ -803,6 +805,28 @@ class _GraphHandlers:
         self._run.checkpoint = self._run.checkpoint.model_copy(
             update={"sequence": seq, "catalog_fingerprint": admitted.fingerprint}
         )
+        prompt = partial(
+            build_conversation_prompt,
+            skills=skill_catalog,
+            specialist_agents=specialists,
+            tools_available=bool(schemas),
+            parallel_read_tools=self._run.parallel_reads,
+            repair_hint=state["repair_hint"],
+            prompt_version=self._orch.prompt_version,
+        )
+        remaining = await self._orch.budget.remaining(self._run.scope)
+        # A UTF-8 byte bound keeps this provider-independent. Reserve the tool
+        # schemas, system prompt, repair items, and native request framing.
+        input_overhead = (
+            model_history_bytes(
+                (
+                    prompt(has_compacted_observations=True, has_omitted_prior_turns=True),
+                    *self._run.tool_repair_items,
+                )
+            )
+            + sum(len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas)
+            + 512
+        )
         projected = await self._orch.history.project(
             self._run.scope,
             records,
@@ -811,6 +835,7 @@ class _GraphHandlers:
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
+            available_input_bytes=remaining.available.input_tokens - input_overhead,
             compactable_tools=frozenset(
                 tool.reference
                 for tool in admitted_tools
@@ -946,14 +971,9 @@ class _GraphHandlers:
         self._run.history_evidence = projected.evidence
         self._run.compacted_call_ids = projected.compacted_call_ids
         self._run.step_items = (
-            build_conversation_prompt(
-                skills=skill_catalog,
-                specialist_agents=specialists,
-                tools_available=bool(schemas),
-                parallel_read_tools=self._run.parallel_reads,
-                repair_hint=state["repair_hint"],
+            prompt(
                 has_compacted_observations=bool(projected.compacted_call_ids),
-                prompt_version=self._orch.prompt_version,
+                has_omitted_prior_turns=bool(projected.omitted_prior_turns),
             ),
             *projected.items,
             *self._run.tool_repair_items,

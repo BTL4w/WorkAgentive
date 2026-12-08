@@ -393,12 +393,23 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
         ),
         skill_versions=(VersionPin.model_validate(payload["loaded_skill"]),),
     )
+    if length > HistoryLimits().max_bytes:
+        bounded = await SessionHistory(log).project(
+            f.scope,
+            tuple(log.events),
+            checkpoint=checkpoint,
+            access=Access(),
+            limits=HistoryLimits(),
+            skill_access=f.loader,
+        )
+        assert bounded.status == "HISTORY_LIMIT" and bounded.items == ()
+    limits = HistoryLimits(max_bytes=64_000)
     history = await SessionHistory(log).project(
         f.scope,
         tuple(log.events),
         checkpoint=checkpoint,
         access=Access(),
-        limits=HistoryLimits(),
+        limits=limits,
         skill_access=f.loader,
     )
     assert history.status == "READY" and len(history.loaded_skills) == 1
@@ -426,7 +437,7 @@ async def test_actual_loader_uses_pipeline_and_records_history_pin(
         tuple(log.events),
         checkpoint=checkpoint,
         access=Access(),
-        limits=HistoryLimits(),
+        limits=limits,
         skill_access=f.loader,
     )
     assert during.status == "CONTEXT_REVOKED" and during.items == ()

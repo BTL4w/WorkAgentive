@@ -234,6 +234,7 @@ class InMemoryBudget:
         self.handoffs = 0
         self.segments = 0
         self.reservations: list[UsageReservation] = []
+        self.model_usage: dict[UUID, ModelUsage] = {}
 
     async def recover_tool(
         self,
@@ -287,9 +288,12 @@ class InMemoryBudget:
     async def settle(
         self, scope: RunScope, receipt: BudgetReceipt, usage: ModelUsage | None
     ) -> None:
-        return None
+        if usage is not None:
+            self.model_usage[receipt.reservation.operation_id] = usage
 
     async def remaining(self, scope: RunScope) -> RemainingBudget:
+        inputs = sum(usage.input_tokens for usage in self.model_usage.values())
+        outputs = sum(usage.output_tokens for usage in self.model_usage.values())
         return RemainingBudget(
             usage=ToolLoopUsage(
                 root_model_requests=self.root_calls,
@@ -297,6 +301,8 @@ class InMemoryBudget:
                 total_tool_calls=self.tool_calls,
                 handoffs=self.handoffs,
                 segments=self.segments,
+                input_tokens=inputs,
+                output_tokens=outputs,
             ),
             available=ToolLoopUsage(
                 root_model_requests=max(0, self.limits.root_model_requests - self.root_calls),
@@ -304,6 +310,8 @@ class InMemoryBudget:
                 total_tool_calls=max(0, self.limits.total_tool_calls - self.tool_calls),
                 handoffs=max(0, self.limits.handoffs - self.handoffs),
                 segments=max(0, self.limits.segments - self.segments),
+                input_tokens=max(0, self.limits.input_tokens - inputs),
+                output_tokens=max(0, self.limits.output_tokens - outputs),
                 active_seconds=float(self.limits.segment_seconds),
             ),
         )

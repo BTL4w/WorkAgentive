@@ -94,6 +94,7 @@ from work_management_ai.runtime.run_budget import (
 )
 from work_management_ai.runtime.session_history import (
     HistoryLimits,
+    PriorTurn,
     RevalidatedContext,
 )
 from work_management_ai.runtime.session_log import (
@@ -1798,6 +1799,47 @@ async def test_unavailable_active_context_never_reaches_model(
 
 
 # --- 11) Recovery replays overflow reads & rejects fake report revisions / stale refs ---
+
+
+@pytest.mark.asyncio
+async def test_model_request_fits_remaining_input_budget_with_long_prior_turns() -> None:
+    limits = ToolLoopLimits(input_tokens=25_000)
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(_answer_fixture("Current answer"),),
+        message="Current question",
+        limits=limits,
+    )
+    prior: list[PriorTurn] = []
+    for index, size in enumerate((5_000, 3_000, 1_000)):
+        prior_scope = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+        question = await store.put_payload(
+            prior_scope,
+            {"kind": "MESSAGE", "role": "user", "text": f"Earlier question {index}"},
+            classification="RAW_CONTEXT",
+            kind="OBJECTIVE",
+            lease=lease,
+        )
+        response = await store.put_payload(
+            prior_scope,
+            {"kind": "MESSAGE", "role": "assistant", "text": "ắ" * size},
+            classification="RAW_CONTEXT",
+            kind="MODEL_OUTPUT",
+            lease=lease,
+        )
+        prior.append(PriorTurn(scope=prior_scope, request_ref=question, response_ref=response))
+
+    result = await orch.run_segment(
+        value, scope=scope, checkpoint=None, lease=lease, prior_turns=tuple(prior)
+    )
+
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    (request,) = gateway.step_requests
+    assert "Earlier completed turns may be outside" in str(request.items[0].content)
+    assert "Earlier question 0" not in request.model_dump_json()
+    assert "Earlier question 2" in request.model_dump_json()
+    assert request.items[-1].content == "Current question"
+    assert len(request.model_dump_json(exclude_none=True).encode()) <= limits.input_tokens
 
 
 @pytest.mark.asyncio

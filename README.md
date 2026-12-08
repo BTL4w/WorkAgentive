@@ -21,18 +21,18 @@ prompt and bounded source highlights across model steps. In conversation, the
 assistant introduces itself as WorkAgentive and describes the capabilities
 available to the user in the current session.
 
-The Orchestrator tool loop loads all completed tool-loop turns from the same
-conversation and actor. It sends their user messages and verified answer text
-in order before the current turn. The runtime skips pairs whose payloads or
-source references fail retention or access checks. The full request remains
-subject to the model input budget.
+The Orchestrator fits the current run and prior turns into a shared limit of
+48 history items, 64 references, and a UTF-8 byte budget capped by the run's
+remaining input tokens after reserving room for the prompt and tool schemas.
+When any limit is reached, it compacts the oldest completed context reads.
+The compact view keeps call IDs, core facts, and up to four context references
+per read. It marks omitted source text and additional references. The full
+observations and workflow receipts remain in the canonical journal.
 
-When the current run exceeds 48 history items, Orchestrator groups its oldest
-completed context reads into data messages. Each observation keeps its call ID,
-arguments, result, and revalidated references. Recent tool call/result pairs,
-workflow receipts, and the original journal remain available for recovery.
-The worker returns `HISTORY_LIMIT` if required items, records, or references
-still exceed their limits.
+The current run takes priority. The worker sends the newest prior turns that
+fit as complete user/verified-answer pairs, after rechecking access and
+retention. The prompt indicates when earlier turns fall outside the window.
+The worker returns `HISTORY_LIMIT` when required current context still cannot fit.
 
 The conversation tool loop asks the model for Markdown replies and streams text
 when answer previews are enabled. Tool calls use their typed argument schemas.
