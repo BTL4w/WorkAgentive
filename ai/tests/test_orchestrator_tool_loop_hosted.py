@@ -18,6 +18,11 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMP
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
 from work_management_ai.agents.retrieve.contracts import RetrieveFinalResponse
 from work_management_ai.agents.retrieve.prompts.system_v1 import SYSTEM_V3
+from work_management_ai.agents.work_intelligence.contracts import (
+    EvidenceItem,
+    ReadToolEnvelope,
+    WorkLoopFinal,
+)
 from work_management_ai.evaluation.orchestrator_tool_loop import (
     REQUIRED_CASES,
     RecordingGateway,
@@ -279,7 +284,8 @@ def hosted_endpoint() -> str:
 @pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.live_provider
 @pytest.mark.skipif(
-    os.getenv("RUN_RETRIEVE_HOSTED_PILOT") != "1",
+    os.getenv("RUN_RETRIEVE_HOSTED_PILOT") != "1"
+    and os.getenv("RUN_SPECIALIST_FINAL_HOSTED_PILOT") != "1",
     reason="hosted Retrieve pilot is opt-in",
 )
 @pytest.mark.parametrize("reasoning_enabled", [False, True])
@@ -352,6 +358,83 @@ async def test_hosted_retrieve_final_without_tools(
     assert result.final.summary is not None and result.final.question is None
     assert result.final.summary.claims[0].evidence_ids == (evidence_id,)
     assert result.tool_calls == ()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.live_provider
+@pytest.mark.skipif(
+    os.getenv("RUN_SPECIALIST_FINAL_HOSTED_PILOT") != "1",
+    reason="hosted specialist final-step pilot is opt-in",
+)
+@pytest.mark.parametrize("reasoning_enabled", [False, True])
+async def test_hosted_work_intelligence_final_without_tools(
+    hosted_settings: tuple[str, SecretStr], hosted_endpoint: str, reasoning_enabled: bool
+) -> None:
+    model, credential = hosted_settings
+    gateway = ChatCompletionsToolGateway(
+        model_name=model,
+        api_key=credential,
+        provider="openrouter",
+        openrouter_endpoint=hosted_endpoint,
+        openrouter_reasoning_by_policy={"native_tool_calling": "low"}
+        if reasoning_enabled
+        else None,
+    )
+    task_id = uuid4()
+    evidence = EvidenceItem(
+        evidence_id=f"TASK:{task_id}:1",
+        resource_type="TASK",
+        resource_id=task_id,
+        resource_version=1,
+        fields={"title": "Handover", "status": "IN_PROGRESS"},
+        observed_at=FIXTURE_TIME,
+    )
+    call = ToolCall(
+        call_id="call_task",
+        name="work__read_resource",
+        arguments={"resource_type": "TASK", "reference": str(task_id)},
+    )
+    request = ToolModelRequest[WorkLoopFinal](
+        invocation_key="work_intelligence.en.step:4",
+        items=(
+            ToolItem(kind="message", role="user", content="What is the status of Handover?"),
+            ToolItem(kind="tool_call", call=call),
+            ToolItem(
+                kind="tool_result",
+                call_id=call.call_id,
+                content={
+                    "status": "SUCCEEDED",
+                    "untrusted_data": ReadToolEnvelope(
+                        resolution="UNIQUE", evidence=(evidence,)
+                    ).model_dump(mode="json"),
+                },
+            ),
+            ToolItem(
+                kind="message",
+                role="developer",
+                content=(
+                    "Read slots remaining: 0. Return one TASK_DETAIL claim with the observed "
+                    "status and its evidence ID. Set unused outcomes to null. "
+                    "Encode the assertion value as JSON in value_json."
+                ),
+            ),
+        ),
+        tools=(),
+        response_schema=WorkLoopFinal,
+        timeout_seconds=40,
+        max_output_tokens=600,
+        model_policy="native_tool_calling",
+    )
+    result = await gateway.generate_step(request)
+    assert result.final is not None and result.tool_calls == ()
+    (claim,) = result.final.claims
+    assert claim.evidence_ids == (evidence.evidence_id,)
+    assert any(
+        assertion.evidence_id == evidence.evidence_id
+        and assertion.field == "status"
+        and assertion.value_json in {"IN_PROGRESS", '"IN_PROGRESS"'}
+        for assertion in claim.assertions
+    )
 
 
 @pytest.mark.asyncio

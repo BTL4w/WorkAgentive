@@ -95,14 +95,15 @@ On OpenRouter, a Retrieve step with web tools submits its typed final response
 through an internal function. The gateway validates the response and returns
 it to Retrieve for verification. If validation fails, the repair step receives
 the field names and validation rules without the rejected arguments. When the
-read budget is exhausted, the final Retrieve step uses strict JSON Schema
-response formatting without tool declarations. To test the final step against
-the configured `APP_OPENROUTER_ENDPOINT` with synthetic evidence, run the
-hosted probe from `ai/`.
+read budget is exhausted, Retrieve and Work Intelligence use strict JSON Schema
+response formatting without tool declarations. `deepseek/deepseek-v4.1-flash-1017`
+on `sail-research/fp4` supports this format with previous tool results in the
+request. To check both final-step schemas against your configured endpoint with
+synthetic evidence, run the hosted probes from `ai/`.
 
 ```bash
-RUN_RETRIEVE_HOSTED_PILOT=1 uv run --locked python -m pytest -q -m live_provider \
-  tests/test_orchestrator_tool_loop_hosted.py::test_hosted_retrieve_final_without_tools
+RUN_SPECIALIST_FINAL_HOSTED_PILOT=1 uv run --locked python -m pytest -q -m live_provider \
+  tests/test_orchestrator_tool_loop_hosted.py -k final_without_tools
 ```
 
 The Orchestrator tool loop publishes a source card from the verified Retrieve

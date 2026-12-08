@@ -1,7 +1,7 @@
 """Native read-only investigations within a Work Intelligence delegation."""
 
 import json
-from typing import Literal
+from typing import Literal, cast
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -13,6 +13,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
     GroundedClaim,
     WorkIntelligenceOutput,
+    WorkLoopAssertion,
     WorkLoopFinal,
     WorkQuestionKind,
 )
@@ -449,6 +450,13 @@ class WorkInvestigation:
         ):
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
+    def _assertion_value(self, assertion: WorkLoopAssertion) -> JsonValue:
+        observed = self.evidence[assertion.evidence_id].fields[assertion.field]
+        # A provider may omit the inner JSON quotes around an observed string.
+        if isinstance(observed, str) and assertion.value_json == observed:
+            return observed
+        return cast(JsonValue, json.loads(assertion.value_json))
+
     async def verify_final(self, candidate: WorkLoopFinal) -> GoalDirectedAgentResult:
         await self.authorize()
         requested = (
@@ -477,7 +485,7 @@ class WorkInvestigation:
                             EvidenceAssertion(
                                 evidence_id=assertion.evidence_id,
                                 field=assertion.field,
-                                value=json.loads(assertion.value_json),
+                                value=self._assertion_value(assertion),
                             )
                             for assertion in claim.assertions
                         ),

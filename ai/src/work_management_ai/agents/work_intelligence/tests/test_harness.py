@@ -193,9 +193,14 @@ def _output(result: AgentResult) -> WorkIntelligenceOutput:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["success", "stale_risk", "input_limited", "rate_limited"])
+@pytest.mark.parametrize(
+    "case",
+    ["success", "stale_risk", "input_limited", "rate_limited", "bare_string", "wrong_string"],
+)
 async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
-    case: Literal["success", "stale_risk", "input_limited", "rate_limited"],
+    case: Literal[
+        "success", "stale_risk", "input_limited", "rate_limited", "bare_string", "wrong_string"
+    ],
 ) -> None:
     actor = _actor()
     legacy = _handoff(actor, question="What is blocking this project?")
@@ -213,7 +218,7 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
             ),
             "budget": legacy.budget.model_copy(
                 update={
-                    "max_model_attempts": 5,
+                    "max_model_attempts": 4 if case == "wrong_string" else 5,
                     "max_tool_calls": 8 if case == "input_limited" else 4,
                 }
             ),
@@ -270,6 +275,10 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
             "work.read_project_tasks": _tool_result(task),
         }
     )
+    assertion_value = {
+        "bare_string": "Awaiting sign-off",
+        "wrong_string": "Sign-off received",
+    }.get(case, '"Awaiting sign-off"')
     fixtures: dict[str, object] = {
         "work_intelligence.en.step:1": call(
             "project",
@@ -302,7 +311,7 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
                             {
                                 "evidence_id": risk_id,
                                 "field": "rationale",
-                                "value_json": '"Awaiting sign-off"',
+                                "value_json": assertion_value,
                             }
                         ],
                     }
@@ -339,6 +348,12 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
         actor_resolver=Actors(),
     ).run(goal)
     assert result.model_attempts_used == (5 if case == "rate_limited" else 4)
+    if case == "wrong_string":
+        assert result.status is AgentRunStatus.FAILED
+        assert result.stop_reason == "WORK_GROUNDING_FAILED"
+        assert result.tool_calls_used == 3
+        assert not result.evidence and not _output(result).claims
+        return
     assert result.tool_calls_used == 4
     assert [request.tool_id for request in executor.requests] == [
         "work.read_resource",
