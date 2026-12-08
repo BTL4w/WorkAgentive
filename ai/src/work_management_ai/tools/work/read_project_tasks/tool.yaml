@@ -1,0 +1,32 @@
+schema_version: "1.0"
+name: work.read_project_tasks
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.read_project_tasks.contracts.ReadProjectTasksInput
+output_contract: work_management_ai.tools.work.read_project_tasks.contracts.ReadProjectTasksOutput
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  List a bounded page of Tasks visible to the actor in one authorized Project.
+
+  Use this tool with an observed Project ID to find relevant Task IDs for
+  progress, dependency, or risk investigation. Set assigned_to_me when the
+  user asks for their own Tasks in this Project.
+
+  Do not use this tool to discover Projects, read Tasks outside the selected
+  Project, or change Task or Project state.
+
+  Returns evidence for the Tasks on this page and the next page number when
+  available. An empty successful page means there are no visible matches on
+  that page. A Project that cannot be read returns NOT_FOUND.
+
+  This tool is read-only.

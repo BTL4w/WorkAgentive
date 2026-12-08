@@ -186,13 +186,14 @@ async def test_fenced_effect_blocks_stale_lease_but_manual_flow_remains_usable(
 
 
 @pytest.mark.parametrize("interrupt_before_settle", [False, True])
-@pytest.mark.parametrize("goal_directed", [False, True])
+@pytest.mark.parametrize("mode", ["legacy", "goal", "native"])
 async def test_pipeline_replays_work_harness_after_child_result_commit(
     journal: Journal,
     interrupt_before_settle: bool,
-    goal_directed: bool,
+    mode: Literal["legacy", "goal", "native"],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    goal_directed = mode != "legacy"
     engine, sessions, actor, journal_recorder, scope, lease, _, _ = journal
     budget = PostgreSQLRunBudget(sessions, actor)
     interval_id = uuid4()
@@ -207,6 +208,7 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
         (
             ("work_management_ai.tools.automation", "tool.yaml"),
             ("work_management_ai.tools.work.read_my_tasks", "tool.yaml"),
+            ("work_management_ai.tools.work.read_project_tasks", "tool.yaml"),
             ("work_management_ai.tools.work.read_resource", "tool.yaml"),
             ("work_management_ai.tools.risk", "tool.yaml"),
             ("work_management_ai.tools.delegation", "delegate.yaml"),
@@ -226,7 +228,10 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
     registry.register_resource("work_management_ai.agents.orchestrator", "agent.yaml")
     registry.register_resource("work_management_ai.agents.work_intelligence", "agent.yaml")
     if goal_directed:
-        registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
+        registry.register_resource(
+            "work_management_ai.agents.work_intelligence",
+            "agent.v1_2.yaml" if mode == "native" else "agent.v2.yaml",
+        )
 
     exec_scope = ExecutionScope(
         organization_id=scope.organization_id,
@@ -243,6 +248,7 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
     parent_run_id = await recorder.ensure_orchestrator_run()
 
     project_id, task_id = uuid4(), uuid4()
+    other_task_id = uuid4()
     async with engine.begin() as connection:
         await connection.execute(
             text(
@@ -265,6 +271,20 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
                 "project": project_id,
             },
         )
+        if mode == "native":
+            await connection.execute(
+                text(
+                    "INSERT INTO tasks(id,organization_id,project_id,title,status,"
+                    "created_by_membership_id,updated_by_membership_id) "
+                    "VALUES(:id,:org,:project,'Unassigned Task','TO_DO',:member,:member)"
+                ),
+                {
+                    "id": other_task_id,
+                    "org": scope.organization_id,
+                    "member": scope.membership_id,
+                    "project": project_id,
+                },
+            )
     evidence_id = f"TASK:{task_id}:1"
     live_actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
     live_tasks = TaskService(SqlAlchemyTaskTransactionFactory(sessions))
@@ -280,6 +300,52 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
                 SqlAlchemyManualPlanningTransactionFactory(sessions)
             ),
         ),
+    )
+    native = MockModelGateway(
+        fixtures={
+            "work_intelligence.en.step:1": {
+                "tool_call": {
+                    "call_id": "project",
+                    "name": "work__read_resource",
+                    "arguments": {"resource_type": "PROJECT", "reference": str(project_id)},
+                }
+            },
+            "work_intelligence.en.step:2": {
+                "tool_call": {
+                    "call_id": "tasks",
+                    "name": "work__read_project_tasks",
+                    "arguments": {
+                        "project_id": str(project_id),
+                        "page": 1,
+                        "limit": 5,
+                        "assigned_to_me": True,
+                    },
+                }
+            },
+            "work_intelligence.en.step:3": {
+                "final": {
+                    "question_kind": "PROGRESS",
+                    "clarification_question": None,
+                    "requested_handoff": None,
+                    "claims": [
+                        {
+                            "text": "Ship release is in progress.",
+                            "evidence_ids": [evidence_id],
+                            "assertions": [
+                                {
+                                    "evidence_id": evidence_id,
+                                    "field": "status",
+                                    "value_json": '"IN_PROGRESS"',
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+        },
+        usage_fixtures={
+            f"work_intelligence.en.step:{step}": ModelUsage(800, 150) for step in range(1, 4)
+        },
     )
     mock = MockModelGateway(
         fixtures={
@@ -318,6 +384,7 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
         model_gateway=BudgetedToolLoopGateway(mock),
         tool_executor=BudgetedSpecialistTools(read_tool),
         actor_resolver=CurrentAgentActorResolver(live_actors),
+        native_gateway=BudgetedToolLoopGateway(mock, native=native),
     )
     runner = DurableSpecialistRunner(
         recorder=recorder, harnesses={AgentId.WORK_INTELLIGENCE: harness}
@@ -461,12 +528,23 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
     assert found.id == expected_child_id
     assert found.status is AgentRunStatus.COMPLETED
     if isinstance(output, DelegateAgentOutputV2):
-        assert output.resolved_action == "work.read_my_tasks"
+        assert output.resolved_action == (
+            "work.read_project" if mode == "native" else "work.read_my_tasks"
+        )
+    if mode == "native":
+        assert output.agent_version == "1.2.0"
+        assert len(native.step_requests) == 3
+        assert [
+            item.call_id for item in native.step_requests[-1].items if item.kind == "tool_result"
+        ] == ["project", "tasks"]
+        assert str(other_task_id) not in native.step_requests[-1].model_dump_json()
     usage = (await budget.remaining(scope)).usage
     assert usage.handoffs == 1
-    assert usage.total_tool_calls == 2
-    assert usage.total_model_requests == 2
-    assert (await budget.remaining(scope)).available.total_model_requests == 22
+    assert usage.total_tool_calls == (3 if mode == "native" else 2)
+    assert usage.total_model_requests == (3 if mode == "native" else 2)
+    assert (await budget.remaining(scope)).available.total_model_requests == (
+        21 if mode == "native" else 22
+    )
     await budget.settle(scope, interval, None)
 
 

@@ -131,8 +131,14 @@ class _AgentManifestFields(_ManifestModel):
         )
         if any(len(values) != len(set(values)) for values in declarations):
             raise ValueError("manifest declarations must be unique")
+        bounded_read_loops = {
+            (AgentId.RETRIEVE, "1.2.0", "retrieve.tool_loop.v2"),
+            (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
+        }
         if self.runtime.max_model_attempts > 3 and (
-            self.agent.id is not AgentId.RETRIEVE or self.agent.version != "1.2.0"
+            not isinstance(self, GoalDirectedAgentManifest)
+            or self.permissions.risk_ceiling is not RiskLevel.READ_ONLY
+            or (self.agent.id, self.agent.version, self.runtime.workflow) not in bounded_read_loops
         ):
             raise ValueError("agent model attempt limit exceeded")
         return self

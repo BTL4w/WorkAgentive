@@ -60,6 +60,14 @@ The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
 is ready. New agent manifests can omit `activation_phase`. Existing manifests
 retain it as metadata so persisted version fingerprints stay valid.
 
+New Orchestrator tool-loop turns pin Work Intelligence `1.2.0`. In one
+delegation it can read an authorized Project, list the Tasks visible to the
+actor, and look up risk for relevant Tasks. Its answer cites verified
+observations and rechecks risk fingerprints before publishing. A delegation
+has up to five model attempts and eight tool calls including verification,
+within 90 seconds. Existing pins for Work Intelligence `1.1.0` keep their
+original workflow.
+
 New tool-loop delegations pin Retrieve `1.2.0`. The specialist reads the
 original user message and can refine a search or read selected pages over
 five model attempts. The backend checks queries and filters for protected

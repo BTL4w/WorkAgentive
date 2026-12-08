@@ -46,6 +46,10 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryError
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
+from work_management_ai.tools.work.read_project_tasks.contracts import (
+    ReadProjectTasksInput,
+    ReadProjectTasksOutput,
+)
 from work_management_ai.tools.work.read_resource.contracts import ReadResourceInput
 from work_management_ai.tracing import trace_span
 
@@ -216,6 +220,7 @@ class RecordingToolExecutor:
                     "automation.preview",
                     "reporting.read",
                     "reporting.chat",
+                    "work.read_project_tasks",
                 } or (
                     request.tool_id == "work.read_resource"
                     and request.typed_input.get("resource_type") == "PROJECT"
@@ -332,6 +337,8 @@ class WorkToolExecutor:
             return await self._read_my_tasks(actor, request)
         if request.tool_id == "work.read_resource":
             return await self._read_resource(actor, request)
+        if request.tool_id == "work.read_project_tasks":
+            return await self._read_project_tasks(actor, request)
         return self._rejected("TOOL_NOT_ALLOWED")
 
     async def verify_reference(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
@@ -458,6 +465,39 @@ class WorkToolExecutor:
             resolution="UNIQUE" if evidence else "NOT_FOUND",
             evidence=evidence,
             next_task_id=str(next_task.id) if next_task else None,
+        )
+
+    async def _read_project_tasks(
+        self, actor: AuthenticatedActor, request: ToolExecutionRequest
+    ) -> ToolExecutionResult:
+        try:
+            value = ReadProjectTasksInput.model_validate(request.typed_input)
+        except ValueError:
+            return self._rejected("TOOL_INPUT_INVALID")
+        try:
+            await self._projects.get_project(actor=actor, project_id=value.project_id)
+        except ProjectNotFoundError:
+            output = ReadProjectTasksOutput(resolution="NOT_FOUND", evidence=())
+        else:
+            page = await self._tasks.list_tasks(
+                actor=actor,
+                project_id=value.project_id,
+                assignee_membership_id=actor.membership_id if value.assigned_to_me else None,
+                status=None,
+                page=value.page,
+                page_size=value.limit,
+            )
+            output = ReadProjectTasksOutput(
+                resolution="UNIQUE",
+                evidence=tuple(_task_evidence(task) for task in page.items),
+                next_page=value.page + 1
+                if value.page < 1000 and value.page * value.limit < page.total
+                else None,
+            )
+        return ToolExecutionResult(
+            status="SUCCEEDED",
+            typed_output=output.model_dump(mode="json"),
+            evidence=self._evidence_refs(actor.organization_id, output.evidence),
         )
 
     async def _read_resource(
@@ -602,7 +642,21 @@ class WorkToolExecutor:
         evidence: tuple[EvidenceItem, ...],
         next_task_id: str | None,
     ) -> ToolExecutionResult:
-        refs = tuple(
+        return ToolExecutionResult(
+            status="SUCCEEDED",
+            typed_output={
+                "resolution": resolution,
+                "evidence": [item.model_dump(mode="json") for item in evidence],
+                "next_task_id": next_task_id,
+            },
+            evidence=WorkToolExecutor._evidence_refs(organization_id, evidence),
+        )
+
+    @staticmethod
+    def _evidence_refs(
+        organization_id: UUID, evidence: tuple[EvidenceItem, ...]
+    ) -> tuple[ContextReference, ...]:
+        return tuple(
             ContextReference(
                 reference_id=item.resource_id,
                 organization_id=organization_id,
@@ -613,13 +667,4 @@ class WorkToolExecutor:
                 observed_at=item.observed_at,
             )
             for item in evidence
-        )
-        return ToolExecutionResult(
-            status="SUCCEEDED",
-            typed_output={
-                "resolution": resolution,
-                "evidence": [item.model_dump(mode="json") for item in evidence],
-                "next_task_id": next_task_id,
-            },
-            evidence=refs,
         )

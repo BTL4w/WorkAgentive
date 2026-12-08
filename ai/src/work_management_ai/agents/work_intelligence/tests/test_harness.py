@@ -18,6 +18,8 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     verify_grounded_answer,
 )
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
+from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.errors import ModelRateLimitError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -190,6 +192,180 @@ def _output(result: AgentResult) -> WorkIntelligenceOutput:
     return WorkIntelligenceOutput.model_validate(result.typed_output)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["success", "stale_risk", "input_limited", "rate_limited"])
+async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
+    case: Literal["success", "stale_risk", "input_limited", "rate_limited"],
+) -> None:
+    actor = _actor()
+    legacy = _handoff(actor, question="What is blocking this project?")
+    goal = AgentHandoffV2.model_validate(
+        {
+            **legacy.model_dump(
+                exclude={"schema_version", "typed_input", "objective", "capability"}
+            ),
+            "target_agent_version": "1.2.0",
+            "locale": "en",
+            "timezone": "UTC",
+            "source_turn_ref": uuid4(),
+            "brief": DelegationBrief(
+                objective=legacy.objective, expected_result="Verified blockers"
+            ),
+            "budget": legacy.budget.model_copy(
+                update={
+                    "max_model_attempts": 5,
+                    "max_tool_calls": 8 if case == "input_limited" else 4,
+                }
+            ),
+        }
+    )
+    project = _evidence("PROJECT", fields={"name": "Launch"})
+    task = _evidence(
+        "TASK", fields={"title": "Review rollout", "project_id": str(project.resource_id)}
+    )
+    fingerprint = "a" * 64
+    risk_id = f"RISK_CONTEXT:{task.resource_id}:{fingerprint}"
+    risk = ToolExecutionResult(
+        status="SUCCEEDED",
+        typed_output={
+            "task_id": str(task.resource_id),
+            "task_version": 1,
+            "risk_assessment_id": None,
+            "version": 1,
+            "fingerprint": fingerprint,
+            "state": "READY",
+            "score": None,
+            "band": None,
+            "scope": "MANAGER",
+            "permitted_sources": [],
+            "observations": [],
+            "rationale": "Awaiting sign-off",
+            "limitations": [],
+            "recommendations": [],
+            "affected_week_ids": [],
+        },
+    )
+
+    class Reads(RecordingToolExecutor):
+        async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+            if request.tool_id == "risk.read":
+                self.requests.append(request)
+                if request.typed_input["expected_fingerprint"] is not None and case == "stale_risk":
+                    return ToolExecutionResult(
+                        status="REJECTED", typed_output={}, safe_error_code="RISK_CONTEXT_CHANGED"
+                    )
+                return risk
+            return await super().execute(request)
+
+    class Actors:
+        async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
+            return ResolvedActorContext(**reference.model_dump(), role="MANAGER", is_active=True)
+
+    def call(call_id: str, name: str, **arguments: object) -> dict[str, object]:
+        return {"tool_call": {"call_id": call_id, "name": name, "arguments": arguments}}
+
+    executor = Reads(
+        {
+            "work.read_resource": _tool_result(project),
+            "work.read_project_tasks": _tool_result(task),
+        }
+    )
+    fixtures: dict[str, object] = {
+        "work_intelligence.en.step:1": call(
+            "project",
+            "work__read_resource",
+            resource_type="PROJECT",
+            reference=str(project.resource_id),
+        ),
+        "work_intelligence.en.step:2": call(
+            "tasks",
+            "work__read_project_tasks",
+            project_id=str(project.resource_id),
+            page=1,
+            limit=10,
+            assigned_to_me=False,
+        ),
+        "work_intelligence.en.step:3": call(
+            "risk",
+            "risk__read",
+            task_reference=str(task.resource_id),
+            expected_fingerprint=None,
+        ),
+        "work_intelligence.en.step:4": {
+            "final": {
+                "question_kind": "RISK",
+                "claims": [
+                    {
+                        "text": "The rollout is awaiting sign-off.",
+                        "evidence_ids": [project.evidence_id, task.evidence_id, risk_id],
+                        "assertions": [
+                            {
+                                "evidence_id": risk_id,
+                                "field": "rationale",
+                                "value_json": '"Awaiting sign-off"',
+                            }
+                        ],
+                    }
+                ],
+                "clarification_question": None,
+                "requested_handoff": None,
+            }
+        },
+    }
+    gateway = MockModelGateway(
+        fixtures=fixtures,
+        tool_sequence_fixtures={
+            "work_intelligence.en.step:4": (
+                ModelRateLimitError("provider rejected the request"),
+                fixtures["work_intelligence.en.step:4"],
+            ),
+        }
+        if case == "rate_limited"
+        else None,
+        usage_fixtures={
+            f"work_intelligence.en.step:{step}": ModelUsage(input_tokens, 60)
+            for step, input_tokens in enumerate(
+                (3000, 3500, 4800, 1200)
+                if case in {"input_limited", "rate_limited"}
+                else (250,) * 4,
+                1,
+            )
+        },
+    )
+    result = await WorkIntelligenceHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        native_gateway=gateway,
+        tool_executor=executor,
+        actor_resolver=Actors(),
+    ).run(goal)
+    assert result.model_attempts_used == (5 if case == "rate_limited" else 4)
+    assert result.tool_calls_used == 4
+    assert [request.tool_id for request in executor.requests] == [
+        "work.read_resource",
+        "work.read_project_tasks",
+        "risk.read",
+        "risk.read",
+    ]
+    assert executor.requests[-1].typed_input["expected_fingerprint"] == fingerprint
+    assert len({request.idempotency_key for request in executor.requests}) == 4
+    assert not gateway.step_requests[-1].tools
+    assert [
+        item.call_id for item in gateway.step_requests[-1].items if item.kind == "tool_result"
+    ] == ["project", "tasks", "risk"]
+    if case == "stale_risk":
+        assert result.status is AgentRunStatus.FAILED
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+        assert not result.evidence and not _output(result).claims
+    else:
+        assert result.status is AgentRunStatus.COMPLETED
+        assert result.verifier_results[0].passed
+        assert {ref.resource_type for ref in result.evidence} == {"PROJECT", "TASK", "RISK_CONTEXT"}
+        assert (
+            next(ref for ref in result.evidence if ref.resource_type == "RISK_CONTEXT").fingerprint
+            == fingerprint
+        )
+
+
 def test_manifest_is_read_only_and_allows_all_roles() -> None:
     manifest = load_yaml_resource(
         "work_management_ai.agents.work_intelligence", "agent.yaml", AgentManifest
@@ -200,6 +376,104 @@ def test_manifest_is_read_only_and_allows_all_roles() -> None:
     assert manifest.permissions.risk_ceiling.value == "READ_ONLY"
     assert manifest.approval.produced_writes == "NEVER"
     assert manifest.allowed_tools == ("work.read_my_tasks@1", "work.read_resource@1", "risk.read@1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "discovered"])
+async def test_native_project_scope_rejects_unobserved_task_before_risk_read(pinned: bool) -> None:
+    actor = _actor()
+    project_id, other_task = uuid4(), uuid4()
+    legacy = _handoff(actor, question="What is blocking this project?")
+    goal = AgentHandoffV2.model_validate(
+        {
+            **legacy.model_dump(
+                exclude={"schema_version", "typed_input", "objective", "capability"}
+            ),
+            "target_agent_version": "1.2.0",
+            "locale": "en",
+            "timezone": "UTC",
+            "source_turn_ref": uuid4(),
+            "brief": DelegationBrief(
+                objective=legacy.objective, expected_result="Verified blockers"
+            ),
+            "context_references": (
+                (
+                    ContextReference(
+                        reference_id=uuid4(),
+                        organization_id=actor.organization_id,
+                        resource_type="PROJECT",
+                        resource_id=project_id,
+                        version=1,
+                        observed_at=_NOW,
+                    ),
+                )
+                if pinned
+                else ()
+            ),
+        }
+    )
+
+    class Access:
+        async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
+            return ResolvedActorContext(**reference.model_dump(), role="MANAGER", is_active=True)
+
+        async def verify(self, handoff: AgentHandoffV2) -> None:
+            assert handoff == goal
+
+    inspect_project: dict[str, JsonValue] = {
+        "tool_call": {
+            "call_id": "project",
+            "name": "work__read_resource",
+            "arguments": {"resource_type": "PROJECT", "reference": str(project_id)},
+        }
+    }
+    steps: tuple[dict[str, JsonValue], ...] = (
+        *((inspect_project,) if not pinned else ()),
+        {
+            "tool_call": {
+                "call_id": "other-task",
+                "name": "risk__read",
+                "arguments": {"task_reference": str(other_task), "expected_fingerprint": None},
+            }
+        },
+        {
+            "final": {
+                "question_kind": "RISK",
+                "claims": [],
+                "clarification_question": "Which Task is blocked?",
+                "requested_handoff": None,
+            }
+        },
+    )
+    gateway = MockModelGateway(
+        fixtures={
+            f"work_intelligence.en.step:{index}": step for index, step in enumerate(steps, 1)
+        },
+        usage_fixtures={
+            f"work_intelligence.en.step:{index}": ModelUsage(200, 30)
+            for index in range(1, len(steps) + 1)
+        },
+    )
+    executor = RecordingToolExecutor(
+        {
+            "work.read_resource": _tool_result(
+                _evidence("PROJECT", resource_id=project_id, fields={})
+            )
+        }
+    )
+    access = Access()
+    result = await WorkIntelligenceHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        native_gateway=gateway,
+        tool_executor=executor,
+        actor_resolver=access,
+        goal_access=access,
+    ).run(goal)
+    assert result.status is AgentRunStatus.AWAITING_INPUT
+    assert [request.tool_id for request in executor.requests] == (
+        [] if pinned else ["work.read_resource"]
+    )
+    assert str(other_task) not in gateway.step_requests[-1].model_dump_json()
 
 
 @pytest.mark.asyncio

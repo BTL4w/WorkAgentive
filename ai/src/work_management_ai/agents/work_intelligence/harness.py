@@ -1,6 +1,5 @@
 """Guarded read-only Work Intelligence Agent Harness."""
 
-from datetime import UTC, datetime
 from typing import cast
 from uuid import NAMESPACE_URL, uuid5
 
@@ -8,9 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.work_intelligence.contracts import (
-    EvidenceItem,
     GroundedAnswerDraft,
-    ReadToolEnvelope,
     WorkIntelligenceInput,
     WorkIntelligenceOutput,
     WorkQuestionKind,
@@ -20,29 +17,36 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     GroundingError,
     verify_grounded_answer,
 )
+from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
 from work_management_ai.agents.work_intelligence.prompts import (
     build_answer_messages,
     build_step_plan_messages,
 )
 from work_management_ai.agents.work_intelligence.skills import AnswerWorkQuestionSkillLoader
+from work_management_ai.agents.work_intelligence.tool_loop import (
+    WORK_TOOL_LOOP_MANIFEST,
+    WORK_TOOL_LOOP_VERSION,
+    WorkInvestigation,
+    authorize_work_action,
+    resolved_read_action,
+)
 from work_management_ai.agents.work_intelligence.workflows.graph import (
     WorkIntelligenceGraph,
     WorkIntelligenceState,
 )
 from work_management_ai.model_gateway.contracts import ModelGateway, StructuredModelRequest
 from work_management_ai.model_gateway.errors import ModelGatewayError
+from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
     AgentHandoffV2,
     AgentId,
     AgentResult,
     AgentRunStatus,
-    ContextReference,
     GoalActionAccessPort,
     GoalDirectedAgentResult,
     InteractionOutcome,
     JsonValue,
-    RiskLevel,
     ToolExecutionRequest,
     ToolExecutorPort,
     VerifierResult,
@@ -54,7 +58,6 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
     resolve_contract,
 )
-from work_management_ai.runtime.policy_guard import PolicyGuard
 
 _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _TOOL_PACKAGES = {
@@ -72,6 +75,7 @@ class WorkIntelligenceHarness:
         tool_executor: ToolExecutorPort,
         actor_resolver: ActorContextResolverPort | None = None,
         goal_access: GoalActionAccessPort | None = None,
+        native_gateway: NativeToolGateway | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -81,10 +85,24 @@ class WorkIntelligenceHarness:
         )
         self._actor_resolver = actor_resolver
         self._goal_access = goal_access
+        self._native_gateway = native_gateway
         self._skill_loader = AnswerWorkQuestionSkillLoader()
         self._graph = WorkIntelligenceGraph(self)
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
+        if (
+            isinstance(handoff, AgentHandoffV2)
+            and handoff.target_agent_version == WORK_TOOL_LOOP_VERSION
+        ):
+            return await WorkInvestigation(
+                handoff,
+                load_yaml_resource(
+                    _AGENT_PACKAGE, WORK_TOOL_LOOP_MANIFEST, GoalDirectedAgentManifest
+                ),
+                self._tool_executor,
+                self._actor_resolver,
+                self._goal_access,
+            ).run(self._native_gateway)
         return await self._graph.run(
             WorkIntelligenceState(
                 handoff=handoff,
@@ -156,21 +174,15 @@ class WorkIntelligenceHarness:
 
     @staticmethod
     def _goal_action(plan: WorkStepPlan | None) -> str:
-        if plan is not None:
-            if plan.tool_id == "work.read_my_tasks":
-                return "work.read_my_tasks"
-            if plan.tool_id == "work.read_resource":
-                if plan.tool_input.get("resource_type") == "PROJECT":
-                    return "work.read_project"
-                if plan.tool_input.get("resource_type") == "TASK":
-                    return "work.read_task"
-        return "work.answer_question"
+        return (
+            resolved_read_action(plan.tool_id or "", plan.tool_input)
+            if plan
+            else "work.answer_question"
+        )
 
     async def _authorize_goal(
         self, handoff: AgentHandoffV2, plan: WorkStepPlan, tool_reference: str
     ) -> None:
-        if self._actor_resolver is None:
-            raise ValueError("WORK_ACTOR_CONTEXT_UNAVAILABLE")
         skill_references = tuple(
             reference
             for reference in self._goal_manifest.allowed_skills
@@ -178,20 +190,15 @@ class WorkIntelligenceHarness:
         )
         if len(skill_references) != 1:
             raise ValueError("WORK_SKILL_NOT_ALLOWED")
-        actor = await self._actor_resolver.resolve(handoff.actor)
-        PolicyGuard().authorize_goal_action(
-            current_actor=actor,
-            handoff=handoff,
-            manifest=self._goal_manifest,
-            resolved_action=self._goal_action(plan),
-            requested_skill_ids=skill_references,
-            requested_tool_ids=(tool_reference,),
-            action_risk=RiskLevel.READ_ONLY,
+        await authorize_work_action(
+            handoff,
+            self._goal_manifest,
+            self._actor_resolver,
+            self._goal_access,
+            action=self._goal_action(plan),
+            skills=skill_references,
+            tools=(tool_reference,),
         )
-        if handoff.context_references:
-            if self._goal_access is None:
-                raise ValueError("WORK_CONTEXT_UNAVAILABLE")
-            await self._goal_access.verify(handoff)
 
     async def build_specialist_context(self, state: WorkIntelligenceState) -> dict[str, object]:
         if any(
@@ -300,34 +307,7 @@ class WorkIntelligenceHarness:
         if result.status != "SUCCEEDED":
             return self._failure("WORK_TOOL_FAILED")
         try:
-            if plan.tool_id == "risk.read":
-                from work_management_ai.agents.risk.contracts import RiskExplanationInput
-
-                context = RiskExplanationInput.model_validate(result.typed_output)
-                envelope = ReadToolEnvelope(
-                    resolution="UNIQUE",
-                    evidence=(
-                        EvidenceItem(
-                            evidence_id=f"RISK_CONTEXT:{context.task_id}:{context.fingerprint}",
-                            resource_type="RISK_CONTEXT",
-                            resource_id=context.task_id,
-                            resource_version=context.task_version,
-                            observed_at=datetime.now(UTC),
-                            fields={
-                                "score": context.score,
-                                "state": context.state,
-                                "scope": context.scope,
-                                "rationale": context.rationale,
-                                "limitations": list(context.limitations),
-                                "facts": [
-                                    f.model_dump(mode="json") for f in context.permitted_sources
-                                ],
-                            },
-                        ),
-                    ),
-                )
-            else:
-                envelope = ReadToolEnvelope.model_validate(result.typed_output)
+            envelope = read_envelope(plan.tool_id, result.typed_output)
         except ValidationError:
             return self._failure("WORK_TOOL_OUTPUT_INVALID")
         evidence = envelope.evidence
@@ -488,7 +468,9 @@ class WorkIntelligenceHarness:
             status = AgentRunStatus.AWAITING_INPUT
         else:
             status = AgentRunStatus.COMPLETED
-        evidence = tuple(_context_reference(item, state["handoff"]) for item in output.evidence)
+        evidence = tuple(
+            context_reference(item, state["handoff"].actor) for item in output.evidence
+        )
         verifier_results = (
             VerifierResult(
                 verifier_id="work_grounding",
@@ -565,17 +547,3 @@ class WorkIntelligenceHarness:
             "stop_reason": code,
             "safe_error_code": "WORK_MANUAL_READ_FALLBACK",
         }
-
-
-def _context_reference(item: object, handoff: AgentHandoff | AgentHandoffV2) -> ContextReference:
-    from work_management_ai.agents.work_intelligence.contracts import EvidenceItem
-
-    evidence = EvidenceItem.model_validate(item)
-    return ContextReference(
-        reference_id=uuid5(NAMESPACE_URL, evidence.evidence_id),
-        organization_id=handoff.actor.organization_id,
-        resource_type=evidence.resource_type,
-        resource_id=evidence.resource_id,
-        version=evidence.resource_version,
-        observed_at=evidence.observed_at,
-    )

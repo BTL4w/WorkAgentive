@@ -53,7 +53,7 @@ from work_management_ai.runtime.context_exploration import ExplorationProjector
 from work_management_ai.runtime.contracts import AgentId, JsonValue
 from work_management_ai.runtime.delegation import DelegationAdapterV2
 from work_management_ai.runtime.run_budget import BudgetedSpecialistTools, BudgetedToolLoopGateway
-from work_management_ai.runtime.tool_loop_contracts import RunScope
+from work_management_ai.runtime.tool_loop_contracts import RunScope, VersionPin
 
 pytestmark = [
     pytest.mark.integration,
@@ -512,21 +512,16 @@ async def run_candidate_turn(
         preview_port = PreviewPort()
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
-        planning_pin = next(
-            pin
-            for pin in registry.specialist_pins(
-                goal_directed=True,
-                versions={
-                    AgentId.PLANNING: ("2.2.0" if skills else "2.0.0")
-                    if adaptive
-                    else next(
-                        item.version
-                        for item in artifacts.specialist_pins
-                        if item.reference == "planning"
-                    )
-                },
+        planning_version = (
+            ("2.2.0" if skills else "2.0.0")
+            if adaptive
+            else next(
+                item.version for item in artifacts.specialist_pins if item.reference == "planning"
             )
-            if pin.reference == "planning"
+        )
+        planning_entry = registry.resolve(AgentId.PLANNING, planning_version)
+        planning_pin = VersionPin(
+            reference="planning", version=planning_version, fingerprint=planning_entry.fingerprint
         )
         planning_transactions = PostgreSQLPlanningRunTransactionFactory(sessions)
         planning_runtime = PlanningAIRuntime(

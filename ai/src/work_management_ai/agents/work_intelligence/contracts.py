@@ -100,3 +100,47 @@ class ReadToolEnvelope(_StrictFrozenModel):
     resolution: Literal["UNIQUE", "AMBIGUOUS", "NOT_FOUND"]
     evidence: tuple[EvidenceItem, ...] = Field(max_length=64)
     next_task_id: UUID | None = None
+    next_page: int | None = Field(default=None, ge=2, le=1000)
+
+
+class WorkLoopAssertion(_StrictFrozenModel):
+    evidence_id: str = Field(min_length=1, max_length=200)
+    field: str = Field(min_length=1, max_length=100)
+    value_json: str = Field(
+        min_length=1,
+        max_length=8000,
+        description="Exact observed field value encoded as JSON, including quotes for strings.",
+    )
+
+
+class WorkLoopClaim(_StrictFrozenModel):
+    text: str = Field(min_length=1, max_length=4000)
+    evidence_ids: tuple[str, ...] = Field(min_length=1, max_length=16)
+    assertions: tuple[WorkLoopAssertion, ...] = Field(min_length=1, max_length=32)
+
+
+class WorkLoopHandoff(_StrictFrozenModel):
+    target_capability: Literal["planning.create", "risk.explain"]
+    objective: str = Field(min_length=1, max_length=4_000)
+
+
+class WorkLoopFinal(_StrictFrozenModel):
+    question_kind: WorkQuestionKind
+    claims: tuple[WorkLoopClaim, ...] = Field(max_length=16)
+    clarification_question: str | None = Field(min_length=1, max_length=4_000)
+    requested_handoff: WorkLoopHandoff | None
+
+    @model_validator(mode="after")
+    def one_outcome(self) -> "WorkLoopFinal":
+        if (
+            sum(
+                (
+                    bool(self.claims),
+                    self.clarification_question is not None,
+                    self.requested_handoff is not None,
+                )
+            )
+            != 1
+        ):
+            raise ValueError("WORK_FINAL_OUTCOME_INVALID")
+        return self
