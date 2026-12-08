@@ -316,21 +316,24 @@ pin. When the smaller LLM is unavailable, titles use a local fallback.
 `APP_AI_TITLE_MODEL` remains an environment alias for existing deployments.
 
 Set `APP_OPENROUTER_REASONING_BY_POLICY` to a JSON object to opt into reasoning
-for selected model requests. Planning draft generation, revision and assessment
-use `structured_proposal_only`. Legacy Orchestrator planning and synthesis use
-`structured_reasoning`. The Orchestrator tool loop uses `native_tool_calling`
-when tools are available and the request has no prior tool calls.
+for selected model requests. Adaptive Planning intake, draft generation,
+revision and assessment use `structured_proposal_only`. Legacy Orchestrator
+planning and synthesis use `structured_reasoning`. Work Intelligence uses
+`native_tool_calling`, as does Orchestrator V2 when tools are available or it
+has collected tool results. Retrieve uses `grounded_web_synthesis`.
 
 ```dotenv
-APP_OPENROUTER_REASONING_BY_POLICY='{"structured_proposal_only":"low","structured_reasoning":"low","native_tool_calling":"low"}'
+APP_OPENROUTER_REASONING_BY_POLICY='{"structured_proposal_only":"low","structured_reasoning":"low","native_tool_calling":"low","grounded_web_synthesis":"low"}'
 ```
 
 Use `on` for the endpoint default, `off` to disable reasoning, or an effort the
 endpoint supports from `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
-Unlisted policies, lightweight requests such as titles, and tool continuations
-run with reasoning off. Tool continuations use the saved tool calls and results,
-which contain no provider reasoning text. Reasoning can consume part of the
-request's existing output-token budget.
+Unlisted policies and lightweight requests such as titles run with reasoning
+off. The pinned `deepseek/deepseek-v4.1-flash-1017` model on `sail-research/fp4`
+can keep reasoning enabled when replaying tool calls and results, including
+during final synthesis. Requests use `exclude: true` to keep provider reasoning
+text out of the tool history. Other routes disable reasoning when replaying
+native tool calls. Reasoning can consume part of the existing output-token budget.
 
 Set `APP_AI_MODEL_CONTEXT_WINDOWS` to a JSON object mapping `provider:model` to the
 context limit published for that model and endpoint. The chat ring divides the

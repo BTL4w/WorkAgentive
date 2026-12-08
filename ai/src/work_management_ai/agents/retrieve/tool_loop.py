@@ -328,6 +328,7 @@ class RetrieveToolRun(RetrieveRun):
             response_schema=RetrieveFinalResponse,
             timeout_seconds=seconds,
             max_output_tokens=output,
+            model_policy=self.harness.goal_manifest_for(self.handoff).runtime.model_policy,
         )
         if not use_passages:
             return request

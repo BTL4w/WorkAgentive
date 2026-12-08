@@ -316,6 +316,11 @@ class ChatCompletionsToolGateway:
         self._api_key = api_key
         self._provider = provider
         self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
+        # This pinned route accepts replayed tool history with reasoning excluded.
+        self._supports_reasoning_with_tool_history = (
+            model_name,
+            openrouter_endpoint.strip(),
+        ) == ("deepseek/deepseek-v4.1-flash-1017", "sail-research/fp4")
         self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
             if provider == "openrouter"
@@ -384,12 +389,14 @@ class ChatCompletionsToolGateway:
         try:
             generation_options: dict[str, object] = {}
             effort = self._reasoning_by_policy.get(request.model_policy or "")
-            # The durable tool history omits provider reasoning blocks. Some OpenRouter
-            # models require those blocks when continuing a reasoning-enabled tool call.
+            # Some routes require provider reasoning blocks, which tool history omits.
             if (
                 self._provider == "openrouter"
                 and effort is not None
-                and not any(item.kind == "tool_call" for item in request.items)
+                and (
+                    self._supports_reasoning_with_tool_history
+                    or not any(item.kind == "tool_call" for item in request.items)
+                )
             ):
                 generation_options["reasoning_effort"] = effort
             with private_provider_request():

@@ -349,6 +349,7 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     assert executor.requests[-1].typed_input["expected_fingerprint"] == fingerprint
     assert len({request.idempotency_key for request in executor.requests}) == 4
     assert not gateway.step_requests[-1].tools
+    assert {step.model_policy for step in gateway.step_requests} == {"native_tool_calling"}
     assert [
         item.call_id for item in gateway.step_requests[-1].items if item.kind == "tool_result"
     ] == ["project", "tasks", "risk"]

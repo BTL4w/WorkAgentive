@@ -437,10 +437,12 @@ class _PlanningResearchModel(MockModelGateway):
     def __init__(self, fixtures: dict[str, object]) -> None:
         super().__init__(fixtures=fixtures)
         self.requests: list[tuple[str, bool, str]] = []
+        self.policies: list[str | None] = []
 
     async def generate_structured[T: BaseModel](
         self, request: StructuredModelRequest[T]
     ) -> StructuredModelResponse[T]:
+        self.policies.append(request.model_policy)
         self.requests.append(
             (
                 request.invocation_key,
@@ -502,6 +504,7 @@ async def test_adaptive_research_previews_cited_findings_and_queues_original_tur
     assert len(app.effects) == 1
     assert app.effects[0].source_text == app.source_text
     assert len(gateway.requests) == 2
+    assert gateway.policies == ["structured_proposal_only"] * 2
     assert gateway.requests[0][1]
     assert _RESEARCH_CLAIM not in gateway.requests[0][2]
     assert _RESEARCH_CLAIM in gateway.requests[1][2]

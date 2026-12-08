@@ -301,6 +301,7 @@ class AdaptivePlanningHarness:
                 invocation_key=f"planning_agent.{handoff.locale}.adaptive_goal_intake",
                 output_schema=output_schema,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
+                model_policy=self._manifest.runtime.model_policy,
                 messages=(
                     ModelMessage(
                         role="system",

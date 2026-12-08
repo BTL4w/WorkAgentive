@@ -338,6 +338,7 @@ async def test_duplicate_normalized_query_keeps_evidence_when_model_budget_exhau
     assert output.evidence == (snapshot,) and output.summary is None
     assert "VERIFIED_EVIDENCE_ONLY" in output.limitations
     assert [call.tool_id for call in tools.calls] == ["web.search", "web.revalidate"]
+    assert {step.model_policy for step in native.requests} == {"grounded_web_synthesis"}
 
 
 @pytest.mark.asyncio

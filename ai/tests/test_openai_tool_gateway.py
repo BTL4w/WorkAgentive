@@ -704,17 +704,25 @@ async def test_text_observation_is_not_double_json_encoded() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["", "sail-research/fp4"])
+@pytest.mark.parametrize(
+    ("model", "endpoint", "supports_continuation"),
+    [
+        ("deepseek/deepseek-v4.1-flash-1017", "", False),
+        ("deepseek/deepseek-v4.1-flash-1017", "sail-research/fp4", True),
+        ("other/vendor-model", "sail-research/fp4", False),
+    ],
+)
 @pytest.mark.parametrize("configured", [False, True], ids=["default", "by_policy"])
 async def test_openrouter_uses_typed_completions_and_private_routing(
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
     endpoint: str,
+    supports_continuation: bool,
     configured: bool,
 ) -> None:
     from work_management_ai.model_gateway.contracts import ModelMessage, StructuredModelRequest
     from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
 
-    model = "deepseek/deepseek-v4.1-flash-1017"
     captured: list[dict[str, object]] = []
 
     async def send(
@@ -801,7 +809,11 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     final_result = await native.generate_step(
         native_request.model_copy(update={"items": continued_items})
     )
-    final_without_tools = await native.generate_step(request().model_copy(update={"tools": ()}))
+    final_without_tools = await native.generate_step(
+        native_request.model_copy(
+            update={"items": continued_items, "tools": (), "parallel_tool_calls": False}
+        )
+    )
     structured_result = await structured.generate_structured(
         StructuredModelRequest(
             invocation_key="specialist-fixture",
@@ -838,10 +850,12 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert "max_completion_tokens" not in payload
         assert "parallel_tool_calls" not in payload
     disabled = {"enabled": False}
+    enabled = {"effort": "low", "exclude": True}
+    continuation = enabled if configured and supports_continuation else disabled
     assert [payload["reasoning"] for payload in captured] == [
-        {"effort": "low", "exclude": True} if configured else disabled,
-        disabled,
-        disabled,
+        enabled if configured else disabled,
+        continuation,
+        continuation,
         {"enabled": True, "exclude": True} if configured else disabled,
     ]
     for payload in captured[:2]:

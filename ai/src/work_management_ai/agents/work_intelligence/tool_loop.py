@@ -280,6 +280,7 @@ class WorkInvestigation:
             timeout_seconds=self.handoff.budget.timeout_seconds,
             max_output_tokens=output,
             parallel_tool_calls=bool(tools),
+            model_policy=self.manifest.runtime.model_policy,
         )
         if tools and self.input_used + _input_bound(request) > self.handoff.budget.max_input_tokens:
             final_only = ToolItem(

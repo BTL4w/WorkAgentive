@@ -27,6 +27,7 @@ from work_management_ai.evaluation.orchestrator_tool_loop import (
 from work_management_ai.evaluation.tool_loop_harness import (
     FIXTURE_TIME,
     FixtureToolBackend,
+    StaticAccessPort,
     make_harness,
 )
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
@@ -43,7 +44,13 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
 )
 from work_management_ai.runtime.skill_registry import SkillRegistry
-from work_management_ai.runtime.tool_loop_contracts import BackendToolResult, ToolInvocationContext
+from work_management_ai.runtime.tool_loop_contracts import (
+    BackendToolResult,
+    RunLease,
+    RunScope,
+    ToolInvocationContext,
+    ToolLoopCheckpoint,
+)
 from work_management_ai.tools.context.contracts import (
     ContextFact,
     ContextReadObservation,
@@ -142,7 +149,11 @@ async def _project_overview(call: ToolInvocationContext, args: BaseModel) -> Bac
 
 
 @pytest.mark.asyncio
-async def test_synthetic_unique_overview_fixture_runs_through_tool_pipeline() -> None:
+@pytest.mark.parametrize("final_only", [False, True])
+async def test_synthetic_unique_overview_fixture_runs_through_tool_pipeline(
+    final_only: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     steps: tuple[dict[str, object], ...] = (
         {
             "tool_call": {
@@ -166,10 +177,23 @@ async def test_synthetic_unique_overview_fixture_runs_through_tool_pipeline() ->
         use_packaged_manifest=True,
         backends={"explore_projects@1": FixtureToolBackend(_project_overview)},
     )
+    if final_only:
+        checkpoint = log.checkpoint
+
+        async def restrict_next_step(
+            scope: RunScope, state: ToolLoopCheckpoint, *, lease: RunLease
+        ) -> None:
+            await checkpoint(scope, state, lease=lease)
+            if any(event.kind == "tool.completed" for event in log.records):
+                orch.catalog.access = StaticAccessPort(scope, frozenset(), frozenset())
+
+        monkeypatch.setattr(log, "checkpoint", restrict_next_step)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED
     assert sum(event.kind == "tool.completed" for event in log.records) == 1
+    assert bool(gateway.step_requests[1].tools) is not final_only
+    assert gateway.step_requests[1].model_policy == "native_tool_calling"
     gateway.assert_complete()
 
 
@@ -251,14 +275,16 @@ def hosted_endpoint() -> str:
     return endpoint
 
 
-@pytest.mark.asyncio
+# The SDK pools HTTP clients, so both variants need to share an event loop.
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.live_provider
 @pytest.mark.skipif(
     os.getenv("RUN_RETRIEVE_HOSTED_PILOT") != "1",
     reason="hosted Retrieve pilot is opt-in",
 )
+@pytest.mark.parametrize("reasoning_enabled", [False, True])
 async def test_hosted_retrieve_final_without_tools(
-    hosted_settings: tuple[str, SecretStr], hosted_endpoint: str
+    hosted_settings: tuple[str, SecretStr], hosted_endpoint: str, reasoning_enabled: bool
 ) -> None:
     model, credential = hosted_settings
     gateway = ChatCompletionsToolGateway(
@@ -266,6 +292,9 @@ async def test_hosted_retrieve_final_without_tools(
         api_key=credential,
         provider="openrouter",
         openrouter_endpoint=hosted_endpoint,
+        openrouter_reasoning_by_policy={"grounded_web_synthesis": "low"}
+        if reasoning_enabled
+        else None,
     )
     evidence_id = uuid4()
     highlight = "Python 3.13 introduced an experimental free-threaded build."
@@ -316,6 +345,7 @@ async def test_hosted_retrieve_final_without_tools(
         response_schema=RetrieveFinalResponse,
         timeout_seconds=40,
         max_output_tokens=600,
+        model_policy="grounded_web_synthesis",
     )
     result = await gateway.generate_step(request)
     assert result.final is not None and result.final.decision == "ANSWER"
