@@ -76,6 +76,10 @@ from work_management_ai.agents.planning.contracts import (
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
 )
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
+from work_management_ai.agents.retrieve.versions import (
+    RETRIEVE_LIVE_VERSION,
+    RETRIEVE_TOOL_LOOP_MANIFESTS,
+)
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_MANIFEST
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
@@ -119,7 +123,7 @@ from work_management_ai.runtime.skill_loading import (
     SkillLoaderBackend,
 )
 from work_management_ai.runtime.skill_registry import SkillRegistry
-from work_management_ai.runtime.specialist_retrieval import PLANNING_GROUNDED_VERSION
+from work_management_ai.runtime.specialist_retrieval import PLANNING_LIVE_VERSION
 from work_management_ai.runtime.tool_catalog import CatalogAccess, ToolCatalog
 from work_management_ai.runtime.tool_loop_contracts import (
     RunLease,
@@ -151,13 +155,15 @@ _SKILL_PACKAGE = "work_management_ai.skills.explore_work_context"
 _RETRIEVE_PACKAGE = "work_management_ai.agents.retrieve"
 _RETRIEVE_V1_1_RESOURCE = "agent.v1_1.yaml"
 _NATIVE_SPECIALIST_MANIFESTS = {
+    AgentId.RETRIEVE: RETRIEVE_TOOL_LOOP_MANIFESTS[RETRIEVE_LIVE_VERSION],
     AgentId.RISK: RISK_TOOL_LOOP_MANIFEST,
     AgentId.WORK_INTELLIGENCE: WORK_TOOL_LOOP_MANIFEST,
 }
 _PREVIOUS_SPECIALIST_MANIFESTS = {
-    AgentId.RETRIEVE: ("1.1.0", _RETRIEVE_V1_1_RESOURCE),
-    AgentId.RISK: ("1.1.0", "agent.v2.yaml"),
-    AgentId.WORK_INTELLIGENCE: ("1.1.0", "agent.v2.yaml"),
+    (AgentId.RETRIEVE, "1.1.0"): _RETRIEVE_V1_1_RESOURCE,
+    (AgentId.RETRIEVE, "1.2.0"): RETRIEVE_TOOL_LOOP_MANIFESTS["1.2.0"],
+    (AgentId.RISK, "1.1.0"): "agent.v2.yaml",
+    (AgentId.WORK_INTELLIGENCE, "1.1.0"): "agent.v2.yaml",
 }
 _DRIVER_VERSION = "tool_loop.v2"
 _SPECIALIST_IDS = (
@@ -232,6 +238,8 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
             continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", "agent.v2.yaml")
     for identifier, resource in _NATIVE_SPECIALIST_MANIFESTS.items():
+        if identifier is AgentId.RETRIEVE and not retrieval_enabled:
+            continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", resource)
     if retrieval_enabled:
         registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
@@ -262,7 +270,7 @@ class DriverAdmission:
         self,
         *,
         planning_version: str | None = None,
-        previous_specialists: frozenset[AgentId] = frozenset(),
+        previous_specialists: frozenset[tuple[AgentId, str]] = frozenset(),
         prompt_version: str = PROMPT_VERSION,
     ) -> PinnedDriver:
         provider = self._settings.ai_provider
@@ -283,8 +291,8 @@ class DriverAdmission:
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
-        for identifier in previous_specialists:
-            _, resource = _PREVIOUS_SPECIALIST_MANIFESTS[identifier]
+        for identifier, version in previous_specialists:
+            resource = _PREVIOUS_SPECIALIST_MANIFESTS[identifier, version]
             manifest = load_agent_manifest_resource(
                 f"work_management_ai.agents.{identifier.value}", resource
             )
@@ -312,8 +320,8 @@ class DriverAdmission:
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
         saved_versions = {item.reference: item.version for item in pin.specialist_versions}
         previous_specialists = frozenset(
-            identifier
-            for identifier, (version, _) in _PREVIOUS_SPECIALIST_MANIFESTS.items()
+            (identifier, version)
+            for identifier, version in _PREVIOUS_SPECIALIST_MANIFESTS
             if saved_versions.get(identifier.value) == version
         )
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or not any(
@@ -357,7 +365,7 @@ class DriverAdmission:
             if settings.adaptive_planning_skills_enabled and capability_enabled(
                 "retrieval.search_web", RetrievalActivationPolicy(lambda: settings).context()
             ):
-                planning_version = PLANNING_GROUNDED_VERSION
+                planning_version = PLANNING_LIVE_VERSION
         return self._pin(planning_version=planning_version)
 
 

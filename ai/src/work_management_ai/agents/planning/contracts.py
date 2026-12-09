@@ -17,10 +17,7 @@ from work_management_ai.runtime.contracts import (
     RequestedHandoff,
 )
 from work_management_ai.runtime.specialist_retrieval import (
-    PLANNING_GROUNDED_MANIFEST,
-    PLANNING_GROUNDED_VERSION,
-    PLANNING_RESEARCH_MANIFEST,
-    PLANNING_RESEARCH_VERSION,
+    PLANNING_RESEARCH_MANIFESTS,
     PlanningResearchEvidence,
     RetrieveEvidenceRequest,
 )
@@ -145,8 +142,7 @@ ADAPTIVE_PLANNING_MANIFESTS = {
     ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
-    PLANNING_RESEARCH_VERSION: PLANNING_RESEARCH_MANIFEST,
-    PLANNING_GROUNDED_VERSION: PLANNING_GROUNDED_MANIFEST,
+    **PLANNING_RESEARCH_MANIFESTS,
 }
 
 type AdaptivePlanningOperation = Literal[

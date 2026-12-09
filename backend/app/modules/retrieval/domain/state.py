@@ -14,6 +14,10 @@ from app.modules.retrieval.domain.models import (
     RetrievalReservation,
     RetrievedSource,
 )
+from work_management_ai.agents.retrieve.versions import (
+    RETRIEVE_TOOL_LOOP_MANIFESTS,
+    retrieve_timeout_ceiling,
+)
 
 LEGACY_HARD_CAPS = {
     "queries": 2,
@@ -116,11 +120,11 @@ class RetrievalRunScope:
 
     @property
     def uses_tool_loop(self) -> bool:
-        return self.agent_version == "1.2.0"
+        return self.agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS
 
     @property
     def timeout_ceiling(self) -> int:
-        return 40 if self.uses_tool_loop else 25
+        return retrieve_timeout_ceiling(self.agent_version)
 
     @property
     def specialist_child(self) -> bool:

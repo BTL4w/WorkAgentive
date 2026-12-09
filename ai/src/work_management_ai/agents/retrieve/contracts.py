@@ -70,7 +70,7 @@ class RetrieveLimits(RetrievalContract):
     max_output_tokens_per_attempt: int = Field(default=1600, ge=0, le=1600, strict=True)
     retrieval_timeout_seconds: int = Field(default=8, ge=0, le=8, strict=True)
     synthesis_timeout_seconds: int = Field(default=20, ge=0, le=20, strict=True)
-    timeout_seconds: int = Field(default=25, ge=0, le=40, strict=True)
+    timeout_seconds: int = Field(default=25, ge=0, le=90, strict=True)
     max_iterations: int = Field(default=12, ge=0, le=16, strict=True)
     max_handoffs: Literal[0] = 0
     max_replans: Literal[0] = 0

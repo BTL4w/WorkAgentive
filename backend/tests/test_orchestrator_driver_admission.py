@@ -58,7 +58,7 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert pin.skill_versions == ()
     assert pin.tool_versions[0].fingerprint
     retrieve = next(item for item in pin.specialist_versions if item.reference == "retrieve")
-    assert retrieve.version == "1.2.0"
+    assert retrieve.version == "1.3.0"
     risk = next(item for item in pin.specialist_versions if item.reference == "risk")
     assert risk.version == "1.2.0"
     assert pin.model_ref == "main-model"
@@ -103,7 +103,7 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     )
     assert (
         next(item.version for item in with_web.specialist_versions if item.reference == "planning")
-        == "2.4.0"
+        == "2.5.0"
     )
     assert rollback.resolve_saved(without_web) == without_web
     assert rollback.resolve_saved(with_web) == with_web
@@ -142,6 +142,33 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
         }
     )
     assert rollback.resolve_saved(old_pin_with_risk) == old_pin_with_risk
+    previous_research = {
+        "retrieve": load_agent_manifest_resource(
+            "work_management_ai.agents.retrieve", "agent.v2.yaml"
+        ),
+        "planning": load_agent_manifest_resource(
+            "work_management_ai.agents.planning", "agent.adaptive-skills.v4.yaml"
+        ),
+    }
+    previous_research_pin = with_web.model_copy(
+        update={
+            "specialist_versions": tuple(
+                item.model_copy(
+                    update={
+                        "version": previous_research[item.reference].agent.version,
+                        "fingerprint": canonical_manifest_fingerprint(
+                            previous_research[item.reference]
+                        ),
+                    }
+                )
+                if item.reference in previous_research
+                else item
+                for item in with_web.specialist_versions
+            )
+        }
+    )
+    assert rollback.resolve_saved(previous_research_pin) == previous_research_pin
+    assert previous_research["retrieve"].runtime.timeout_seconds == 40
     with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
         rollback.resolve_saved(
             old_pin.model_copy(

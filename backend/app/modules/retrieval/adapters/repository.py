@@ -44,16 +44,14 @@ from app.modules.retrieval.domain.state import (
     RetrievalSnapshot,
 )
 from work_management_ai.agents.retrieve.contracts import RetrieveInput
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.runtime.manifests import (
     GoalDirectedAgentManifest,
     canonical_manifest_fingerprint,
     load_agent_manifest_resource,
 )
 from work_management_ai.runtime.specialist_retrieval import (
-    PLANNING_GROUNDED_MANIFEST,
-    PLANNING_GROUNDED_VERSION,
-    PLANNING_RESEARCH_MANIFEST,
-    PLANNING_RESEARCH_VERSION,
+    PLANNING_RESEARCH_MANIFESTS,
     specialist_evidence_budget,
     specialist_evidence_input,
     specialist_loop_limits,
@@ -229,9 +227,14 @@ class PostgreSQLRetrievalRepository:
             )
         except ValueError:
             raise RetrievalPolicyError("RETRIEVAL_CONTEXT_EXPIRED") from None
-        resources = {"1.0.0": "agent.yaml", "1.1.0": "agent.v1_1.yaml", "1.2.0": "agent.v2.yaml"}
+        resources = {
+            "1.0.0": "agent.yaml",
+            "1.1.0": "agent.v1_1.yaml",
+            **RETRIEVE_TOOL_LOOP_MANIFESTS,
+        }
         goal = (
-            agent.agent_version in {"1.1.0", "1.2.0"} and agent.capability == "orchestration.goal"
+            agent.agent_version in {"1.1.0", *RETRIEVE_TOOL_LOOP_MANIFESTS}
+            and agent.capability == "orchestration.goal"
         )
         legacy = agent.agent_version == "1.0.0" and agent.capability in {
             "retrieval.search_web",
@@ -313,7 +316,9 @@ class PostgreSQLRetrievalRepository:
                             raise ValueError("RETRIEVAL_INPUT_INVALID")
                         typed_input = {
                             "query": topic,
-                            "limits": specialist_loop_limits().model_dump(mode="json"),
+                            "limits": specialist_loop_limits(agent.agent_version).model_dump(
+                                mode="json"
+                            ),
                         }
                     else:
                         value = RetrieveInput.model_validate(agent.typed_input)
@@ -329,7 +334,7 @@ class PostgreSQLRetrievalRepository:
                 validate_search_requests((value.query,), value.filters, terms)
                 if goal:
                     original = value.query
-            elif agent.agent_version == "1.2.0":
+            elif agent.agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS:
                 assert isinstance(manifest, GoalDirectedAgentManifest)
                 assert manifest.retrieval_limits is not None
                 typed_input["limits"] = {
@@ -380,11 +385,12 @@ class PostgreSQLRetrievalRepository:
         allow_terminal: bool,
     ) -> datetime:
         org = self.actor.organization_id
+        manifest_resource = PLANNING_RESEARCH_MANIFESTS.get(specialist.agent_version)
+        if manifest_resource is None:
+            raise RetrievalPolicyError("RETRIEVAL_AGENT_BOUNDARY_INVALID")
         manifest = load_agent_manifest_resource(
             "work_management_ai.agents.planning",
-            PLANNING_GROUNDED_MANIFEST
-            if specialist.agent_version == PLANNING_GROUNDED_VERSION
-            else PLANNING_RESEARCH_MANIFEST,
+            manifest_resource,
         )
         source = {"source_turn_ref": str(turn.id)}
         budget = specialist_evidence_budget(agent.agent_version).model_dump(mode="json")
@@ -392,8 +398,7 @@ class PostgreSQLRetrievalRepository:
         key = f"specialist-retrieve:{specialist.id}"
         child_handoff_id = uuid5(NAMESPACE_URL, f"handoff:{key}")
         if (
-            specialist.agent_version not in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
-            or specialist.manifest_fingerprint != canonical_manifest_fingerprint(manifest)
+            specialist.manifest_fingerprint != canonical_manifest_fingerprint(manifest)
             or specialist.capability != "orchestration.goal"
             or specialist.typed_input != source
             or specialist.parent_agent_run_id != root_id
@@ -876,7 +881,9 @@ class PostgreSQLRetrievalRepository:
                 node="retrieve",
                 typed_state=value,
                 checkpoint_version=(
-                    "retrieve.tool_loop.v2" if run.agent_version == "1.2.0" else "retrieve.web.v1"
+                    "retrieve.tool_loop.v2"
+                    if run.agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS
+                    else "retrieve.web.v1"
                 ),
             )
         )

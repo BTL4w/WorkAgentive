@@ -3687,20 +3687,24 @@ class PostgreSQLPlanningRunRepository(PlanningRunRepository):
             conditions.append(WorkflowJobModel.organization_id == organization_id)
 
         stmt = (
-            select(WorkflowJobModel)
+            select(WorkflowJobModel, adaptive_workflow)
             .where(*conditions)
             .order_by(WorkflowJobModel.created_at.asc())
             .limit(1)
             .with_for_update(skip_locked=True)
         )
         result = await self._session.execute(stmt)
-        model = result.scalar_one_or_none()
-        if model is None:
+        row = result.one_or_none()
+        if row is None:
             return None
+        model, is_adaptive = row
 
         model.status = WorkflowJobStatus.RUNNING.value
         model.locked_by_worker_id = worker_id
-        if model.job_type in {"proposal.risk_replan", "proposal.risk_replan_revision"}:
+        if model.job_type in {"proposal.risk_replan", "proposal.risk_replan_revision"} or (
+            is_adaptive and model.job_type in {"planning.start", "planning.resume"}
+        ):
+            # Drafting and repair have a 120-second execution budget. Leave time to publish.
             lease_until = max(lease_until, now + timedelta(seconds=150))
         model.lease_until = lease_until
         model.attempt_count += 1

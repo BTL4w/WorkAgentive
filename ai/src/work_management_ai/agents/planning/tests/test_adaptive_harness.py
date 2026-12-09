@@ -505,8 +505,10 @@ class _PlanningResearch:
         *,
         status: Literal["READY", "NOT_FOUND", "SCOPE_REQUIRED", "UNAVAILABLE"] = "READY",
         ready: bool = True,
+        method: Literal["PAGE_CONTENT", "SEARCH_SNIPPET"] = "PAGE_CONTENT",
     ) -> None:
-        self.source = source(_RESEARCH_CLAIM, method="PAGE_CONTENT")
+        background = "General background information. " * 100 if method == "SEARCH_SNIPPET" else ""
+        self.source = source(background + _RESEARCH_CLAIM, method=method)
         self.reference = ContextReference(
             reference_id=uuid4(),
             organization_id=actor.organization_id,
@@ -596,9 +598,12 @@ def _research_harness(
 
 
 @pytest.mark.asyncio
-async def test_adaptive_research_previews_cited_findings_and_queues_original_turn() -> None:
+@pytest.mark.parametrize("method", ["PAGE_CONTENT", "SEARCH_SNIPPET"])
+async def test_adaptive_research_previews_cited_findings_and_queues_original_turn(
+    method: Literal["PAGE_CONTENT", "SEARCH_SNIPPET"],
+) -> None:
     actor = _actor()
-    research = _PlanningResearch(actor)
+    research = _PlanningResearch(actor, method=method)
     handoff = _adaptive_handoff(actor, version="2.3.0")
     claim = {"text": _RESEARCH_CLAIM, "evidence_ids": [str(research.source.evidence_id)]}
     gateway = _PlanningResearchModel(
@@ -636,6 +641,7 @@ async def test_adaptive_research_previews_cited_findings_and_queues_original_tur
     assert gateway.requests[0][1]
     assert _RESEARCH_CLAIM not in gateway.requests[0][2]
     assert _RESEARCH_CLAIM in gateway.requests[1][2]
+    assert "General background information. " * 100 not in gateway.requests[1][2]
 
 
 @pytest.mark.asyncio

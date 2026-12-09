@@ -21,6 +21,7 @@ from work_management_ai.agents.retrieve.contracts import (
 from work_management_ai.agents.retrieve.evaluators.grounding import verify_grounded_summary
 from work_management_ai.agents.retrieve.evidence import EvidencePack, source_token_bound
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.model_gateway.contracts import ModelGateway
 from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.activation import ActivationContext, capability_enabled
@@ -42,9 +43,7 @@ from work_management_ai.runtime.run_budget import (
     specialist_tool_budget,
 )
 from work_management_ai.runtime.specialist_retrieval import (
-    NATIVE_RETRIEVE_VERSION,
-    PLANNING_GROUNDED_VERSION,
-    PLANNING_RESEARCH_VERSION,
+    PLANNING_RESEARCH_MANIFESTS,
     RetrieveEvidenceRequest,
     SpecialistEvidenceResult,
     specialist_evidence_budget,
@@ -92,8 +91,7 @@ class PlanningSpecialistRetrieval:
         binding = current_candidate_budget()
         return (
             handoff.target_agent_id is AgentId.PLANNING
-            and handoff.target_agent_version
-            in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
+            and handoff.target_agent_version in PLANNING_RESEARCH_MANIFESTS
             and handoff.orchestration_run_id == self.scope.orchestration_run_id
             and handoff.source_turn_ref == self.scope.turn_id
             and handoff.actor.organization_id == self.scope.organization_id
@@ -134,9 +132,9 @@ class PlanningSpecialistRetrieval:
             return False
         version = specialist_retrieve_version(handoff.target_agent_version)
         budget = specialist_evidence_budget(version)
-        draft_slots = int(version == NATIVE_RETRIEVE_VERSION)
+        draft_slots = int(version in RETRIEVE_TOOL_LOOP_MANIFESTS)
         if (
-            (version != NATIVE_RETRIEVE_VERSION or self.native is not None)
+            (version not in RETRIEVE_TOOL_LOOP_MANIFESTS or self.native is not None)
             and allowance.total_tool_calls >= 1 + budget.max_tool_calls + draft_slots
             and allowance.total_model_requests >= 2 + budget.max_model_attempts + draft_slots
         ):
@@ -171,7 +169,7 @@ class PlanningSpecialistRetrieval:
         key = _child_key(handoff)
         version = specialist_retrieve_version(handoff.target_agent_version)
         budget = specialist_evidence_budget(version)
-        draft_slots = int(version == NATIVE_RETRIEVE_VERSION)
+        draft_slots = int(version in RETRIEVE_TOOL_LOOP_MANIFESTS)
         parent_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         child = (
             handoff.model_copy(
@@ -188,7 +186,7 @@ class PlanningSpecialistRetrieval:
                     "idempotency_key": key,
                 }
             )
-            if version == NATIVE_RETRIEVE_VERSION
+            if version in RETRIEVE_TOOL_LOOP_MANIFESTS
             else AgentHandoff(
                 orchestration_run_id=handoff.orchestration_run_id,
                 parent_agent_run_id=parent_id,
@@ -222,7 +220,7 @@ class PlanningSpecialistRetrieval:
                 if (
                     allowance.total_tool_calls < 1 + budget.max_tool_calls + draft_slots
                     or allowance.total_model_requests < 1 + budget.max_model_attempts + draft_slots
-                    or (version == NATIVE_RETRIEVE_VERSION and self.native is None)
+                    or (version in RETRIEVE_TOOL_LOOP_MANIFESTS and self.native is None)
                 ):
                     return SpecialistEvidenceResult(status="UNAVAILABLE")
             recorded = await self.recorder.start_specialist_retrieval(handoff, child)
@@ -238,7 +236,10 @@ class PlanningSpecialistRetrieval:
                 usage_port=await self.runtime.usage(child),
                 actor_resolver=self.actors,
                 activation=self.activation,
-            ).run(child, evidence_topic=value.query if version == NATIVE_RETRIEVE_VERSION else None)
+            ).run(
+                child,
+                evidence_topic=value.query if version in RETRIEVE_TOOL_LOOP_MANIFESTS else None,
+            )
             if isinstance(result, GoalDirectedAgentResult):
                 result = await self.recorder.finish_goal_agent_run(recorded.id, result)
             else:
@@ -309,6 +310,7 @@ class PlanningSpecialistRetrieval:
             outcome = (
                 RetrieveOutcome.ANSWER_READY
                 if output.outcome is RetrieveOutcome.EVIDENCE_READY
+                and not any(item.required and item.state != "COMPLETE" for item in output.coverage)
                 else RetrieveOutcome.PARTIAL
             )
             output = RetrieveOutput.model_validate(

@@ -44,6 +44,7 @@ from app.modules.retrieval.domain.state import (
     request_hash,
 )
 from work_management_ai.agents.retrieve.contracts import RetrieveInput, SourceFilters
+from work_management_ai.agents.retrieve.versions import RETRIEVE_LIVE_VERSION
 
 
 def _normalized(value: str) -> str:
@@ -232,8 +233,9 @@ class RetrievalBudgetService:
             deadline = min(
                 scope.started_at + timedelta(seconds=timeout),
                 scope.parent_started_at + timedelta(seconds=parent_timeout),
-                scope.lease_until or scope.now,
             )
+            if scope.agent_version != RETRIEVE_LIVE_VERSION:
+                deadline = min(deadline, scope.lease_until or scope.now)
             if scope.specialist_deadline is not None:
                 deadline = min(deadline, scope.specialist_deadline)
             if deadline <= scope.now:
@@ -471,6 +473,13 @@ class RetrievalBudgetService:
                     deadline,
                     scope.now + timedelta(seconds=limits.get("synthesis_timeout_seconds", 20)),
                 )
+            if scope.agent_version == RETRIEVE_LIVE_VERSION and kind in {
+                "SEARCH",
+                "PAGE_READ",
+                "MODEL",
+            }:
+                # Each external reservation remains fenced by the current renewable claim.
+                deadline = min(deadline, scope.lease_until or scope.now)
             if deadline <= scope.now:
                 raise RetrievalPolicyError("RETRIEVAL_DEADLINE_EXCEEDED")
             receipt = RetrievalReservation(

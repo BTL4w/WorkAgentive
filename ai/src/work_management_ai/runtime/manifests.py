@@ -10,6 +10,10 @@ from typing import Annotated, Any, Literal, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
+from work_management_ai.agents.retrieve.versions import (
+    RETRIEVE_TOOL_LOOP_MANIFESTS,
+    retrieve_timeout_ceiling,
+)
 from work_management_ai.runtime.activation import WEB_CAPABILITIES, WEB_TOOLS
 from work_management_ai.runtime.contracts import AgentId, RiskLevel
 from work_management_ai.runtime.tool_loop_contracts import ToolLoopLimits
@@ -132,7 +136,10 @@ class _AgentManifestFields(_ManifestModel):
         if any(len(values) != len(set(values)) for values in declarations):
             raise ValueError("manifest declarations must be unique")
         bounded_read_loops = {
-            (AgentId.RETRIEVE, "1.2.0", "retrieve.tool_loop.v2"),
+            *(
+                (AgentId.RETRIEVE, version, "retrieve.tool_loop.v2")
+                for version in RETRIEVE_TOOL_LOOP_MANIFESTS
+            ),
             (AgentId.RISK, "1.2.0", "risk.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
         }
@@ -140,7 +147,11 @@ class _AgentManifestFields(_ManifestModel):
             identity = (self.agent.id, self.agent.version, self.runtime.workflow)
             # The Planning allocation includes the bounded, read-only Retrieve child.
             bounded_research = (
-                identity == (AgentId.PLANNING, "2.4.0", "planning-agent.adaptive.v2")
+                identity
+                in {
+                    (AgentId.PLANNING, "2.4.0", "planning-agent.adaptive.v2"),
+                    (AgentId.PLANNING, "2.5.0", "planning-agent.adaptive.v2"),
+                }
                 and self.allowed_tools == ("retrieve_evidence@1",)
                 and self.permissions.risk_ceiling is RiskLevel.PROPOSAL_ONLY
             )
@@ -207,7 +218,7 @@ def _validate_web_boundary(manifest: _AgentManifestFields) -> None:
         if isinstance(manifest, (CapabilityAgentManifest, GoalDirectedAgentManifest))
         else None
     )
-    tool_loop = manifest.agent.version == "1.2.0" and isinstance(
+    tool_loop = manifest.agent.version in RETRIEVE_TOOL_LOOP_MANIFESTS and isinstance(
         manifest, GoalDirectedAgentManifest
     )
     if (
@@ -228,7 +239,8 @@ def _validate_web_boundary(manifest: _AgentManifestFields) -> None:
         or runtime.max_output_tokens > (6400 if tool_loop else 3200)
         or runtime.max_tool_calls > (10 if tool_loop else 8)
         or runtime.max_iterations > (16 if tool_loop else 12)
-        or runtime.timeout_seconds > (40 if tool_loop else 25)
+        or runtime.timeout_seconds
+        > (retrieve_timeout_ceiling(manifest.agent.version) if tool_loop else 25)
         or runtime.max_handoffs != 0
         or runtime.max_replans != 0
     ):

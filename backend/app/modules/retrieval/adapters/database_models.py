@@ -51,7 +51,7 @@ class RetrievalRunBudgetModel(Base):
         ),
         UniqueConstraint("organization_id", "agent_run_id", "owner_membership_id"),
         CheckConstraint(
-            "deadline>started_at AND deadline<=started_at+interval '40 seconds'", name="deadline"
+            "deadline>started_at AND deadline<=started_at+interval '90 seconds'", name="deadline"
         ),
         CheckConstraint(
             "expires_at>started_at AND expires_at<=started_at+interval '30 days'", name="expiry"

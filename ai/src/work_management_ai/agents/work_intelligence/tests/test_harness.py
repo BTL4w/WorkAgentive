@@ -19,7 +19,7 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
 )
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
 from work_management_ai.model_gateway.contracts import ModelUsage
-from work_management_ai.model_gateway.errors import ModelRateLimitError
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelRateLimitError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -195,11 +195,29 @@ def _output(result: AgentResult) -> WorkIntelligenceOutput:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["success", "stale_risk", "input_limited", "rate_limited", "bare_string", "wrong_string"],
+    [
+        "success",
+        "stale_risk",
+        "input_limited",
+        "large_observation",
+        "excess_read",
+        "model_limited",
+        "rate_limited",
+        "bare_string",
+        "wrong_string",
+    ],
 )
 async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     case: Literal[
-        "success", "stale_risk", "input_limited", "rate_limited", "bare_string", "wrong_string"
+        "success",
+        "stale_risk",
+        "input_limited",
+        "large_observation",
+        "excess_read",
+        "model_limited",
+        "rate_limited",
+        "bare_string",
+        "wrong_string",
     ],
 ) -> None:
     actor = _actor()
@@ -242,7 +260,16 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
             "score": None,
             "band": None,
             "scope": "MANAGER",
-            "permitted_sources": [],
+            "permitted_sources": [
+                {
+                    "id": f"source-{index}",
+                    "kind": "BLOCKER",
+                    "values": {"text": "Old background detail " * 55, "status": "OPEN"},
+                }
+                for index in range(18)
+            ]
+            if case == "large_observation"
+            else [],
             "observations": [],
             "rationale": "Awaiting sign-off",
             "limitations": [],
@@ -321,21 +348,43 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
             }
         },
     }
-    gateway = MockModelGateway(
-        fixtures=fixtures,
-        tool_sequence_fixtures={
+    if case == "excess_read":
+        risk_call = fixtures["work_intelligence.en.step:3"]
+        assert isinstance(risk_call, dict)
+        extra_call = call(
+            "extra-page",
+            "work__read_project_tasks",
+            project_id=str(project.resource_id),
+            page=2,
+            limit=10,
+            assigned_to_me=False,
+        )
+        fixtures["work_intelligence.en.step:3"] = {
+            "tool_calls": [risk_call["tool_call"], extra_call["tool_call"]]
+        }
+    sequences = None
+    if case == "rate_limited":
+        sequences = {
             "work_intelligence.en.step:4": (
                 ModelRateLimitError("provider rejected the request"),
                 fixtures["work_intelligence.en.step:4"],
-            ),
+            )
         }
-        if case == "rate_limited"
-        else None,
+    elif case == "model_limited":
+        sequences = {
+            f"work_intelligence.en.step:{step}": (
+                ModelInvalidOutputError("output truncated", usage=ModelUsage(1200, 450)),
+            )
+            for step in (4, 5)
+        }
+    gateway = MockModelGateway(
+        fixtures=fixtures,
+        tool_sequence_fixtures=sequences,
         usage_fixtures={
             f"work_intelligence.en.step:{step}": ModelUsage(input_tokens, 60)
             for step, input_tokens in enumerate(
                 (3000, 3500, 4800, 1200)
-                if case in {"input_limited", "rate_limited"}
+                if case in {"input_limited", "large_observation", "rate_limited"}
                 else (250,) * 4,
                 1,
             )
@@ -347,7 +396,7 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
         tool_executor=executor,
         actor_resolver=Actors(),
     ).run(goal)
-    assert result.model_attempts_used == (5 if case == "rate_limited" else 4)
+    assert result.model_attempts_used == (5 if case in {"rate_limited", "model_limited"} else 4)
     if case == "wrong_string":
         assert result.status is AgentRunStatus.FAILED
         assert result.stop_reason == "WORK_GROUNDING_FAILED"
@@ -365,9 +414,31 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     assert len({request.idempotency_key for request in executor.requests}) == 4
     assert not gateway.step_requests[-1].tools
     assert {step.model_policy for step in gateway.step_requests} == {"native_tool_calling"}
-    assert [
-        item.call_id for item in gateway.step_requests[-1].items if item.kind == "tool_result"
-    ] == ["project", "tasks", "risk"]
+    if case == "model_limited":
+        output = _output(result)
+        assert result.status is AgentRunStatus.COMPLETED
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert not output.claims
+        assert output.limitations
+        assert (
+            next(item for item in output.evidence if item.evidence_id == risk_id).fields[
+                "rationale"
+            ]
+            == "Awaiting sign-off"
+        )
+    elif case == "large_observation":
+        assert risk_id in str(gateway.step_requests[-1].items)
+        assert "Old background detail " * 55 not in str(gateway.step_requests[-1].items)
+    elif case == "excess_read":
+        assert any(
+            item.call_id == "extra-page"
+            and item.content == {"status": "REJECTED", "safe_code": "WORK_TOOL_BUDGET_EXHAUSTED"}
+            for item in gateway.step_requests[-1].items
+        )
+    else:
+        assert [
+            item.call_id for item in gateway.step_requests[-1].items if item.kind == "tool_result"
+        ] == ["project", "tasks", "risk"]
     if case == "stale_risk":
         assert result.status is AgentRunStatus.FAILED
         assert result.stop_reason == "WORK_CONTEXT_CHANGED"

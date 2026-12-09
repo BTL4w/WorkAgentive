@@ -19,6 +19,7 @@ from app.modules.retrieval.domain.models import (
 from app.modules.retrieval.domain.public_urls import validate_public_url
 from app.modules.retrieval.domain.state import RetrievalLease, RetrievalSnapshot
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput, RetrieveUsage, WebEvidence
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentId,
@@ -387,7 +388,8 @@ class RetrievalToolExecutor:
             goal = isinstance(result, GoalDirectedAgentResult)
             if (
                 result.agent_id is not AgentId.RETRIEVE
-                or result.agent_version not in ({"1.1.0", "1.2.0"} if goal else {"1.0.0"})
+                or result.agent_version
+                not in ({"1.1.0", *RETRIEVE_TOOL_LOOP_MANIFESTS} if goal else {"1.0.0"})
                 or result.proposed_actions
                 or result.requested_handoff is not None
             ):

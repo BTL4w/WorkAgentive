@@ -56,10 +56,11 @@ from work_management_ai.tools.skills.contracts import LoadedSkill
 class ToolPolicyError(ValueError):
     """Only registered safe codes may cross this boundary; never exception text."""
 
-    def __init__(self, code: str, *, stop_segment: bool = False):
+    def __init__(self, code: str, *, stop_segment: bool = False, terminal: bool = False):
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", code):
             raise ValueError("INVALID_TOOL_ERROR_CODE")
         self.code, self.stop_segment = code, stop_segment
+        self.terminal = terminal
         super().__init__(code)
 
 
@@ -562,15 +563,17 @@ class ToolPipeline:
         journal_lock: asyncio.Lock | None,
     ) -> RejectedToolResult:
         binding = current_candidate_budget()
-        # Only pre-dispatch failures are terminal. Started failures preserve service receipt truth.
+        # A started invocation requires a terminal outcome from its backend.
         rejected_terminal = False
-        if receipt is not None and receipt.settlement is None and not started:
+        if receipt is not None and receipt.settlement is None and (not started or error.terminal):
             try:
                 async with journal_lock or nullcontext():
                     await self.store.settle_invocation(
                         scope,
                         receipt,
-                        SettledInvocation(status="REJECTED", safe_code=error.code),
+                        SettledInvocation(
+                            status="FAILED" if started else "REJECTED", safe_code=error.code
+                        ),
                         lease=lease,
                     )
                 rejected_terminal = True
@@ -578,7 +581,7 @@ class ToolPipeline:
                 started = True
             except Exception:
                 error = ToolPolicyError("TOOL_RUNTIME_UNAVAILABLE", stop_segment=True)
-        if receipt is not None and receipt.settlement is None and started:
+        if receipt is not None and receipt.settlement is None and started and not rejected_terminal:
             error = ToolPolicyError(error.code, stop_segment=True)
             try:
                 await self._event(
@@ -639,7 +642,14 @@ class ToolPipeline:
     ) -> ToolOutcome:
         value = receipt.settlement
         assert value is not None
-        if value.status in {"FAILED", "REJECTED"}:
+        if value.status == "FAILED":
+            return RejectedToolResult(
+                invocation_id=receipt.descriptor.invocation_id,
+                call_id=context.call_id,
+                safe_code=value.safe_code or "TOOL_FAILED",
+                stop_segment=False,
+            )
+        if value.status == "REJECTED":
             raise ToolPolicyError(value.safe_code or "TOOL_FAILED", stop_segment=True)
         if value.wait_ref is not None:
             result = self._validate(context, tool, BackendToolResult(wait_ref=value.wait_ref))

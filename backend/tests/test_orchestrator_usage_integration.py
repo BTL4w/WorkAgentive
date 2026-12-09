@@ -247,6 +247,38 @@ async def interval(
 
 
 @pytest.mark.asyncio
+async def test_handoff_uses_interval_with_a_renewable_lease(journal: Journal) -> None:
+    engine, sessions, actor, _, scope, lease, _, _ = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    active = await interval(store, scope, lease)
+    interval_id = active.reservation.operation_id
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE orchestration_runtime_states "
+                "SET lease_until=clock_timestamp()+interval '20 seconds' "
+                "WHERE organization_id=:org AND orchestration_run_id=:run"
+            ),
+            {"org": scope.organization_id, "run": scope.orchestration_run_id},
+        )
+    tool = await store.reserve(
+        scope, UsageReservation(kind="TOOL", interval_id=interval_id), lease=lease
+    )
+    handoff = await store.reserve(
+        scope, UsageReservation(kind="HANDOFF", interval_id=interval_id), lease=lease
+    )
+    recovered = await store.recover_tool(
+        scope,
+        handoff.reservation.operation_id,
+        lease=lease,
+        interval_id=interval_id,
+        allocation_id=None,
+    )
+    assert 0 < tool.seconds_remaining <= 20
+    assert 90 < recovered.seconds_remaining <= handoff.seconds_remaining <= 180
+
+
+@pytest.mark.asyncio
 async def test_inline_child_available_uses_leased_allocation_balance(journal: Journal) -> None:
     _, sessions, actor, _, scope, lease, _, _ = journal
     store = PostgreSQLRunBudget(sessions, actor)

@@ -20,6 +20,7 @@ from work_management_ai.agents.retrieve.contracts import (
     SafeCode,
     SourceBinding,
 )
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.contracts import AgentHandoff, AgentHandoffV2, JsonValue
 
@@ -171,7 +172,7 @@ class RetrievalBudget:
             checkpoint=checkpoint,
             remaining=min(remaining, limits.timeout_seconds),
             defer_retrieval_window=isinstance(handoff, AgentHandoffV2),
-            per_call_retrieval=handoff.target_agent_version == "1.2.0",
+            per_call_retrieval=handoff.target_agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS,
         )
 
     async def save(self, **changes: Any) -> None:

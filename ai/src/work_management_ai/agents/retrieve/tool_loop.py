@@ -42,6 +42,7 @@ from work_management_ai.agents.retrieve.prompts.system_v1 import (
     SYSTEM_V3,
     TOOL_LOOP_INVOCATION_KEY,
 )
+from work_management_ai.agents.retrieve.versions import RETRIEVE_LIVE_VERSION
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
@@ -73,6 +74,8 @@ _MODEL_TOOLS = {
     "web.search": ("search.yaml", WebSearchInput),
     "web.read_pages": ("read_pages.yaml", WebReadPagesInput),
 }
+_FINALIZATION_SECONDS = 24
+_FOLLOWUP_READ_SECONDS = 14
 _SOFT_REJECTIONS = frozenset(
     {
         "NOT_FOUND",
@@ -205,7 +208,7 @@ class RetrieveToolRun(RetrieveRun):
         assert manifest.retrieval_limits is not None
         if self._evidence_topic is not None:
             self._original, self._urls = self._evidence_topic, []
-            limits = specialist_loop_limits()
+            limits = specialist_loop_limits(self.handoff.target_agent_version)
         else:
             if self.harness.source_turns is None:
                 raise AgentPolicyError("PUBLIC_QUERY_PROVENANCE_REQUIRED")
@@ -267,6 +270,12 @@ class RetrieveToolRun(RetrieveRun):
     ) -> ToolModelRequest[RetrieveFinalResponse]:
         await self.guard()
         limits, saved = self.budget.limits, self.budget.checkpoint
+        remaining_seconds = await self.budget.remaining_seconds()
+        live_budget = self.handoff.target_agent_version == RETRIEVE_LIVE_VERSION
+        finalization = _FINALIZATION_SECONDS if live_budget else 0
+        has_sources = bool(self.state.sources)
+        if live_budget and has_sources and remaining_seconds <= finalization + 4:
+            raise SpecialistLoopStop("RETRIEVAL_FINALIZATION_RESERVED")
         tools: list[ToolSchema] = []
         may_read = (
             len(saved.tool_calls) + 1 < limits.max_tool_calls
@@ -280,6 +289,12 @@ class RetrieveToolRun(RetrieveRun):
             limits.max_page_reads - saved.page_reads,
             limits.max_provider_requests - saved.provider_requests,
         )
+        may_read = may_read and (
+            not live_budget
+            or not has_sources
+            or remaining_seconds
+            >= finalization + limits.synthesis_timeout_seconds + _FOLLOWUP_READ_SECONDS
+        )
         if may_read and queries > 0:
             tools.append(self._schemas["web.search"])
         if may_read and pages > 0:
@@ -289,7 +304,7 @@ class RetrieveToolRun(RetrieveRun):
             limits.max_output_tokens - saved.output_reserved,
             1200 if tools else 1600,
         )
-        seconds = min(await self.budget.remaining_seconds(), limits.synthesis_timeout_seconds)
+        seconds = min(remaining_seconds - finalization, limits.synthesis_timeout_seconds)
         if seconds <= 0 or output <= 0:
             raise SpecialistLoopStop("RETRIEVAL_MODEL_BUDGET_EXCEEDED")
         content = json.dumps(
@@ -338,6 +353,18 @@ class RetrieveToolRun(RetrieveRun):
                         "Return EVIDENCE_ONLY for the Planning caller. Refine queries by selecting "
                         "or reordering terms from the supplied public topic. Read page URLs only "
                         "from search results in this run."
+                    ),
+                ),
+            )
+        if live_budget and step == 1:
+            prompt += (
+                ToolItem(
+                    kind="message",
+                    role="developer",
+                    content=(
+                        "Start with one targeted search. Submit an answer or evidence-only "
+                        "decision as soon as the observed sources support the request. "
+                        "Read another page or refine a query only to resolve a specific gap."
                     ),
                 ),
             )
@@ -430,6 +457,14 @@ class RetrieveToolRun(RetrieveRun):
         raise AgentPolicyError(code) from error
 
     async def stage_calls(self, step: int, calls: tuple[ToolCall, ...]) -> None:
+        if (
+            self.handoff.target_agent_version == RETRIEVE_LIVE_VERSION
+            and self.state.sources
+            and await self.budget.remaining_seconds()
+            < _FINALIZATION_SECONDS + _FOLLOWUP_READ_SECONDS
+        ):
+            # Time spent on the decision can consume the allowance for a follow-up read.
+            raise SpecialistLoopStop("RETRIEVAL_FINALIZATION_RESERVED")
         saved = self.budget.checkpoint
         limits = self.budget.limits
         batch: list[SavedToolCall] = []

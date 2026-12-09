@@ -23,6 +23,7 @@ from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
 from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.passages import select_page_passages
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -40,6 +41,7 @@ from work_management_ai.runtime.contracts import (
     GoalDirectedAgentResult,
     InteractionOutcome,
     JsonValue,
+    RiskLevel,
 )
 from work_management_ai.runtime.execution_engine import RecordedAgentRun
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest
@@ -680,7 +682,9 @@ def _child_interval(allocation_id: UUID) -> UsageReservation:
     )
 
 
-_RESUMABLE_GOAL = (AgentId.RETRIEVE, "1.2.0")
+_RESUMABLE_GOALS = frozenset(
+    (AgentId.RETRIEVE, version) for version in RETRIEVE_TOOL_LOOP_MANIFESTS
+)
 
 
 def _child_allocation_id(receipt_id: UUID, *, resumable: bool = False) -> UUID:
@@ -768,7 +772,7 @@ async def _inline_child_budget(
             lease=context.lease,
         )
     except BudgetError:
-        raise DelegationError("DELEGATION_BUDGET_EXHAUSTED", stop_segment=True) from None
+        raise DelegationError("DELEGATION_BUDGET_EXHAUSTED", terminal=True) from None
 
     try:
         child_interval = await binding.store.reserve(
@@ -1157,7 +1161,7 @@ class GoalSpecialistRunnerPort(Protocol):
 
 def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
     """Exact version with durable, read-only recovery and verified final publication."""
-    return (handoff.target_agent_id, handoff.target_agent_version) == _RESUMABLE_GOAL
+    return (handoff.target_agent_id, handoff.target_agent_version) in _RESUMABLE_GOALS
 
 
 class DelegationReferencesPort(Protocol):
@@ -1365,7 +1369,13 @@ class DelegationAdapterV2:
     async def execute(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult:
-        handoff, manifest, runner = await self._prepare(context, arguments)
+        try:
+            handoff, manifest, runner = await self._prepare(context, arguments)
+        except DelegationError as error:
+            if error.stop_segment:
+                raise
+            # Reference resolution and admission precede any specialist dispatch.
+            raise DelegationError(error.code, terminal=True) from None
         binding = current_candidate_budget()
         if binding is None or binding.scope != context.scope or binding.lease != context.lease:
             raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
@@ -1396,7 +1406,15 @@ class DelegationAdapterV2:
     async def reconcile(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult | None:
-        recovered = await self._recover(context, arguments, resume_child=True)
+        try:
+            recovered = await self._recover(context, arguments, resume_child=True)
+        except DelegationError as error:
+            if error.terminal:
+                handoff, _, _ = await self._prepare(context, arguments, receipt_read=True)
+                await _settle_replayed_child(
+                    context, resumable=supports_inline_goal_recovery(handoff)
+                )
+            raise
         if recovered is not None and (
             recovered.wait_ref is None or recovered.wait_ref.kind != "WORKFLOW_RESULT"
         ):
@@ -1404,7 +1422,7 @@ class DelegationAdapterV2:
             await _settle_replayed_child(
                 context,
                 resumable=isinstance(output, DelegateAgentOutputV2)
-                and (output.agent_id, output.agent_version) == _RESUMABLE_GOAL,
+                and (output.agent_id, output.agent_version) in _RESUMABLE_GOALS,
             )
         return recovered
 
@@ -1647,14 +1665,19 @@ class DelegationAdapterV2:
             workflow_state=workflow,
         )
         if failure is not None:
-            raise DelegationError(failure, stop_segment=False)
+            terminal = (
+                manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY
+                and result.status is AgentRunStatus.FAILED
+                and workflow_id is None
+            )
+            raise DelegationError(failure, terminal=terminal)
         if wait is not None:
             return BackendToolResult(wait_ref=wait, evidence=result.evidence)
         if output is None or (
             action is None and output.interaction_outcome is not InteractionOutcome.NEEDS_INPUT
         ):
             raise DelegationError("DELEGATION_UNVERIFIED_RESULT", stop_segment=True)
-        if (result.agent_id, result.agent_version) == _RESUMABLE_GOAL and output.evidence:
+        if (result.agent_id, result.agent_version) in _RESUMABLE_GOALS and output.evidence:
             retrieval = RetrieveOutput.model_validate(output.typed_output)
             arguments = DelegateAgentInputV2.model_validate(
                 context.canonical_arguments.model_dump()

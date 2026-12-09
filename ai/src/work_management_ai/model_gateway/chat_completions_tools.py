@@ -19,6 +19,7 @@ from langchain_core.messages import (
 )
 from langchain_core.messages import ToolCall as NativeToolCall
 from langchain_openai import ChatOpenAI
+from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.model_gateway.answer_preview import (
@@ -363,10 +364,15 @@ class ChatCompletionsToolGateway:
                         },
                     }
                 )
-            # Avoid requiring both tool calling and JSON structured output on
-            # the selected OpenRouter endpoint when the model can use tools.
+            preview = (
+                current_answer_preview(request.response_schema)
+                if final_schema is None or not declarations
+                else None
+            )
+            # Keep the same final function when a specialist runs out of read tools.
+            # A streamed answer preview still needs text chunks to render.
             use_final_tool = (
-                self._provider == "openrouter" and bool(declarations) and final_schema is not None
+                self._provider == "openrouter" and preview is None and final_schema is not None
             )
             if use_final_tool:
                 declarations.append(
@@ -411,11 +417,6 @@ class ChatCompletionsToolGateway:
                         **generation_options,
                     ),
                 )
-                preview = (
-                    current_answer_preview(request.response_schema)
-                    if final_schema is None or not declarations
-                    else None
-                )
                 options: _BindingOptions = {"stream_usage": True} if preview else {}
                 if final_schema is not None and not use_final_tool:
                     options["response_format"] = {
@@ -443,6 +444,14 @@ class ChatCompletionsToolGateway:
                         if preview is not None
                         else await runnable.ainvoke(messages)
                     )
+        except LengthFinishReasonError as error:
+            reported = error.completion.usage
+            raise ModelInvalidOutputError(
+                "model output reached the output token limit",
+                usage=ModelUsage(reported.prompt_tokens, reported.completion_tokens)
+                if reported is not None
+                else None,
+            ) from None
         except ValidationError:
             raise ModelInvalidOutputError("model output failed schema validation") from None
         except Exception as error:

@@ -731,7 +731,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         assert req.url == httpx.URL("https://openrouter.ai/api/v1/chat/completions")
         assert req.headers["Authorization"] == "Bearer router-fixture"
         captured.append(json.loads(req.content))
-        batch = len(captured) <= 2
+        batch = len(captured) <= 3
         message: dict[str, object] = {"role": "assistant", "content": '{"text":"ok"}'}
         if batch:
             message.update(
@@ -748,7 +748,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
                     for index in range(2)
                 ],
             )
-        if len(captured) == 2:
+        if len(captured) in (2, 3):
             message["tool_calls"] = [
                 {
                     "id": "call-final",
@@ -871,9 +871,12 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         schema = cast(dict[str, object], functions[1]["parameters"])
         assert schema["required"] == ["text"]
         assert schema["additionalProperties"] is False
-    for payload in captured[2:]:
-        assert "tools" not in payload
-        assert cast(dict[str, object], payload["response_format"])["type"] == "json_schema"
+    final_only = captured[2]
+    assert "response_format" not in final_only
+    declarations = cast(list[dict[str, dict[str, object]]], final_only["tools"])
+    assert [tool["function"]["name"] for tool in declarations] == ["_submit_final"]
+    assert "tools" not in captured[3]
+    assert cast(dict[str, object], captured[3]["response_format"])["type"] == "json_schema"
 
 
 @pytest.mark.asyncio
@@ -922,14 +925,10 @@ async def test_openrouter_final_tool_schema_error_can_be_repaired(final_only: bo
     assert error.usage == ModelUsage(20, 5)
     assert set(error.schema_issues) == {("text", "string_type"), ("?", "extra_forbidden")}
 
-    stub.outcome = (
-        AIMessage(content='{"text":"repaired"}', response_metadata={"finish_reason": "stop"})
-        if final_only
-        else AIMessage(
-            content="",
-            tool_calls=[{"name": "_submit_final", "args": {"text": "repaired"}, "id": "new-final"}],
-            response_metadata={"finish_reason": "tool_calls"},
-        )
+    stub.outcome = AIMessage(
+        content="",
+        tool_calls=[{"name": "_submit_final", "args": {"text": "repaired"}, "id": "new-final"}],
+        response_metadata={"finish_reason": "tool_calls"},
     )
     result = await adapter.generate_step(
         req.model_copy(
@@ -938,7 +937,7 @@ async def test_openrouter_final_tool_schema_error_can_be_repaired(final_only: bo
     )
     assert result.final == Answer(text="repaired")
     assert result.tool_calls == ()
-    assert ("response_format" in stub.binding) is final_only
+    assert "response_format" not in stub.binding
     assert stub.messages is not None
     call, observation = stub.messages[-2:]
     assert isinstance(call, AIMessage)
@@ -983,18 +982,17 @@ async def test_openrouter_retrieve_final_wire_format(
         client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
     ) -> httpx.Response:
         captured.append(json.loads(req.content))
-        message: dict[str, object] = {"role": "assistant", "content": final_json}
-        if with_web_tools:
-            message.update(
-                content=None,
-                tool_calls=[
-                    {
-                        "id": "call-final",
-                        "type": "function",
-                        "function": {"name": "_submit_final", "arguments": final_json},
-                    }
-                ],
-            )
+        message: dict[str, object] = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-final",
+                    "type": "function",
+                    "function": {"name": "_submit_final", "arguments": final_json},
+                }
+            ],
+        }
         return httpx.Response(
             200,
             request=req,
@@ -1006,7 +1004,7 @@ async def test_openrouter_retrieve_final_wire_format(
                 "choices": [
                     {
                         "index": 0,
-                        "finish_reason": "tool_calls" if with_web_tools else "stop",
+                        "finish_reason": "tool_calls",
                         "message": message,
                     }
                 ],
@@ -1050,17 +1048,13 @@ async def test_openrouter_retrieve_final_wire_format(
         )
     )
     (payload,) = captured
-    if with_web_tools:
-        declarations = cast(list[dict[str, dict[str, object]]], payload["tools"])
-        functions = {row["function"]["name"]: row["function"] for row in declarations}
-        assert set(functions) == {"web__search", "web__read_pages", "_submit_final"}
-        assert all(function["strict"] is True for function in functions.values())
-        assert "response_format" not in payload
-    else:
-        assert "tools" not in payload
-        response_format = cast(dict[str, object], payload["response_format"])
-        assert response_format["type"] == "json_schema"
-        assert cast(dict[str, object], response_format["json_schema"])["strict"] is True
+    declarations = cast(list[dict[str, dict[str, object]]], payload["tools"])
+    functions = {row["function"]["name"]: row["function"] for row in declarations}
+    assert set(functions) == (
+        {"web__search", "web__read_pages", "_submit_final"} if with_web_tools else {"_submit_final"}
+    )
+    assert all(function["strict"] is True for function in functions.values())
+    assert "response_format" not in payload
     assert result.final is not None and result.final.summary is not None
     assert str(result.final.summary.claims[0].evidence_ids[0]) == evidence_id
     assert result.tool_calls == ()

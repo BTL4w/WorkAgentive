@@ -43,6 +43,7 @@ from work_management_ai.agents.retrieve.evidence import (
     synthesis_sources,
 )
 from work_management_ai.agents.retrieve.prompts.system_v1 import SYNTHESIS_INVOCATION_KEY, SYSTEM_V1
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.agents.retrieve.workflows.graph import RetrieveGraph, RetrieveState
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
@@ -128,11 +129,17 @@ class RetrieveHarness:
         self.goal_manifest = load_yaml_resource(
             "work_management_ai.agents.retrieve", "agent.v2.yaml", GoalDirectedAgentManifest
         )
+        self.tool_loop_manifests = {
+            version: load_yaml_resource(
+                "work_management_ai.agents.retrieve", resource, GoalDirectedAgentManifest
+            )
+            for version, resource in RETRIEVE_TOOL_LOOP_MANIFESTS.items()
+        }
 
     def goal_manifest_for(self, handoff: AgentHandoffV2) -> GoalDirectedAgentManifest:
         if handoff.target_agent_version == self.legacy_goal_manifest.agent.version:
             return self.legacy_goal_manifest
-        return self.goal_manifest
+        return self.tool_loop_manifests.get(handoff.target_agent_version, self.goal_manifest)
 
     async def _intake_goal(self, handoff: AgentHandoffV2, budget: RetrievalBudget) -> RetrieveInput:
         if self.source_turns is None:
@@ -218,7 +225,7 @@ class RetrieveHarness:
                     "resolved_action": "retrieval.summarize_web"
                     if result.tool_calls_used
                     or (
-                        handoff.target_agent_version == "1.2.0"
+                        handoff.target_agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS
                         and result.status is AgentRunStatus.COMPLETED
                     )
                     else None,
@@ -238,7 +245,8 @@ class RetrieveHarness:
         )
         runner = (
             RetrieveToolRun(self, handoff, evidence_topic=evidence_topic)
-            if isinstance(handoff, AgentHandoffV2) and manifest is self.goal_manifest
+            if isinstance(handoff, AgentHandoffV2)
+            and manifest.agent.version in RETRIEVE_TOOL_LOOP_MANIFESTS
             else RetrieveRun(self, handoff)
         )
         try:

@@ -274,9 +274,13 @@ class RunUsageService:
                 current = await repo.state(scope)
                 assert current is not None and current.lease is not None
                 deadline = current.lease.expires_at
-            seconds = min(seconds, (deadline - await repo.now()).total_seconds())
-            if seconds <= 0:
+            lease_seconds = (deadline - await repo.now()).total_seconds()
+            if lease_seconds <= 0:
                 raise SessionError("LEASE_LOST")
+            # A handoff runs under the worker heartbeat. Its individual operations
+            # check the current lease, and the parent interval bounds the handoff.
+            if kind != "HANDOFF":
+                seconds = min(seconds, lease_seconds)
             return False, float(seconds)
 
     async def allocate(

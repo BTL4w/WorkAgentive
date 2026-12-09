@@ -112,7 +112,9 @@ class PostgreSQLRunBudget:
                 scope=scope,
                 lease=lease,
                 replayed=True,
-                seconds_remaining=min(seconds, active_seconds),
+                seconds_remaining=(
+                    active_seconds if entry.kind == "HANDOFF" else min(seconds, active_seconds)
+                ),
                 reservation=UsageReservation(
                     operation_id=operation_id,
                     kind="TOOL" if entry.kind == "TOOL" else "HANDOFF",

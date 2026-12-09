@@ -34,6 +34,7 @@ from work_management_ai.runtime.contracts import (
 from work_management_ai.runtime.delegation import (
     CanonicalWorkflowState,
     DelegationAdapterV2,
+    DelegationError,
     VerifiedDelegationReferences,
     _normalize_to_parts,  # pyright: ignore[reportPrivateUsage]
     filtered_delegate_v2_tool_schema,
@@ -222,6 +223,20 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
         async def reconcile(self, handoff: AgentHandoffV2):
             return None
 
+    class AmbiguousContext:
+        async def resolve(
+            self, scope: RunScope, reference_ids: tuple[UUID, ...]
+        ) -> tuple[ContextReference, ...]:
+            raise DelegationError("DELEGATION_CLARIFICATION_REQUIRED")
+
+        def recorded(
+            self, scope: RunScope, reference_ids: tuple[UUID, ...]
+        ) -> tuple[ContextReference, ...]:
+            raise AssertionError("Admission must resolve current references before dispatch")
+
+        async def revalidate(self, scope: RunScope, refs: tuple[ContextReference, ...]) -> None:
+            return None
+
     scope = _scope()
     parent_id = uuid4()
     tool_manifest = load_tool_manifest_resource(
@@ -237,6 +252,7 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
         specialist_pins=registry.specialist_pins(goal_directed=True),
         runners={AgentId.WORK_INTELLIGENCE: Runner()},
         tool_registry=ToolRegistry([tool_manifest]),
+        references=AmbiguousContext(),
     )
     args = DelegateAgentInputV2(
         agent_id=AgentId.WORK_INTELLIGENCE, objective="Read tasks", expected_result="Status"
@@ -257,6 +273,12 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
             await adapter.execute(
                 context.model_copy(update={"canonical_arguments": unavailable}), unavailable
             )
+        ambiguous = args.model_copy(update={"context_ref_ids": (uuid4(),)})
+        with pytest.raises(DelegationError, match="DELEGATION_CLARIFICATION_REQUIRED") as error:
+            await adapter.execute(
+                context.model_copy(update={"canonical_arguments": ambiguous}), ambiguous
+            )
+        assert error.value.terminal and not error.value.stop_segment
     assert len(seen) == 1
     assert seen[0].source_turn_ref == scope.turn_id
     assert seen[0].parent_agent_run_id == parent_id

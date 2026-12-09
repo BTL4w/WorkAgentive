@@ -22,6 +22,7 @@ from work_management_ai.agents.retrieve.prompts.system_v1 import (
     PROMPT_VERSION as RETRIEVE_PROMPT_VERSION,
 )
 from work_management_ai.agents.retrieve.prompts.system_v1 import TOOL_LOOP_INVOCATION_KEY
+from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredToolLoopAgent
 from work_management_ai.runtime.contracts import (
@@ -40,9 +41,7 @@ from work_management_ai.runtime.execution_engine import (
     RecordedAgentRun,
 )
 from work_management_ai.runtime.specialist_retrieval import (
-    NATIVE_RETRIEVE_VERSION,
-    PLANNING_GROUNDED_VERSION,
-    PLANNING_RESEARCH_VERSION,
+    PLANNING_RESEARCH_MANIFESTS,
     RetrieveEvidenceRequest,
     specialist_evidence_budget,
     specialist_evidence_input,
@@ -292,8 +291,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         version = specialist_retrieve_version(caller.target_agent_version)
         if (
             caller.target_agent_id is not AgentId.PLANNING
-            or caller.target_agent_version
-            not in {PLANNING_RESEARCH_VERSION, PLANNING_GROUNDED_VERSION}
+            or caller.target_agent_version not in PLANNING_RESEARCH_MANIFESTS
             or handoff.parent_agent_run_id != parent_id
             or handoff.orchestration_run_id != caller.orchestration_run_id
             or handoff.actor != caller.actor
@@ -309,7 +307,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             if isinstance(handoff, AgentHandoffV2):
                 topic = RetrieveEvidenceRequest(public_topic=handoff.brief.objective).public_topic
                 if (
-                    version != NATIVE_RETRIEVE_VERSION
+                    version not in RETRIEVE_TOOL_LOOP_MANIFESTS
                     or handoff.source_turn_ref != caller.source_turn_ref
                     or handoff.locale != caller.locale
                     or handoff.timezone != caller.timezone
@@ -602,11 +600,11 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                             {
                                 "versions": {
                                     "workflow": TOOL_LOOP_INVOCATION_KEY
-                                    if result.agent_version == "1.2.0"
+                                    if result.agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS
                                     else "retrieve.web.v1",
                                     "skill": "web_search_and_summarize@1",
                                     "prompt": TOOL_LOOP_INVOCATION_KEY
-                                    if result.agent_version == "1.2.0"
+                                    if result.agent_version in RETRIEVE_TOOL_LOOP_MANIFESTS
                                     else RETRIEVE_PROMPT_VERSION,
                                     "verifier": "retrieve_grounding@1",
                                 }

@@ -726,3 +726,24 @@ async def test_post_dispatch_policy_failure_always_stops_pending_invocation(
         result = await f.pipeline.execute(ctx.scope, f.call, admitted=f.catalog, lease=ctx.lease)
     assert result.kind == "REJECTED" and result.stop_segment
     assert all(r.settlement is None for r in f.log.events)
+
+
+@pytest.mark.asyncio
+async def test_known_backend_failure_settles_and_replays_without_redispatch(
+    binding: tuple[CandidateBudget, Budget],
+):
+    ctx, _ = binding
+    f = Fixture()
+
+    async def fail(context: ToolInvocationContext, arguments: BaseModel) -> BackendToolResult:
+        f.backend.effects += 1
+        raise ToolPolicyError("CHILD_FAILED", terminal=True)
+
+    f.backend.execute = fail
+    with candidate_budget(ctx):
+        result = await f.pipeline.execute(ctx.scope, f.call, admitted=f.catalog, lease=ctx.lease)
+        replay = await f.pipeline.execute(ctx.scope, f.call, admitted=f.catalog, lease=ctx.lease)
+    assert result.kind == "REJECTED" and result.safe_code == "CHILD_FAILED"
+    assert not result.stop_segment and replay == result
+    assert f.backend.effects == 1
+    assert [r.settlement.status for r in f.log.events if r.settlement] == ["FAILED"]

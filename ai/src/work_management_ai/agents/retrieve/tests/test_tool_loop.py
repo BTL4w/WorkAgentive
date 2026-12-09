@@ -123,6 +123,49 @@ def harness(native: Native, tools: Tools, usage: Usage, request: AgentHandoffV2)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remaining", [15, 24, 30, 60])
+async def test_live_retrieval_reserves_time_to_publish_verified_sources(remaining: int) -> None:
+    class ClockUsage(StepUsage):
+        async def remaining_seconds(self, *, retrieval: bool = False) -> float:
+            return float(8 if retrieval else 90 - self.elapsed)
+
+    old = goal()
+    request = old.model_copy(
+        update={
+            "target_agent_version": "1.3.0",
+            "budget": old.budget.model_copy(update={"timeout_seconds": 90}),
+        }
+    )
+    snippet = source("Review the public plan.")
+    usage = ClockUsage()
+
+    class SlowSearch(Tools):
+        async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+            result = await super().execute(request)
+            if request.tool_id == "web.search":
+                usage.elapsed = 90 - remaining
+            return result
+
+    tools = SlowSearch(handoff(), (snippet,))
+    tools.actor = request.actor
+
+    def finish(step: ToolModelRequest[BaseModel]) -> object:
+        if remaining == 60:
+            assert step.tools
+            usage.elapsed = 66
+            return search("slow-follow-up", "public planning guidance")
+        assert not step.tools
+        assert step.timeout_seconds <= remaining - 24
+        return {"decision": "EVIDENCE_ONLY", "answer_mode": "EVIDENCE_ONLY"}
+
+    native = Native(lambda _: search("search", "public planning"), finish)
+    result = await harness(native, tools, usage, request).run(request)
+    assert RetrieveOutput.model_validate(result.typed_output).evidence == (snippet,)
+    assert len(native.requests) == (1 if remaining <= 24 else 2)
+    assert [item.tool_id for item in tools.calls] == ["web.search", "web.revalidate"]
+
+
+@pytest.mark.asyncio
 async def test_refines_search_and_selects_one_page_with_full_snapshot() -> None:
     request = goal()
     unrelated = source(url="https://example.org/unrelated")

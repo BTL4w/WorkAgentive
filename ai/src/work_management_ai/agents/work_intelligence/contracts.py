@@ -60,6 +60,7 @@ class WorkIntelligenceOutput(_StrictFrozenModel):
     evidence: tuple[EvidenceItem, ...] = Field(max_length=64)
     needs_clarification: bool
     clarification_question: str | None = Field(default=None, max_length=4_000)
+    limitations: tuple[str, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def clarification_is_explicit(self) -> "WorkIntelligenceOutput":

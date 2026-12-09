@@ -3,7 +3,7 @@
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from work_management_ai.runtime.tool_loop_contracts import RunScope
 
@@ -42,6 +42,13 @@ class ExploreProjectsInput(Contract):
             "Maximum candidates per page, from 1 to 20. Use 10 unless another size is needed."
         ),
     )
+
+    @field_validator("cursor", mode="before")
+    @classmethod
+    def normalize_first_page_cursor(cls, value: object) -> object:
+        # The wire provider sometimes emits the JSON null token as a string.
+        # An issued cursor encodes a signed object and cannot equal this token.
+        return None if value == "null" else value
 
 
 class ExploreProjectsInputV103(ExploreProjectsInput):

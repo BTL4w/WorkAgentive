@@ -14,7 +14,23 @@ from app.modules.organization.domain.roles import MembershipRole
 from app.modules.work.application.ports import ProjectPage
 from app.modules.work.application.project_service import ProjectService
 from app.modules.work.domain.projects import Project, ProjectNotFoundError
-from work_management_ai.tools.context.contracts import ReadActorInput
+from work_management_ai.tools.context.contracts import ExploreProjectsInputV103, ReadActorInput
+from work_management_ai.tools.risk.contracts import RiskToolInput
+
+
+def test_nullable_read_arguments_accept_provider_null_token() -> None:
+    payload = {"query": "Demo", "cursor": "null"}
+    assert ExploreProjectsInputV103.model_validate(payload, strict=True).cursor is None
+    payload["cursor"] = "signed-cursor"
+    assert ExploreProjectsInputV103.model_validate(payload, strict=True).cursor == "signed-cursor"
+    assert (
+        RiskToolInput(task_reference="Task", expected_fingerprint="null").expected_fingerprint
+        is None
+    )
+    assert (
+        RiskToolInput(task_reference="Task", expected_fingerprint="a" * 64).expected_fingerprint
+        == "a" * 64
+    )
 
 
 class Actors(CurrentActorService):

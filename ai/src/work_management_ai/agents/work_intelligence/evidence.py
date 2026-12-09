@@ -7,6 +7,11 @@ from work_management_ai.agents.risk.contracts import RiskExplanationInput
 from work_management_ai.agents.work_intelligence.contracts import EvidenceItem, ReadToolEnvelope
 from work_management_ai.runtime.contracts import ActorReference, ContextReference, JsonValue
 
+_SCALAR_RISK_FIELDS = {
+    "BLOCKER": ("text", "status", "severity", "task_id"),
+    "DEPENDENCY": ("predecessor_task_id", "successor_task_id"),
+}
+
 
 def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelope:
     if tool_id != "risk.read":
@@ -27,6 +32,12 @@ def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelop
                     "scope": context.scope,
                     "rationale": context.rationale,
                     "limitations": list(context.limitations),
+                    **{
+                        f"{source.kind.lower()}.{index}.{field}": value
+                        for index, source in enumerate(context.permitted_sources)
+                        for field in _SCALAR_RISK_FIELDS.get(source.kind, ())
+                        if isinstance(value := source.values.get(field), str)
+                    },
                     "facts": [
                         source.model_dump(mode="json") for source in context.permitted_sources
                     ],

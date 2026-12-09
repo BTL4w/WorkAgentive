@@ -14,17 +14,30 @@ from work_management_ai.agents.retrieve.contracts import (
     SourceBinding,
     WebEvidence,
 )
+from work_management_ai.agents.retrieve.versions import (
+    RETRIEVE_LIVE_TIMEOUT_SECONDS,
+    RETRIEVE_LIVE_VERSION,
+    RETRIEVE_TOOL_LOOP_MANIFESTS,
+)
 from work_management_ai.runtime.contracts import AgentBudget, AgentHandoffV2, ContextReference
 
 PLANNING_RESEARCH_VERSION = "2.3.0"
 PLANNING_RESEARCH_MANIFEST = "agent.adaptive-skills.v3.yaml"
 PLANNING_GROUNDED_VERSION = "2.4.0"
 PLANNING_GROUNDED_MANIFEST = "agent.adaptive-skills.v4.yaml"
+PLANNING_LIVE_VERSION = "2.5.0"
+PLANNING_RESEARCH_MANIFESTS = {
+    PLANNING_RESEARCH_VERSION: PLANNING_RESEARCH_MANIFEST,
+    PLANNING_GROUNDED_VERSION: PLANNING_GROUNDED_MANIFEST,
+    PLANNING_LIVE_VERSION: "agent.adaptive-skills.v5.yaml",
+}
 NATIVE_RETRIEVE_VERSION = "1.2.0"
 RETRIEVE_EVIDENCE_TOOL = "retrieve_evidence@1"
 
 
 def specialist_retrieve_version(planning_version: str) -> str:
+    if planning_version == PLANNING_LIVE_VERSION:
+        return RETRIEVE_LIVE_VERSION
     if planning_version == PLANNING_GROUNDED_VERSION:
         return NATIVE_RETRIEVE_VERSION
     return "1.0.0"
@@ -99,7 +112,7 @@ class SpecialistEvidencePort(Protocol):
     ) -> None: ...
 
 
-def specialist_loop_limits() -> RetrieveLimits:
+def specialist_loop_limits(version: str = NATIVE_RETRIEVE_VERSION) -> RetrieveLimits:
     return RetrieveLimits(
         max_queries=2,
         max_page_reads=1,
@@ -113,13 +126,13 @@ def specialist_loop_limits() -> RetrieveLimits:
         max_output_tokens_per_attempt=1000,
         max_tool_calls=4,
         max_iterations=12,
-        timeout_seconds=35,
+        timeout_seconds=RETRIEVE_LIVE_TIMEOUT_SECONDS if version == RETRIEVE_LIVE_VERSION else 35,
     )
 
 
 def specialist_evidence_budget(version: str = "1.0.0") -> AgentBudget:
-    if version == NATIVE_RETRIEVE_VERSION:
-        limits = specialist_loop_limits()
+    if version in RETRIEVE_TOOL_LOOP_MANIFESTS:
+        limits = specialist_loop_limits(version)
         return AgentBudget.model_validate(limits.model_dump(include=set(AgentBudget.model_fields)))
     return AgentBudget(
         max_model_attempts=0,
