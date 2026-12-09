@@ -3,10 +3,10 @@
 import re
 from datetime import date
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from work_management_ai.agents.retrieve.contracts import GroundedSummary, ShortText, SourceBinding
 from work_management_ai.agents.risk.contracts import RiskReplanRequest
@@ -24,10 +24,13 @@ from work_management_ai.runtime.specialist_retrieval import (
     PlanningResearchEvidence,
     RetrieveEvidenceRequest,
 )
+from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
     SharedPlanOutline,
 )
+from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
 
 
 class _StrictFrozenModel(BaseModel):
@@ -190,6 +193,66 @@ class AdaptivePlanningResearchIntent(AdaptivePlanningAssessmentIntent):
     retrieve_evidence: RetrieveEvidenceRequest | None = None
 
 
+class PlanningProjectRequest(_StrictFrozenModel):
+    project_reference_id: UUID | None = None
+    project_name: str | None = Field(default=None, min_length=1, max_length=160)
+    include_team: bool = False
+    week_of: date | None = None
+
+    @model_validator(mode="after")
+    def check_selector(self) -> "PlanningProjectRequest":
+        if (
+            (self.project_reference_id is not None and self.project_name is not None)
+            or (self.project_name is not None and not self.project_name.strip())
+            or (self.week_of is not None and not self.include_team)
+        ):
+            raise ValueError("PLANNING_PROJECT_SELECTOR_INVALID")
+        return self
+
+
+class PlanningProjectBinding(_StrictFrozenModel):
+    project_id: UUID
+    include_team: bool
+    week_of: date
+
+
+class PlanningTeamFacts(_StrictFrozenModel):
+    active_members: int
+    sampled_members: int
+    observed_skills: tuple[str, ...]
+    week_start: date | None = None
+    capacity_members: int = 0
+    effective_hours: int | None = None
+    allocated_hours: int | None = None
+    residual_hours: int | None = None
+
+
+class PlanningProjectFacts(_StrictFrozenModel):
+    project_id: UUID
+    name: str
+    description: str | None
+    version: int
+    observed_at: AwareDatetime
+    team: PlanningTeamFacts | None = None
+    limitations: tuple[str, ...] = ()
+
+
+class AdaptivePlanningContextIntent(AdaptivePlanningIntent):
+    read_project_context: PlanningProjectRequest | None = None
+
+
+class AdaptivePlanningContextAssessmentIntent(
+    AdaptivePlanningContextIntent, AdaptivePlanningAssessmentIntent
+):
+    pass
+
+
+class AdaptivePlanningContextResearchIntent(
+    AdaptivePlanningContextIntent, AdaptivePlanningResearchIntent
+):
+    pass
+
+
 class AdaptivePlanningResearchFollowup(_StrictFrozenModel):
     summary: GroundedSummary | None = None
     question: ShortText | None = None
@@ -205,6 +268,17 @@ class AdaptivePlanningAssessment(_StrictFrozenModel):
     summary: str = Field(min_length=1, max_length=4000)
 
 
+class AdaptiveChatEditDecision(_StrictFrozenModel):
+    scope: DraftScopeSelection | None = None
+    question: ShortText | None = None
+
+    @model_validator(mode="after")
+    def one_outcome(self) -> "AdaptiveChatEditDecision":
+        if (self.scope is None) == (self.question is None):
+            raise ValueError("PLANNING_EDIT_SCOPE_REQUIRED")
+        return self
+
+
 class AdaptivePlanningGoal(_StrictFrozenModel):
     """Planning intent with source text and an exact runtime-bound target."""
 
@@ -213,6 +287,8 @@ class AdaptivePlanningGoal(_StrictFrozenModel):
     target: ContextReference | None = None
     assess: bool = False
     public_research: PlanningResearchEvidence | None = None
+    edit_scope: DraftScopeSelection | None = None
+    project_context: PlanningProjectRequest | None = None
 
     @model_validator(mode="after")
     def validate_target(self) -> "AdaptivePlanningGoal":
@@ -222,6 +298,11 @@ class AdaptivePlanningGoal(_StrictFrozenModel):
             raise ValueError("PLANNING_ASSESSMENT_REQUIRES_READ")
         if self.public_research is not None and self.operation is not PlanningOperation.CREATE:
             raise ValueError("PLANNING_RESEARCH_REQUIRES_CREATE")
+        if self.edit_scope is not None and self.operation not in {
+            PlanningOperation.UPDATE_DRAFT,
+            PlanningOperation.REVISE,
+        }:
+            raise ValueError("PLANNING_EDIT_SCOPE_UNEXPECTED")
         if self.operation is PlanningOperation.CREATE:
             if self.target is not None:
                 raise ValueError("PLANNING_TARGET_UNEXPECTED")
@@ -240,6 +321,8 @@ class AdaptivePlanningReceipt(_StrictFrozenModel):
     evidence: tuple[ContextReference, ...] = Field(default=(), max_length=16)
     assessment_outline: SharedPlanOutline | None = None
     assessment_brief: str | None = None
+    project_facts: PlanningProjectFacts | None = None
+    project_context_unavailable: bool = False
     prepared_review: PlanningReviewV1 | None = None
     historical: bool = False
     remaining_item_ids: tuple[UUID, ...] = ()
@@ -280,3 +363,15 @@ class AdaptivePlanningPort(Protocol):
     async def execute(
         self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
     ) -> AdaptivePlanningReceipt: ...
+
+
+@runtime_checkable
+class AdaptivePlanningEditPort(Protocol):
+    async def edit_target(
+        self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+    ) -> tuple[DraftBinding, PlanningDraftV2]: ...
+
+
+@runtime_checkable
+class AdaptivePlanningProjectPort(Protocol):
+    def can_read_project_context(self) -> bool: ...

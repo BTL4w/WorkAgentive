@@ -374,25 +374,13 @@ async def _run_worker_with_tracing(
     scopes = set(organization_ids)
 
     from app.modules.assistant.adapters.retrieval_planning import PlanningRetrievalContext
+    from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
     from app.modules.retrieval.adapters.composition import build_retrieval_budgets
 
     planning_retrieval = PlanningRetrievalContext(
         sessions=session_factory, budgets=build_retrieval_budgets(settings, session_factory)
     )
     # Initialize services
-    planning_job_service = JobService(
-        transaction_factory=planning_transaction_factory,
-        handlers=build_planning_job_handlers(
-            settings,
-            planning_transaction_factory,
-            actor_resolver,
-            trace_adapter=trace_adapter,
-            retrieval_context=planning_retrieval,
-            candidate_sessions=session_factory,
-        ),
-        organization_scopes=scopes,
-        lease_seconds=settings.worker_lease_seconds,
-    )
     risk_job_service = RiskWorker(
         session_factory,
         RiskService(
@@ -479,6 +467,23 @@ async def _run_worker_with_tracing(
     )
     recommendation_service = TeamRecommendationService(
         SqlAlchemyRecommendationTransactionFactory(session_factory)
+    )
+    planning_project_context = PlanningProjectContextReader(
+        project_service, manual_planning_service, recommendation_service, people_capacity_service
+    )
+    planning_job_service = JobService(
+        transaction_factory=planning_transaction_factory,
+        handlers=build_planning_job_handlers(
+            settings,
+            planning_transaction_factory,
+            actor_resolver,
+            trace_adapter=trace_adapter,
+            retrieval_context=planning_retrieval,
+            candidate_sessions=session_factory,
+            project_context=planning_project_context,
+        ),
+        organization_scopes=scopes,
+        lease_seconds=settings.worker_lease_seconds,
     )
     explicit_assignment_service = ExplicitTaskAssignmentService(
         SqlAlchemyExplicitAssignmentTransactionFactory(session_factory)
@@ -702,6 +707,7 @@ async def _run_worker_with_tracing(
         timezone=settings.reporting_timezone,
         planning_references=planning_references,
         adaptive_planning_runs=adaptive_planning_runs,
+        planning_project_context=planning_project_context,
     )
 
     async def verify_candidate_ref(actor: AuthenticatedActor, ref: ContextReference) -> bool:

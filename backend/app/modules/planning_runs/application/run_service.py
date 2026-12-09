@@ -30,7 +30,10 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
-from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
+from work_management_ai.agents.planning.contracts import (
+    ADAPTIVE_PLANNING_MANIFESTS,
+    PlanningProjectBinding,
+)
 from work_management_ai.runtime.specialist_retrieval import PlanningResearchEvidence
 
 _WRITE_ROLES = frozenset({MembershipRole.ADMIN, MembershipRole.MANAGER})
@@ -105,6 +108,7 @@ class PlanningRunService:
         idempotency_key: str,
         planning_agent_version: str | None = None,
         public_research: PlanningResearchEvidence | None = None,
+        project_context: PlanningProjectBinding | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor, action="planning_run.created", request_id=request_id
@@ -133,6 +137,13 @@ class PlanningRunService:
                 if public_research is not None
                 else {}
             )
+            project_metadata = (
+                {"project_context": project_context.model_dump(mode="json")}
+                if project_context is not None
+                else {}
+            )
+            if project_metadata and self._runtime.workflow_version != ADAPTIVE_WORKFLOW_VERSION:
+                raise ValueError("project context requires adaptive planning")
             run = WorkflowRun.create(
                 organization_id=actor.organization_id,
                 project_id=None,
@@ -154,11 +165,18 @@ class PlanningRunService:
                     "actor_role": actor.role.value,
                     **pin_metadata,
                     **research_metadata,
+                    **project_metadata,
                 },
             )
             request_fingerprint = fingerprint(
                 "planning_run.create",
-                {"message": normalized, "locale": locale, **pin_metadata, **research_metadata},
+                {
+                    "message": normalized,
+                    "locale": locale,
+                    **pin_metadata,
+                    **research_metadata,
+                    **project_metadata,
+                },
             )
             async with self._transaction_factory(actor) as transaction:
                 admission = self._admission
@@ -255,6 +273,7 @@ class PlanningRunService:
         expected_workflow_version: int | None = None,
         adaptive_edit: AdaptiveEditSelection | None = None,
         source_proposal: tuple[UUID, int] | None = None,
+        project_context: PlanningProjectBinding | None = None,
     ) -> WorkflowRunMutationResult:
         await self._require_writer(
             actor=actor,
@@ -275,6 +294,11 @@ class PlanningRunService:
                 raise ValueError("manager message is invalid")
             if source_proposal is not None and adaptive_edit is None:
                 raise ValueError("a source proposal requires a bound adaptive draft")
+            project_metadata = (
+                {"project_context": project_context.model_dump(mode="json")}
+                if project_context is not None
+                else {}
+            )
             request_fingerprint = fingerprint(
                 "planning_run.message",
                 {
@@ -291,6 +315,7 @@ class PlanningRunService:
                         else {}
                     ),
                     **({"source_proposal": source_proposal} if source_proposal else {}),
+                    **project_metadata,
                     **(
                         {"workflow_version": expected_workflow_version}
                         if expected_workflow_version is not None
@@ -321,12 +346,22 @@ class PlanningRunService:
                         else None,
                     )
                 if source_proposal is not None:
+                    assert adaptive_edit is not None
                     proposal_id, version = source_proposal
                     proposal = await repository.get_proposal(actor=actor, proposal_id=proposal_id)
                     if proposal is None or proposal.workflow_run_id != run_id:
                         raise PlanningRunNotFoundError
                     if proposal.current_version_number != version:
                         raise ResourceVersionMismatchError(proposal.current_version_number)
+                    source_version = await repository.get_proposal_version(
+                        actor=actor, proposal_id=proposal_id, version_number=version
+                    )
+                    if (
+                        source_version is None
+                        or source_version.planning_review is None
+                        or source_version.planning_review.binding != adaptive_edit.binding
+                    ):
+                        raise PlanningRunNotFoundError
                 run = await repository.get_workflow_run(actor=actor, run_id=run_id)
                 if run is None:
                     raise PlanningRunNotFoundError
@@ -342,6 +377,8 @@ class PlanningRunService:
                     raise ResourceVersionMismatchError(run.version)
                 if adaptive_edit is not None and run.workflow_version != ADAPTIVE_WORKFLOW_VERSION:
                     raise WorkflowRunStateError("typed edit selection requires an adaptive draft")
+                if project_metadata and run.workflow_version != ADAPTIVE_WORKFLOW_VERSION:
+                    raise WorkflowRunStateError("project context requires adaptive planning")
                 progressive_update = (
                     run.workflow_version in {"3.0.0", ADAPTIVE_WORKFLOW_VERSION}
                     and draft_id is not None
@@ -374,6 +411,12 @@ class PlanningRunService:
                             if adaptive_edit
                             else {}
                         ),
+                        **(
+                            {"source_proposal": [str(source_proposal[0]), source_proposal[1]]}
+                            if source_proposal
+                            else {}
+                        ),
+                        **project_metadata,
                         **(
                             {"locale": checkpoint.state.get("locale", "en")}
                             if run.workflow_version == ADAPTIVE_WORKFLOW_VERSION

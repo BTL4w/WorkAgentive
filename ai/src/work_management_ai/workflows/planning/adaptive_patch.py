@@ -229,6 +229,68 @@ def _parse_uuid(ref: str) -> UUID | None:
         return None
 
 
+def validate_chat_edit_scope(
+    draft: PlanningDraftV2, binding: DraftBinding, scope: DraftScopeSelection
+) -> None:
+    """Validate proposed edit grants against the server-bound draft version."""
+    targets, operations = set(scope.target_ids), set(scope.operations)
+    items = {item.plan_item_id: item for item in draft.work_items}
+    deliverables = {item.id for item in draft.deliverables}
+    criteria = {
+        criterion.id
+        for item in (*draft.deliverables, *draft.work_items)
+        for criterion in item.acceptance_criteria
+    }
+    if not operations or not targets <= {binding.draft_id, *items, *deliverables, *criteria}:
+        raise ValueError("PLANNING_EDIT_SCOPE_INVALID")
+
+    masks: dict[UUID, set[str]] = {}
+    if "update_objective" in operations:
+        masks[binding.draft_id] = {"objective"}
+    if "update_item" in operations:
+        fields = set(UpdateItem.model_fields) - {"op", "target_id"}
+        masks.update((item, fields) for item in items)
+    if "update_acceptance" in operations:
+        fields = set(UpdateAcceptance.model_fields) - {"op", "target_id", "criterion_id"}
+        masks.update((item, fields) for item in criteria)
+    if not all(
+        item in targets and bool(fields) and fields <= masks.get(item, set())
+        for item, fields in scope.field_masks.items()
+    ):
+        raise ValueError("PLANNING_EDIT_SCOPE_INVALID")
+
+    def eligible(ref: str, ids: set[UUID], *, allow_new: bool) -> bool:
+        ref_id = _parse_uuid(ref)
+        return (
+            (allow_new and "add_child" in operations) if ref_id is None else ref_id in ids & targets
+        )
+
+    parents = deliverables | {
+        item_id for item_id, item in items.items() if item.kind == "WORK_PACKAGE"
+    }
+    tasks = {item_id for item_id, item in items.items() if item.kind == "TASK"}
+    for op, refs in scope.node_grants.items():
+        if op not in operations or not all(
+            eligible(ref, parents if op == "add_child" else set(items), allow_new=op == "add_child")
+            for ref in refs
+        ):
+            raise ValueError("PLANNING_EDIT_SCOPE_INVALID")
+    for edge_op, pairs in scope.edge_grants.items():
+        if edge_op not in operations or not all(
+            before != after
+            and eligible(before, tasks, allow_new=edge_op == "add_dependency")
+            and eligible(after, tasks, allow_new=edge_op == "add_dependency")
+            for before, after in pairs
+        ):
+            raise ValueError("PLANNING_EDIT_SCOPE_INVALID")
+    if not (
+        any(scope.field_masks.values())
+        or any(scope.node_grants.values())
+        or any(scope.edge_grants.values())
+    ):
+        raise ValueError("PLANNING_EDIT_SCOPE_INVALID")
+
+
 def _allocate(value: object, ids: dict[str, UUID], path: str) -> None:
     for ref, location in _declared_refs(value, path):
         if ref in ids:

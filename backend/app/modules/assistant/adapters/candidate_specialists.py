@@ -39,6 +39,7 @@ from app.modules.assistant.adapters.specialist_retrieval import PlanningSpeciali
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.run_service import PlanningRunService
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
 from work_management_ai.agents.daily_update.contracts import DailyUpdateHandoff, DailyUpdateRequest
@@ -228,6 +229,7 @@ class CandidateSpecialists:
     timezone: str
     planning_references: PlanningReferences | None = None
     adaptive_planning_runs: PlanningRunService | None = None
+    planning_project_context: PlanningProjectContextReader | None = None
 
     async def build(
         self,
@@ -280,7 +282,10 @@ class CandidateSpecialists:
             if self.planning_references is None or self.adaptive_planning_runs is None:
                 raise ToolPolicyError("PLANNING_CONTEXT_UNAVAILABLE", stop_segment=True)
             adaptive_planning = AssistantAdaptivePlanning(
-                actor, self.planning_references, self.adaptive_planning_runs
+                actor,
+                self.planning_references,
+                self.adaptive_planning_runs,
+                self.planning_project_context,
             )
 
         harnesses: dict[AgentId, GoalSpecialistHarness] = {

@@ -52,7 +52,6 @@ from work_management_ai.runtime.run_budget import (
     candidate_budget,
     current_candidate_budget,
 )
-from work_management_ai.runtime.specialist_retrieval import PLANNING_GROUNDED_VERSION
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     CompletedToolResult,
@@ -1383,8 +1382,7 @@ class DelegationAdapterV2:
             allow_job=handoff.target_agent_id in {AgentId.PLANNING, AgentId.REPORTING},
             resumable=resumable,
             job_model_attempts=3
-            if (handoff.target_agent_id, handoff.target_agent_version)
-            == (AgentId.PLANNING, PLANNING_GROUNDED_VERSION)
+            if _is_adaptive_planning(handoff.target_agent_id, handoff.target_agent_version)
             else 0,
         ):
             record = await runner.run(handoff)

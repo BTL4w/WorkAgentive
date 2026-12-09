@@ -38,6 +38,7 @@ from app.modules.planning_runs.adapters.progressive_mock import (
     mock_missing_goal_question,
     mock_missing_planning_goal,
 )
+from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.job_service import JobHandler
 from app.modules.planning_runs.application.ports import (
@@ -1181,8 +1182,10 @@ class PlanningJobHandler:
         actor_resolver: CurrentActorResolver,
         trace_adapter: LangSmithTraceAdapter | None = None,
         retrieval_context: PlanningRetrievalContext | None = None,
+        project_context: PlanningProjectContextReader | None = None,
     ) -> None:
         self._retrieval_context = retrieval_context
+        self._project_context = project_context
         self._settings = settings
         self._transactions = transaction_factory
         self._actors = actor_resolver
@@ -1213,6 +1216,7 @@ class PlanningJobHandler:
                 run=run,
                 job=job,
                 worker_id=worker_id,
+                project_context=self._project_context,
             )
             return
         if run.workflow_version == "3.0.0":
@@ -1730,9 +1734,15 @@ def build_planning_job_handlers(
     trace_adapter: LangSmithTraceAdapter | None = None,
     retrieval_context: PlanningRetrievalContext | None = None,
     candidate_sessions: async_sessionmaker[AsyncSession] | None = None,
+    project_context: PlanningProjectContextReader | None = None,
 ) -> dict[str, JobHandler]:
     planning = PlanningJobHandler(
-        settings, transaction_factory, actor_resolver, trace_adapter, retrieval_context
+        settings,
+        transaction_factory,
+        actor_resolver,
+        trace_adapter,
+        retrieval_context,
+        project_context,
     )
     runtime = PlanningAIRuntime()
 

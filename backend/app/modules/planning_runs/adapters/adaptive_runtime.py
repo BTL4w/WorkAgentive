@@ -26,6 +26,7 @@ from app.modules.planning_runs.adapters.progressive_runtime import (
     ProgressiveBudgetGateway,
     TransactionFactory,
 )
+from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.draft_ports import ADAPTIVE_WORKFLOW_VERSION
 from app.modules.planning_runs.application.draft_service import (
     AdaptiveDraftIntegrityError,
@@ -42,7 +43,10 @@ from app.modules.planning_runs.domain.models import (
     WorkflowRunStateError,
     WorkflowRunStatus,
 )
-from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIFESTS
+from work_management_ai.agents.planning.contracts import (
+    ADAPTIVE_PLANNING_MANIFESTS,
+    PlanningProjectBinding,
+)
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway
 from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate, PlanningDraftV2
@@ -74,6 +78,8 @@ class AdaptiveContext:
         actor: AuthenticatedActor,
         run: WorkflowRun,
         execution: AdaptiveExecution,
+        project_context: PlanningProjectContextReader | None = None,
+        project_binding: PlanningProjectBinding | None = None,
     ) -> None:
         self.transactions, self.actor, self.run, self.execution = (
             transactions,
@@ -81,6 +87,7 @@ class AdaptiveContext:
             run,
             execution,
         )
+        self.project_context, self.project_binding = project_context, project_binding
 
     async def load_permitted_context(
         self, request: PlanningContextRequest
@@ -124,6 +131,17 @@ class AdaptiveContext:
             }
         elif context.public_research_unavailable:
             facts["public_research_status"] = "REVALIDATION_REQUIRED"
+        if self.project_binding is not None:
+            current = (
+                await self.project_context.read(self.actor, self.project_binding)
+                if self.project_context is not None
+                else None
+            )
+            facts["workspace_context"] = (
+                current.model_dump(mode="json")
+                if current is not None
+                else {"status": "UNAVAILABLE"}
+            )
         return PermittedPlanningContext(
             reference_ids=tuple(sorted(context.permitted_source_refs)),
             required_questions=(),
@@ -352,6 +370,7 @@ async def execute_adaptive_job(
     run: WorkflowRun,
     job: WorkflowJob,
     worker_id: str,
+    project_context: PlanningProjectContextReader | None = None,
 ) -> None:
     from app.modules.planning_runs.adapters.ai_runtime import (
         WorkflowRecordingModelGateway,
@@ -459,14 +478,31 @@ async def execute_adaptive_job(
                 edge_grants=authorized.edge_grants,
             )
         pinned_version: object = job.payload.get("planning_agent_version")
+        project_input = next(
+            (
+                payload["project_context"]
+                for _, payload in reversed(messages)
+                if payload.get("project_context") is not None
+            ),
+            None,
+        )
         if job.job_type == "planning.resume":
-            pinned_version = await session.scalar(
-                select(WorkflowJobModel.payload["planning_agent_version"].astext).where(
+            start_payload = await session.scalar(
+                select(WorkflowJobModel.payload).where(
                     WorkflowJobModel.organization_id == run.organization_id,
                     WorkflowJobModel.workflow_run_id == run.id,
                     WorkflowJobModel.job_type == "planning.start",
+                    live_payload(WorkflowJobModel, "workflow_jobs"),
                 )
             )
+            pinned_version = start_payload.get("planning_agent_version") if start_payload else None
+            if project_input is None and start_payload is not None:
+                project_input = start_payload.get("project_context")
+        project_binding = (
+            PlanningProjectBinding.model_validate(project_input)
+            if project_input is not None
+            else None
+        )
         skill_refs: tuple[str, ...] = ()
         if pinned_version is not None:
             if (
@@ -522,7 +558,9 @@ async def execute_adaptive_job(
         result = await run_adaptive_planning(
             state,
             gateway=gateway,
-            context_port=AdaptiveContext(transactions, actor, run, execution),
+            context_port=AdaptiveContext(
+                transactions, actor, run, execution, project_context, project_binding
+            ),
             persistence=AdaptivePersistence(transactions, actor, execution, verified),
         )
     if result.safe_error_code in {"PLANNING_ROLE_FORBIDDEN", "PLANNING_CONTEXT_UNAVAILABLE"}:

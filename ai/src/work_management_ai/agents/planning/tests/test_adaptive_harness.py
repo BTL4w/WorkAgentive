@@ -27,6 +27,8 @@ from work_management_ai.runtime.contracts import (
     InteractionOutcome,
     ResolvedActorContext,
 )
+from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
 
 from .test_harness import (
@@ -57,6 +59,18 @@ class _AdaptiveApplication:
         self.source_text = "The Manager's verified original turn."
         self.assessment_outline: SharedPlanOutline | None = None
         self.assessment_brief: str | None = None
+        self.edit_base: tuple[DraftBinding, PlanningDraftV2] | None = None
+        self.project_facts: contracts.PlanningProjectFacts | None = None
+        self.project_context_available = False
+
+    def can_read_project_context(self) -> bool:
+        return self.project_context_available
+
+    async def edit_target(
+        self, handoff: AgentHandoffV2, goal: contracts.AdaptivePlanningGoal
+    ) -> tuple[DraftBinding, PlanningDraftV2]:
+        assert goal.target in handoff.context_references and self.edit_base is not None
+        return self.edit_base
 
     async def verify(self, handoff: AgentHandoffV2) -> None:
         if self.denied:
@@ -79,6 +93,7 @@ class _AdaptiveApplication:
             evidence=(goal.target,),
             assessment_outline=self.assessment_outline,
             assessment_brief=self.assessment_brief,
+            project_facts=self.project_facts,
         )
 
     async def execute(
@@ -120,6 +135,8 @@ def _adaptive_harness(
     *,
     intent: str,
     target_version: int | None = None,
+    edit: dict[str, object] | None = None,
+    project: dict[str, object] | None = None,
 ) -> PlanningAgentHarness:
     return PlanningAgentHarness(
         model_gateway=MockModelGateway(
@@ -127,7 +144,9 @@ def _adaptive_harness(
                 "planning_agent.en.adaptive_goal_intake": {
                     "operation": intent,
                     **({"target_version": target_version} if target_version is not None else {}),
-                }
+                    **({"read_project_context": project} if project is not None else {}),
+                },
+                **({"planning_agent.en.adaptive_edit_scope": edit} if edit is not None else {}),
             }
         ),
         tool_executor=RecordingToolExecutor(_tool_result(_output(PlanningOperation.CREATE))),
@@ -234,6 +253,94 @@ async def test_adaptive_create_passes_original_turn_to_worker() -> None:
 
 
 @pytest.mark.asyncio
+async def test_adaptive_create_can_request_verified_project_capacity() -> None:
+    actor = _actor()
+    ref = _planning_ref(actor, "project", 3)
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+    app.project_context_available = True
+    result = await _adaptive_harness(
+        actor,
+        app,
+        intent="CREATE",
+        project={
+            "project_reference_id": str(ref.reference_id),
+            "include_team": True,
+        },
+    ).run(_adaptive_handoff(actor, (ref,)))
+    assert result.status is AgentRunStatus.QUEUED
+    assert app.effects[0].project_context == contracts.PlanningProjectRequest(
+        project_reference_id=ref.reference_id, include_team=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_adaptive_create_reads_unique_project_team_context_by_default() -> None:
+    actor = _actor()
+    ref = _planning_ref(actor, "project", 3)
+    app = _AdaptiveApplication(_queued_output(PlanningOperation.CREATE))
+    app.project_context_available = True
+
+    result = await _adaptive_harness(actor, app, intent="CREATE").run(
+        _adaptive_handoff(actor, (ref,))
+    )
+
+    assert result.status is AgentRunStatus.QUEUED
+    assert app.effects[0].project_context == contracts.PlanningProjectRequest(
+        project_reference_id=ref.reference_id, include_team=True
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", [PlanningOperation.UPDATE_DRAFT, PlanningOperation.REVISE])
+@pytest.mark.parametrize("in_scope", [True, False])
+async def test_adaptive_chat_edit_is_bound_to_current_draft_scope(
+    operation: PlanningOperation, in_scope: bool
+) -> None:
+    actor = _actor()
+    is_draft = operation is PlanningOperation.UPDATE_DRAFT
+    ref = _planning_ref(actor, "planning_draft" if is_draft else "planning_proposal", 2)
+    binding = DraftBinding(
+        draft_id=ref.resource_id if is_draft else uuid4(), draft_version=2, fingerprint="a" * 64
+    )
+    app = _AdaptiveApplication(_queued_output(operation))
+    app.source_text = "Change the draft objective to a two-week pilot."
+    app.edit_base = (
+        binding,
+        PlanningDraftV2.model_validate(
+            {
+                "schema_version": "planning-draft.v2",
+                "objective": {
+                    "value": "One-week pilot",
+                    "status": "USER_STATED",
+                    "source_refs": ["brief:1"],
+                },
+            }
+        ),
+    )
+    chosen = str(binding.draft_id if in_scope else uuid4())
+    result = await _adaptive_harness(
+        actor,
+        app,
+        intent=operation.value,
+        edit={
+            "scope": {
+                "target_ids": [chosen],
+                "operations": ["update_objective"],
+                "field_masks": {chosen: ["objective"]},
+            },
+        },
+    ).run(_adaptive_handoff(actor, (ref,)))
+    if in_scope:
+        assert result.status is AgentRunStatus.QUEUED
+        (goal,) = app.effects
+        assert goal.source_text == app.source_text and goal.target == ref
+        assert goal.edit_scope is not None and goal.edit_scope.target_ids == (binding.draft_id,)
+    else:
+        assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+        assert not app.effects
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("role", "denied"), [("EMPLOYEE", False), ("MANAGER", True)])
 async def test_adaptive_rejects_revoked_actor_or_unverified_reference(
     role: Literal["EMPLOYEE", "MANAGER"], denied: bool
@@ -285,7 +392,7 @@ async def test_adaptive_application_question_has_no_workflow_wait() -> None:
     app = _AdaptiveApplication(_queued_output(PlanningOperation.UPDATE_DRAFT))
     app.question = "Which fields should this change affect?"
 
-    result = await _adaptive_harness(actor, app, intent="UPDATE_DRAFT").run(
+    result = await _adaptive_harness(actor, app, intent="RESUME_INPUT").run(
         _adaptive_handoff(actor, (draft,))
     )
 
@@ -306,6 +413,7 @@ async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> N
                 assert context.get("original_brief") == original_brief
                 assert context["request"] != original_brief
                 assert context["outline"]["objective"] == "Publish the pilot"
+                assert context["workspace_context"]["team"]["residual_hours"] == 18
             return await super().generate_structured(request)
 
     original_brief = "Run a pilot with 10 volunteers before publishing the course."
@@ -336,6 +444,23 @@ async def test_only_a_plan_assessment_uses_the_evaluate_skill(assess: bool) -> N
         review_checkpoints=(),
     )
     app.assessment_brief = original_brief
+    app.project_context_available = True
+    app.project_facts = contracts.PlanningProjectFacts(
+        project_id=uuid4(),
+        name="Course pilot",
+        description=None,
+        version=2,
+        observed_at=datetime.now(UTC),
+        team=contracts.PlanningTeamFacts(
+            active_members=2,
+            sampled_members=2,
+            observed_skills=("Testing",),
+            capacity_members=2,
+            effective_hours=32,
+            allocated_hours=14,
+            residual_hours=18,
+        ),
+    )
     gateway = AssessmentGateway(
         fixtures={
             "planning_agent.en.adaptive_goal_intake": {"operation": "EXPLAIN", "assess": assess},

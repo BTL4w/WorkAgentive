@@ -9,10 +9,11 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from app.modules.assistant.application.ports import AssistantTransactionFactory
 from app.modules.assistant.domain.models import AssistantTurn, MessageRole
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.application.proposal_service import ProposalService
 from app.modules.planning_runs.application.run_service import PlanningRunService, fingerprint
-from app.modules.planning_runs.domain.drafts import PlanningDraftSnapshot
+from app.modules.planning_runs.domain.drafts import AdaptiveEditSelection, PlanningDraftSnapshot
 from app.modules.planning_runs.domain.models import (
     PlanningRunDomainError,
     PlanningRunForbiddenError,
@@ -31,14 +32,18 @@ from work_management_ai.agents.planning.contracts import (
     AdaptivePlanningReceipt,
     PlanningAgentOutput,
     PlanningOperation,
+    PlanningProjectBinding,
+    PlanningProjectRequest,
 )
 from work_management_ai.runtime.contracts import AgentHandoffV2, ContextReference
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
+from work_management_ai.schemas.progressive_planning import DraftBinding
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
     SharedPlanOutline,
     shareable_plan_outline,
 )
+from work_management_ai.workflows.planning.adaptive_patch import validate_chat_edit_scope
 
 
 def _proposal_digest(version: ProposalVersion) -> str:
@@ -192,6 +197,26 @@ class AssistantAdaptivePlanning:
     actor: AuthenticatedActor
     references: PlanningReferences
     adaptive_runs: PlanningRunService
+    project_context: PlanningProjectContextReader | None = None
+
+    def can_read_project_context(self) -> bool:
+        return self.project_context is not None
+
+    async def _project_binding(
+        self,
+        handoff: AgentHandoffV2,
+        request: PlanningProjectRequest,
+        related_project: UUID | None = None,
+    ) -> PlanningProjectBinding | None:
+        if self.project_context is None:
+            return None
+        return await self.project_context.bind(
+            self.actor,
+            request,
+            references=handoff.context_references,
+            related_project=related_project,
+            timezone=handoff.timezone,
+        )
 
     async def bound_goal(self, handoff: AgentHandoffV2) -> AdaptivePlanningGoal | None:
         # Exact card commands have already been handled at the Assistant job entry.
@@ -289,11 +314,20 @@ class AssistantAdaptivePlanning:
                 )
             original_brief = None
             evidence = (goal.target,)
+            project = None
+            project_request = goal.project_context
             if goal.assess and outline is not None:
                 with suppress(PlanningRunNotFoundError, PlanningRunForbiddenError):
                     run = await self.references.runs.get_workflow_run(
                         actor=self.actor, run_id=output.workflow_run_id
                     )
+                    project = run.project_id
+                    if (
+                        project_request is None
+                        and project is not None
+                        and self.project_context is not None
+                    ):
+                        project_request = PlanningProjectRequest(include_team=True)
                     if run.requested_by_membership_id == self.actor.membership_id:
                         # The workflow reader redacts expired raw context.
                         original_brief = run.input_goal_text.strip() or None
@@ -312,16 +346,78 @@ class AssistantAdaptivePlanning:
                                     observed_at=datetime.now(UTC),
                                 ),
                             )
+            project_facts = None
+            if project_request is not None and self.project_context is not None:
+                binding = await self._project_binding(handoff, project_request, project)
+                if binding is not None:
+                    project_facts = await self.project_context.read(self.actor, binding)
             return AdaptivePlanningReceipt(
                 output=output,
                 evidence=evidence,
                 assessment_outline=outline,
                 assessment_brief=original_brief,
+                project_facts=project_facts,
+                project_context_unavailable=project_request is not None and project_facts is None,
                 prepared_review=prepared_review,
                 historical=historical,
                 remaining_item_ids=remaining,
             )
         except (PlanningRunDomainError, ValueError) as error:
+            raise AdaptivePlanningError("PLANNING_CONTEXT_UNAVAILABLE") from error
+
+    async def _editable_target(
+        self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+    ) -> tuple[PlanningDraftSnapshot, tuple[UUID, int] | None]:
+        if goal.target is None or goal.target not in handoff.context_references:
+            raise PlanningRunNotFoundError
+        target = await self.references.read(self.actor, handoff.source_turn_ref, goal.target)
+        source = None
+        if isinstance(target, tuple):
+            proposal, version = target
+            if proposal.current_version_number != version.version_number:
+                raise ResourceVersionMismatchError(proposal.current_version_number)
+            if version.planning_review is None or proposal.status.is_terminal:
+                raise AdaptivePlanningError("PLANNING_EDIT_UNAVAILABLE")
+            binding = version.planning_review.binding
+            source = (proposal.id, version.version_number)
+            target = await self.references.drafts.get_snapshot(
+                actor=self.actor, draft_id=binding.draft_id, version=binding.draft_version
+            )
+            if (
+                target.workflow_run_id != proposal.workflow_run_id
+                or target.fingerprint != binding.fingerprint
+            ):
+                raise PlanningRunNotFoundError
+        if not isinstance(target, PlanningDraftSnapshot):
+            raise PlanningRunNotFoundError
+        if target.draft_version != target.current_version:
+            raise ResourceVersionMismatchError(target.current_version)
+        if (
+            not target.can_edit
+            or target.content.content.get("schema_version") != "planning-draft.v2"
+        ):
+            raise AdaptivePlanningError("PLANNING_EDIT_UNAVAILABLE")
+        return target, source
+
+    @staticmethod
+    def _draft_binding(target: PlanningDraftSnapshot) -> DraftBinding:
+        return DraftBinding(
+            draft_id=target.draft_id,
+            draft_version=target.draft_version,
+            fingerprint=target.fingerprint,
+        )
+
+    async def edit_target(
+        self, handoff: AgentHandoffV2, goal: AdaptivePlanningGoal
+    ) -> tuple[DraftBinding, PlanningDraftV2]:
+        try:
+            target, _ = await self._editable_target(handoff, goal)
+            return self._draft_binding(target), PlanningDraftV2.model_validate(
+                target.content.content
+            )
+        except ResourceVersionMismatchError as error:
+            raise AdaptivePlanningError("RESOURCE_VERSION_MISMATCH") from error
+        except PlanningRunDomainError as error:
             raise AdaptivePlanningError("PLANNING_CONTEXT_UNAVAILABLE") from error
 
     async def execute(
@@ -341,6 +437,13 @@ class AssistantAdaptivePlanning:
                     ref.resource_type == "WEB_SOURCE_SNAPSHOT" for ref in handoff.context_references
                 ):
                     raise AdaptivePlanningError("PLANNING_EVIDENCE_UNAVAILABLE")
+                project = (
+                    await self._project_binding(handoff, goal.project_context)
+                    if goal.project_context is not None
+                    else None
+                )
+                if goal.project_context is not None and project is None:
+                    return self._project_question(handoff)
                 result = await self.adaptive_runs.create_planning_run(
                     actor=self.actor,
                     message=goal.source_text,
@@ -348,6 +451,7 @@ class AssistantAdaptivePlanning:
                     request_id=key,
                     idempotency_key=f"assistant:{handoff.source_turn_ref}:planning:create:v2",
                     public_research=goal.public_research,
+                    project_context=project,
                     planning_agent_version=(
                         handoff.target_agent_version
                         if handoff.target_agent_version in ADAPTIVE_PLANNING_MANIFESTS
@@ -355,19 +459,39 @@ class AssistantAdaptivePlanning:
                         else None
                     ),
                 )
+            elif goal.operation in {PlanningOperation.UPDATE_DRAFT, PlanningOperation.REVISE}:
+                if goal.edit_scope is None:
+                    raise AdaptivePlanningError("PLANNING_EDIT_SCOPE_REQUIRED")
+                target, source = await self._editable_target(handoff, goal)
+                binding = self._draft_binding(target)
+                draft = PlanningDraftV2.model_validate(target.content.content)
+                validate_chat_edit_scope(draft, binding, goal.edit_scope)
+                project = None
+                if goal.project_context is not None:
+                    run = await self.references.runs.get_workflow_run(
+                        actor=self.actor, run_id=target.workflow_run_id
+                    )
+                    project = await self._project_binding(
+                        handoff, goal.project_context, run.project_id
+                    )
+                    if project is None:
+                        return self._project_question(handoff)
+                result = await self.adaptive_runs.post_manager_message(
+                    actor=self.actor,
+                    run_id=target.workflow_run_id,
+                    message=goal.source_text,
+                    request_id=key,
+                    idempotency_key=key,
+                    adaptive_edit=AdaptiveEditSelection(binding=binding, scope=goal.edit_scope),
+                    source_proposal=source,
+                    project_context=project,
+                )
             else:
                 if goal.target is None:
                     raise PlanningRunNotFoundError
                 target = await self.references.read(
                     self.actor, handoff.source_turn_ref, goal.target
                 )
-                if goal.operation is not PlanningOperation.RESUME_INPUT:
-                    question = (
-                        "Bạn muốn sửa mục và trường nào? Hãy chọn chúng trên thẻ bản nháp."
-                        if handoff.locale == "vi"
-                        else "Which item and field should change? Select them on the draft card."
-                    )
-                    return AdaptivePlanningReceipt(question=question)
                 if isinstance(target, tuple):
                     raise PlanningRunNotFoundError
                 if isinstance(target, PlanningDraftSnapshot):
@@ -384,6 +508,13 @@ class AssistantAdaptivePlanning:
                         if handoff.locale == "vi"
                         else "Which planning run is waiting for your answer?"
                     )
+                project = (
+                    await self._project_binding(handoff, goal.project_context, run.project_id)
+                    if goal.project_context is not None
+                    else None
+                )
+                if goal.project_context is not None and project is None:
+                    return self._project_question(handoff)
                 result = await self.references.runs.post_manager_message(
                     actor=self.actor,
                     run_id=run.id,
@@ -391,6 +522,7 @@ class AssistantAdaptivePlanning:
                     request_id=key,
                     idempotency_key=key,
                     expected_workflow_version=run.version,
+                    project_context=project,
                     draft_id=target.draft_id if isinstance(target, PlanningDraftSnapshot) else None,
                     expected_draft_version=target.draft_version
                     if isinstance(target, PlanningDraftSnapshot)
@@ -423,3 +555,13 @@ class AssistantAdaptivePlanning:
             raise AdaptivePlanningError("RESOURCE_VERSION_MISMATCH") from error
         except (PlanningRunDomainError, ValueError) as error:
             raise AdaptivePlanningError("PLANNING_CONTEXT_UNAVAILABLE") from error
+
+    @staticmethod
+    def _project_question(handoff: AgentHandoffV2) -> AdaptivePlanningReceipt:
+        return AdaptivePlanningReceipt(
+            question=(
+                "Bạn muốn dùng dữ liệu từ dự án nào trong workspace?"
+                if handoff.locale == "vi"
+                else "Which existing workspace project should I use for this plan?"
+            )
+        )

@@ -114,7 +114,10 @@ class PostgreSQLChildJobReceipts:
             return ChildJobReceipt.model_validate(
                 {
                     "resource_id": job.workflow_run_id,
-                    "resolved_action": _PLANNING_ACTIONS[job.job_type],
+                    "resolved_action": "planning.revise"
+                    if job.job_type == "planning.resume"
+                    and job.payload.get("source_proposal") is not None
+                    else _PLANNING_ACTIONS[job.job_type],
                     "workflow_state": workflow_state,
                 }
             )
