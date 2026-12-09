@@ -424,7 +424,8 @@ def manager_ref(actor: "AuthenticatedActor") -> "ActorReference":
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replay", ["pending", "finalized"])
 @pytest.mark.parametrize(
-    "change", ["permission", "fingerprint", "missing_pin", "approved_plan", "blocker_resolved"]
+    "change",
+    ["permission", "fingerprint", "missing_pin", "approved_plan", "blocker_resolved", "upstream"],
 )
 async def test_goal_risk_receipts_recheck_authorized_snapshot(
     journal: Journal, replay: str, change: str
@@ -451,10 +452,14 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
     from app.modules.work.application.task_service import TaskService
     from app.modules.work.domain.approved_plan_outline import ApprovedPlanOutlineV1
     from tests.test_orchestrator_tool_pipeline_integration import Policy
+    from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
+    from work_management_ai.model_gateway.contracts import ModelUsage
     from work_management_ai.model_gateway.tool_contracts import ToolCall
     from work_management_ai.runtime.contracts import AgentHandoffV2
     from work_management_ai.runtime.delegation import DelegationAdapterV2
     from work_management_ai.runtime.run_budget import (
+        BudgetedSpecialistTools,
+        BudgetedToolLoopGateway,
         CandidateBudget,
         UsageReservation,
         candidate_budget,
@@ -474,7 +479,8 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
 
     engine, sessions, actor, invocation_store, scope, lease, _, _ = journal
     project_id, task_id, blocker_id = uuid4(), uuid4(), uuid4()
-    enabled = change in {"approved_plan", "blocker_resolved"}
+    upstream_id, upstream_blocker_id = uuid4(), uuid4()
+    enabled = change in {"approved_plan", "blocker_resolved", "upstream"}
     async with engine.begin() as connection:
         await connection.execute(
             text(
@@ -497,6 +503,32 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
                 "project": project_id,
             },
         )
+        if change == "upstream":
+            for statement in (
+                "INSERT INTO tasks(id,organization_id,project_id,title,status,"
+                "created_by_membership_id,updated_by_membership_id) "
+                "VALUES(:upstream,:org,:project,'Vendor approval','IN_PROGRESS',:member,:member)",
+                "INSERT INTO task_dependencies(id,organization_id,predecessor_task_id,"
+                "successor_task_id,created_by_membership_id,updated_by_membership_id) "
+                "VALUES(:edge,:org,:upstream,:task,:member,:member)",
+                "INSERT INTO blockers (id,organization_id,task_id,created_by_membership_id,"
+                "version,severity,status,archived,payload,created_at,updated_at) "
+                "VALUES (:blocker,:org,:upstream,:member,1,'HIGH','OPEN',false,"
+                "CAST(:payload AS JSONB),now(),now())",
+            ):
+                await connection.execute(
+                    text(statement),
+                    {
+                        "upstream": upstream_id,
+                        "org": actor.organization_id,
+                        "project": project_id,
+                        "member": actor.membership_id,
+                        "edge": uuid4(),
+                        "task": task_id,
+                        "blocker": upstream_blocker_id,
+                        "payload": '{"text":"Vendor approval pending"}',
+                    },
+                )
         if enabled:
             plan_item = uuid4()
             approved = ApprovedPlanOutlineV1(
@@ -566,7 +598,10 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
         await service.request_refresh(actor, task_id, str(uuid4()))
         assert await service.run_once(actor)
     registry, _ = build_agent_registry()
-    registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
+    registry.register_resource(
+        "work_management_ai.agents.risk",
+        RISK_TOOL_LOOP_MANIFEST if change == "upstream" else "agent.v2.yaml",
+    )
     pins = registry.specialist_pins(goal_directed=True)
     tools = ToolRegistry(
         [load_tool_manifest_resource("work_management_ai.tools.delegation", "delegate.v2.yaml")]
@@ -595,13 +630,44 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
             else None
         ),
     )
-    risk = RiskHarness(
-        model_gateway=MockModelGateway(
-            fixtures={
-                "risk.en.resolve_task": {"task_title": "Release review"},
+    risk_fixtures: dict[str, object] = {"risk.en.resolve_task": {"task_title": "Release review"}}
+    if change == "upstream":
+        risk_fixtures = {
+            f"risk.en.step:{step}": {
+                "tool_call": {
+                    "name": "risk__read",
+                    "call_id": f"risk-read-{step}",
+                    "arguments": {"task_reference": reference},
+                }
             }
-        ),
-        tool_executor=risk_tools,
+            for step, reference in enumerate(("Release review", str(upstream_id)), 1)
+        }
+        root_source = f"blocker:{blocker_id}:v1"
+        risk_fixtures["risk.en.step:3"] = {
+            "final": {
+                "observation_explanations": [
+                    {
+                        "observation_ids": ["observation:0"],
+                        "source_ids": [root_source],
+                        "assertions": [
+                            {"source_id": root_source, "field": "status", "value": "OPEN"}
+                        ],
+                    }
+                ],
+                "upstream_task_ids": [str(upstream_id)],
+                "limitations": [],
+                "recommendations": [],
+                "replan_requested": False,
+            }
+        }
+    risk_model = MockModelGateway(
+        fixtures=risk_fixtures,
+        usage_fixtures={key: ModelUsage(200, 40) for key in risk_fixtures},
+    )
+    risk = RiskHarness(
+        model_gateway=risk_model,
+        native_gateway=BudgetedToolLoopGateway(risk_model, native=risk_model),
+        tool_executor=BudgetedSpecialistTools(risk_tools) if change == "upstream" else risk_tools,
         actor_resolver=CurrentAgentActorResolver(actors),
     )
     observed: list[AgentHandoffV2] = []
@@ -672,6 +738,11 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
             recovered is not None and recovered[1].typed_output["fingerprint"] == saved.fingerprint
         )
         child_id, recovered_result = recovered
+        if change == "upstream":
+            assert "Vendor approval pending" in str(
+                recovered_result.typed_output["upstream_findings"]
+            )
+            assert recovered_result.evidence[1].resource_id == upstream_id
         if enabled:
             review = ReviewSignalResult.model_validate(
                 recovered_result.typed_output["planning_review"]
@@ -717,6 +788,14 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
                     text("UPDATE blockers SET status='RESOLVED', version=version+1 WHERE id=:id"),
                     {"id": blocker_id},
                 )
+            elif change == "upstream":
+                await connection.execute(
+                    text(
+                        "UPDATE blockers SET payload=CAST(:payload AS JSONB), "
+                        "version=2 WHERE id=:id"
+                    ),
+                    {"id": upstream_blocker_id, "payload": '{"text":"Vendor revised response"}'},
+                )
             else:
                 await connection.execute(
                     text(
@@ -728,6 +807,8 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
             current = await reads.read(actor, task_id)
             assert current.task_version == saved.task_version
             assert current.fingerprint != saved.fingerprint
+        if change == "upstream":
+            assert (await reads.read(actor, task_id)).fingerprint == saved.fingerprint
         returned = await pipeline.execute(scope, call, admitted=admitted, lease=lease)
         assert returned.kind == "REJECTED" and returned.safe_code == "RISK_CONTEXT_UNAVAILABLE", (
             returned

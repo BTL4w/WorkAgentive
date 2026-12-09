@@ -12,6 +12,7 @@ capabilities:
       status when applicable.
     when_to_use:
       - Asking why a Task's stored assessment shows elevated risk.
+      - Investigating whether upstream Tasks or blockers contribute to a Task's delivery risk.
       - Reviewing verified evidence gaps or discrepancies in a Daily Update.
     when_not_to_use:
       - Computing a new risk score or replacing the stored assessment.

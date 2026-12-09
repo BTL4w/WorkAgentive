@@ -1,10 +1,17 @@
 """Bind the model's evidence selection to authorized facts and render stored observations."""
 
+from collections.abc import Mapping
+from itertools import pairwise
+from uuid import UUID
+
 from work_management_ai.agents.risk.contracts import (
     ObservationExplanation,
+    PermittedSource,
     RiskExplanation,
     RiskExplanationInput,
     RiskExplanationSelection,
+    RiskUpstreamBlocker,
+    RiskUpstreamFinding,
 )
 
 
@@ -55,4 +62,75 @@ def ground_explanation(
         limitations=result.limitations,
         recommendations=result.recommendations,
         replan_requested=result.replan_requested,
+    )
+
+
+def stored_explanation(context: RiskExplanationInput) -> RiskExplanation:
+    return RiskExplanation(
+        observation_explanations=tuple(
+            ObservationExplanation(
+                text=observation.text,
+                observation_ids=(observation.id,),
+                source_ids=observation.source_ids,
+                assertions=(),
+            )
+            for observation in context.observations[:10]
+            if not observation.id.startswith("fact:")
+        ),
+        limitations=context.limitations[:10],
+        recommendations=context.recommendations[:5],
+        replan_requested=False,
+    )
+
+
+def predecessor_versions(context: RiskExplanationInput) -> dict[UUID, int]:
+    versions: dict[UUID, int] = {}
+    for source in context.permitted_sources:
+        task = source.values.get("predecessor_task_id")
+        version = source.values.get("version")
+        if source.kind == "DEPENDENCY" and isinstance(task, str) and type(version) is int:
+            versions[UUID(task)] = version
+    return versions
+
+
+def materialize_upstream_finding(
+    contexts: Mapping[UUID, RiskExplanationInput], path: tuple[UUID, ...]
+) -> RiskUpstreamFinding:
+    if len(path) < 2 or len(path) != len(set(path)):
+        raise ValueError("RISK_DEPENDENCY_PATH_INVALID")
+    edges: list[PermittedSource] = []
+    for downstream, upstream in pairwise(path):
+        edge = next(
+            (
+                source
+                for source in contexts[downstream].permitted_sources
+                if source.kind == "DEPENDENCY"
+                and source.values.get("predecessor_task_id") == str(upstream)
+                and source.values.get("version") == contexts[upstream].task_version
+            ),
+            None,
+        )
+        if edge is None:
+            raise ValueError("RISK_DEPENDENCY_PATH_INVALID")
+        edges.append(edge)
+    return RiskUpstreamFinding.model_validate(
+        {
+            "task_path": path,
+            "dependency_source_ids": tuple(edge.id for edge in edges),
+            "task_title": edges[-1].values["title"],
+            "task_status": edges[-1].values["status"],
+            "overdue": edges[-1].values["overdue"],
+            "blockers": tuple(
+                RiskUpstreamBlocker.model_validate(
+                    {
+                        "source_id": source.id,
+                        "text": source.values["text"],
+                        "severity": source.values["severity"],
+                        "status": source.values["status"],
+                    }
+                )
+                for source in contexts[path[-1]].permitted_sources
+                if source.kind == "BLOCKER" and source.values.get("status") != "RESOLVED"
+            )[:5],
+        }
     )

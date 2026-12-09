@@ -76,6 +76,7 @@ from work_management_ai.agents.planning.contracts import (
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
 )
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
+from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_MANIFEST
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
@@ -149,7 +150,15 @@ _TOOL_RESOURCES = (
 _SKILL_PACKAGE = "work_management_ai.skills.explore_work_context"
 _RETRIEVE_PACKAGE = "work_management_ai.agents.retrieve"
 _RETRIEVE_V1_1_RESOURCE = "agent.v1_1.yaml"
-_WORK_INTELLIGENCE_PACKAGE = "work_management_ai.agents.work_intelligence"
+_NATIVE_SPECIALIST_MANIFESTS = {
+    AgentId.RISK: RISK_TOOL_LOOP_MANIFEST,
+    AgentId.WORK_INTELLIGENCE: WORK_TOOL_LOOP_MANIFEST,
+}
+_PREVIOUS_SPECIALIST_MANIFESTS = {
+    AgentId.RETRIEVE: ("1.1.0", _RETRIEVE_V1_1_RESOURCE),
+    AgentId.RISK: ("1.1.0", "agent.v2.yaml"),
+    AgentId.WORK_INTELLIGENCE: ("1.1.0", "agent.v2.yaml"),
+}
 _DRIVER_VERSION = "tool_loop.v2"
 _SPECIALIST_IDS = (
     AgentId.ASSIGNMENT,
@@ -203,7 +212,7 @@ def build_candidate_artifacts() -> CandidateArtifacts:
     for identifier in _SPECIALIST_IDS:
         manifest = load_agent_manifest_resource(
             f"work_management_ai.agents.{identifier.value}",
-            WORK_TOOL_LOOP_MANIFEST if identifier is AgentId.WORK_INTELLIGENCE else "agent.v2.yaml",
+            _NATIVE_SPECIALIST_MANIFESTS.get(identifier, "agent.v2.yaml"),
         )
         specialist_pins.append(
             VersionPin(
@@ -222,7 +231,8 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
         if identifier == AgentId.RETRIEVE and not retrieval_enabled:
             continue
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", "agent.v2.yaml")
-    registry.register_resource(_WORK_INTELLIGENCE_PACKAGE, WORK_TOOL_LOOP_MANIFEST)
+    for identifier, resource in _NATIVE_SPECIALIST_MANIFESTS.items():
+        registry.register_resource(f"work_management_ai.agents.{identifier.value}", resource)
     if retrieval_enabled:
         registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
@@ -252,8 +262,7 @@ class DriverAdmission:
         self,
         *,
         planning_version: str | None = None,
-        legacy_retrieve: bool = False,
-        legacy_work_intelligence: bool = False,
+        previous_specialists: frozenset[AgentId] = frozenset(),
         prompt_version: str = PROMPT_VERSION,
     ) -> PinnedDriver:
         provider = self._settings.ai_provider
@@ -274,17 +283,13 @@ class DriverAdmission:
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
-        if legacy_retrieve:
-            manifest = load_agent_manifest_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
-            overrides[AgentId.RETRIEVE.value] = VersionPin(
-                reference=AgentId.RETRIEVE.value,
-                version=manifest.agent.version,
-                fingerprint=canonical_manifest_fingerprint(manifest),
+        for identifier in previous_specialists:
+            _, resource = _PREVIOUS_SPECIALIST_MANIFESTS[identifier]
+            manifest = load_agent_manifest_resource(
+                f"work_management_ai.agents.{identifier.value}", resource
             )
-        if legacy_work_intelligence:
-            manifest = load_agent_manifest_resource(_WORK_INTELLIGENCE_PACKAGE, "agent.v2.yaml")
-            overrides[AgentId.WORK_INTELLIGENCE.value] = VersionPin(
-                reference=AgentId.WORK_INTELLIGENCE.value,
+            overrides[identifier.value] = VersionPin(
+                reference=identifier.value,
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
@@ -305,20 +310,17 @@ class DriverAdmission:
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
-        legacy_retrieve = any(
-            item.reference == AgentId.RETRIEVE.value and item.version == "1.1.0"
-            for item in pin.specialist_versions
-        )
-        legacy_work_intelligence = any(
-            item.reference == AgentId.WORK_INTELLIGENCE.value and item.version == "1.1.0"
-            for item in pin.specialist_versions
+        saved_versions = {item.reference: item.version for item in pin.specialist_versions}
+        previous_specialists = frozenset(
+            identifier
+            for identifier, (version, _) in _PREVIOUS_SPECIALIST_MANIFESTS.items()
+            if saved_versions.get(identifier.value) == version
         )
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or not any(
             pin
             == self._pin(
                 planning_version=version,
-                legacy_retrieve=legacy_retrieve,
-                legacy_work_intelligence=legacy_work_intelligence,
+                previous_specialists=previous_specialists,
                 prompt_version=pin.prompt_version,
             )
             for version in (None, *ADAPTIVE_PLANNING_MANIFESTS)

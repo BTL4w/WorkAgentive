@@ -7,7 +7,8 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
 from app.modules.risk.application.read_service import RiskReadService
 from app.modules.work.application.task_service import TaskService
-from work_management_ai.agents.risk.contracts import RiskCardContent, RiskExplanationInput
+from work_management_ai.agents.risk.contracts import RiskExplanationInput, RiskInvestigationOutput
+from work_management_ai.agents.risk.evaluators.grounding import materialize_upstream_finding
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentHandoffV2,
@@ -66,7 +67,7 @@ class RiskToolAdapter:
             or result.typed_output.get("scope") != "MANAGER"
         ):
             return result
-        (pin,) = result.evidence
+        pin = result.evidence[0]
         actor = await self._resolve_actor(handoff.actor)
         projects = {
             ref.resource_id
@@ -99,8 +100,8 @@ class RiskToolAdapter:
         try:
             raw = dict(result.typed_output)
             review_raw = raw.pop("planning_review", None)
-            card = RiskCardContent.model_validate(raw)
-            pin, *suggestion_refs = result.evidence
+            card = RiskInvestigationOutput.model_validate(raw)
+            pin, *other_refs = result.evidence
             if (
                 result.resolved_action != "risk.explain"
                 or pin.organization_id != reference.organization_id
@@ -114,10 +115,43 @@ class RiskToolAdapter:
             actor = await self._resolve_actor(reference)
             current = await self.reads.read(actor, card.task_id, card.fingerprint)
             saved = RiskExplanationInput.model_validate(
-                card.model_dump(exclude={"explanation", "fallback"})
+                card.model_dump(exclude={"explanation", "fallback", "upstream_findings"})
             )
             if saved != RiskExplanationInput.model_validate(current.model_dump()):
                 raise ValueError("RISK_CONTEXT_MISMATCH")
+            upstream_ids: set[UUID] = set()
+            for finding in card.upstream_findings:
+                if finding.task_path[0] != card.task_id:
+                    raise ValueError("RISK_DEPENDENCY_PATH_INVALID")
+                upstream_ids.update(finding.task_path[1:])
+            upstream_refs = [ref for ref in other_refs if ref.resource_type == "RISK_CONTEXT"]
+            if (
+                len(upstream_refs) != len(upstream_ids)
+                or {ref.resource_id for ref in upstream_refs} != upstream_ids
+            ):
+                raise ValueError("RISK_CONTEXT_MISMATCH")
+            contexts = {card.task_id: saved}
+            for ref in upstream_refs:
+                if (
+                    ref.organization_id != actor.organization_id
+                    or ref.fingerprint is None
+                    or not ref.freshness_required
+                ):
+                    raise ValueError("RISK_CONTEXT_MISMATCH")
+                read = await self.reads.read(actor, ref.resource_id, ref.fingerprint)
+                if (read.task_id, read.task_version, read.fingerprint) != (
+                    ref.resource_id,
+                    ref.version,
+                    ref.fingerprint,
+                ):
+                    raise ValueError("RISK_CONTEXT_MISMATCH")
+                contexts[ref.resource_id] = RiskExplanationInput.model_validate(read.model_dump())
+            if any(
+                materialize_upstream_finding(contexts, finding.task_path) != finding
+                for finding in card.upstream_findings
+            ):
+                raise ValueError("RISK_CONTEXT_MISMATCH")
+            suggestion_refs = [ref for ref in other_refs if ref.resource_type != "RISK_CONTEXT"]
             if review_raw is None:
                 if suggestion_refs:
                     raise ValueError("PLANNING_REVIEW_SIGNAL_MISMATCH")

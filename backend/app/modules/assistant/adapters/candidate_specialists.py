@@ -49,6 +49,7 @@ from work_management_ai.agents.planning.harness import PlanningAgentHarness
 from work_management_ai.agents.reporting.harness import ReportingHarness
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.agents.risk.harness import RiskHarness
+from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_VERSION
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
 from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_VERSION
 from work_management_ai.model_gateway.contracts import ModelGateway
@@ -272,7 +273,11 @@ class CandidateSpecialists:
 
         pins = access.specialist_pins or self.registry.specialist_pins(
             goal_directed=True,
-            versions={AgentId.PLANNING: "1.1.0", AgentId.WORK_INTELLIGENCE: WORK_TOOL_LOOP_VERSION},
+            versions={
+                AgentId.PLANNING: "1.1.0",
+                AgentId.RISK: RISK_TOOL_LOOP_VERSION,
+                AgentId.WORK_INTELLIGENCE: WORK_TOOL_LOOP_VERSION,
+            },
         )
         adaptive_planning = None
         if any(
@@ -343,6 +348,7 @@ class CandidateSpecialists:
                 tool_executor=BudgetedSpecialistTools(self.recorded_risk),
                 actor_resolver=actors,
                 goal_access=refs,
+                native_gateway=BudgetedToolLoopGateway(self.gateway, native=self.native_gateway),
             ),
             AgentId.REPORTING: ReportingHarness(
                 model_gateway=gateway,

@@ -82,6 +82,10 @@ class RiskExplanationSelection(_RiskExplanationFields[ObservationEvidence]):
     """Select evidence for the card without generating new factual prose."""
 
 
+class RiskInvestigationSelection(RiskExplanationSelection):
+    upstream_task_ids: tuple[UUID, ...] = Field(max_length=3)
+
+
 class RiskExplanation(_RiskExplanationFields[ObservationExplanation]):
     """Rendered explanation kept in the existing response card format."""
 
@@ -97,3 +101,23 @@ class RiskReplanRequest(Contract):
 class RiskCardContent(RiskExplanationInput):
     explanation: RiskExplanation
     fallback: bool
+
+
+class RiskUpstreamBlocker(Contract):
+    source_id: str
+    text: str
+    severity: str
+    status: str
+
+
+class RiskUpstreamFinding(Contract):
+    task_path: tuple[UUID, ...] = Field(min_length=2, max_length=4)
+    dependency_source_ids: tuple[str, ...] = Field(min_length=1, max_length=3)
+    task_title: str
+    task_status: str
+    overdue: bool
+    blockers: tuple[RiskUpstreamBlocker, ...] = Field(max_length=5)
+
+
+class RiskInvestigationOutput(RiskCardContent):
+    upstream_findings: tuple[RiskUpstreamFinding, ...] = Field(default=(), max_length=3)

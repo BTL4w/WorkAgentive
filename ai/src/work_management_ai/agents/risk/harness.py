@@ -8,16 +8,22 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.risk.contracts import (
-    ObservationExplanation,
-    RiskExplanation,
     RiskExplanationInput,
     RiskExplanationSelection,
     RiskQuestion,
     RiskReplanRequest,
     RiskTaskChoice,
 )
-from work_management_ai.agents.risk.evaluators.grounding import ground_explanation
+from work_management_ai.agents.risk.evaluators.grounding import (
+    ground_explanation,
+    stored_explanation,
+)
 from work_management_ai.agents.risk.prompts.system_v1 import SYSTEM_V1
+from work_management_ai.agents.risk.tool_loop import (
+    RISK_TOOL_LOOP_MANIFEST,
+    RISK_TOOL_LOOP_VERSION,
+    RiskInvestigation,
+)
 from work_management_ai.agents.risk.workflows.graph import RiskGraph, RiskState
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
@@ -27,6 +33,7 @@ from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
 )
 from work_management_ai.model_gateway.errors import ModelGatewayError
+from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.contracts import (
     AgentHandoff,
     AgentHandoffV2,
@@ -60,6 +67,15 @@ class _RiskTaskRequired(ValueError):
     pass
 
 
+def _skill_instructions(references: tuple[str, ...]) -> str:
+    instructions: list[str] = []
+    for ref in references:
+        package = f"work_management_ai.skills.{ref.split('@')[0]}"
+        skill = load_packaged_skill_manifest(package)
+        instructions.append(read_skill_instructions(package, skill))
+    return "\n".join(instructions)
+
+
 class RiskHarness:
     def __init__(
         self,
@@ -68,11 +84,13 @@ class RiskHarness:
         tool_executor: ToolExecutorPort,
         actor_resolver: ActorContextResolverPort,
         goal_access: GoalActionAccessPort | None = None,
+        native_gateway: NativeToolGateway | None = None,
     ):
         self.gateway = model_gateway
         self.tools = tool_executor
         self.actors = actor_resolver
         self.goal_access = goal_access
+        self.native_gateway = native_gateway
         self.manifest = load_yaml_resource(
             "work_management_ai.agents.risk", "agent.yaml", AgentManifest
         )
@@ -81,6 +99,21 @@ class RiskHarness:
         )
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
+        if (
+            isinstance(handoff, AgentHandoffV2)
+            and handoff.target_agent_version == RISK_TOOL_LOOP_VERSION
+        ):
+            manifest = load_yaml_resource(
+                "work_management_ai.agents.risk", RISK_TOOL_LOOP_MANIFEST, GoalDirectedAgentManifest
+            )
+            return await RiskInvestigation(
+                handoff,
+                manifest,
+                self.tools,
+                self.actors,
+                self.goal_access,
+                _skill_instructions(manifest.allowed_skills),
+            ).run(self.native_gateway)
         runner = _RiskRun(self, handoff)
         state = RiskState()
         result = await self._run(runner, state)
@@ -329,12 +362,7 @@ class _RiskRun:
                     raise ValueError("RISK_CONTEXT_TENANT")
                 self.value = RiskQuestion.model_validate(self.handoff.typed_input)
                 allowed_skills = self.harness.manifest.allowed_skills
-            instructions: list[str] = []
-            for ref in allowed_skills:
-                package = f"work_management_ai.skills.{ref.split('@')[0]}"
-                skill = load_packaged_skill_manifest(package)
-                instructions.append(read_skill_instructions(package, skill))
-            self.instructions = "\n".join(instructions)
+            self.instructions = _skill_instructions(allowed_skills)
         elif node == "read":
             state.context = await self.read(state)
         elif node == "explain":
@@ -378,21 +406,7 @@ class _RiskRun:
                 state.explanation = ground_explanation(context, response.parsed)
             except Exception:
                 state.fallback = True
-                state.explanation = RiskExplanation(
-                    observation_explanations=tuple(
-                        ObservationExplanation(
-                            text=o.text,
-                            observation_ids=(o.id,),
-                            source_ids=o.source_ids,
-                            assertions=(),
-                        )
-                        for o in context.observations[:10]
-                        if not o.id.startswith("fact:")
-                    ),
-                    limitations=context.limitations[:10],
-                    recommendations=context.recommendations[:5],
-                    replan_requested=False,
-                )
+                state.explanation = stored_explanation(context)
         elif node == "revalidate":
             if state.context is None:
                 raise ValueError("RISK_CONTEXT_REQUIRED")

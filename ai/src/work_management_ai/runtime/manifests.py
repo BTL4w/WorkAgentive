@@ -133,6 +133,7 @@ class _AgentManifestFields(_ManifestModel):
             raise ValueError("manifest declarations must be unique")
         bounded_read_loops = {
             (AgentId.RETRIEVE, "1.2.0", "retrieve.tool_loop.v2"),
+            (AgentId.RISK, "1.2.0", "risk.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
         }
         if self.runtime.max_model_attempts > 3:

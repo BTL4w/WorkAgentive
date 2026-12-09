@@ -59,6 +59,8 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     assert pin.tool_versions[0].fingerprint
     retrieve = next(item for item in pin.specialist_versions if item.reference == "retrieve")
     assert retrieve.version == "1.2.0"
+    risk = next(item for item in pin.specialist_versions if item.reference == "risk")
+    assert risk.version == "1.2.0"
     assert pin.model_ref == "main-model"
     assert settings.ai_smaller_llm_model == "auxiliary-model"
     assert admission.select(actor, verified_action=True, continuation_source=None) is None
@@ -119,6 +121,27 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
         }
     )
     assert rollback.resolve_saved(old_pin) == old_pin
+    from work_management_ai.runtime.manifests import (
+        canonical_manifest_fingerprint,
+        load_agent_manifest_resource,
+    )
+
+    previous_risk = load_agent_manifest_resource("work_management_ai.agents.risk", "agent.v2.yaml")
+    old_risk = risk.model_copy(
+        update={
+            "version": "1.1.0",
+            "fingerprint": canonical_manifest_fingerprint(previous_risk),
+        }
+    )
+    old_pin_with_risk = old_pin.model_copy(
+        update={
+            "specialist_versions": tuple(
+                old_risk if item.reference == "risk" else item
+                for item in old_pin.specialist_versions
+            )
+        }
+    )
+    assert rollback.resolve_saved(old_pin_with_risk) == old_pin_with_risk
     with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
         rollback.resolve_saved(
             old_pin.model_copy(

@@ -76,6 +76,13 @@ has up to five model attempts and eight tool calls including verification,
 within 90 seconds. Existing pins for Work Intelligence `1.1.0` keep their
 original workflow.
 
+New Orchestrator tool-loop turns pin Risk `1.2.0`. Risk can follow up to
+three links from a Task to its predecessors in the same delegation. It
+rechecks the root assessment and every cited predecessor before returning the
+dependency path and open blockers. The root assessment remains the source of
+its score and planning review. The delegation allows up to five model attempts
+and eight reads, including verification. Saved Risk `1.1.0` pins can resume.
+
 With Adaptive Planning skills and Retrieve enabled, new Orchestrator tool-loop
 turns can pin Planning `2.3.0`. When the user requests public guidance, Planning
 can call `retrieve_evidence` within the same delegation and use the verified
