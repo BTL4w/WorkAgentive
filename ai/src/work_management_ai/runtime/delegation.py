@@ -68,7 +68,11 @@ from work_management_ai.runtime.tool_loop_contracts import (
     VersionPin,
     WaitReference,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+from work_management_ai.runtime.tool_pipeline import (
+    TOOL_OUTPUT_MAX_BYTES,
+    ToolPolicyError,
+    tool_output_size_bytes,
+)
 from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryError
 from work_management_ai.tools.context.contracts import ContextRef
 from work_management_ai.tools.delegation.contracts import (
@@ -379,6 +383,17 @@ def _retrieve_handoff_output(retrieval: RetrieveOutput, objective: str) -> dict[
             view.update(excerpt=passage.text, excerpt_start=passage.start, excerpt_end=passage.end)
     payload["evidence_content"] = "untrusted_data"
     return payload
+
+
+def _compact_work_references(value: DelegateAgentOutputV2) -> DelegateAgentOutputV2:
+    """Keep the canonical evidence and drop only an oversized handoff's exact mirror."""
+    if (
+        value.artifact_refs
+        and value.artifact_refs == value.evidence
+        and tool_output_size_bytes(value) > TOOL_OUTPUT_MAX_BYTES
+    ):
+        return value.model_copy(update={"artifact_refs": ()})
+    return value
 
 
 def _build_output(
@@ -1688,6 +1703,16 @@ class DelegationAdapterV2:
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )
+        if (
+            value.agent_id is AgentId.WORK_INTELLIGENCE
+            and manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY
+            and value.status is AgentRunStatus.COMPLETED
+            and workflow_id is None
+            and committed is None
+            and not value.proposed_actions
+            and value.requested_handoff is None
+        ):
+            value = _compact_work_references(value)
         return BackendToolResult(output=value, evidence=value.evidence)
 
 

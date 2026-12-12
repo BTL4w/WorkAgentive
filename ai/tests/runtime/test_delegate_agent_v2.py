@@ -10,6 +10,11 @@ from pydantic import BaseModel, ValidationError
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
+from work_management_ai.agents.work_intelligence.contracts import (
+    EvidenceItem,
+    WorkIntelligenceOutput,
+    WorkQuestionKind,
+)
 from work_management_ai.evaluation.tool_loop_harness import (
     FIXTURE_TIME,
     FixtureToolBackend,
@@ -36,10 +41,15 @@ from work_management_ai.runtime.delegation import (
     DelegationAdapterV2,
     DelegationError,
     VerifiedDelegationReferences,
+    _compact_work_references,  # pyright: ignore[reportPrivateUsage]
     _normalize_to_parts,  # pyright: ignore[reportPrivateUsage]
     filtered_delegate_v2_tool_schema,
 )
-from work_management_ai.runtime.manifests import load_tool_manifest_resource
+from work_management_ai.runtime.manifests import (
+    GoalDirectedAgentManifest,
+    load_agent_manifest_resource,
+    load_tool_manifest_resource,
+)
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
 from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
 from work_management_ai.runtime.tool_loop_contracts import (
@@ -50,7 +60,10 @@ from work_management_ai.runtime.tool_loop_contracts import (
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.runtime.tool_registry import ToolRegistry
 from work_management_ai.tools.context.contracts import ContextReadObservation
-from work_management_ai.tools.delegation.contracts import DelegateAgentInputV2
+from work_management_ai.tools.delegation.contracts import (
+    DelegateAgentInputV2,
+    DelegateAgentOutputV2,
+)
 
 from .test_delegate_agent import (
     _agent_registry,  # pyright: ignore[reportPrivateUsage]
@@ -737,3 +750,116 @@ def test_already_finished_adaptive_job_waits_for_its_committed_card_event(
     assert output is None and failure is None
     assert wait is not None and wait.kind == "WORKFLOW_RESULT"
     assert wait.resource_id == workflow_id and wait.resource_version == 3
+
+
+def _work_observation(scope: RunScope, size: int) -> DelegateAgentOutputV2:
+    details: dict[int, dict[str, JsonValue]] = {
+        1: {"predecessor_id": str(UUID(int=4)), "successor_id": str(UUID(int=5))},
+        2: {"status": "OPEN", "text": "Chưa cấp mã thử nghiệm"},
+        3: {"status": "RESOLVED", "text": "Đã nhận mẫu"},
+    }
+    items = tuple(
+        EvidenceItem(
+            evidence_id=f"source-{i}",
+            resource_id=UUID(int=i),
+            resource_type="DEPENDENCY" if i == 1 else "RISK_CONTEXT" if i <= 3 else "TASK",
+            resource_version=1,
+            fields=details.get(i, {"title": f"Công việc {i}", "description": ""}),
+            observed_at=FIXTURE_TIME,
+        )
+        for i in range(1, 14)
+    )
+    refs = tuple(
+        ContextReference(
+            reference_id=UUID(int=100 + i),
+            organization_id=scope.organization_id,
+            resource_id=item.resource_id,
+            resource_type=item.resource_type,
+            version=1,
+            observed_at=item.observed_at,
+        )
+        for i, item in enumerate(items)
+    )
+    work = WorkIntelligenceOutput(
+        question_kind=WorkQuestionKind.RISK,
+        claims=(),
+        evidence=items,
+        needs_clarification=False,
+        limitations=("Chỉ xác minh các bản ghi đã đọc.",),
+    )
+    output = DelegateAgentOutputV2(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        agent_version="1.2.0",
+        child_agent_run_id=UUID(int=200),
+        status=AgentRunStatus.COMPLETED,
+        resolved_action="work.answer_question",
+        stop_reason="WORK_VERIFIED_EVIDENCE_ONLY",
+        summary="WORK_VERIFIED_EVIDENCE_ONLY",
+        evidence=refs,
+        artifact_refs=refs,
+        typed_output=work.model_dump(mode="json"),
+        usage={"model_attempts_used": 0, "iterations_used": 0, "tool_calls_used": 0},
+    )
+    padding = size - len(output.model_dump_json().encode())
+    items[-1].fields["description"] = "x" * padding
+    output = output.model_copy(update={"typed_output": work.model_dump(mode="json")})
+    assert len(output.model_dump_json().encode()) == size
+    return output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [16_383, 16_384, 16_385, 16_683])
+async def test_work_output_byte_boundary(size: int) -> None:
+    scope = _scope()
+    original = _work_observation(scope, size)
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.work_intelligence", "agent.v1_2.yaml"
+    )
+    assert isinstance(manifest, GoalDirectedAgentManifest)
+    child = GoalDirectedAgentResult(
+        agent_id=original.agent_id,
+        agent_version=original.agent_version,
+        status=original.status,
+        resolved_action=original.resolved_action,
+        typed_output=original.typed_output,
+        evidence=original.evidence,
+        stop_reason=original.stop_reason,
+    )
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=_agent_registry(),
+        specialist_pins=(),
+        runners={},
+    )
+    args = DelegateAgentInputV2(
+        agent_id=original.agent_id, objective="Investigate", expected_result="Evidence"
+    )
+    context = _context(scope, args, version="2.0.0").model_copy(
+        update={"tool_reference": "delegate_agent@2"}
+    )
+    result = await adapter._normalize(  # pyright: ignore[reportPrivateUsage]
+        context, manifest, (original.child_agent_run_id, child)
+    )
+    assert isinstance(result.output, DelegateAgentOutputV2)
+    assert result.evidence == original.evidence
+    assert len(result.output.model_dump_json().encode()) <= 16_384
+    expected = original if size <= 16_384 else original.model_copy(update={"artifact_refs": ()})
+    assert result.output == expected
+    assert child.typed_output == original.typed_output
+
+
+def test_distinct_artifact_survives() -> None:
+    output = _work_observation(_scope(), 16_683)
+    first, *rest = output.evidence
+    for artifacts in (
+        tuple(reversed(output.evidence)),
+        (*output.evidence, first.model_copy(update={"resource_id": UUID(int=300)})),
+        (first.model_copy(update={"version": 2}), *rest),
+        (first.model_copy(update={"fingerprint": "other"}), *rest),
+    ):
+        distinct = output.model_copy(update={"artifact_refs": artifacts})
+        assert _compact_work_references(distinct) == distinct

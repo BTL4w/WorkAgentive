@@ -747,3 +747,24 @@ async def test_known_backend_failure_settles_and_replays_without_redispatch(
     assert not result.stop_segment and replay == result
     assert f.backend.effects == 1
     assert [r.settlement.status for r in f.log.events if r.settlement] == ["FAILED"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [16_384, 16_385])
+async def test_generic_tool_output_byte_limit(binding: tuple[CandidateBudget, Budget], size: int):
+    ctx, _ = binding
+    f = Fixture()
+
+    async def read(context: ToolInvocationContext, arguments: BaseModel) -> BackendToolResult:
+        prefix = "Đã xác minh"
+        padding = size - len(Output(text=prefix).model_dump_json().encode())
+        return BackendToolResult(output=Output(text=prefix + "x" * padding))
+
+    f.backend.execute = read
+    with candidate_budget(ctx):
+        result = await f.pipeline.execute(ctx.scope, f.call, admitted=f.catalog, lease=ctx.lease)
+    if size == 16_384:
+        assert result.kind == "COMPLETED"
+    else:
+        assert result.kind == "REJECTED" and result.safe_code == "TOOL_OUTPUT_LIMIT"
+        assert result.stop_segment

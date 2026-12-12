@@ -52,6 +52,12 @@ from work_management_ai.runtime.tool_loop_contracts import (
 )
 from work_management_ai.tools.skills.contracts import LoadedSkill
 
+TOOL_OUTPUT_MAX_BYTES = 16_384
+
+
+def tool_output_size_bytes(output: BaseModel) -> int:
+    return len(output.model_dump_json().encode("utf-8"))
+
 
 class ToolPolicyError(ValueError):
     """Only registered safe codes may cross this boundary; never exception text."""
@@ -628,7 +634,7 @@ class ToolPipeline:
                     raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
             elif value.loaded_skill is not None:
                 raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
-            elif len(output.model_dump_json().encode()) > 16384:
+            elif tool_output_size_bytes(output) > TOOL_OUTPUT_MAX_BYTES:
                 raise ToolPolicyError("TOOL_OUTPUT_LIMIT", stop_segment=True)
             value = value.model_copy(update={"output": output})
         return value
