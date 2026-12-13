@@ -904,3 +904,20 @@ async def test_overflow_history_has_code_without_facts() -> None:
     assert history.items[-1].content == {"status": "FAILED", "safe_code": "TOOL_OUTPUT_LIMIT"}
     f.access.revoked = True
     assert (await f.project()).status == "CONTEXT_REVOKED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["CONTEXT_REVOKED", "CONTEXT_STALE"])
+async def test_restart_after_access_failure_never_builds_a_model_request(code: str) -> None:
+    f = Fixture()
+    f.context_pair()
+    call, _ = f.pair()
+    del f.records[-2:]
+    f.event(
+        "tool.failed",
+        invocation=call,
+        settlement=SettledInvocation(status="FAILED", safe_code=code),
+    )
+    history = await f.project()
+    assert history.status == code
+    assert not history.items and not history.evidence

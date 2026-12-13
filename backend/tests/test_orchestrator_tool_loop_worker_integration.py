@@ -266,6 +266,128 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
 async def test_worker_large_work_result(
     overflow: bool, monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None]
 ) -> None:
+    await _run_work_result(overflow, monkeypatch, record_property)
+
+
+type RecoveryCase = Literal["compact", "overflow", "legacy", "revoked", "stale", "tenant"]
+
+
+@pytest.mark.parametrize("case", ["compact", "overflow", "legacy", "revoked", "stale", "tenant"])
+async def test_worker_recovers_committed_large_child(
+    case: RecoveryCase,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
+    await _run_work_result(case == "overflow", monkeypatch, record_property, restart=case)
+
+
+async def _interrupt_work(
+    worker: AssistantJobService,
+    engine: AsyncEngine,
+    job: AssistantJob,
+    monkeypatch: pytest.MonkeyPatch,
+) -> UUID:
+    """Lose the process immediately after the child commits, including its finally blocks."""
+    import asyncio
+
+    from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
+    from work_management_ai.runtime.contracts import GoalDirectedAgentResult
+    from work_management_ai.runtime.run_budget import BudgetReceipt
+    from work_management_ai.runtime.tool_loop_contracts import RunLease
+
+    finish = PostgreSQLExecutionRecorder.finish_goal_agent_run
+
+    async def stop(
+        recorder: PostgreSQLExecutionRecorder, run_id: UUID, result: GoalDirectedAgentResult
+    ) -> GoalDirectedAgentResult:
+        await finish(recorder, run_id, result)
+        raise asyncio.CancelledError
+
+    async def no_close(
+        ledger: PostgreSQLRunBudget, scope: RunScope, allocation_id: UUID, *, lease: RunLease
+    ) -> None:
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PostgreSQLExecutionRecorder, "finish_goal_agent_run", stop)
+        patch.setattr(PostgreSQLRunBudget, "close_child", no_close)
+        original = PostgreSQLRunBudget.settle
+
+        async def settle(
+            ledger: PostgreSQLRunBudget,
+            scope: RunScope,
+            receipt: BudgetReceipt,
+            usage: ModelUsage | None,
+        ) -> None:
+            if receipt.reservation.kind != "INTERVAL":
+                await original(ledger, scope, receipt, usage)
+
+        patch.setattr(PostgreSQLRunBudget, "settle", settle)
+        with pytest.raises(asyncio.CancelledError):
+            await worker.run_once(worker_id="lost-worker", organization_id=job.organization_id)
+
+    params = {"run": job.orchestration_run_id, "org": job.organization_id, "job": job.id}
+    async with engine.begin() as conn:
+        child = (
+            await conn.execute(
+                text(
+                    "SELECT id FROM agent_runs WHERE orchestration_run_id=:run "
+                    "AND agent_id='work_intelligence' AND status='COMPLETED'"
+                ),
+                params,
+            )
+        ).scalar_one()
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM orchestration_session_events "
+                    "WHERE orchestration_run_id=:run "
+                    "AND settlement_status IS NOT NULL"
+                ),
+                params,
+            )
+            == 0
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT count(*) FROM orchestration_usage WHERE orchestration_run_id=:run "
+                    "AND kind='HANDOFF' AND NOT closed"
+                ),
+                params,
+            )
+            == 1
+        )
+        assert (
+            await conn.scalar(
+                text(
+                    "UPDATE assistant_jobs SET lease_until=clock_timestamp()-interval '1 second' "
+                    "WHERE id=:job AND organization_id=:org AND locked_by='lost-worker' "
+                    "AND status='RUNNING' RETURNING attempt_count"
+                ),
+                params,
+            )
+            == 1
+        )
+        await conn.execute(
+            text(
+                "UPDATE orchestration_runtime_states "
+                "SET lease_until=clock_timestamp()-interval '1 second' "
+                "WHERE orchestration_run_id=:run AND organization_id=:org"
+            ),
+            params,
+        )
+    assert isinstance(child, UUID)
+    return child
+
+
+async def _run_work_result(
+    overflow: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+    *,
+    restart: RecoveryCase | None = None,
+) -> None:
     """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
     from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
     from app.modules.assistant.adapters.tool_loop_runtime import (
@@ -382,12 +504,20 @@ async def test_worker_large_work_result(
             locale: Literal["vi", "en"],
         ) -> CandidateBackends:
             nonlocal allowed
-            sample = work_observation(scope, 16_683)
+            sample = work_observation(scope, 16_384 if restart == "legacy" else 16_683)
             if overflow:
                 sample = work_observation(
                     scope, 16_683 + 16_385 - tool_output_size_bytes(compact(sample))
                 )
-            allowed = sample.evidence
+            if restart == "tenant" and job.attempt_count == 1:
+                first, *others = sample.evidence
+                sample = sample.model_copy(
+                    update={
+                        "evidence": (first.model_copy(update={"organization_id": uuid4()}), *others)
+                    }
+                )
+            if job.attempt_count == 1:
+                allowed = sample.evidence
 
             class Work:
                 async def run(self, handoff: AgentHandoffV2) -> GoalDirectedAgentResult:
@@ -447,6 +577,14 @@ async def test_worker_large_work_result(
             organization_scopes={organization_id},
         )
         params = {"run": submitted.run.id}
+        child_id = None
+        if restart:
+            child_id = await _interrupt_work(worker, engine, submitted.job, monkeypatch)
+            assert len(dispatches) == len(gateway.step_requests) == 1
+            if restart == "revoked":
+                allowed = ()
+            if restart == "stale":
+                allowed = tuple(ref.model_copy(update={"version": 2}) for ref in allowed)
         assert await worker.run_once(worker_id="work-test", organization_id=organization_id)
         async with engine.connect() as connection:
             job_state = (
@@ -488,12 +626,55 @@ async def test_worker_large_work_result(
                     params,
                 )
             ).all()
-        assert tuple(job_state) == ("COMPLETED", 1, None)
+            usage = (
+                await connection.execute(
+                    text(
+                        "SELECT kind,closed FROM orchestration_usage "
+                        "WHERE orchestration_run_id=:run AND kind!='POOL'"
+                    ),
+                    params,
+                )
+            ).all()
+            messages = (
+                await connection.scalars(
+                    text(
+                        "SELECT content_blocks FROM assistant_messages "
+                        "WHERE turn_id=:turn AND role='ASSISTANT'"
+                    ),
+                    {"turn": submitted.turn.id},
+                )
+            ).all()
+        assert tuple(job_state) == ("COMPLETED", 2 if restart else 1, None)
         (child,) = children
         (handoff,) = handoffs
         assert child.status == "COMPLETED"
         assert child.parent_agent_run_id is not None
+        assert handoff.closed
+        if restart:
+            assert child.id == child_id
+        assert all(entry.closed for entry in usage)
+        assert sum(entry.kind == "MODEL" for entry in usage) == len(gateway.step_requests)
+        assert sum(entry.kind == "ALLOCATION" for entry in usage) == 1
+        assert len(messages) == 1
         assert len(dispatches) == 1
+        if restart in {"revoked", "stale", "tenant"}:
+            assert not sizes
+            assert [
+                (e.kind, e.settlement_status, e.safe_code) for e in events if e.settlement_status
+            ] == [("tool.failed", "FAILED", "CONTEXT_REVOKED")]
+            assert len(gateway.step_requests) == 1
+            assert messages == [
+                [
+                    {
+                        "kind": "safe_error",
+                        "code": "CONTEXT_REVOKED",
+                        "message_key": "assistant.errors.context_revoked",
+                        "manual_fallback": "WORK_VIEW",
+                    }
+                ]
+            ]
+            return
+        assert messages == [[{"kind": "text", "text": "More investigation is needed."}]]
         assert len(sizes) == 1
         settlements = [e.settlement_status for e in events if e.settlement_status]
 
@@ -527,14 +708,19 @@ async def test_worker_large_work_result(
                 for ref in allowed
             )
         else:
-            assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
+            if restart == "legacy":
+                assert sizes[0] == (16_384, 16_384)
+                payload = gateway.step_requests[-1].items[-1].content
+                assert isinstance(payload, dict)
+                assert payload["artifact_refs"] == payload["evidence"]
+            else:
+                assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]
             assert len(allowed) == 13
             assert all(
                 str(ref.reference_id) in gateway.step_requests[-1].model_dump_json()
                 for ref in allowed
             )
-        assert handoff.closed
         assert len(gateway.step_requests) == 2
         gateway.assert_complete()
     finally:

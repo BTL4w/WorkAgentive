@@ -68,6 +68,13 @@ class SettledInvocation(_Contract):
     wait_ref: WaitReference | None = None
     safe_code: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{0,99}$")
 
+    @property
+    def context_failure(self) -> Literal["CONTEXT_REVOKED", "CONTEXT_STALE"] | None:
+        """Access failures remain blocking when a settled read is replayed."""
+        if self.status == "FAILED" and self.safe_code in ("CONTEXT_REVOKED", "CONTEXT_STALE"):
+            return self.safe_code
+        return None
+
     @model_validator(mode="after")
     def result_shape(self) -> Self:
         if self.status == "COMPLETED":

@@ -100,7 +100,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     ToolInvocationContext,
     ToolLoopLimits,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPipeline
+from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
 from work_management_ai.runtime.tool_registry import ToolRegistry
 from work_management_ai.runtime.triggers import ChatTurnTrigger, ExecutionScope
 from work_management_ai.tools.delegation.contracts import (
@@ -186,13 +186,16 @@ async def test_fenced_effect_blocks_stale_lease_but_manual_flow_remains_usable(
 
 
 @pytest.mark.parametrize("interrupt_before_settle", [False, True])
-@pytest.mark.parametrize("mode", ["legacy", "goal", "native"])
+@pytest.mark.parametrize("mode", ["legacy", "goal", "native", "native-stale"])
 async def test_pipeline_replays_work_harness_after_child_result_commit(
     journal: Journal,
     interrupt_before_settle: bool,
-    mode: Literal["legacy", "goal", "native"],
+    mode: Literal["legacy", "goal", "native", "native-stale"],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    stale = mode == "native-stale"
+    if stale:
+        mode = "native"
     goal_directed = mode != "legacy"
     engine, sessions, actor, journal_recorder, scope, lease, _, _ = journal
     budget = PostgreSQLRunBudget(sessions, actor)
@@ -429,7 +432,8 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
             assert current == scope
             for ref in refs:
                 current_task = await live_tasks.get_task(actor=actor, task_id=ref.resource_id)
-                assert current_task.version == ref.version
+                if current_task.version != ref.version:
+                    raise ToolPolicyError("CONTEXT_STALE", stop_segment=True)
 
         pins = registry.specialist_pins(goal_directed=True)
         goal_backend = DelegationAdapterV2(
@@ -508,8 +512,25 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
                 first
             )
             policy.fail_post = False
+        if stale:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE tasks SET version=version+1 WHERE organization_id=:org AND id=:id"
+                    ),
+                    {"org": scope.organization_id, "id": task_id},
+                )
         restarted = ToolPipeline(store=journal_recorder, policy=policy, backends=backends)
         replayed = await restarted.execute(scope, call, admitted=admitted, lease=lease)
+        if stale:
+            assert replayed.kind == "REJECTED" and replayed.stop_segment
+            assert replayed.safe_code == "CONTEXT_STALE"
+            assert await restarted.execute(scope, call, admitted=admitted, lease=lease) == replayed
+            assert len(native.step_requests) == 3
+            usage = (await budget.remaining(scope)).usage
+            assert (usage.handoffs, usage.total_tool_calls, usage.total_model_requests) == (1, 3, 3)
+            await budget.settle(scope, interval, None)
+            return
         assert isinstance(replayed, CompletedToolResult), replayed
         assert await restarted.execute(scope, call, admitted=admitted, lease=lease) == replayed
     payload = ToolResultPayload.model_validate(
@@ -533,6 +554,7 @@ async def test_pipeline_replays_work_harness_after_child_result_commit(
         )
     if mode == "native":
         assert output.agent_version == "1.2.0"
+        assert output.artifact_refs == output.evidence
         assert len(native.step_requests) == 3
         assert [
             item.call_id for item in native.step_requests[-1].items if item.kind == "tool_result"

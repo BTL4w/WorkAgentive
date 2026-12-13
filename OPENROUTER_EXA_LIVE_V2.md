@@ -331,3 +331,24 @@ Trước khi gửi request kế tiếp, `prepare_step` kiểm tra hai lần gọ
 Đây là kiểm chứng runtime. Các ca mock không đánh giá khả năng tự chọn phương án của model thật. Chưa đo lại tỷ lệ tìm đúng nguyên nhân gốc trên UI sau T2.
 
 **Kiểm thử ngày 13/12/2026** — 172 test tập trung vào T2 đạt. Toàn bộ suite AI offline đạt 1.480 test, loại 17 test theo marker. Ba module integration với PostgreSQL và Redis đạt 64/64, không còn xfail. Đánh giá Orchestrator đạt 12 ca mock và 40 ca context tiên quyết. Ruff, format và Pyright đạt trên phần thay đổi.
+
+## 10. T3b · Worker nhận lại job sau khi Work đã lưu kết quả
+
+Đối chứng là `cbf8030`. Test dùng PostgreSQL và Redis riêng, dữ liệu tổng hợp và model giả. Không gọi OpenRouter. Tại thời điểm ngắt, test kiểm tra Work đã ghi trạng thái COMPLETED, lượt giao việc còn mở và Orchestrator chưa ghi kết quả. Test bỏ qua phần dọn dẹp trong bộ nhớ để mô phỏng mất tiến trình, cho hai lease của riêng fixture hết hạn rồi chạy worker với ID khác.
+
+| Ca | Trước khi sửa T3b | Sau khi sửa T3b |
+|---|---|---|
+| Kết quả 16.683 byte | Đọc lại được | Còn 12.983 byte, giữ đủ 13 nguồn |
+| Sau thu gọn còn 16.385 byte | Phục hồi theo T2 | Ghi FAILED một lần, model chỉ nhận TOOL_OUTPUT_LIMIT cho lần gọi này |
+| Kết quả V2 đúng 16.384 byte | Đọc lại được | Giữ cả hai danh sách tham chiếu giống nhau |
+| Quyền đọc bị thu hồi, nguồn không còn khớp hoặc thuộc tenant khác | Job trở lại QUEUED sau lần nhận thứ hai, HANDOFF và INTERVAL còn mở | Đóng giao việc, chỉ trả lỗi an toàn, không gửi thêm request model |
+
+Sau khi gián đoạn, mỗi ca dùng lại đúng một child, một lần cấp ngân sách cho child và một handoff. Job có hai lần nhận do worker đầu tiên bị ngắt, với một tin nhắn cuối cùng. Hai ca không bị ngắt ở mục 9 vẫn chỉ cần một lần nhận.
+
+**Phạm vi sửa** — Khi khôi phục một kết quả Work đã hoàn tất và chỉ đọc, adapter kiểm tra lại quyền trên nguồn trước khi chuyển kết quả cho cha. Nếu kiểm tra trả về từ chối dứt khoát, runtime ghi FAILED và dừng lượt. Nếu nguồn có mã lỗi phiên bản cụ thể, runtime giữ CONTEXT_STALE. Nếu bộ kiểm tra chỉ báo không còn quyền đọc, runtime dùng CONTEXT_REVOKED. Khi đọc lại nhật ký, cả hai mã đều chặn request model tiếp theo. Chính sách retry chung của job không đổi.
+
+**Đối chứng phiên bản** — Ngoài các nguồn giả lập, test native tăng phiên bản một task trong PostgreSQL trước khi khôi phục. Cả hai điểm ngắt, trước khi đóng ngân sách child và sau khi child đã trả kết quả, đều phải chặn dữ liệu cũ. Phát lại cùng invocation vẫn dừng và không tính thêm lượt model hoặc tool.
+
+Để chạy lại, dùng lệnh integration ở mục 8 và thêm `tests/test_orchestrator_recovery_integration.py`. Có thể chọn riêng các ca Work bằng `-k "large_work_result or committed_large_child or pipeline_replays_work_harness"`.
+
+**Kết quả ngày 13/12/2026** — 78/78 test integration đạt, gồm 72 ca thuộc ba module ở mục 8 và 6 ca hồi quy phục hồi. Suite AI offline đạt 1.482 test, loại 17 test theo marker. Đánh giá Orchestrator đạt 12 ca mock và 40 ca context tiên quyết. Ruff, format và Pyright đạt trên phần thay đổi.

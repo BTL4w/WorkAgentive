@@ -657,7 +657,7 @@ class ToolPipeline:
                 invocation_id=receipt.descriptor.invocation_id,
                 call_id=context.call_id,
                 safe_code=value.safe_code or "TOOL_FAILED",
-                stop_segment=False,
+                stop_segment=value.context_failure is not None,
             )
         if value.status == "REJECTED":
             raise ToolPolicyError(value.safe_code or "TOOL_FAILED", stop_segment=True)

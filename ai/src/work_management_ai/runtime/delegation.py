@@ -1490,7 +1490,9 @@ class DelegationAdapterV2:
             )
         ):
             await self._references.revalidate(context.scope, handoff.context_references)
-        return await self._normalize(context, manifest, record, committed=committed)
+        return await self._normalize(
+            context, manifest, record, committed=committed, recovering=True
+        )
 
     async def _resume_inline_child(
         self,
@@ -1638,6 +1640,7 @@ class DelegationAdapterV2:
         record: tuple[UUID, GoalDirectedAgentResult],
         *,
         committed: ChildJobReceipt | None = None,
+        recovering: bool = False,
     ) -> BackendToolResult:
         child_id, result = record
         action = result.resolved_action
@@ -1714,6 +1717,22 @@ class DelegationAdapterV2:
             and not value.proposed_actions
             and value.requested_handoff is None
         ):
+            # A committed read cannot be repeated to restore access. Close its reservation
+            # on definitive denial, but keep transient and unknown failures reconcilable.
+            if recovering and value.evidence:
+                if self._references is None:
+                    raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
+                try:
+                    await self._references.revalidate(context.scope, value.evidence)
+                except ToolPolicyError as error:
+                    if error.code not in {
+                        "CONTEXT_DENIED",
+                        "CONTEXT_STALE",
+                        "DELEGATION_CONTEXT_DENIED",
+                    }:
+                        raise
+                    code = "CONTEXT_STALE" if error.code == "CONTEXT_STALE" else "CONTEXT_REVOKED"
+                    raise DelegationError(code, terminal=True, stop_segment=True) from None
             value = _compact_work_references(value)
             if tool_output_size_bytes(value) > TOOL_OUTPUT_MAX_BYTES:
                 # Only a verified, completed read may close the invocation without a payload.

@@ -795,6 +795,8 @@ class SessionHistory:
                 assert settlement is not None
                 output: JsonValue
                 result = None
+                if settlement.context_failure is not None:
+                    raise _Stop(settlement.context_failure)
                 result_ref = settlement.payload_ref
                 if result_ref is not None:
                     result = await self._read(scope, result_ref, ToolResultPayload, access)
