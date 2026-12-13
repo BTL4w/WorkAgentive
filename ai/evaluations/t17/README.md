@@ -2,7 +2,7 @@
 
 Tách hai phép đo. Hội thoại thật kiểm tra khả năng điều tra và trả lời. PostgreSQL và Redis riêng kiểm tra việc chặn dữ liệu không còn hợp lệ khi tiếp tục một lượt bị gián đoạn. Không cộng hai loại kết quả thành một tỷ lệ.
 
-Xem [kết quả thử nghiệm Work 1.3.0](T8.md) riêng với bộ đối chứng Work 1.2.0 trong `results.csv`. Xem [phép đo và giới hạn áp dụng T6b](T6b.md) và [đối chứng T10 trên demo](T10.md). Xem [phép đo P0 khi đọc nhật ký tăng dần](P0-journal.md) và [cache phiên, token ở P1](P1-cache.md). Xem [kết quả đo và quyết định về checkpoint ở P2](P2-cache.md) và [phân tích SQL của worker ở P3](P3-sql.md).
+Xem [kết quả thử nghiệm Work 1.3.0](T8.md) riêng với bộ đối chứng Work 1.2.0 trong `results.csv`. Xem [phép đo và giới hạn áp dụng T6b](T6b.md) và [đối chứng T10 trên demo](T10.md). Xem [phép đo P0 khi đọc nhật ký tăng dần](P0-journal.md) và [cache phiên, token ở P1](P1-cache.md). Xem [kết quả đo và quyết định về checkpoint ở P2](P2-cache.md) và [phân tích SQL của worker ở P3](P3-sql.md). Xem [thay đổi Assignment ở P4 và đối chứng live P5](P4-P5.md).
 
 ## Tiêu chí chấm
 
