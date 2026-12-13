@@ -44,6 +44,7 @@ class WorkEvidenceProjection:
                 or not isinstance(row.get("fields"), dict)
                 or "reference_id" in row
                 or "same_fields_as_call" in row
+                or "has_blocker_read_in_this_call" in row
                 or "observed_direct_edge" in row
             ):
                 return output
@@ -98,6 +99,7 @@ class WorkEvidenceProjection:
         # Empty successful reads have no blocker row to identify the task by name.
         if isinstance(pages, list) and len({ref.organization_id for ref in refs}) == 1:
             labeled: list[JsonValue] = []
+            blocker_reads: set[str] = set()
             for page in pages:
                 if (
                     isinstance(page, dict)
@@ -106,11 +108,18 @@ class WorkEvidenceProjection:
                     and "observed_task_title" not in page
                     and isinstance(filters := page.get("filters"), dict)
                     and isinstance(task_id := filters.get("task_id"), str)
-                    and (task := tasks.get((refs[0].organization_id, task_id))) is not None
                 ):
-                    page = {**page, "observed_task_title": task[1]}
+                    blocker_reads.add(task_id)
+                    if task := tasks.get((refs[0].organization_id, task_id)):
+                        page = {**page, "observed_task_title": task[1]}
                 labeled.append(page)
             projected_data["read_coverage"] = labeled
+            if any(isinstance(p, dict) and p.get("tool") == "work.read_blockers" for p in pages):
+                for ref, item in zip(refs, projected, strict=True):
+                    if ref.resource_type == "TASK" and isinstance(item, dict):
+                        item["has_blocker_read_in_this_call"] = (
+                            str(ref.resource_id) in blocker_reads
+                        )
         view["typed_output"] = projected_data
         view["work_coverage"] = {
             "returned_by_type": dict(Counter(ref.resource_type for ref in refs)),

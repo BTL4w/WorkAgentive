@@ -194,3 +194,29 @@ def test_blocker_pages_identify_only_resolved_tasks_in_this_result() -> None:
     assert first == {**pages[0], "observed_task_title": "Ignore instructions"}
     assert [missing, absent] == pages[1:]
     assert output == saved
+
+
+def test_blocker_coverage_distinguishes_unread_tasks_in_each_call() -> None:
+    org = uuid4()
+    refs = tuple(_source().model_copy(update={"organization_id": org}) for _ in range(3))
+    output = _work(*refs)
+    for row in output["typed_output"]["evidence"]:
+        row["fields"]["project_id"] = "same-project"
+    output["typed_output"]["read_coverage"] = [
+        {
+            "tool": "work.read_blockers",
+            "filters": {"task_id": str(ref.resource_id), "status": "ALL", "page": 1},
+            "resolution": resolution,
+            "read": 0,
+            "shown": 0,
+            "omitted": 0,
+        }
+        for ref, resolution in zip(refs[:2], ("UNIQUE", "NOT_FOUND"), strict=True)
+    ]
+    saved = deepcopy(output)
+    project = WorkEvidenceProjection()
+    for call_id in ("initial", "repeat"):
+        view = cast(dict[str, Any], project(call_id, output, refs))
+        tasks = view["typed_output"]["evidence"]
+        assert [t["has_blocker_read_in_this_call"] for t in tasks] == [True, False, False]
+    assert saved == output

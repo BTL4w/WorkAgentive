@@ -234,6 +234,7 @@ class WorkInvestigation:
         self.next_task_ids: set[str] = set()
         self.declarations: dict[str, ToolSchema] = {}
         self.excess_calls: set[str] = set()
+        self.empty_blocker_refs: tuple[ContextReference, ...] = ()
 
     async def run(self, gateway: NativeToolGateway | None) -> GoalDirectedAgentResult:
         if gateway is None:
@@ -367,6 +368,11 @@ class WorkInvestigation:
                     "items": (*self.prompt, *history, *tool_repair_items, final_only, *repair),
                 }
             )
+        self.empty_blocker_refs = (
+            () if tool_repair_items or repair_hint else self._empty_blocker_refs(history)
+        )
+        if self.empty_blocker_refs and not request.tools:
+            raise SpecialistLoopStop("WORK_VERIFIED_EVIDENCE_ONLY")
         # A final-only generation cannot gather more facts. Let the parent synthesize
         # small verified reads once, using the same authorization path as fallback.
         if (
@@ -386,6 +392,60 @@ class WorkInvestigation:
                 }
             )
         return request
+
+    def _empty_blocker_refs(self, history: tuple[ToolItem, ...]) -> tuple[ContextReference, ...]:
+        # A handoff may include tasks checked in a previous delegation. Bind only
+        # exhaustive empty reads in this call to their authorized input references.
+        if (
+            not self.pages
+            or self.evidence
+            or sum(item.kind == "tool_result" for item in history) != len(self.pages)
+        ):
+            return ()
+        tasks = {
+            str(ref.resource_id): ref
+            for ref in self.handoff.context_references
+            if ref.resource_type.upper() == "TASK"
+        }
+        checked: list[ContextReference] = []
+        for page, _ in self.pages:
+            task_id = page.filters.get("task_id")
+            if (
+                page.tool != "work.read_blockers"
+                or page.resolution != "UNIQUE"
+                or page.filters.get("page") != 1
+                or page.filters.get("status") != "ALL"
+                or page.read
+                or page.next_page is not None
+                or page.page_limited
+                or page.depth_limited
+                or not isinstance(task_id, str)
+                or task_id not in tasks
+            ):
+                return ()
+            checked.append(tasks.pop(task_id))
+        return tuple(checked)
+
+    def _empty_blocker_result(self) -> GoalDirectedAgentResult:
+        result = self.result(
+            WorkIntelligenceOutput(
+                question_kind=WorkQuestionKind.EVIDENCE,
+                claims=(),
+                evidence=(),
+                needs_clarification=False,
+                limitations=(
+                    "Đã kiểm tra từng task trong read_coverage. Không ghi nhận blocker nào "
+                    "trên các task đó tại thời điểm đọc."
+                    if self.handoff.locale == "vi"
+                    else "Each task in read_coverage was checked and had no blockers at read time.",
+                ),
+            ),
+            AgentRunStatus.COMPLETED,
+            "WORK_VERIFIED_EVIDENCE_ONLY",
+        )
+        # Revalidate the task references on replay and publication. Never invent
+        # a blocker row or a claim about the rest of the project.
+        return result.model_copy(update={"evidence": self.empty_blocker_refs})
 
     def _can_return_records(self, history: tuple[ToolItem, ...]) -> bool:
         # Keep clarification, pagination, risk verification and non-scalar data
@@ -770,6 +830,8 @@ class WorkInvestigation:
         for item in evidence:
             await self.revalidate_risk(item)
         if output.needs_clarification:
+            if self.empty_blocker_refs:
+                return self._empty_blocker_result()
             return self.result(output, AgentRunStatus.AWAITING_INPUT, "WORK_CLARIFICATION_REQUIRED")
         return self.result(
             output,
@@ -794,6 +856,8 @@ class WorkInvestigation:
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
+        if safe_code == "WORK_VERIFIED_EVIDENCE_ONLY" and self.empty_blocker_refs:
+            return self._empty_blocker_result()
         # Discard unsupported claims. Only observed records may survive failed repair.
         rejected_decision = (
             self.manifest.agent.version == INVESTIGATION_WORK_VERSION
@@ -877,10 +941,11 @@ class WorkInvestigation:
             if any(page.tool == "work.read_blockers" for page in coverage):
                 limits.append(
                     "Chỉ các trang blocker có resolution UNIQUE xác minh được task và bộ lọc "
-                    "tương ứng. NOT_FOUND là chưa xác minh, kể cả khi read bằng 0."
+                    "tương ứng. NOT_FOUND hoặc thiếu trang cho một task nghĩa là lượt này "
+                    "chưa xác minh blocker của task đó."
                     if vi
                     else "Only UNIQUE blocker pages verify the task and filters in read_coverage. "
-                    "NOT_FOUND remains unverified even when read is zero."
+                    "A missing page or NOT_FOUND leaves that task unverified in this call."
                 )
                 has_edges = any(item.resource_type == "DEPENDENCY" for item in output.evidence)
                 if not has_edges and not any(
@@ -888,10 +953,10 @@ class WorkInvestigation:
                 ):
                     limits.append(
                         "Lượt đọc này chưa kiểm tra đồ thị phụ thuộc. Chưa xác định được "
-                        "có hay không có quan hệ phụ thuộc hoặc tác động dây chuyền."
+                        "các task độc lập hay phụ thuộc nhau, hoặc có tác động dây chuyền."
                         if vi
-                        else "This investigation did not check the graph. Whether dependency edges "
-                        "or downstream impacts exist is unknown."
+                        else "This investigation did not check the graph. Task independence, "
+                        "dependency edges and downstream impacts remain unverified."
                     )
                 elif not has_edges:
                     limits.append(

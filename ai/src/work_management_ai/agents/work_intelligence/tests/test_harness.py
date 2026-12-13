@@ -1410,3 +1410,129 @@ async def test_investigation_pages_and_verified_sources(
         first = data["read_coverage"][0]
         assert first["read"] == 20 and first["omitted"] > 0 and first["next_page"] == 2
         assert first["shown"] == sum(t.evidence_id in data["untrusted_data"] for t in tasks[:20])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "empty",
+        "final_only",
+        "not_found",
+        "filtered",
+        "later",
+        "more",
+        "limited",
+        "partial",
+        "revoked",
+        "handoff",
+    ],
+)
+async def test_empty_blocker_handoff(case: str) -> None:
+    actor = _actor()
+    legacy = _handoff(actor, question="Check blockers on the remaining tasks.")
+    refs = tuple(
+        ContextReference(
+            reference_id=uuid4(),
+            organization_id=actor.organization_id,
+            resource_type="TASK",
+            resource_id=uuid4(),
+            version=1,
+            observed_at=_NOW,
+        )
+        for _ in range(4 if case == "partial" else 3)
+    )
+    goal = AgentHandoffV2.model_validate(
+        {
+            **legacy.model_dump(
+                exclude={"schema_version", "typed_input", "objective", "capability"}
+            ),
+            "target_agent_version": "1.3.0",
+            "locale": "en",
+            "timezone": "UTC",
+            "source_turn_ref": uuid4(),
+            "context_references": refs,
+            "brief": DelegationBrief(objective=legacy.objective, expected_result="Blocker records"),
+            "budget": legacy.budget.model_copy(
+                update={"max_tool_calls": 3 if case == "final_only" else 5, "max_model_attempts": 5}
+            ),
+        }
+    )
+    response = _tool_result(resolution="NOT_FOUND" if case == "not_found" else "UNIQUE")
+    if case == "more":
+        response.typed_output["next_page"] = 2
+    if case == "limited":
+        response.typed_output["page_limited"] = True
+    executor = RecordingToolExecutor({"work.read_blockers": response})
+
+    class Actors:
+        async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
+            return ResolvedActorContext(**reference.model_dump(), role="MANAGER", is_active=True)
+
+    class Access:
+        async def verify(self, handoff: AgentHandoffV2) -> None:
+            assert handoff.context_references == refs
+            if case == "revoked" and len(executor.requests) == 3:
+                raise ValueError("WORK_CONTEXT_DENIED")
+
+    steps: list[object] = [
+        {
+            "tool_call": {
+                "call_id": f"read-{i}",
+                "name": "work__read_blockers",
+                "arguments": {
+                    "task_id": str(ref.resource_id),
+                    "status": "OPEN" if case == "filtered" else "ALL",
+                    "page": 2 if case == "later" else 1,
+                },
+            }
+        }
+        for i, ref in enumerate(refs[-3:])
+    ]
+    steps.append(
+        {
+            "final": {
+                "question_kind": "RISK",
+                "claims": [],
+                "clarification_question": None if case == "handoff" else "Which blockers?",
+                "requested_handoff": (
+                    {"target_capability": "risk.explain", "objective": "Explain task risk"}
+                    if case == "handoff"
+                    else None
+                ),
+            }
+        }
+    )
+    fixtures = {f"work_intelligence.en.step:{i}": item for i, item in enumerate(steps, 1)}
+    gateway = MockModelGateway(
+        fixtures=fixtures, usage_fixtures={key: ModelUsage(500, 60) for key in fixtures}
+    )
+    result = await WorkIntelligenceHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        native_gateway=gateway,
+        tool_executor=executor,
+        actor_resolver=Actors(),
+        goal_access=Access(),
+    ).run(goal)
+    output = _output(result)
+    if case == "revoked":
+        assert result.status is AgentRunStatus.FAILED
+        assert not result.evidence and not output.read_coverage
+    elif case == "handoff":
+        assert result.requested_handoff is not None
+        assert result.requested_handoff.target_capability == "risk.explain"
+    elif case in {"empty", "final_only", "partial"}:
+        assert result.status is AgentRunStatus.COMPLETED
+        expected = refs[-3:]
+        assert result.evidence == expected
+        assert not output.needs_clarification and not output.claims and not output.evidence
+        assert [page.filters["task_id"] for page in output.read_coverage] == [
+            str(ref.resource_id) for ref in expected
+        ]
+        assert all(page.read == page.shown == page.omitted == 0 for page in output.read_coverage)
+        assert any("no blockers" in limit for limit in output.limitations)
+        if case == "final_only":
+            assert len(gateway.step_requests) == 3
+    else:
+        assert result.status is AgentRunStatus.AWAITING_INPUT
+        assert not result.evidence
