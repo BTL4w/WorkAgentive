@@ -196,6 +196,10 @@ def _visible(value: JsonValue, *, arguments: bool) -> None:
             _visible(item, arguments=arguments)
 
 
+def validate_output_visibility(output: BaseModel) -> None:
+    _visible(output.model_dump(mode="json"), arguments=False)
+
+
 class ToolPipeline:
     def __init__(
         self,
@@ -628,7 +632,7 @@ class ToolPipeline:
             output = tool.output_contract.model_validate_json(
                 value.output.model_dump_json(), strict=True
             )
-            _visible(output.model_dump(mode="json"), arguments=False)
+            validate_output_visibility(output)
             if tool.reference == "load_skill@1" and isinstance(output, LoadedSkill):
                 if value.loaded_skill != output.pin:
                     raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)

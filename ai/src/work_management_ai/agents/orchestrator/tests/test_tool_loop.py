@@ -2810,3 +2810,141 @@ async def test_verifier_aborts_rejected_preview_before_repair() -> None:
     assert result.output.status is OrchestratorStatus.COMPLETED
     assert transitions == ["Unverified", "flush", "abort", "Verified", "flush"]
     assert [block.model_dump().get("text") for block in result.output.blocks] == ["Verified"]
+
+
+def _work_call(call_id: str, objective: str) -> dict[str, object]:
+    return {
+        "tool_call": {
+            "call_id": call_id,
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": "work_intelligence",
+                "objective": objective,
+                "expected_result": "Verified facts",
+            },
+        }
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True], ids=["narrower-work-goal", "partial-answer"])
+async def test_evidence_after_overflow(partial: bool) -> None:
+    ref_id, project = uuid4(), uuid4()
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2)
+        if ctx.call_id == "large":
+            raise ToolPolicyError("TOOL_OUTPUT_LIMIT", terminal=True)
+        ref = ContextReference(
+            reference_id=ref_id,
+            organization_id=ctx.scope.organization_id,
+            resource_type="project",
+            resource_id=project,
+            version=1,
+            observed_at=_NOW,
+        )
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.WORK_INTELLIGENCE,
+                agent_version="1.2.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="work.answer_question",
+                status=AgentRunStatus.COMPLETED,
+                summary="Project Alpha",
+                evidence=(ref,),
+                stop_reason="VERIFIED",
+            ),
+            evidence=(ref,),
+        )
+
+    large = _work_call("large", "Investigate all projects and blockers")
+    small = _work_call("small", "Identify the current project")
+    answer = "Project Alpha. The blockers could not be verified."
+    final = _answer_fixture(
+        answer,
+        citations=[
+            {
+                "evidence_id": str(ref_id),
+                "resource_type": "project",
+                "resource_id": str(project),
+                "version": 1,
+            }
+        ],
+    )
+    backend = _SimpleToolBackend(delegate)
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(small, large, final) if partial else (large, small, final),
+        backends={"delegate_agent@2": backend},
+        locale="en",
+        message="Identify the project and blockers",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert result.output.evidence_call_ids == ("small",)
+    assert result.output.blocks[0].model_dump()["summary"] == answer
+    failure = gateway.step_requests[2 if partial else 1].items[-1]
+    assert failure.call_id == "large"
+    assert failure.content == {"status": "FAILED", "safe_code": "TOOL_OUTPUT_LIMIT"}
+    assert len(backend.calls) == 2
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_after", [1, 2])
+async def test_repeat_overflow_stops_after_restart(
+    interrupt_after: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from work_management_ai.runtime.tool_loop_contracts import RunLease
+
+    async def overflow(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        raise ToolPolicyError("TOOL_OUTPUT_LIMIT", terminal=True)
+
+    backend = _SimpleToolBackend(overflow)
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=tuple(_work_call(key, "Check all blockers") for key in ("first", "second")),
+        backends={"delegate_agent@2": backend},
+        message="Investigate blockers",
+    )
+    checkpoint = store.checkpoint
+
+    async def interrupt(scope: RunScope, state: ToolLoopCheckpoint, *, lease: RunLease) -> None:
+        await checkpoint(scope, state, lease=lease)
+        if sum(r.kind == "tool.failed" for r in store.records) == interrupt_after:
+            raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "checkpoint", interrupt)
+        with pytest.raises(asyncio.CancelledError):
+            await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "NO_PROGRESS_LIMIT"
+    assert result.output.blocks[0].model_dump()["code"] == "TOOL_OUTPUT_LIMIT"
+    assert len(gateway.step_requests) == len(backend.calls) == 2
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("different_goal", [True, False], ids=["new-goal", "intervening-error"])
+async def test_overflow_requires_consecutive_matching_failures(different_goal: bool) -> None:
+    async def reject(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        code = (
+            "DELEGATION_CLARIFICATION_REQUIRED" if ctx.call_id == "other" else "TOOL_OUTPUT_LIMIT"
+        )
+        raise ToolPolicyError(code, terminal=True)
+
+    calls = [_work_call("first", "Check all blockers")]
+    if not different_goal:
+        calls.append(_work_call("other", "Check all blockers"))
+    calls.append(_work_call("last", "Check one task" if different_goal else "Check all blockers"))
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(*calls, _answer_fixture("I could not verify the blockers.")),
+        backends={"delegate_agent@2": _SimpleToolBackend(reject)},
+        message="Investigate blockers",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert (await orch.budget.remaining(scope)).usage.handoffs == len(calls)
+    gateway.assert_complete()

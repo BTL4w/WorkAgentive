@@ -311,3 +311,23 @@ Task, dự án, blocker và quan hệ phụ thuộc giữ nguyên phiên bản. 
 Cả 15 job đều hoàn tất trong một lần nhận. Không ghi nhận TOOL_OUTPUT_LIMIT trên UI. Trong 5 lượt không nêu được blocker, 3 lượt Work thiếu dữ liệu rủi ro, 1 lượt cần làm rõ và 1 lượt dừng ở TOOL_BUDGET_DENIED dù Work đã có nguồn. Kiểm tra 171 operation model gồm 5 câu chào, không thiếu usage trong sổ PostgreSQL. Lúc 11:54 giờ Việt Nam, OpenRouter báo `usage_daily` của khóa là **0,037376756 USD**. Đây là tổng ngày tại thời điểm kiểm tra, gồm cả tác vụ nền. Không có số dư đầu kỳ để tách hóa đơn riêng của đợt này.
 
 **Chưa đủ bằng chứng để phát hành.** Dựng lại 14 kết quả Work đã hoàn tất từ dữ liệu child cho kích thước 11.456–15.592 byte trước và sau T1. Không mẫu live nào kích hoạt thu gọn. Work trả tối đa hai liên kết phụ thuộc trong các trường nguồn, chưa chứng minh đầy đủ đồ thị. Điểm 10/15 chỉ đánh giá nguyên nhân gốc. Các đối chứng đổi tên, đóng blocker và chỉ dẫn giả chưa chạy qua provider thật. T2 cần xử lý settlement của S2. Việc thu thập đủ dữ kiện và chừa lượt tổng hợp thuộc nhóm cải tiến điều tra P0.
+
+## 9. T2 · Phục hồi khi kết quả Work vẫn quá lớn
+
+Đối chứng là commit `b4b86a3` của mục 8. Chạy lại hai fixture qua worker với PostgreSQL riêng và gateway giả. Dùng lệnh integration ở mục 8 kèm `-k test_worker_large_work_result`. Bỏ `xfail` để kiểm tra cả hai ca sau đúng một lần worker nhận job.
+
+| Chỉ số | S1 sau T2 | S2 trước T2 | S2 sau T2 |
+|---|---|---|---|
+| Byte trước → sau thu gọn | 16.683 → 12.983 | 20.085 → 16.385 | 20.085 → 16.385 |
+| Số lần chạy Work | 1 | 1 | 1 |
+| Kết quả bước giao việc | COMPLETED | Chưa chốt | FAILED, TOOL_OUTPUT_LIMIT |
+| Job chat | COMPLETED sau 1 lần | FAILED sau 3 lần | COMPLETED sau 1 lần |
+| Request model thứ hai | Đủ 13 nguồn | Không có | Chỉ trạng thái lỗi và mã an toàn cho lần gọi này |
+
+T2 giữ trần 16.384 byte. Adapter chỉ chốt lỗi dung lượng khi kết quả Work chỉ đọc đã hoàn tất, không có thao tác chờ hoặc hiệu ứng ghi, đồng thời vượt qua kiểm tra schema và quyền truy cập nguồn. Lần phát lại cùng invocation dùng kết quả đã lưu. Orchestrator có thể chọn mục tiêu hẹp hơn hoặc trả lời một phần từ bằng chứng còn hợp lệ.
+
+Trước khi gửi request kế tiếp, `prepare_step` kiểm tra hai lần gọi khác nhau gần nhất đã chốt trong nhật ký của lượt hiện tại. Hai lỗi dung lượng liên tiếp cùng tool, phiên bản và dấu vân tay tham số dẫn đến `NO_PROGRESS_LIMIT`. Kiểm tra ở đây bao phủ cả khởi động lại ngay sau lần chốt thứ hai. Thay đổi tham số vẫn chịu ngân sách ban đầu.
+
+Đây là kiểm chứng runtime. Các ca mock không đánh giá khả năng tự chọn phương án của model thật. Chưa đo lại tỷ lệ tìm đúng nguyên nhân gốc trên UI sau T2.
+
+**Kiểm thử ngày 13/12/2026** — 172 test tập trung vào T2 đạt. Toàn bộ suite AI offline đạt 1.480 test, loại 17 test theo marker. Ba module integration với PostgreSQL và Redis đạt 64/64, không còn xfail. Đánh giá Orchestrator đạt 12 ca mock và 40 ca context tiên quyết. Ruff, format và Pyright đạt trên phần thay đổi.

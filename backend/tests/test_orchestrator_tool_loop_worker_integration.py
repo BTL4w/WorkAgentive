@@ -275,7 +275,6 @@ async def test_worker_large_work_result(
         build_candidate_artifacts,
         register_candidate_specialists,
     )
-    from app.modules.assistant.domain.session import SessionError
     from work_management_ai.evaluation.work_observation import work_observation
     from work_management_ai.runtime import delegation
     from work_management_ai.runtime.contracts import (
@@ -442,52 +441,23 @@ async def test_worker_large_work_result(
             reference_check=verify,
         )
         execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
-        errors: list[str] = []
-        attempts: list[tuple[int, str, str | None]] = []
-
-        async def execute(*, job: AssistantJob, worker_id: str) -> None:
-            try:
-                await execution.execute(job=job, worker_id=worker_id)
-            except Exception as error:
-                leaf: BaseException = error
-                while isinstance(leaf, BaseExceptionGroup):
-                    leaf = cast(BaseExceptionGroup[BaseException], leaf).exceptions[0]
-                errors.append(type(leaf).__name__)
-                if isinstance(leaf, SessionError) and leaf.args == ("INTERVAL_OPERATIONS_PENDING",):
-                    errors[-1] += ":INTERVAL_OPERATIONS_PENDING"
-                raise
-
         worker = AssistantJobService(
-            transaction_factory=transactions, handler=execute, organization_scopes={organization_id}
+            transaction_factory=transactions,
+            handler=execution.execute,
+            organization_scopes={organization_id},
         )
         params = {"run": submitted.run.id}
-        job_state = None
-        for _ in range(submitted.job.max_attempts):
-            assert await worker.run_once(worker_id="work-test", organization_id=organization_id)
-            async with engine.begin() as connection:
-                job_state = (
-                    await connection.execute(
-                        text(
-                            "SELECT status,attempt_count,safe_error_code FROM assistant_jobs "
-                            "WHERE orchestration_run_id=:run"
-                        ),
-                        params,
-                    )
-                ).one()
-                attempts.append(
-                    (job_state.attempt_count, job_state.status, job_state.safe_error_code)
-                )
-                # Advance only this fixture's retry clock without touching the lease.
-                if job_state.status != "QUEUED":
-                    break
+        assert await worker.run_once(worker_id="work-test", organization_id=organization_id)
+        async with engine.connect() as connection:
+            job_state = (
                 await connection.execute(
                     text(
-                        "UPDATE assistant_jobs SET available_at=now() "
-                        "WHERE orchestration_run_id=:run"
+                        "SELECT status,attempt_count,safe_error_code FROM assistant_jobs "
+                        "WHERE orchestration_run_id=:run AND job_type='assistant.turn.execute'"
                     ),
                     params,
                 )
-        async with engine.connect() as connection:
+            ).one()
             events = (
                 await connection.execute(
                     text(
@@ -518,17 +488,15 @@ async def test_worker_large_work_result(
                     params,
                 )
             ).all()
-        assert job_state is not None
+        assert tuple(job_state) == ("COMPLETED", 1, None)
         (child,) = children
         (handoff,) = handoffs
         assert child.status == "COMPLETED"
         assert child.parent_agent_run_id is not None
         assert len(dispatches) == 1
-        assert len(sizes) == len(attempts)
-        assert len(set(sizes)) == 1
+        assert len(sizes) == 1
         settlements = [e.settlement_status for e in events if e.settlement_status]
 
-        # One physical dispatch. Worker retries only replay the saved child.
         record_property(
             "work_dispatch",
             {
@@ -540,26 +508,24 @@ async def test_worker_large_work_result(
                 "output_bytes_before": sizes[0][0],
                 "output_bytes_after": sizes[0][1],
                 "safe_codes": [e.safe_code for e in events if e.safe_code],
-                "attempts": attempts,
-                "errors": errors,
+                "attempts": job_state.attempt_count,
                 "settlements": settlements,
                 "model_requests": len(gateway.step_requests),
             },
         )
         if overflow:
             assert sizes[0][1] == 16_385
-            if job_state.status == "FAILED":
-                assert len(attempts) == submitted.job.max_attempts
-                assert all(code == "ASSISTANT_EXECUTION_FAILED" for _, _, code in attempts)
-                assert len(gateway.step_requests) == 1
-                assert not handoff.closed
-                assert not settlements
-                assert [(e.kind, e.safe_code) for e in events if e.safe_code] == [
-                    ("tool.denied", "TOOL_OUTPUT_LIMIT")
-                ]
-                assert errors == ["SessionError:INTERVAL_OPERATIONS_PENDING"] * len(attempts)
-                pytest.xfail("T2: started Work invocation has no FAILED settlement")
             assert settlements == ["FAILED"]
+            assert [(e.kind, e.safe_code) for e in events if e.safe_code] == [
+                ("tool.failed", "TOOL_OUTPUT_LIMIT")
+            ]
+            failure = gateway.step_requests[-1].items[-1]
+            assert failure.call_id == "work"
+            assert failure.content == {"status": "FAILED", "safe_code": "TOOL_OUTPUT_LIMIT"}
+            assert all(
+                str(ref.reference_id) not in gateway.step_requests[-1].model_dump_json()
+                for ref in allowed
+            )
         else:
             assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]
@@ -569,8 +535,6 @@ async def test_worker_large_work_result(
                 for ref in allowed
             )
         assert handoff.closed
-        assert attempts == [(1, "COMPLETED", None)]
-        assert not errors
         assert len(gateway.step_requests) == 2
         gateway.assert_complete()
     finally:

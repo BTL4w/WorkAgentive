@@ -883,3 +883,24 @@ async def test_expiry_preserves_wait_from_log_before_checkpoint() -> None:
     assert history.status == "CONTEXT_EXPIRED"
     assert history.pending_wait == wait
     assert history.pending_call == desc
+
+
+@pytest.mark.asyncio
+async def test_overflow_history_has_code_without_facts() -> None:
+    f = Fixture()
+    _, _, refs = f.context_pair()
+    call, _ = f.pair()
+    # Replace the fixture's completed/observed events with a payload-free failure.
+    del f.records[-2:]
+    f.event(
+        "tool.failed",
+        invocation=call,
+        settlement=SettledInvocation(status="FAILED", safe_code="TOOL_OUTPUT_LIMIT"),
+    )
+    history = await f.project()
+    assert history.status == "READY"
+    assert history.evidence == refs
+    assert history.items[-1].call_id == call.call_id
+    assert history.items[-1].content == {"status": "FAILED", "safe_code": "TOOL_OUTPUT_LIMIT"}
+    f.access.revoked = True
+    assert (await f.project()).status == "CONTEXT_REVOKED"

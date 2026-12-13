@@ -24,6 +24,7 @@ from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIF
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
+from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -72,6 +73,7 @@ from work_management_ai.runtime.tool_pipeline import (
     TOOL_OUTPUT_MAX_BYTES,
     ToolPolicyError,
     tool_output_size_bytes,
+    validate_output_visibility,
 )
 from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryError
 from work_management_ai.tools.context.contracts import ContextRef
@@ -1713,6 +1715,18 @@ class DelegationAdapterV2:
             and value.requested_handoff is None
         ):
             value = _compact_work_references(value)
+            if tool_output_size_bytes(value) > TOOL_OUTPUT_MAX_BYTES:
+                # Only a verified, completed read may close the invocation without a payload.
+                if any(
+                    ref.organization_id != context.scope.organization_id for ref in value.evidence
+                ):
+                    raise DelegationError("TENANT_MISMATCH", stop_segment=True)
+                validate_output_visibility(value)
+                WorkIntelligenceOutput.model_validate_json(json.dumps(value.typed_output))
+                await self.revalidate_result(
+                    context, BackendToolResult(output=value, evidence=result.evidence)
+                )
+                raise DelegationError("TOOL_OUTPUT_LIMIT", terminal=True)
         return BackendToolResult(output=value, evidence=value.evidence)
 
 

@@ -94,7 +94,7 @@ from work_management_ai.runtime.session_history import (
     ToolResultPayload,
     model_history_bytes,
 )
-from work_management_ai.runtime.session_log import EventDraft, SessionLogPort
+from work_management_ai.runtime.session_log import EventDraft, SessionLogPort, SessionRecord
 from work_management_ai.runtime.skill_loading import SkillLoader, SkillLoadingError
 from work_management_ai.runtime.tool_catalog import PreparedToolSet, ToolCatalog, ToolCatalogError
 from work_management_ai.runtime.tool_loop_contracts import (
@@ -723,6 +723,31 @@ class OrchestratorRunner:
         return run
 
 
+def _repeated_delegation_overflow(records: tuple[SessionRecord, ...]) -> bool:
+    """Compare the two latest distinct settlements, ignoring diagnostics and replay."""
+    latest = None
+    for record in reversed(records):
+        settlement = record.settlement
+        if settlement is None:
+            continue
+        call = record.invocation
+        if (
+            call is None
+            or call.tool_reference != "delegate_agent@2"
+            or settlement.status != "FAILED"
+            or settlement.safe_code != "TOOL_OUTPUT_LIMIT"
+        ):
+            return False
+        if latest is None:
+            latest = call
+        elif call.invocation_id != latest.invocation_id:
+            return (
+                call.tool_version == latest.tool_version
+                and call.arguments_fingerprint == latest.arguments_fingerprint
+            )
+    return False
+
+
 class _GraphHandlers:
     def __init__(self, orchestrator: OrchestratorRunner, run: _SegmentRun) -> None:
         self._orch = orchestrator
@@ -947,6 +972,15 @@ class _GraphHandlers:
             return {
                 "fallback_code": projected.status,
                 "fallback_stop_reason": projected.status,
+                "route": "fallback",
+            }
+
+        # Check durable outcomes before the next model request, including after a restart
+        # between committing a failure and observing it in the graph.
+        if _repeated_delegation_overflow(records):
+            return {
+                "fallback_code": "TOOL_OUTPUT_LIMIT",
+                "fallback_stop_reason": "NO_PROGRESS_LIMIT",
                 "route": "fallback",
             }
 

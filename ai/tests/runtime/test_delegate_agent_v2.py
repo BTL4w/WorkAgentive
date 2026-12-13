@@ -804,3 +804,94 @@ def test_distinct_artifact_survives() -> None:
     ):
         distinct = output.model_copy(update={"artifact_refs": artifacts})
         assert _compact_work_references(distinct) == distinct
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "revoked", "tenant", "invalid"])
+async def test_oversized_read_is_settled_once(failure: str | None) -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolCall
+    from work_management_ai.runtime.tool_pipeline import tool_output_size_bytes
+
+    orch, _, scope, lease, _, store, *_ = make_harness(responses=())
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
+    sample = work_observation(scope, 16_683)
+    size = 16_683 + 16_385 - tool_output_size_bytes(_compact_work_references(sample))
+    sample = work_observation(scope, size)
+    dispatches: list[str] = []
+
+    class Work:
+        async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            dispatches.append(handoff.idempotency_key)
+            refs = sample.evidence
+            if failure == "tenant":
+                refs = (refs[0].model_copy(update={"organization_id": uuid4()}), *refs[1:])
+            return uuid4(), GoalDirectedAgentResult(
+                agent_id=sample.agent_id,
+                agent_version=handoff.target_agent_version,
+                status=sample.status,
+                resolved_action=sample.resolved_action,
+                typed_output={"invalid": "x" * 17_000}
+                if failure == "invalid"
+                else sample.typed_output,
+                evidence=refs,
+                stop_reason=sample.stop_reason,
+            )
+
+        async def reconcile(self, handoff: AgentHandoffV2) -> None:
+            raise AssertionError("A settled invocation must not run the specialist again")
+
+    async def check(current: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        assert current == scope
+        if failure == "revoked":
+            raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
+
+    orch.pipeline.backends["delegate_agent@2"] = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        references=VerifiedDelegationReferences(
+            scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+        ),
+        runners={AgentId.WORK_INTELLIGENCE: Work()},
+    )
+    call = ToolCall(
+        call_id="large",
+        name="delegate_agent",
+        arguments={
+            "agent_id": "work_intelligence",
+            "objective": "Investigate",
+            "expected_result": "Evidence",
+        },
+    )
+    admitted = orch.catalog.prepare(scope, model_ref=orch.model_ref)
+    binding = CandidateBudget(scope=scope, lease=lease, store=orch.budget, interval_id=uuid4())
+    try:
+        with candidate_budget(binding):
+            first = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            assert len(dispatches) == 1
+            assert first.kind == "REJECTED"
+            if failure:
+                assert first.stop_segment
+                assert (
+                    first.safe_code
+                    == {
+                        "revoked": "DELEGATION_CONTEXT_DENIED",
+                        "tenant": "TENANT_MISMATCH",
+                        "invalid": "TOOL_OUTPUT_INVALID",
+                    }[failure]
+                )
+                assert not any(r.settlement for r in store.records)
+                return
+            assert first.safe_code == "TOOL_OUTPUT_LIMIT" and not first.stop_segment
+            replay = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            assert replay == first
+    finally:
+        admitted.close()
+    assert len(dispatches) == 1
+    assert [r.settlement.status for r in store.records if r.settlement] == ["FAILED"]
+    assert all("source-1" not in str(payload) for payload in store.payloads.values())
