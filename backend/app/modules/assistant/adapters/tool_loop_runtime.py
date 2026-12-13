@@ -426,6 +426,7 @@ class CandidateBackends:
     backends: Mapping[str, RecoverableToolBackend]
     specialists: Callable[[RunScope], tuple[tuple[AgentId, str], ...]] | None = None
     observe: Callable[[tuple[ContextReference, ...]], None] | None = None
+    prior_reads: Callable[[RunScope, tuple[ContextReference, ...]], None] | None = None
 
 
 type BackendFactory = Callable[
@@ -763,6 +764,7 @@ class ToolLoopTurnExecutor:
             prompt_version=pin.prompt_version,
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
+            prior_read_sink=specialized.prior_reads,
             preview_factory=preview_factory,
             retrieval_projection=(
                 _CandidateRetrievalProjection(actor, recorder, self._block_projector)
@@ -1021,7 +1023,7 @@ class ToolLoopTurnExecutor:
         message = MessagePayload.model_validate(await log.get_payload(scope, payload_ref))
         if message.role != "assistant" or message.verified_publication is None:
             raise SessionError("PUBLICATION_RECEIPT_INVALID")
-        await access.assert_refs(scope, message.references)
+        await access.assert_refs(scope, (*message.references, *message.inherited_references))
         publication = message.verified_publication
         output = publication.get("output")
         blocks = output.get("blocks") if isinstance(output, dict) else None

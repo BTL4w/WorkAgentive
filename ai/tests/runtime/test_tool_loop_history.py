@@ -981,3 +981,123 @@ async def test_token_fit_preserves_authorization_and_full_latest_pair() -> None:
         compactable_tools=tools, request_fits=lambda _, compact, __: revoke(compact)
     )
     assert denied.status == "CONTEXT_REVOKED" and not denied.items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "same_project",
+        "changed_version",
+        "expired",
+        "ambiguous",
+        "inherited",
+        "unverified",
+        "unversioned",
+        "tight",
+        "omitted",
+        "stale",
+    ],
+)
+async def test_prior_read_targets_require_visible_verified_current_sources(case: str) -> None:
+    f = Fixture()
+    objective = f.payload({"role": "user", "text": "Current goal"})
+    f.checkpoint = f.checkpoint.model_copy(update={"objective_ref": objective})
+    prior_scope = f.scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+    ref = ContextReference(
+        reference_id=uuid4(),
+        organization_id=f.scope.organization_id,
+        resource_type="PROJECT" if case in {"same_project", "changed_version"} else "TASK",
+        resource_id=uuid4(),
+        version=None if case == "unversioned" else 3,
+        observed_at=f.now,
+    )
+    refs = [ref]
+    if case == "ambiguous":
+        refs.append(ref.model_copy(update={"reference_id": uuid4(), "resource_id": uuid4()}))
+    if case in {"same_project", "changed_version"}:
+        refs.insert(
+            0,
+            ref.model_copy(
+                update={
+                    "reference_id": uuid4(),
+                    "resource_type": "project",
+                    "fingerprint": "overview",
+                    "version": 2 if case == "changed_version" else ref.version,
+                }
+            ),
+        )
+    prior = PriorTurn(
+        scope=prior_scope,
+        request_ref=f.payload({"role": "user", "text": "Previous goal"}),
+        response_ref=f.payload(
+            {
+                "role": "assistant",
+                "text": "Previous answer",
+                "inherited_references" if case == "inherited" else "references": refs,
+                "verified_publication": None
+                if case == "unverified"
+                else {"output": {"blocks": [{"kind": "text", "text": "Previous answer"}]}},
+            }
+        ),
+    )
+    if case == "expired":
+        f.payloads.expired.add(prior.response_ref.payload_id)
+
+    class Check(Access):
+        async def revalidate(
+            self, scope: RunScope, refs: tuple[HistoryReference, ...]
+        ) -> RevalidatedContext:
+            return RevalidatedContext(
+                allowed=True, references=refs, fresh=not (case == "stale" and ref in refs)
+            )
+
+    result = await SessionHistory(f.payloads, now=lambda: f.now).project(
+        f.scope,
+        (),
+        checkpoint=f.checkpoint,
+        access=Check(),
+        limits=HistoryLimits(max_items=1 if case == "omitted" else 3),
+        prior_turns=(prior,),
+        offer_prior_reads=True,
+        request_fits=lambda items, _compact, _omitted: (
+            case != "tight" or str(ref.reference_id) not in str(items)
+        ),
+    )
+    assert result.status == "READY"
+    assert result.evidence == ()
+    assert result.prior_read_refs == ((ref,) if case in {"valid", "same_project"} else ())
+    assert ("prior_read_refs" in str(result.items)) == (case in {"valid", "same_project"})
+    dropped = case in {"expired", "omitted", "stale"}
+    assert result.omitted_prior_turns == int(dropped)
+    assert result.prior_evidence == (() if dropped else tuple(refs))
+    assert ("Previous answer" in str(result.items)) != dropped
+
+
+@pytest.mark.asyncio
+async def test_replayed_reply_keeps_dependencies_separate_from_direct_evidence() -> None:
+    f = Fixture()
+    ref = ContextReference(
+        reference_id=uuid4(),
+        organization_id=f.scope.organization_id,
+        resource_type="PROJECT",
+        resource_id=uuid4(),
+        version=3,
+        observed_at=f.now,
+    )
+    f.event(
+        "model.completed",
+        payload_ref=f.payload(
+            {
+                "role": "assistant",
+                "text": "Earlier reply",
+                "inherited_references": [ref],
+            }
+        ),
+    )
+    replay = await f.project()
+    assert replay.status == "READY"
+    assert replay.evidence == replay.prior_read_refs == ()
+    assert replay.prior_evidence == (ref,)
+    assert (await f.project(limits=HistoryLimits(max_references=1))).status == "HISTORY_LIMIT"

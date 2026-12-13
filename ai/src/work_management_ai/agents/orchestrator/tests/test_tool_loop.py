@@ -96,6 +96,7 @@ from work_management_ai.runtime.run_budget import (
 )
 from work_management_ai.runtime.session_history import (
     HistoryLimits,
+    MessagePayload,
     PriorTurn,
     RevalidatedContext,
 )
@@ -3533,3 +3534,104 @@ async def test_v16_exhausted_segments_keep_verified_evidence_and_direct_reads() 
     assert any(tool.reference == "explore_projects@1" for tool in last.tools)
     assert "Only task status is known" in str(last.items)
     assert budget.handoffs == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict", ["allowed", "revoked", "stale", "unavailable", "incomplete", "compacted"]
+)
+async def test_prior_sources_are_checked_again_before_publication(verdict: str) -> None:
+    async def read(ctx: ToolInvocationContext, _args: BaseModel) -> BackendToolResult:
+        return BackendToolResult(
+            output=ContextReadObservation(
+                scope=ctx.scope,
+                objective_ref=ctx.scope.turn_id,
+                invocation_id=ctx.invocation_id,
+                tool_reference="read_actor_context@1",
+                tool_version=ctx.tool_version,
+                observed_at=_NOW,
+                outcome="OK",
+            )
+        )
+
+    responses: tuple[object, ...] = (_answer_fixture("Prior detail"),)
+    if verdict == "compacted":
+        responses = (
+            {
+                "tool_call": {
+                    "call_id": "identity",
+                    "name": "read_actor_context",
+                    "arguments": {"sections": ["identity"]},
+                }
+            },
+            *responses,
+        )
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=responses,
+        backends={"read_actor_context@1": _SimpleToolBackend(read)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    orch.history_limits = HistoryLimits(max_items=3)
+    earlier = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+    ref = ContextReference(
+        reference_id=uuid4(),
+        organization_id=scope.organization_id,
+        resource_type="TASK",
+        resource_id=uuid4(),
+        version=2,
+        observed_at=_NOW,
+    )
+    question = await store.put_payload(
+        earlier,
+        {"role": "user", "text": "Previous question"},
+        classification="RAW_CONTEXT",
+        kind="OBJECTIVE",
+        lease=lease,
+    )
+    answer = await store.put_payload(
+        earlier,
+        {"role": "assistant", "text": "Prior detail", "references": [ref.model_dump(mode="json")]},
+        classification="RAW_CONTEXT",
+        kind="MODEL_OUTPUT",
+        lease=lease,
+    )
+
+    class Access(_AllowContextAccess):
+        async def revalidate(self, scope: RunScope, refs: tuple[Any, ...]) -> RevalidatedContext:
+            if len(gateway.step_requests) == len(responses) and ref in refs:
+                if verdict == "unavailable":
+                    raise TimeoutError
+                return RevalidatedContext(
+                    references=() if verdict == "incomplete" else refs,
+                    allowed=verdict not in {"revoked", "compacted"},
+                    fresh=verdict != "stale",
+                )
+            return await super().revalidate(scope, refs)
+
+    orch.access = Access()
+    result = await orch.run_segment(
+        value,
+        scope=scope,
+        checkpoint=None,
+        lease=lease,
+        prior_turns=(PriorTurn(scope=earlier, request_ref=question, response_ref=answer),),
+    )
+    assert isinstance(result, PublishedResponse)
+    assert len(gateway.step_requests) == len(responses)
+    if verdict == "compacted":
+        assert "Prior detail" not in str(gateway.step_requests[-1].items)
+        verdict = "revoked"
+    assert "Prior detail" in str(gateway.step_requests[0].items)
+    if verdict == "allowed":
+        assert result.output.status is OrchestratorStatus.COMPLETED
+        saved = store.records[-1].payload_ref
+        assert saved is not None
+        payload = MessagePayload.model_validate(await store.get_payload(scope, saved))
+        assert payload.references == ()
+        assert payload.inherited_references == (ref,)
+    else:
+        expected = (
+            "CONTEXT_UNAVAILABLE" if verdict == "incomplete" else f"CONTEXT_{verdict.upper()}"
+        )
+        assert result.output.stop_reason == expected
+        assert "Prior detail" not in str(result.output)

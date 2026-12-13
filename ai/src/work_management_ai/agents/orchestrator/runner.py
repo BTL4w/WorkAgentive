@@ -236,6 +236,7 @@ class _SegmentRun:
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
+    prior_evidence: tuple[ContextReference, ...] = ()
     investigation_refs: list[ContextReference] = field(default_factory=_empty_evidence_list)
     observed_call_ids: list[str] = field(default_factory=_empty_str_list)
     draft_available: bool = False
@@ -433,6 +434,7 @@ class OrchestratorRunner:
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
+        prior_read_sink: Callable[[RunScope, tuple[ContextReference, ...]], None] | None = None,
         preview_factory: Callable[[], AnswerPreviewSink] | None = None,
         retrieval_projection: RetrievalAnswerProjection | None = None,
     ) -> None:
@@ -454,6 +456,7 @@ class OrchestratorRunner:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
+        self.prior_read_sink = prior_read_sink
         self.preview_factory = preview_factory
         self.retrieval_projection = retrieval_projection
         self.limits: ToolLoopLimits = catalog.agent.manifest.runtime.limits
@@ -946,6 +949,7 @@ class _GraphHandlers:
             limits=self._orch.history_limits,
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
+            offer_prior_reads=adaptive and self._orch.prior_read_sink is not None,
             skill_access=self._orch.skill_loader,
             compactable_tools=frozenset(
                 tool.reference
@@ -1002,6 +1006,8 @@ class _GraphHandlers:
             projected = await project(
                 available_input_bytes=input_limit - input_overhead, delegation_view=work_view()
             )
+        if self._orch.prior_read_sink is not None:
+            self._orch.prior_read_sink(self._run.scope, projected.prior_read_refs)
         self._run.measured_history = use_counter
         if use_counter and run_limited and projected.status == "HISTORY_LIMIT":
             return {
@@ -1144,6 +1150,10 @@ class _GraphHandlers:
 
         self._run.resume_wait = None
         self._run.history_evidence = projected.evidence
+        # Later compaction may drop a turn the model already used.
+        self._run.prior_evidence = tuple(
+            dict.fromkeys((*self._run.prior_evidence, *projected.prior_evidence))
+        )
         self._run.compacted_call_ids = projected.compacted_call_ids
         self._run.step_items = (
             prompt(
@@ -1196,7 +1206,11 @@ class _GraphHandlers:
                     "fallback_stop_reason": "BUDGET_EXHAUSTED",
                     "route": "fallback",
                 }
-        if self._orch.preview_factory is not None and not self._run.investigation_refs:
+        if (
+            self._orch.preview_factory is not None
+            and not self._run.investigation_refs
+            and not self._run.prior_evidence
+        ):
             self._run.preview = self._orch.preview_factory()
         preview = self._run.preview
         try:
@@ -1528,7 +1542,7 @@ class _GraphHandlers:
         # Keep the first observation, as in history replay. A changed binding
         # for the same ID must never be hidden by deduplication.
         sources: dict[UUID, ContextReference] = {}
-        for ref in (*self._run.investigation_refs, *review_refs):
+        for ref in (*self._run.investigation_refs, *review_refs, *self._run.prior_evidence):
             if not sources.setdefault(ref.reference_id, ref).same_observation(ref):
                 await self._run.abort_preview()
                 return {
@@ -1614,7 +1628,12 @@ class _GraphHandlers:
             MessagePayload(
                 role="assistant",
                 text=candidate.summary,
+                # Persist dependencies for publication recovery and later turns.
+                # Historical facts cannot authorize a current citation or write.
                 references=model_evidence,
+                inherited_references=tuple(
+                    ref for ref in self._run.prior_evidence if ref not in model_evidence
+                ),
                 verified_publication=publication,
             ).model_dump(mode="json"),
             classification="RAW_CONTEXT",

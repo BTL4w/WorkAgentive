@@ -52,6 +52,7 @@ from work_management_ai.runtime.run_budget import (
     candidate_budget,
     current_candidate_budget,
 )
+from work_management_ai.runtime.session_history import PriorTurn
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     RunScope,
@@ -920,3 +921,137 @@ async def test_oversized_read_is_settled_once(failure: str | None) -> None:
     assert len(dispatches) == 1
     assert [r.settlement.status for r in store.records if r.settlement] == ["FAILED"]
     assert all("source-1" not in str(payload) for payload in store.payloads.values())
+
+
+@pytest.mark.asyncio
+async def test_verified_followup_hands_off_without_another_project_search() -> None:
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
+    registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
+    registry.register_resource("work_management_ai.agents.planning", "agent.v2.yaml")
+    key = uuid4()
+    args = DelegateAgentInputV2(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        objective="Check project status",
+        expected_result="Latest status",
+        context_ref_ids=(key,),
+    )
+    orch, value, scope, lease, gateway, store, *_ = make_harness(
+        responses=(
+            {
+                "tool_call": {
+                    "call_id": "status",
+                    "name": "delegate_agent",
+                    "arguments": args.model_dump(mode="json", exclude_defaults=True),
+                }
+            },
+            {"final": "Project status checked."},
+        ),
+        specialists=((AgentId.WORK_INTELLIGENCE, "Read project status."),),
+        message="What is its latest status?",
+        locale="en",
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    ref = ContextReference(
+        reference_id=key,
+        organization_id=scope.organization_id,
+        resource_type="PROJECT",
+        resource_id=uuid4(),
+        version=2,
+        observed_at=FIXTURE_TIME,
+    )
+    earlier = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+    question = await store.put_payload(
+        earlier,
+        {"role": "user", "text": "Find my project"},
+        classification="RAW_CONTEXT",
+        kind="OBJECTIVE",
+        lease=lease,
+    )
+    answer = await store.put_payload(
+        earlier,
+        {
+            "role": "assistant",
+            "text": "Found",
+            "references": [ref.model_dump(mode="json")],
+            "verified_publication": {
+                "output": {"blocks": [{"kind": "text", "text": "Found project."}]}
+            },
+        },
+        classification="RAW_CONTEXT",
+        kind="MODEL_OUTPUT",
+        lease=lease,
+    )
+    checks: list[tuple[ContextReference, ...]] = []
+    seen: list[AgentHandoffV2] = []
+
+    async def recheck(bound: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        assert bound == scope
+        checks.append(refs)
+
+    class Runner:
+        async def run(self, handoff: AgentHandoffV2):
+            assert checks and checks[-1] == (ref,)
+            seen.append(handoff)
+            return uuid4(), GoalDirectedAgentResult(
+                agent_id=handoff.target_agent_id,
+                agent_version=handoff.target_agent_version,
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                typed_output={"summary": "Project status checked."},
+                resolved_action="work.answer_question",
+                stop_reason="VERIFIED",
+            )
+
+        async def reconcile(self, handoff: AgentHandoffV2):
+            return None
+
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="en",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        runners={
+            agent: Runner() for agent in (AgentId.WORK_INTELLIGENCE, AgentId.RISK, AgentId.PLANNING)
+        },
+        references=VerifiedDelegationReferences(
+            scope=scope,
+            exploration=(),
+            active_context=(),
+            completed_specialists=(),
+            recheck=recheck,
+        ),
+    )
+    orch.pipeline.backends["delegate_agent@2"] = adapter
+    orch.prior_read_sink = adapter.replace_prior_reads
+    result = await orch.run_segment(
+        value,
+        scope=scope,
+        checkpoint=None,
+        lease=lease,
+        prior_turns=(PriorTurn(scope=earlier, request_ref=question, response_ref=answer),),
+    )
+    assert isinstance(result, PublishedResponse)
+    first = str(gateway.step_requests[0].items)
+    assert str(key) in first and str(ref.resource_id) not in first
+    assert [item.context_references for item in seen] == [(ref,)]
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    gateway.assert_complete()
+
+    async def denied(request: DelegateAgentInputV2) -> None:
+        context = _context(scope, request, version="2.0.0").model_copy(
+            update={"tool_reference": "delegate_agent@2"}
+        )
+        with pytest.raises(DelegationError, match="DELEGATION_CONTEXT_DENIED"):
+            await adapter.execute(context, request)
+
+    await denied(args.model_copy(update={"agent_id": AgentId.PLANNING}))
+    await denied(args.model_copy(update={"agent_id": AgentId.RISK}))
+    await denied(args.model_copy(update={"context_ref_ids": (key, uuid4())}))
+    with pytest.raises(DelegationError):
+        adapter.replace_prior_reads(earlier, (ref,))
+    adapter.replace_prior_reads(scope, ())
+    await denied(args)

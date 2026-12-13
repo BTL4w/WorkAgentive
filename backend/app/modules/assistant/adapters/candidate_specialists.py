@@ -418,4 +418,5 @@ class CandidateSpecialists:
                 delegate.available_specialists() if request == scope else ()
             ),
             observe=refs.observe,
+            prior_reads=delegate.replace_prior_reads,
         )

@@ -193,6 +193,11 @@ def build_conversation_prompt(
     if prompt_version == INVESTIGATION_PROMPT_VERSION:
         rules += """
 
+Earlier answers describe past observations. For a follow-up on the same target,
+prior_read_refs gives context_ref_ids for Work (PROJECT or TASK) or Risk (TASK).
+When the target is clear, pass its reference directly to the specialist and
+skip rediscovery. Verify current facts before reporting
+them as current. Do not infer dependencies from task names or deadlines.
 Work coverage describes returned rows only. same_fields_as_call points to the
 earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass

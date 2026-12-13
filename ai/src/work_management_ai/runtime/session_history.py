@@ -104,6 +104,9 @@ class MessagePayload(_Contract):
     role: Literal["user", "assistant"]
     text: str = Field(min_length=1, max_length=32000)
     references: tuple[ContextReference, ...] = ()
+    inherited_references: tuple[ContextReference, ...] = Field(
+        default=(), exclude_if=lambda refs: not refs
+    )
     verified_publication: dict[str, JsonValue] | None = None
 
 
@@ -159,6 +162,8 @@ class ModelHistory(_Contract):
     loaded_skills: tuple[VersionPin, ...] = ()
     references: tuple[PayloadReference, ...] = ()
     evidence: tuple[ContextReference, ...] = ()
+    prior_evidence: tuple[ContextReference, ...] = ()
+    prior_read_refs: tuple[ContextReference, ...] = ()
     gaps: tuple[HistoryGap, ...] = ()
     pending_call: InvocationDescriptor | None = None
     pending_wait: WaitReference | None = None
@@ -438,6 +443,33 @@ def _history_items(
     raise _Stop("HISTORY_LIMIT")
 
 
+@dataclass(frozen=True, slots=True)
+class _PriorHistory:
+    items: tuple[ToolItem, ...]
+    payloads: tuple[PayloadReference, ...]
+    evidence: tuple[ContextReference, ...]
+    read_refs: tuple[ContextReference, ...]
+    omitted: int
+
+
+def _prior_read_refs(message: MessagePayload) -> tuple[ContextReference, ...]:
+    """Offer only unambiguous versioned targets, never IDs parsed from chat text."""
+    output = (message.verified_publication or {}).get("output")
+    if not isinstance(output, dict) or not output.get("blocks"):
+        return ()
+    result: list[ContextReference] = []
+    for kind in ("PROJECT", "TASK"):
+        # Exploration and Work can describe the same project with different
+        # reference IDs and fingerprints. Both bindings have been checked.
+        matches = [ref for ref in message.references if ref.resource_type.upper() == kind]
+        if len({(ref.resource_id, ref.version) for ref in matches}) != 1:
+            continue
+        if any(ref.version is None or not ref.freshness_required for ref in matches):
+            continue
+        result.append(next((ref for ref in matches if ref.resource_type == kind), matches[0]))
+    return tuple(result)
+
+
 class SessionHistory:
     def __init__(self, payloads: HistoryPayloadPort, *, now: Callable[[], datetime] | None = None):
         self.payloads = payloads
@@ -515,7 +547,8 @@ class SessionHistory:
         access: ContextAccessPort,
         gaps: list[HistoryGap],
         request_fits: HistoryFit | None,
-    ) -> tuple[tuple[ToolItem, ...], tuple[PayloadReference, ...], int]:
+        offer_prior_reads: bool,
+    ) -> _PriorHistory:
         for prior in prior_turns:
             if (
                 (
@@ -532,6 +565,8 @@ class SessionHistory:
         remaining_refs = limits.max_references - len(current.refs) - len(current.evidence)
         remaining_bytes = max_bytes - model_history_bytes(current.items)
         retained: list[tuple[tuple[ToolItem, ToolItem], tuple[PayloadReference, ...]]] = []
+        evidence: dict[UUID, ContextReference] = {}
+        read_refs: tuple[ContextReference, ...] = ()
         omitted = 0
         for index, prior in enumerate(reversed(prior_turns)):
             if remaining_items < 2 or remaining_refs < 2 or remaining_bytes <= 0:
@@ -543,42 +578,75 @@ class SessionHistory:
                 if user.role != "user" or final.role != "assistant":
                     raise _Stop("HISTORY_INVALID")
                 payloads = (prior.request_ref, prior.response_ref)
-                bindings = tuple(dict.fromkeys((*payloads, *user.references, *final.references)))
+                sources = _canonical_evidence(
+                    [*user.references, *final.references, *final.inherited_references]
+                )
+                bindings = (*payloads, *sources)
                 await self._access(prior.scope, bindings, access)
                 if any(ref.expires_at <= self.now() for ref in payloads):
                     raise _Stop("CONTEXT_EXPIRED")
             except _Stop as stop:
                 gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
                 continue
-            pair = (
-                ToolItem(kind="message", role="user", content=user.text),
-                ToolItem(kind="message", role="assistant", content=_prior_response_text(final)),
-            )
-            size = model_history_bytes(pair)
-            if size > remaining_bytes or len(bindings) > remaining_refs:
+            new_sources = tuple(ref for ref in sources if ref.reference_id not in evidence)
+            if any(
+                not evidence[ref.reference_id].same_observation(ref)
+                for ref in sources
+                if ref.reference_id in evidence
+            ):
+                raise _Stop("HISTORY_INVALID")
+            targets = _prior_read_refs(final) if offer_prior_reads and index == 0 else ()
+            cost = len(payloads) + len(new_sources)
+            if cost > remaining_refs:
                 omitted = len(prior_turns) - index
                 break
-            if request_fits is not None:
-                candidate = (
-                    *pair,
-                    *(item for group, _ in reversed(retained) for item in group),
-                    *current.items,
+            text = _prior_response_text(final)
+            # Preserve the conversation pair if only the optional IDs exceed budget.
+            for offered in (targets, ()) if targets else ((),):
+                content = text
+                if offered:
+                    content += "\n" + json.dumps(
+                        {
+                            "prior_read_refs": {
+                                ref.resource_type.upper(): str(ref.reference_id) for ref in offered
+                            }
+                        }
+                    )
+                pair = (
+                    ToolItem(kind="message", role="user", content=user.text),
+                    ToolItem(kind="message", role="assistant", content=content),
                 )
-                if not request_fits(
-                    candidate, bool(current.compacted_ids), index + 1 < len(prior_turns)
+                size = model_history_bytes(pair)
+                if size > remaining_bytes:
+                    continue
+                if request_fits is None or request_fits(
+                    (
+                        *pair,
+                        *(item for group, _ in reversed(retained) for item in group),
+                        *current.items,
+                    ),
+                    bool(current.compacted_ids),
+                    len(retained) + 1 < len(prior_turns),
                 ):
-                    omitted = len(prior_turns) - index
+                    if offered:
+                        read_refs = offered
                     break
+            else:
+                omitted = len(prior_turns) - index
+                break
             retained.append((pair, payloads))
             remaining_items -= len(pair)
             remaining_bytes -= size
-            remaining_refs -= len(bindings)
+            remaining_refs -= cost
+            evidence.update((ref.reference_id, ref) for ref in new_sources)
         if omitted:
             gaps.append(HistoryGap(reason="HISTORY_LIMIT"))
-        return (
+        return _PriorHistory(
             tuple(item for pair, _ in reversed(retained) for item in pair),
             tuple(ref for _, payloads in reversed(retained) for ref in payloads),
-            omitted,
+            tuple(evidence.values()),
+            read_refs,
+            len(prior_turns) - len(retained),
         )
 
     async def project(
@@ -590,6 +658,7 @@ class SessionHistory:
         limits: HistoryLimits,
         checkpoint: ToolLoopCheckpoint,
         prior_turns: tuple[PriorTurn, ...] = (),
+        offer_prior_reads: bool = False,
         skill_access: SkillPinAccessPort | None = None,
         compactable_tools: frozenset[str] = frozenset(),
         available_input_bytes: int | None = None,
@@ -602,6 +671,7 @@ class SessionHistory:
         limits = HistoryLimits.model_validate(limits)
         refs: list[PayloadReference] = []
         evidence: list[ContextReference] = []
+        inherited: list[ContextReference] = []
         skills: list[VersionPin] = []
         gaps: list[HistoryGap] = []
         pending_call: InvocationDescriptor | None = None
@@ -755,6 +825,7 @@ class SessionHistory:
                         raise _Stop("HISTORY_INVALID", ref)
                     refs.append(ref)
                     evidence.extend(message.references)
+                    inherited.extend(message.inherited_references)
                     units.append(
                         (
                             record.sequence,
@@ -902,6 +973,10 @@ class SessionHistory:
             ):
                 raise _Stop("HISTORY_INVALID")
             current_refs = tuple(dict.fromkeys(refs))
+            # Replayed replies consume the same reference budget, but inherited
+            # sources cannot supply a new citation on their own.
+            direct_ids = {ref.reference_id for ref in evidence}
+            evidence.extend(inherited)
             current_evidence = _canonical_evidence(evidence)
             max_bytes = limits.max_bytes
             if pending_call is not None or pending_wait is not None:
@@ -923,9 +998,10 @@ class SessionHistory:
             await self._access(scope, (*current_refs, *current_evidence), access)
             # Same-conversation pairs share the budget. Prefer the current turn and
             # then the newest complete prior turns.
-            prior_items, prior_refs, omitted_prior_turns = await self._prior_history(
+            prior = await self._prior_history(
                 scope,
                 prior_turns,
+                offer_prior_reads=offer_prior_reads,
                 current=current,
                 request_fits=request_fits,
                 limits=limits,
@@ -933,11 +1009,14 @@ class SessionHistory:
                 access=access,
                 gaps=gaps,
             )
-            refs = [*current.refs, *prior_refs]
-            evidence = list(current.evidence)
-            items = (*prior_items, *current.items)
-            await self._access(scope, (*current_refs, *current_evidence), access)
-            for ref in current_refs:
+            refs = [*current.refs, *prior.payloads]
+            evidence = [ref for ref in current.evidence if ref.reference_id in direct_ids]
+            items = (*prior.items, *current.items)
+            # The model can see both turns. Check their combined bindings after
+            # loading all payloads, without promoting prior sources to current tools.
+            combined = _canonical_evidence([*current_evidence, *prior.evidence])
+            await self._access(scope, (*current_refs, *combined), access)
+            for ref in (*current_refs, *prior.payloads):
                 if ref.expires_at <= self.now():
                     raise _Stop("CONTEXT_EXPIRED", ref)
             await self._skill_access(scope, checkpoint.skill_versions, skill_access)
@@ -952,7 +1031,9 @@ class SessionHistory:
                 else "READY",
                 items=items,
                 compacted_call_ids=current.compacted_ids,
-                omitted_prior_turns=omitted_prior_turns,
+                omitted_prior_turns=prior.omitted,
+                prior_evidence=_canonical_evidence([*inherited, *prior.evidence]),
+                prior_read_refs=prior.read_refs,
                 loaded_skills=tuple(dict.fromkeys(skills)),
                 references=tuple(refs),
                 evidence=tuple(evidence),

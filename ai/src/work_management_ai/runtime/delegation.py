@@ -1340,6 +1340,20 @@ class DelegationAdapterV2:
         self._child_jobs = child_job_receipts
         self._daily_goal_receipts = daily_update_goal_receipts
 
+        self._prior_reads: dict[UUID, ContextReference] = {}
+
+    def replace_prior_reads(self, scope: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        """Replace, never accumulate, the retained history's read-only targets."""
+        if scope != self._scope or any(
+            ref.organization_id != scope.organization_id
+            or ref.resource_type.upper() not in {"TASK", "PROJECT"}
+            or ref.version is None
+            or not ref.freshness_required
+            for ref in refs
+        ):
+            raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
+        self._prior_reads = {ref.reference_id: ref for ref in refs}
+
     def _target(
         self, agent_id: AgentId
     ) -> tuple[GoalDirectedAgentManifest, GoalSpecialistRunnerPort]:
@@ -1400,6 +1414,15 @@ class DelegationAdapterV2:
                 or _is_adaptive_planning(args.agent_id, manifest.agent.version)
             ):
                 refs = self._references.recorded(context.scope, args.context_ref_ids)
+            elif args.agent_id in {AgentId.WORK_INTELLIGENCE, AgentId.RISK} and all(
+                key in self._prior_reads for key in args.context_ref_ids
+            ):
+                refs = tuple(self._prior_reads[key] for key in args.context_ref_ids)
+                if args.agent_id is AgentId.RISK and any(
+                    ref.resource_type.upper() != "TASK" for ref in refs
+                ):
+                    raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
+                await self._references.revalidate(context.scope, refs)
             else:
                 refs = await self._references.resolve(context.scope, args.context_ref_ids)
             if tuple(ref.reference_id for ref in refs) != args.context_ref_ids or any(
