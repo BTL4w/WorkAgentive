@@ -217,6 +217,11 @@ def _empty_block_list() -> list[ResponseBlock]:
     return []
 
 
+# T10 final responses took up to 17.1s. Allow time for evidence checks
+# and publication as well, within the existing segment ceiling.
+_SYNTHESIS_SECONDS = 25.0
+
+
 @dataclass
 class _SegmentRun:
     value: OrchestratorInput
@@ -225,6 +230,7 @@ class _SegmentRun:
     interval_id: UUID
     checkpoint: ToolLoopCheckpoint
     journal: SegmentJournal
+    investigation_deadline: float | None = None
     prior_turns: tuple[PriorTurn, ...] = ()
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
@@ -248,6 +254,12 @@ class _SegmentRun:
     recovery_error: str | None = None
     resume_wait: WaitReference | None = None
     preview: AnswerPreviewSink | None = None
+
+    def synthesis_due(self) -> bool:
+        return (
+            self.investigation_deadline is not None
+            and asyncio.get_running_loop().time() >= self.investigation_deadline
+        )
 
     async def abort_preview(self) -> None:
         preview, self.preview = self.preview, None
@@ -502,6 +514,7 @@ class OrchestratorRunner:
             raise ValueError("ORCHESTRATOR_SCOPE_MISMATCH")
 
         interval_id = interval_id or uuid4()
+        started = asyncio.get_running_loop().time()
         try:
             interval_receipt = await self.budget.reserve(
                 scope,
@@ -516,7 +529,11 @@ class OrchestratorRunner:
                 call_ids=(),
             )
 
+        deadline = None
+        if self.prompt_version == INVESTIGATION_PROMPT_VERSION:
+            deadline = started + interval_receipt.seconds_remaining - _SYNTHESIS_SECONDS
         binding = CandidateBudget(
+            investigation_deadline=deadline,
             scope=scope,
             lease=lease,
             store=self.budget,
@@ -534,6 +551,7 @@ class OrchestratorRunner:
                     interval_id=interval_id,
                     verified_context_refs=verified_context_refs,
                 )
+                run.investigation_deadline = deadline
                 run.prior_turns = prior_turns
                 run.resume_wait = resume_wait
                 try:
@@ -900,6 +918,7 @@ class _GraphHandlers:
             if (
                 min(available.root_model_requests, available.total_model_requests) <= 1
                 or not available.total_tool_calls
+                or self._run.synthesis_due()
             ):
                 schemas.clear()
                 if adaptive:
@@ -908,10 +927,12 @@ class _GraphHandlers:
                 schemas = [schema for schema in schemas if schema.reference != "delegate_agent@2"]
         self._run.step_tools = tuple(schemas)
         admitted_tools = [admitted.resolve(schema.wire_name) for schema in schemas]
+        # v16 requests one tool at a time. Some transports omit the parallel
+        # hint, so use the same set for instructions and response validation.
         self._run.parallel_reads = tuple(
             tool.schema.wire_name
             for tool in admitted_tools
-            if self._orch.pipeline.permits_parallel(tool)
+            if not adaptive and self._orch.pipeline.permits_parallel(tool)
         )
 
         # Canonical Skill metadata comes strictly from pinned descriptors (0 body reads).
@@ -1293,6 +1314,11 @@ class _GraphHandlers:
         self._run.tool_repair_items = ()
         calls = response.tool_calls
         if calls:
+            # A slow model may cross the cutoff after receiving the tool list.
+            # No invocation has started. Rebuild the final request without tools.
+            if self._run.step_tools and self._run.synthesis_due():
+                await self._run.abort_preview()
+                return {"step": step, "route": "prepare"}
             call = calls[0]
             if len(calls) > 1:
                 if any(call.name not in self._run.parallel_reads for call in calls):
@@ -1302,7 +1328,9 @@ class _GraphHandlers:
                             "step": step,
                             "repair_attempts": state["repair_attempts"] + 1,
                             "repair_hint": (
-                                "Group only independent read tools. "
+                                "Request only one tool per response."
+                                if not self._run.parallel_reads
+                                else "Group only independent read tools. "
                                 "Request other tools individually."
                             ),
                             "route": "prepare",

@@ -3635,3 +3635,75 @@ async def test_prior_sources_are_checked_again_before_publication(verdict: str) 
         )
         assert result.output.stop_reason == expected
         assert "Prior detail" not in str(result.output)
+
+
+@pytest.mark.asyncio
+async def test_v16_requests_one_call_and_repairs_unexpected_batches() -> None:
+    read = {"name": "read_actor_context", "arguments": {"sections": ["identity"]}}
+    batch = {"tool_calls": [{**read, "call_id": "one"}, {**read, "call_id": "two"}]}
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(batch, _answer_fixture("Done")),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert len(gateway.step_requests) == 2
+    for request in gateway.step_requests:
+        assert request.tools and not request.parallel_tool_calls
+        assert "independent reads per response" not in str(request.items[0].content)
+    assert "one tool" in str(gateway.step_requests[1].items[0].content)
+    assert not any(event.kind == "tool.requested" for event in store.records)
+
+
+@pytest.mark.asyncio
+async def test_v16_reserves_time_for_synthesis_after_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    offset = 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
+
+    async def slow_work(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        nonlocal offset
+        offset = 160.0
+        return await _partial_work_result(ctx, args)
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("status", "Read status"), _answer_fixture("Partial result")),
+        backends={"delegate_agent@2": _SimpleToolBackend(slow_work)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    first, last = gateway.step_requests
+    assert first.tools and not last.tools
+    assert "Only task status is known" in str(last.items)
+    assert (
+        isinstance(result, PublishedResponse)
+        and result.output.status is OrchestratorStatus.COMPLETED
+    )
+
+
+@pytest.mark.asyncio
+async def test_v16_drops_late_handoff_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(_work_call("late", "Read status"), _answer_fixture("No verified status.")),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    generate = gateway.generate_step
+
+    async def slow_step(request: Any) -> Any:
+        response = await generate(request)
+        if response.tool_calls:
+            monkeypatch.setattr(loop, "time", lambda: real_time() + 160)
+        return response
+
+    monkeypatch.setattr(gateway, "generate_step", slow_step)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    first, last = gateway.step_requests
+    assert first.tools and not last.tools
+    assert not any(event.kind == "tool.requested" for event in store.records)
+    assert (await orch.budget.remaining(scope)).usage.handoffs == 0

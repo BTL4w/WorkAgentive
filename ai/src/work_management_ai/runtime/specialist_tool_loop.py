@@ -27,7 +27,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     validate_response_calls,
 )
 from work_management_ai.runtime.contracts import JsonValue
-from work_management_ai.runtime.run_budget import BudgetError
+from work_management_ai.runtime.run_budget import BudgetError, current_candidate_budget
 
 
 class SpecialistLoopStop(RuntimeError):
@@ -117,8 +117,15 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         step = start_step
         attempt = start_attempt
         successful = list(successful_calls)
+        binding = current_candidate_budget()
+        cutoff = binding.investigation_deadline if binding else None
+        now = asyncio.get_running_loop().time()
+        limited = cutoff is not None and cutoff <= now + timeout_seconds
+        if cutoff is not None and cutoff <= now:
+            return await self.hooks.fallback("BUDGET_EXHAUSTED")
+        timer = asyncio.timeout_at(cutoff if limited else now + timeout_seconds)
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with timer:
                 while True:
                     if candidate is not None:
                         try:
@@ -164,7 +171,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         except SpecialistLoopStop as error:
             safe_code = error.safe_code
         except TimeoutError:
-            safe_code = "SPECIALIST_TIMEOUT"
+            safe_code = "BUDGET_EXHAUSTED" if limited and timer.expired() else "SPECIALIST_TIMEOUT"
         return await self.hooks.fallback(safe_code)
 
     @staticmethod

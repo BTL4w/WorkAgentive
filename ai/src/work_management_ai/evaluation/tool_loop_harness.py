@@ -278,7 +278,12 @@ class InMemoryBudget:
             if handoff:
                 self.handoffs += 1
         self.reservations.append(reservation)
-        return BudgetReceipt(scope=scope, lease=lease, reservation=reservation)
+        return BudgetReceipt(
+            scope=scope,
+            lease=lease,
+            reservation=reservation,
+            seconds_remaining=self.limits.segment_seconds if reservation.kind == "INTERVAL" else 30,
+        )
 
     async def allocate_child(
         self, scope: RunScope, allocation: ChildAllocation, *, lease: RunLease

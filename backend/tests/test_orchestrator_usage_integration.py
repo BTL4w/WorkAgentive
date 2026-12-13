@@ -511,7 +511,7 @@ async def test_expired_interval_and_stale_worker_cannot_reserve_or_settle(journa
             ),
             {"id": active.reservation.operation_id},
         )
-    with pytest.raises(SessionError, match="ACTIVE_INTERVAL_EXPIRED"):
+    with pytest.raises(BudgetError, match="ACTIVE_INTERVAL_EXPIRED"):
         await store.reserve(
             scope,
             UsageReservation(kind="TOOL", interval_id=active.reservation.operation_id),
@@ -1054,3 +1054,36 @@ async def test_usage_foreign_parent_fk_even_without_rls(
                     "org": scope.organization_id,
                 },
             )
+
+
+@pytest.mark.asyncio
+async def test_root_interval_keeps_original_deadline_across_renewable_leases(journal: Journal):
+    from app.modules.assistant.domain.session_usage import assistant_job_interval
+
+    engine, sessions, actor, _, scope, lease, _, job_id = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    request = UsageReservation(kind="INTERVAL", operation_id=assistant_job_interval(job_id))
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE orchestration_runtime_states SET lease_until=clock_timestamp()+interval "
+                "'20 seconds' WHERE organization_id=:org AND orchestration_run_id=:run"
+            ),
+            {"org": scope.organization_id, "run": scope.orchestration_run_id},
+        )
+    first = await store.reserve(scope, request, lease=lease)
+    assert 170 < first.seconds_remaining <= 180
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE orchestration_usage SET started_at=clock_timestamp()-interval "
+                "'120 seconds' WHERE operation_id=:id"
+            ),
+            {"id": request.operation_id},
+        )
+    resumed = await store.reserve(scope, request, lease=lease)
+    assert resumed.replayed and 50 < resumed.seconds_remaining <= 60
+    attempt = await store.reserve(
+        scope, UsageReservation(kind="MODEL", interval_id=request.operation_id), lease=lease
+    )
+    assert 0 < attempt.seconds_remaining <= 20

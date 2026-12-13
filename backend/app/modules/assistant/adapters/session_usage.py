@@ -130,9 +130,9 @@ class PostgreSQLRunBudget:
         try:
             replayed, seconds = await self._reserve(scope, reservation, session_lease(lease))
         except SessionError as error:
-            if str(error) != "BUDGET_EXHAUSTED":
+            if str(error) not in {"BUDGET_EXHAUSTED", "ACTIVE_INTERVAL_EXPIRED"}:
                 raise
-            raise LedgerBudgetExhausted("BUDGET_EXHAUSTED") from None
+            raise LedgerBudgetExhausted(str(error)) from None
         return BudgetReceipt(
             scope=scope,
             lease=lease,

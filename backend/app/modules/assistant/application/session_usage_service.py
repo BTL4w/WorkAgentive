@@ -191,12 +191,11 @@ class RunUsageService:
                         old.amount["active_milliseconds"] / 1000
                         - (now - old.started_at).total_seconds()
                     )
-                    seconds = min(remaining, (state.lease.expires_at - now).total_seconds())
-                    if old.closed or seconds <= 0:
+                    if old.closed or remaining <= 0:
                         raise SessionError("BUDGET_EXHAUSTED")
                     if old.fence != parent.fencing_token:
                         await repo.update_interval_fence(scope, operation_id, parent.fencing_token)
-                    return True, float(seconds)
+                    return True, float(remaining)
                 return True, 1
             if not job and allocation_id is not None and await repo.has_job(scope, allocation_id):
                 raise SessionError("ALLOCATION_OWNED_BY_JOB")
@@ -277,9 +276,11 @@ class RunUsageService:
             lease_seconds = (deadline - await repo.now()).total_seconds()
             if lease_seconds <= 0:
                 raise SessionError("LEASE_LOST")
-            # A handoff runs under the worker heartbeat. Its individual operations
-            # check the current lease, and the parent interval bounds the handoff.
-            if kind != "HANDOFF":
+            # The root interval and handoffs run under the worker heartbeat.
+            # Their duration is not permission to execute beyond a lease:
+            # individual operations still check the current claim and fence.
+            root_interval = kind == "INTERVAL" and allocation_id is None
+            if kind != "HANDOFF" and not root_interval:
                 seconds = min(seconds, lease_seconds)
             return False, float(seconds)
 

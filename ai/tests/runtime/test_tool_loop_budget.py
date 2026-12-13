@@ -346,3 +346,41 @@ def test_route_uses_configured_gateway_identity(
     policy.observe(1000, ModelUsage(tokens, 1), model_ref=reported)
     assert policy.disabled_reason == disabled
     assert policy.enabled_for("demo") == (disabled is None)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_native_request_settles_once_without_inventing_usage(
+    binding: tuple[CandidateBudget, Budget],
+) -> None:
+    import asyncio
+
+    context, store = binding
+    started = asyncio.Event()
+
+    class SlowProvider(Provider):
+        async def generate_step[T: BaseModel](
+            self, request: ToolModelRequest[T]
+        ) -> ToolModelResponse[T]:
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unexpected completion")
+
+    provider = SlowProvider()
+    gateway = BudgetedToolLoopGateway(provider, native=provider)
+    with candidate_budget(context):
+        task = asyncio.create_task(
+            gateway.generate_step(
+                ToolModelRequest(
+                    invocation_key="interrupted",
+                    items=(ToolItem(kind="message", role="user", content="hello"),),
+                    tools=(),
+                    response_schema=Answer,
+                )
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert len(store.reservations) == 1
+    assert store.settlements == [None]

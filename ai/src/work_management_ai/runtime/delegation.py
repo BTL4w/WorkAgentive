@@ -726,6 +726,7 @@ async def _use_child_interval(
     brief: DelegationBrief,
     *,
     resumable: bool,
+    investigation: bool,
     allowance: ToolLoopUsage | None = None,
 ) -> AsyncGenerator[None]:
     allocation_id = interval.reservation.allocation_id
@@ -737,6 +738,7 @@ async def _use_child_interval(
         interval_id=interval.reservation.operation_id,
         allocation_id=allocation_id,
         delegation_brief=brief,
+        investigation_deadline=binding.investigation_deadline if investigation else None,
         allowance=allowance,
     )
     interrupted = False
@@ -855,7 +857,13 @@ async def _inline_child_budget(
         await binding.store.close_child(context.scope, allocation_id, lease=context.lease)
         raise
     async with _use_child_interval(
-        context, binding, child_interval, brief, resumable=resumable, allowance=allowance
+        context,
+        binding,
+        child_interval,
+        brief,
+        resumable=resumable,
+        allowance=allowance,
+        investigation=target in _INVESTIGATION_READS,
     ):
         yield
 
@@ -1595,7 +1603,14 @@ class DelegationAdapterV2:
         )
         if interval is None:
             return None
-        async with _use_child_interval(context, binding, interval, handoff.brief, resumable=True):
+        async with _use_child_interval(
+            context,
+            binding,
+            interval,
+            handoff.brief,
+            resumable=True,
+            investigation=handoff.target_agent_id in _INVESTIGATION_READS,
+        ):
             return await runner.run(handoff)
 
     async def _recover_goal_daily(

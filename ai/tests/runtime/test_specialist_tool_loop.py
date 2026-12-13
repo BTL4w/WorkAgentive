@@ -372,3 +372,32 @@ async def test_deadline_expiration_uses_fallback_after_pending_read_is_cancelled
     )
     assert result == "fallback:SPECIALIST_TIMEOUT"
     assert hooks.cancelled == {"wait"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remaining", [-1.0, 0.05])
+async def test_investigation_cutoff_leaves_time_for_root(remaining: float) -> None:
+    from uuid import uuid4
+
+    from work_management_ai.evaluation.tool_loop_harness import make_harness
+    from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
+
+    orch, _, scope, lease, *_ = make_harness(responses=())
+    hooks = Hooks()
+    hooks.expected_parallel_calls = 2
+    gateway = Gateway(calls(lookup("wait", "one")))
+    binding = CandidateBudget(
+        scope=scope,
+        lease=lease,
+        store=orch.budget,
+        interval_id=uuid4(),
+        allocation_id=uuid4(),
+        investigation_deadline=asyncio.get_running_loop().time() + remaining,
+    )
+    with candidate_budget(binding):
+        result = await SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1).run(
+            timeout_seconds=2
+        )
+    assert result == "fallback:BUDGET_EXHAUSTED"
+    assert hooks.cancelled == ({"wait"} if remaining > 0 else set())
+    assert len(gateway.items) == int(remaining > 0)
