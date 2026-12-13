@@ -15,6 +15,11 @@ from app.modules.assistant.domain.session import (
 from app.modules.identity.domain.auth import AuthenticatedActor
 
 
+class SessionCache(Protocol):
+    async def get(self, scope: SessionScope, payload_id: UUID) -> SessionPayload | None: ...
+    async def put(self, scope: SessionScope, value: SessionPayload) -> None: ...
+
+
 class SessionRepository(Protocol):
     async def authorize(
         self, scope: SessionScope, actor: AuthenticatedActor, *, lock: bool = False

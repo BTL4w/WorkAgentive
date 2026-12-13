@@ -12,6 +12,7 @@ from uuid import UUID, uuid4, uuid5
 
 from app.core.config import get_settings
 from app.modules.assistant.application.session_ports import (
+    SessionCache,
     SessionRepository,
     SessionTransactionFactory,
 )
@@ -46,7 +47,8 @@ def fingerprint(value: object) -> str:
 
 
 class SessionService:
-    def __init__(self, transactions: SessionTransactionFactory):
+    def __init__(self, transactions: SessionTransactionFactory, cache: SessionCache | None = None):
+        self._cache = cache
         self._transactions = transactions
 
     @asynccontextmanager
@@ -311,8 +313,34 @@ class SessionService:
         self, actor: AuthenticatedActor, scope: SessionScope, payload_id: UUID, *, live: bool = True
     ) -> SessionPayload:
         async with self._transaction(actor, scope) as repo:
+            if self._cache is not None and live:
+                cached = await self._cache.get(scope, payload_id)
+                if cached is not None:
+                    headers = await repo.payload_headers(scope, {payload_id}, live=True)
+                    if (
+                        cached.id == payload_id
+                        and cached.organization_id == scope.organization_id
+                        and cached.orchestration_run_id == scope.orchestration_run_id
+                        and headers.get(payload_id)
+                        == PayloadHeader(
+                            payload_id, scope.organization_id, cached.fingerprint, cached.expires_at
+                        )
+                        and fingerprint(cached.body) == cached.fingerprint
+                    ):
+                        return cached
             value = await self._payload(repo, scope, payload_id, live=live)
-            return value if live else replace(value, body=None)
+        if self._cache is not None and live and value.kind != "CHECKPOINT":
+            await self._cache.put(scope, value)
+        return value if live else replace(value, body=None)
+
+    async def header(
+        self, actor: AuthenticatedActor, scope: SessionScope, payload_id: UUID
+    ) -> PayloadHeader:
+        async with self._transaction(actor, scope) as repo:
+            headers = await repo.payload_headers(scope, {payload_id}, live=False)
+            if payload_id not in headers:
+                raise SessionError("SESSION_NOT_FOUND")
+            return headers[payload_id]
 
     async def load_checkpoint(
         self, actor: AuthenticatedActor, scope: SessionScope

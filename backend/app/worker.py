@@ -35,6 +35,7 @@ from app.modules.assistant.adapters.daily_update_tools import (
 )
 from app.modules.assistant.adapters.planning_tools import AssistantPlanningToolAdapter
 from app.modules.assistant.adapters.report_chat_usage import ReportChatUsageFactory
+from app.modules.assistant.adapters.session_cache import EncryptedSessionCache
 from app.modules.assistant.adapters.title_gateway import MockTitleGateway
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.adapters.work_tools import RecordingToolExecutor, WorkToolExecutor
@@ -54,6 +55,7 @@ from app.modules.feedback.application.retention_service import RetentionService
 from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
 from app.modules.identity.adapters.current_actor import CurrentActorResolver
 from app.modules.identity.application.current_actor_service import CurrentActorService
+from app.modules.optimization.adapters.redis_cache import RedisReadCache
 from app.modules.optimization.adapters.redis_runtime import RedisRuntime, create_redis_runtime
 from app.modules.optimization.application.wakeup import (
     WakeupPort,
@@ -786,6 +788,13 @@ async def _run_worker_with_tracing(
         reference_check=verify_candidate_ref,
         active_context_seed=candidate_context,
         block_projector=retrieval_projector,
+        session_cache=EncryptedSessionCache(
+            RedisReadCache(redis_runtime.client, redis_runtime.namespace),
+            redis_runtime.namespace,
+            settings.session_cache_key.get_secret_value(),
+        )
+        if settings.session_cache_key is not None and redis_runtime.client is not None
+        else None,
         answer_preview=redis_runtime.answer_preview,
         planning_cards=PlanningCardActionHandler(
             transactions=assistant_transaction_factory,

@@ -5,6 +5,7 @@ description = "FastAPI modular-monolith backend for AI-native work management"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.18,<2.0",
+    "cryptography>=46,<50",
     "fastapi[standard]==0.140.3",
     "httpx>=0.28,<1.0",
     "pillow>=11,<13",

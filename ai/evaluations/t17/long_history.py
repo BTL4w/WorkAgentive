@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 from deepseek_counter import ENDPOINT, MODEL, DeepSeekCounter
@@ -85,10 +86,22 @@ async def main() -> None:
         retained = "CAM-73429" in json.dumps(payload)
         if retained != measured:
             raise ValueError("Unexpected S3 history projection")
+        # Compare a cold count to a repeated measurement and a changed request.
+        probe = DeepSeekCounter(args.directory)
+        probe.tokenizer = Mock(wraps=probe.tokenizer)
+        expected = counter.count(payload)
+        if probe.count(payload) != expected or probe.count(payload) != expected:
+            raise ValueError("Token count changed on replay")
+        if probe.tokenizer.encode.call_count != 1:
+            raise ValueError("Repeated projection was encoded twice")
+        changed = {**payload, "messages": [*payload["messages"], {"role": "user", "content": "OK"}]}
+        probe.count(changed)
+        if probe.tokenizer.encode.call_count != 2:
+            raise ValueError("Changed projection reused a count")
         print(
             "pilot" if measured else "control",
             len(payload["messages"]),
-            counter.count(payload),
+            expected,
             retained,
         )
 

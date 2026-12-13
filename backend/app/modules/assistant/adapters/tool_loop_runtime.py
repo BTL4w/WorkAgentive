@@ -41,6 +41,7 @@ from app.modules.assistant.application.answer_preview import (
 from app.modules.assistant.application.context_service import ContextReadService
 from app.modules.assistant.application.driver_admission import PinnedDriver
 from app.modules.assistant.application.execution_service import AssistantExecutionPort
+from app.modules.assistant.application.session_ports import SessionCache
 from app.modules.assistant.application.session_service import SessionService
 from app.modules.assistant.domain.continuation import WaitDraft, WakeReceipt
 from app.modules.assistant.domain.models import AssistantJob, AssistantTurn
@@ -513,6 +514,7 @@ class ToolLoopTurnExecutor:
         | None = None,
         block_projector: ResponseBlockProjector | None = None,
         active_context_seed: ActiveContextSeed | None = None,
+        session_cache: SessionCache | None = None,
         answer_preview: AnswerPreviewPort | None = None,
         planning_cards: PlanningCardActionHandler | None = None,
         planning_references: PlanningReferences | None = None,
@@ -530,6 +532,7 @@ class ToolLoopTurnExecutor:
         self._reference_check, self._block_projector = reference_check, block_projector
         self._retrieval_runtime = retrieval_runtime
         self._active_context_seed = active_context_seed
+        self._session_cache = session_cache
         self._answer_preview = answer_preview
         self._planning_cards = planning_cards
         self._planning_references = planning_references
@@ -627,7 +630,10 @@ class ToolLoopTurnExecutor:
             tool_pins=pin.tool_versions,
         )
         log = PostgreSQLToolLoopRecorder(
-            service=SessionService(PostgreSQLSessionTransactionFactory(self._sessions)), actor=actor
+            service=SessionService(
+                PostgreSQLSessionTransactionFactory(self._sessions), self._session_cache
+            ),
+            actor=actor,
         )
         capabilities = frozenset(p.reference for p in pin.tool_versions)
 

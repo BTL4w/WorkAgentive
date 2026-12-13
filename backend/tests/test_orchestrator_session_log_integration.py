@@ -778,3 +778,99 @@ async def test_incremental_journal_rechecks_authority_even_for_empty_suffix(
         )
     with pytest.raises(SessionError, match="SESSION_NOT_FOUND"):
         await view.refresh()
+
+
+@pytest.mark.asyncio
+@pytest.mark.redis_integration
+@pytest.mark.skipif(os.getenv("RUN_REDIS_INTEGRATION") != "1", reason="Redis opt-in")
+async def test_session_cache_rechecks_live_headers_and_access(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from app.modules.assistant.adapters.session_cache import EncryptedSessionCache
+    from app.modules.assistant.adapters.session_repository import PostgreSQLSessionRepository
+    from app.modules.assistant.adapters.tool_loop_recorder import session_scope
+    from app.modules.assistant.domain.session import SessionPayload, SessionScope
+    from app.modules.optimization.adapters.redis_cache import RedisReadCache
+    from app.modules.optimization.adapters.redis_runtime import create_redis_runtime
+
+    engine, sessions, actor, recorder, scope, lease, _, _ = journal
+    key = Fernet.generate_key().decode()
+    settings = Settings(
+        environment="test",
+        redis_namespace="it-" + uuid4().hex[:24],
+        redis_url=SecretStr(os.environ["REDIS_TEST_URL"]),
+        session_cache_key=SecretStr(key),
+    )
+    runtime = create_redis_runtime(settings)
+    assert runtime.client is not None
+    reads = 0
+    original = PostgreSQLSessionRepository.payload
+
+    async def counted(
+        self: PostgreSQLSessionRepository, scope: SessionScope, payload_id: UUID
+    ) -> SessionPayload | None:
+        nonlocal reads
+        reads += 1
+        return await original(self, scope, payload_id)
+
+    def worker(cache: EncryptedSessionCache) -> PostgreSQLToolLoopRecorder:
+        return PostgreSQLToolLoopRecorder(
+            service=SessionService(PostgreSQLSessionTransactionFactory(sessions), cache),
+            actor=actor,
+        )
+
+    try:
+        db_scope = session_scope(scope)
+        shared = RedisReadCache(runtime.client, runtime.namespace)
+        cache = EncryptedSessionCache(shared, runtime.namespace, key)
+        first = worker(cache)
+        second = worker(EncryptedSessionCache(shared, runtime.namespace, key))
+        ref = await recorder.put_payload(
+            scope,
+            {"text": "private-example"},
+            classification="RAW_CONTEXT",
+            kind="CONTEXT",
+            lease=lease,
+        )
+        monkeypatch.setattr(PostgreSQLSessionRepository, "payload", counted)
+        assert await first.get_payload(scope, ref) == {"text": "private-example"}
+        assert await second.get_payload(scope, ref) == {"text": "private-example"}
+        assert reads == 1
+        entry = await cache.get(db_scope, ref.payload_id)
+        assert entry is not None and entry.fingerprint == ref.fingerprint
+        await cache.put(db_scope, replace(entry, kind="CHECKPOINT", id=scope.turn_id))
+        assert await cache.get(db_scope, scope.turn_id) is None
+        await cache.put(db_scope, replace(entry, body="unexpected"))
+        assert await second.get_payload(scope, ref) == {"text": "private-example"}
+        assert reads == 2
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE memberships SET is_active=false WHERE id=:id"),
+                {"id": actor.membership_id},
+            )
+        with pytest.raises(SessionError, match="SESSION_NOT_FOUND"):
+            await second.get_payload(scope, ref)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE memberships SET is_active=true WHERE id=:id"),
+                {"id": actor.membership_id},
+            )
+        short = await recorder.put_payload(
+            scope,
+            {"text": "private-example"},
+            classification="RAW_CONTEXT",
+            kind="CONTEXT",
+            lease=lease,
+            ttl_seconds=1,
+        )
+        # A stale cache copy claims the same content is still valid.
+        await cache.put(db_scope, replace(entry, id=short.payload_id))
+        await asyncio.sleep(1.05)
+        assert await cache.get(db_scope, short.payload_id) is not None
+        with pytest.raises(SessionError, match="CONTEXT_EXPIRED"):
+            await second.get_payload(scope, short)
+    finally:
+        await runtime.aclose()

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Never
 
@@ -28,6 +29,7 @@ class DeepSeekCounter:
     """Use only with the pinned low-effort route, no fallbacks or response schema."""
 
     def __init__(self, directory: Path):
+        self._counts: OrderedDict[bytes, int] = OrderedDict()
         env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
         env.globals["raise_exception"] = _reject
         env.filters["tojson"] = lambda value: json.dumps(value, ensure_ascii=False)
@@ -66,4 +68,13 @@ class DeepSeekCounter:
             add_generation_prompt=True,
             reasoning_effort="low",
         )
-        return len(self.tokenizer.encode(rendered, add_special_tokens=False).ids)
+        # Each instance owns one verified template/tokenizer pair. Keep no prompt text.
+        digest = hashlib.sha256(rendered.encode()).digest()
+        if digest in self._counts:
+            self._counts.move_to_end(digest)
+            return self._counts[digest]
+        count = len(self.tokenizer.encode(rendered, add_special_tokens=False).ids)
+        self._counts[digest] = count
+        if len(self._counts) > 256:
+            self._counts.popitem(last=False)
+        return count

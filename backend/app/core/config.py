@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cryptography.fernet import Fernet
 from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
@@ -99,6 +100,7 @@ class Settings(BaseSettings):
     )
     redis_url: SecretStr | None = None
     redis_namespace: str = Field(default="workcrew", pattern=r"^[a-z0-9_-]{1,32}$")
+    session_cache_key: SecretStr | None = None
     read_cache_enabled: bool = False
     ai_admission_enabled: bool = False
     ai_admission_actor_limit: int = Field(default=20, ge=1, le=1_000_000)
@@ -219,6 +221,17 @@ class Settings(BaseSettings):
             return []
         return value
 
+    @field_validator("session_cache_key")
+    @classmethod
+    def validate_session_cache_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+        try:
+            Fernet(value.get_secret_value())
+        except ValueError:
+            raise ValueError("INVALID_SESSION_CACHE_KEY") from None
+        return value
+
     @field_validator("database_url")
     @classmethod
     def require_async_postgresql_driver(cls, value: str) -> str:
@@ -233,7 +246,8 @@ class Settings(BaseSettings):
     def validate_redis_configuration(self) -> "Settings":
         value = self.redis_url.get_secret_value().strip() if self.redis_url is not None else ""
         if (
-            self.read_cache_enabled
+            self.session_cache_key is not None
+            or self.read_cache_enabled
             or self.ai_admission_enabled
             or self.retrieval_admission_enabled
             or self.login_throttle_enabled

@@ -109,3 +109,14 @@ async def test_answer_preview_is_opt_in_and_requires_a_redis_url() -> None:
         assert runtime.wakeup is None
     finally:
         await runtime.aclose()
+
+
+def test_session_cache_requires_dedicated_key_and_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("APP_SESSION_CACHE_KEY", "")
+    assert Settings().session_cache_key is None
+    with pytest.raises(ValidationError, match="INVALID_SESSION_CACHE_KEY"):
+        Settings(session_cache_key=SecretStr("invalid"))
+    with pytest.raises(ValidationError, match="REDIS_URL_REQUIRED"):
+        Settings(session_cache_key=SecretStr(Fernet.generate_key().decode()))

@@ -176,8 +176,8 @@ class PostgreSQLToolLoopRecorder:
         self._assert_scope(scope)
         if reference.organization_id != scope.organization_id:
             raise SessionError("SESSION_NOT_FOUND")
-        metadata = await self.service.payload(
-            self._actor, session_scope(scope), reference.payload_id, live=False
+        metadata = await self.service.header(
+            self._actor, session_scope(scope), reference.payload_id
         )
         if _reference(metadata) != reference:
             raise SessionError("PAYLOAD_REFERENCE_MISMATCH")
@@ -234,9 +234,7 @@ class PostgreSQLToolLoopRecorder:
             ref = _reference(
                 headers[event.payload_id]
                 if headers is not None
-                else await self.service.payload(
-                    self._actor, session_scope(scope), event.payload_id, live=False
-                )
+                else await self.service.header(self._actor, session_scope(scope), event.payload_id)
             )
         invocation = None
         if event.invocation_id is not None:
