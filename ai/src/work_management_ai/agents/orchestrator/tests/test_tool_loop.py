@@ -3425,3 +3425,111 @@ async def test_measurement_drift_during_repair_restores_legacy_projection() -> N
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWER_READY"
     assert len(gateway.step_requests) == 2 and len(seen) == 2
     assert orch.request_budget.disabled_reason == "COUNTER_DRIFT"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limits", "expected", "reads"),
+    [
+        (ToolLoopLimits(segments=1), set[str](), True),
+        (ToolLoopLimits(handoffs=0), set[str](), True),
+        (ToolLoopLimits(total_tool_calls=0), set[str](), False),
+        (ToolLoopLimits(root_model_requests=1), set[str](), False),
+        (ToolLoopLimits(root_model_requests=2, total_model_requests=3), set[str](), True),
+        (ToolLoopLimits(total_tool_calls=1), set[str](), True),
+        (ToolLoopLimits(total_tool_calls=2), {"work_intelligence"}, True),
+        (ToolLoopLimits(active_seconds=359), set[str](), True),
+        (
+            ToolLoopLimits(root_model_requests=2, total_model_requests=4),
+            {"work_intelligence", "risk"},
+            True,
+        ),
+        (ToolLoopLimits(segments=2), {"work_intelligence", "risk"}, True),
+        (ToolLoopLimits(), {"work_intelligence", "risk"}, True),
+    ],
+)
+async def test_v16_discovery_preserves_answer_and_verification_capacity(
+    limits: ToolLoopLimits, expected: set[str], reads: bool
+) -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_answer_fixture("OK"),),
+        specialists=((AgentId.WORK_INTELLIGENCE, "Work test."), (AgentId.RISK, "Risk test.")),
+        prompt_version="orchestrator-tool-loop.v16",
+        limits=limits,
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    (request,) = gateway.step_requests
+    schemas = {tool.reference: tool for tool in request.tools}
+    assert ("explore_projects@1" in schemas) == reads
+    assert ("delegate_agent@2" in schemas) == bool(expected)
+    for target, label in (("work_intelligence", "Work test."), ("risk", "Risk test.")):
+        assert (label in str(request.items[0].content)) == (target in expected)
+        if expected:
+            assert (label in schemas["delegate_agent@2"].description) == (target in expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("segments", [2, 3])
+async def test_v16_background_job_needs_two_intervals(segments: int) -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_answer_fixture("OK"),),
+        specialists=((AgentId.PLANNING, "Plan test."), (AgentId.WORK_INTELLIGENCE, "Work test.")),
+        prompt_version="orchestrator-tool-loop.v16",
+        limits=ToolLoopLimits(segments=segments),
+    )
+    await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    (request,) = gateway.step_requests
+    tool = next(tool for tool in request.tools if tool.reference == "delegate_agent@2")
+    assert "Work test." in tool.description
+    assert ("Plan test." in tool.description) == (segments == 3)
+    assert ('"planning"' in json.dumps(tool.parameters)) == (segments == 3)
+
+
+@pytest.mark.asyncio
+async def test_v16_verified_task_allows_risk_with_one_child_request() -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("status", "Read status"), _answer_fixture("Partial result")),
+        backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
+        specialists=((AgentId.WORK_INTELLIGENCE, "Work test."), (AgentId.RISK, "Risk test.")),
+        prompt_version="orchestrator-tool-loop.v16",
+        limits=ToolLoopLimits(root_model_requests=3, total_model_requests=4),
+    )
+    await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    first, second = gateway.step_requests
+    assert "Work test." in str(first.items[0].content)
+    assert "Work test." not in str(second.items[0].content)
+    assert "Risk test." in str(second.items[0].content)
+    assert "Only task status is known" in str(second.items)
+
+
+@pytest.mark.asyncio
+async def test_v16_exhausted_segments_keep_verified_evidence_and_direct_reads() -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+
+    # T17 large100: immediately before deciding whether to delegate a fourth time.
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("status", "Read status"), _answer_fixture("Partial result")),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    budget = InMemoryBudget(orch.limits)
+    orch.budget = budget
+
+    async def last_child(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        budget.segments = 4
+        budget.root_calls = 4
+        budget.total_calls = 15
+        budget.tool_calls = 9
+        budget.handoffs = 3
+        return await _partial_work_result(ctx, args)
+
+    orch.pipeline.backends["delegate_agent@2"] = _SimpleToolBackend(last_child)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    first, last = gateway.step_requests
+    assert any(tool.reference == "delegate_agent@2" for tool in first.tools)
+    assert not any(tool.reference == "delegate_agent@2" for tool in last.tools)
+    assert any(tool.reference == "explore_projects@1" for tool in last.tools)
+    assert "Only task status is known" in str(last.items)
+    assert budget.handoffs == 3

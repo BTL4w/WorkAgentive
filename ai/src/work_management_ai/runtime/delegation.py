@@ -754,6 +754,43 @@ async def _use_child_interval(
                 await binding.store.close_child(context.scope, allocation_id, lease=context.lease)
 
 
+_JOB_AGENTS = {AgentId.PLANNING, AgentId.REPORTING}
+_INVESTIGATION_READS = {AgentId.WORK_INTELLIGENCE: 1, AgentId.RISK: 2}
+
+
+def can_offer_specialist(
+    agent: AgentId,
+    available: ToolLoopUsage,
+    segment_seconds: int,
+    evidence: Iterable[ContextReference],
+) -> bool:
+    """Estimate before the current root request and handoff are charged."""
+    segments = 2 if agent in _JOB_AGENTS else 1
+    if (
+        not available.handoffs
+        or available.segments < segments
+        or available.active_seconds < segments * segment_seconds
+    ):
+        return False
+    if agent not in _INVESTIGATION_READS:
+        return True
+    return _fits_investigation(
+        agent, available.total_model_requests - 2, available.total_tool_calls - 1, evidence
+    )
+
+
+def _fits_investigation(
+    agent: AgentId, models: int, tools: int, evidence: Iterable[ContextReference]
+) -> bool:
+    # With a pinned target Risk reads the snapshot before its first model call.
+    # Discovery considers possible targets. Dispatch checks only resolved references.
+    pinned_risk = agent is AgentId.RISK and any(
+        ref.resource_type.upper() in {"TASK", "RISK_CONTEXT"} and ref.version is not None
+        for ref in evidence
+    )
+    return models >= (1 if pinned_risk else 2) and tools >= _INVESTIGATION_READS[agent]
+
+
 @asynccontextmanager
 async def _inline_child_budget(
     context: ToolInvocationContext,
@@ -762,19 +799,34 @@ async def _inline_child_budget(
     child_budget: AgentBudget,
     brief: DelegationBrief,
     *,
-    allow_job: bool = False,
+    goal: AgentHandoffV2 | None = None,
     resumable: bool = False,
     job_model_attempts: int = 0,
 ) -> AsyncGenerator[None]:
     try:
         rem = await binding.store.remaining(context.scope)
+        target = goal.target_agent_id if goal else None
+        allow_job = target in _JOB_AGENTS
+        models = min(
+            child_budget.max_model_attempts + job_model_attempts, rem.available.total_model_requests
+        )
+        reads = min(child_budget.max_tool_calls, rem.available.total_tool_calls)
+        if (
+            binding.reserve_final_request
+            and goal is not None
+            and goal.target_agent_id in _INVESTIGATION_READS
+        ):
+            # The root request and handoff are already charged. Keep the last
+            # aggregate request outside the child allocation for synthesis.
+            models = min(models, rem.available.total_model_requests - 1)
+            if not rem.available.root_model_requests or not _fits_investigation(
+                goal.target_agent_id, models, reads, goal.context_references
+            ):
+                raise BudgetError("BUDGET_EXHAUSTED")
         allowance = ToolLoopUsage(
             root_model_requests=0,
-            total_model_requests=min(
-                child_budget.max_model_attempts + job_model_attempts,
-                rem.available.total_model_requests,
-            ),
-            total_tool_calls=min(child_budget.max_tool_calls, rem.available.total_tool_calls),
+            total_model_requests=models,
+            total_tool_calls=reads,
             handoffs=0,
             segments=2 if allow_job else 1,
             active_seconds=float(context.limits.segment_seconds * (2 if allow_job else 1)),
@@ -1410,7 +1462,7 @@ class DelegationAdapterV2:
             allocation_id,
             handoff.budget,
             handoff.brief,
-            allow_job=handoff.target_agent_id in {AgentId.PLANNING, AgentId.REPORTING},
+            goal=handoff,
             resumable=resumable,
             job_model_attempts=3
             if _is_adaptive_planning(handoff.target_agent_id, handoff.target_agent_version)

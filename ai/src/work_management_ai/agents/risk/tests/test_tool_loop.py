@@ -96,9 +96,36 @@ class Access:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["success", "named", "risk_pin", "stale", "denied", "unrelated", "read_budget"]
+    "case",
+    [
+        "success",
+        "named",
+        "risk_pin",
+        "stale",
+        "denied",
+        "unrelated",
+        "read_budget",
+        "shared_tools",
+        "shared_models",
+    ],
 )
-async def test_risk_loop_follows_verified_predecessors(case: str) -> None:
+async def test_risk_loop_follows_verified_predecessors(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if case in {"shared_tools", "shared_models"}:
+        from types import SimpleNamespace
+
+        from work_management_ai.runtime.tool_loop_contracts import ToolLoopUsage
+
+        allowance = ToolLoopUsage(
+            total_tool_calls=2 if case == "shared_tools" else 8,
+            total_model_requests=1 if case == "shared_models" else 5,
+        )
+        monkeypatch.setattr(
+            "work_management_ai.agents.risk.tool_loop.current_candidate_budget",
+            lambda: SimpleNamespace(allowance=allowance),
+        )
+
     tools = RiskChain()
     if case == "stale":
         tools.drift = tools.cause
@@ -158,6 +185,8 @@ async def test_risk_loop_follows_verified_predecessors(case: str) -> None:
         "denied": (str(tools.upstream),),
         "unrelated": (str(uuid4()),),
         "read_budget": (),
+        "shared_tools": (),
+        "shared_models": (),
     }.get(case, (str(tools.upstream), str(tools.cause)))
     fixtures: dict[str, object] = {
         f"risk.en.step:{step}": {
@@ -205,5 +234,7 @@ async def test_risk_loop_follows_verified_predecessors(case: str) -> None:
         assert "UPSTREAM_CONTEXT_INCOMPLETE" in str(result.typed_output["explanation"])
     if case == "risk_pin":
         assert tools.calls[0].typed_input["expected_fingerprint"] == ref.fingerprint
-    if case == "read_budget":
+    if case in {"shared_tools", "shared_models"}:
+        assert goal.budget.max_tool_calls == 8 and goal.budget.max_model_attempts == 5
+    if case in {"read_budget", "shared_tools", "shared_models"}:
         assert gateway.step_requests[0].tools == ()

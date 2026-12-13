@@ -53,7 +53,7 @@ from work_management_ai.runtime.manifests import (
     load_tool_manifest_resource,
 )
 from work_management_ai.runtime.policy_guard import PolicyGuard
-from work_management_ai.runtime.run_budget import BudgetError
+from work_management_ai.runtime.run_budget import BudgetError, current_candidate_budget
 from work_management_ai.runtime.specialist_tool_loop import (
     SpecialistLoopStop,
     SpecialistRepairRequired,
@@ -106,6 +106,16 @@ class RiskInvestigation:
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         self.budget = handoff.budget
         self.steps = min(self.budget.max_iterations, self.budget.max_model_attempts)
+        binding = current_candidate_budget()
+        if binding is not None and binding.allowance is not None:
+            self.steps = min(self.steps, binding.allowance.total_model_requests)
+            self.budget = self.budget.model_copy(
+                update={
+                    "max_tool_calls": min(
+                        self.budget.max_tool_calls, binding.allowance.total_tool_calls
+                    )
+                }
+            )
         self.attempts = self.calls = self.input_used = self.output_used = 0
         self.root: RiskExplanationInput | None = None
         self.contexts: dict[UUID, RiskExplanationInput] = {}

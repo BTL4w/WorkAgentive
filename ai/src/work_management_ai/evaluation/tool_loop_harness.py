@@ -321,7 +321,9 @@ class InMemoryBudget:
                 segments=max(0, self.limits.segments - self.segments),
                 input_tokens=max(0, self.limits.input_tokens - inputs),
                 output_tokens=max(0, self.limits.output_tokens - outputs),
-                active_seconds=float(self.limits.segment_seconds),
+                active_seconds=float(
+                    max(0, self.limits.active_seconds - self.segments * self.limits.segment_seconds)
+                ),
             ),
         )
 

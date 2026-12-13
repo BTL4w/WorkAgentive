@@ -213,7 +213,10 @@ def test_goal_handoff_policy_checks_selected_operation_and_risk_before_tool():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_version", ["2.0.0", "2.0.1"])
-async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(tool_version: str):
+@pytest.mark.parametrize("adaptive", [False, True])
+async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(
+    tool_version: str, adaptive: bool
+):
     registry = _agent_registry()
     registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
     registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
@@ -225,6 +228,9 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
             active = current_candidate_budget()
             assert active and active.allowance and active.allowance.total_tool_calls == 1
             assert handoff.budget.max_tool_calls > 1
+            assert active.allowance.total_model_requests == min(
+                handoff.budget.max_model_attempts, 3 - int(adaptive)
+            )
             seen.append(handoff)
             return child_run_id, GoalDirectedAgentResult(
                 agent_id=handoff.target_agent_id,
@@ -276,8 +282,14 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
     context = _context(scope, args).model_copy(
         update={"tool_reference": "delegate_agent@2", "tool_version": tool_version}
     )
-    budget = _FakeBudget(total_tools_available=1)
-    binding = CandidateBudget(scope=scope, lease=context.lease, store=budget, interval_id=uuid4())
+    budget = _FakeBudget(total_tools_available=1, total_model_available=3)
+    binding = CandidateBudget(
+        scope=scope,
+        lease=context.lease,
+        store=budget,
+        interval_id=uuid4(),
+        reserve_final_request=adaptive,
+    )
     with candidate_budget(binding):
         result = await adapter.execute(context, args)
         assert result.output is not None
@@ -295,6 +307,12 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
                 context.model_copy(update={"canonical_arguments": ambiguous}), ambiguous
             )
         assert error.value.terminal and not error.value.stop_segment
+        if adaptive:
+            # Recheck a balance that changed since the model saw the catalog.
+            budget.total_model_available = 2
+            with pytest.raises(DelegationError, match="DELEGATION_BUDGET_EXHAUSTED"):
+                await adapter.execute(context.model_copy(update={"receipt_id": uuid4()}), args)
+            assert len(budget.allocations) == 1
     assert len(seen) == 1
     assert seen[0].source_turn_ref == scope.turn_id
     assert seen[0].parent_agent_run_id == parent_id

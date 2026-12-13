@@ -77,7 +77,11 @@ from work_management_ai.runtime.contracts import (
     TextResponseBlock,
     WorkEvidenceResponseBlock,
 )
-from work_management_ai.runtime.delegation import DelegationError, filtered_delegate_v2_tool_schema
+from work_management_ai.runtime.delegation import (
+    DelegationError,
+    can_offer_specialist,
+    filtered_delegate_v2_tool_schema,
+)
 from work_management_ai.runtime.request_budget import MeasurementUnavailable, RequestBudget
 from work_management_ai.runtime.run_budget import (
     BudgetedToolLoopGateway,
@@ -514,6 +518,7 @@ class OrchestratorRunner:
             lease=lease,
             store=self.budget,
             interval_id=interval_id,
+            reserve_final_request=self.prompt_version == INVESTIGATION_PROMPT_VERSION,
         )
         interrupted = False
         try:
@@ -831,7 +836,25 @@ class _GraphHandlers:
                 "route": "fallback",
             }
 
-        # Discovery filters the wire contract; the pipeline still authorizes each call.
+        remaining = await self._orch.budget.remaining(self._run.scope)
+        available = remaining.available
+        adaptive = self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
+        all_specialists = specialists
+        if adaptive:
+            specialists = tuple(
+                entry
+                for entry in all_specialists
+                if can_offer_specialist(
+                    entry[0],
+                    available,
+                    self._orch.limits.segment_seconds,
+                    self._run.observed_evidence,
+                )
+            )
+
+        # Keep the authorized schema for reconciliation even if a pending
+        # operation already spent the last slot. Only narrow new decisions.
+        admitted_schemas: list[ToolSchema] = []
         schemas: list[ToolSchema] = []
         for schema in admitted.schemas:
             if schema.reference == "delegate_agent@1":
@@ -842,11 +865,21 @@ class _GraphHandlers:
             ):
                 continue
             if schema.reference == "delegate_agent@2":
-                if not specialists:
+                if not all_specialists:
                     continue
                 try:
-                    schema = filtered_delegate_v2_tool_schema(
-                        schema, allowed_specialists=specialists
+                    full = filtered_delegate_v2_tool_schema(
+                        schema, allowed_specialists=all_specialists
+                    )
+                    admitted_schemas.append(full)
+                    if not specialists:
+                        continue
+                    schema = (
+                        full
+                        if specialists == all_specialists
+                        else filtered_delegate_v2_tool_schema(
+                            schema, allowed_specialists=specialists
+                        )
                     )
                 except DelegationError as exc:
                     return {
@@ -854,18 +887,20 @@ class _GraphHandlers:
                         "fallback_stop_reason": exc.code,
                         "route": "fallback",
                     }
+            else:
+                admitted_schemas.append(schema)
             schemas.append(schema)
-        # Reconciliation must still recognize an already reserved operation.
-        admitted_schemas = tuple(schemas)
-        remaining = await self._orch.budget.remaining(self._run.scope)
-        available = remaining.available
-        if self._orch.prompt_version in INVESTIGATION_VERSIONS and self._run.investigation_refs:
+        if adaptive or (
+            self._orch.prompt_version in INVESTIGATION_VERSIONS and self._run.investigation_refs
+        ):
             # A new read needs another model request to interpret its result.
             if (
                 min(available.root_model_requests, available.total_model_requests) <= 1
                 or not available.total_tool_calls
             ):
                 schemas.clear()
+                if adaptive:
+                    specialists = ()
             elif not available.handoffs:
                 schemas = [schema for schema in schemas if schema.reference != "delegate_agent@2"]
         self._run.step_tools = tuple(schemas)
@@ -1056,7 +1091,7 @@ class _GraphHandlers:
                 ),
             )
             try:
-                validate_tool_calls(admitted_schemas, calls)
+                validate_tool_calls(tuple(admitted_schemas), calls)
             except ModelInvalidToolCallsError as error:
                 # A pending invocation belongs to reconciliation, not model repair.
                 return {

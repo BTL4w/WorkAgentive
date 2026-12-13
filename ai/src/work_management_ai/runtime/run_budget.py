@@ -191,6 +191,7 @@ class CandidateBudget:
     repair_of: UUID | None = None
     delegation_brief: DelegationBrief | None = None
     allowance: ToolLoopUsage | None = None
+    reserve_final_request: bool = False
 
 
 _CANDIDATE: ContextVar[CandidateBudget | None] = ContextVar(
