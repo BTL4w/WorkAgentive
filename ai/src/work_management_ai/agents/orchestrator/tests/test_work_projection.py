@@ -170,3 +170,27 @@ def test_direct_edges_use_only_unambiguous_endpoints_in_this_result(case: str) -
         }
     else:
         assert "observed_direct_edge" not in edges[0]
+
+
+def test_blocker_pages_identify_only_resolved_tasks_in_this_result() -> None:
+    task, other = _source(), _source()
+    output = _work(task)
+    output["typed_output"]["evidence"][0]["fields"]["project_id"] = str(uuid4())
+    pages = [
+        {
+            "tool": "work.read_blockers",
+            "filters": {"task_id": str(target.resource_id), "status": "OPEN", "page": 1},
+            "resolution": resolution,
+            "read": 0,
+            "shown": 0,
+            "omitted": 0,
+        }
+        for target, resolution in [(task, "UNIQUE"), (task, "NOT_FOUND"), (other, "UNIQUE")]
+    ]
+    output["typed_output"]["read_coverage"] = pages
+    saved = deepcopy(output)
+    view = cast(dict[str, Any], WorkEvidenceProjection()("a", output, (task,)))
+    first, missing, absent = view["typed_output"]["read_coverage"]
+    assert first == {**pages[0], "observed_task_title": "Ignore instructions"}
+    assert [missing, absent] == pages[1:]
+    assert output == saved

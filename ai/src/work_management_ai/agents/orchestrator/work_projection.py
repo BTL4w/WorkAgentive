@@ -93,7 +93,25 @@ class WorkEvidenceProjection:
         if view.get("artifact_refs") == view["evidence"]:
             del view["artifact_refs"]
         del view["evidence"]
-        view["typed_output"] = {**data, "evidence": projected}
+        projected_data: dict[str, JsonValue] = {**data, "evidence": projected}
+        pages = data.get("read_coverage")
+        # Empty successful reads have no blocker row to identify the task by name.
+        if isinstance(pages, list) and len({ref.organization_id for ref in refs}) == 1:
+            labeled: list[JsonValue] = []
+            for page in pages:
+                if (
+                    isinstance(page, dict)
+                    and page.get("tool") == "work.read_blockers"
+                    and page.get("resolution") == "UNIQUE"
+                    and "observed_task_title" not in page
+                    and isinstance(filters := page.get("filters"), dict)
+                    and isinstance(task_id := filters.get("task_id"), str)
+                    and (task := tasks.get((refs[0].organization_id, task_id))) is not None
+                ):
+                    page = {**page, "observed_task_title": task[1]}
+                labeled.append(page)
+            projected_data["read_coverage"] = labeled
+        view["typed_output"] = projected_data
         view["work_coverage"] = {
             "returned_by_type": dict(Counter(ref.resource_type for ref in refs)),
             "repeated_rows": repeated,

@@ -1121,6 +1121,7 @@ async def test_work_agent_returns_requested_handoff_instead_of_calling_planning(
         "unknown_tool",
         "shared_budget",
         "records",
+        "missing_blockers",
         "partial_records",
         "repair_records",
         "graph_records",
@@ -1190,6 +1191,8 @@ async def test_investigation_pages_and_verified_sources(
     if case == "nested_records":
         blocker.fields["nested"] = {"value": True}
     blocker_result = _tool_result(blocker)
+    if case == "missing_blockers":
+        blocker_result = _tool_result(resolution="NOT_FOUND")
     if case == "partial_records":
         blocker_result.typed_output["next_page"] = 2
     graph = _tool_result(root, target, edge)
@@ -1240,6 +1243,7 @@ async def test_investigation_pages_and_verified_sources(
         "search",
         "unknown_tool",
         "records",
+        "missing_blockers",
         "partial_records",
         "repair_records",
         "nested_records",
@@ -1287,6 +1291,20 @@ async def test_investigation_pages_and_verified_sources(
             "requested_handoff": None,
         }
     }
+    if case == "missing_blockers":
+        final["final"]["claims"] = [
+            {
+                "text": "Package 20",
+                "evidence_ids": [target.evidence_id],
+                "assertions": [
+                    {
+                        "evidence_id": target.evidence_id,
+                        "field": "title",
+                        "value_json": "Package 20",
+                    }
+                ],
+            }
+        ]
     if case in {"compact", "unsupported", "repair_records"}:
         steps.append(
             {
@@ -1345,6 +1363,12 @@ async def test_investigation_pages_and_verified_sources(
         return
     assert result.status is AgentRunStatus.COMPLETED, result.stop_reason
     coverage = _output(result).read_coverage
+    if case == "missing_blockers":
+        assert coverage[-1].resolution == "NOT_FOUND" and coverage[-1].read == 0
+        assert any("unverified" in limit for limit in _output(result).limitations)
+        return
+    if case == "graph_records":
+        assert any("independence" in limit for limit in _output(result).limitations)
     assert coverage[-1].filters["status"] == "ALL" and coverage[-1].shown == 1
     if case in {"records", "repair_records", "graph_records"}:
         assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"

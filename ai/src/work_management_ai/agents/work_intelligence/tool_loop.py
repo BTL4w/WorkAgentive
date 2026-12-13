@@ -865,13 +865,22 @@ class WorkInvestigation:
         if self.pages and status is not AgentRunStatus.FAILED:
             coverage = self.coverage({item.evidence_id for item in output.evidence})
             limits = list(output.limitations)
-            if any(page.tool == "work.read_blockers" for page in coverage):
-                vi = self.handoff.locale == "vi"
+            vi = self.handoff.locale == "vi"
+            if any(page.tool == "work.read_dependency_graph" for page in coverage):
                 limits.append(
-                    "Chỉ xác minh blocker theo task, trạng thái và trang trong read_coverage. "
-                    "Các task khác chưa được kiểm tra bằng công cụ này."
+                    "Đồ thị chỉ bao phủ hướng, độ sâu và trang đã đọc. Không thể kết luận "
+                    "task ngoài phạm vi đó độc lập trong toàn dự án."
                     if vi
-                    else "Blockers cover only task, status and page filters in read_coverage."
+                    else "Graph reads cover only the requested direction, depth and page. "
+                    "They cannot establish project-wide independence of other tasks."
+                )
+            if any(page.tool == "work.read_blockers" for page in coverage):
+                limits.append(
+                    "Chỉ các trang blocker có resolution UNIQUE xác minh được task và bộ lọc "
+                    "tương ứng. NOT_FOUND là chưa xác minh, kể cả khi read bằng 0."
+                    if vi
+                    else "Only UNIQUE blocker pages verify the task and filters in read_coverage. "
+                    "NOT_FOUND remains unverified even when read is zero."
                 )
                 has_edges = any(item.resource_type == "DEPENDENCY" for item in output.evidence)
                 if not has_edges and not any(
