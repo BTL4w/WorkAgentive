@@ -364,10 +364,18 @@ class PostgreSQLToolLoopRecorder:
     ) -> bool:
         if receipt.scope != scope:
             raise SessionError("INVOCATION_CONFLICT")
-        records = await self.read(scope, after_sequence=0)
-        original = next((r for r in records if r.event_id == receipt.requested_event_id), None)
+        records, headers = await self.service.read_with_headers(
+            self._actor,
+            session_scope(scope),
+            after_sequence=receipt.requested_sequence - 1,
+            invocation_id=receipt.descriptor.invocation_id,
+        )
+        if not records or records[0].sequence != receipt.requested_sequence:
+            raise SessionError("INVOCATION_CONFLICT")
+        original = await self._record(scope, records[0], headers)
         if (
-            original is None
+            original.event_id != receipt.requested_event_id
+            or original.kind != "tool.requested"
             or original.invocation != receipt.descriptor
             or original.payload_ref != receipt.arguments_ref
         ):

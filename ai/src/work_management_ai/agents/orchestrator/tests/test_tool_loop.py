@@ -102,6 +102,7 @@ from work_management_ai.runtime.session_history import (
 from work_management_ai.runtime.session_log import (
     EventDraft,
     InvocationDescriptor,
+    SessionRecord,
     SettledInvocation,
 )
 from work_management_ai.runtime.tool_loop_contracts import (
@@ -274,6 +275,22 @@ async def test_no_tools_request_guides_plain_text_response() -> None:
     assert "No tools are available for this step" in prompt
     assert "Reply directly in Markdown" in prompt
     assert "artifact_state" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_segment_rejects_truncated_journal_on_recovery() -> None:
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
+        responses=(_answer_fixture("Hello"),)
+    )
+    first = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(first, PublishedResponse)
+    checkpoint = await store.load_checkpoint(scope)
+    assert checkpoint is not None and checkpoint.sequence == len(store.records)
+    store.records.pop()
+    resumed = await orch.run_segment(value, scope=scope, checkpoint=checkpoint, lease=lease)
+    assert isinstance(resumed, PublishedResponse)
+    assert resumed.output.stop_reason == "HISTORY_INVALID"
+    assert len(gateway.step_requests) == 1
 
 
 @pytest.mark.asyncio
@@ -570,7 +587,9 @@ async def test_oversized_model_question_can_be_repaired() -> None:
 
 
 @pytest.mark.asyncio
-async def test_independent_reads_overlap_and_model_receives_results_in_call_order() -> None:
+async def test_independent_reads_overlap_and_model_receives_results_in_call_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     first_started = asyncio.Event()
     second_finished = asyncio.Event()
     finished: list[str] = []
@@ -597,7 +616,7 @@ async def test_independent_reads_overlap_and_model_receives_results_in_call_orde
             )
         )
 
-    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+    orch, value, scope, lease, gateway, store, _, _ = _make_harness(
         responses=(
             {
                 "tool_calls": [
@@ -620,10 +639,21 @@ async def test_independent_reads_overlap_and_model_receives_results_in_call_orde
             "read_actor_context@1": _SimpleToolBackend(read),
         },
     )
+    received: list[int] = []
+    read_log = store.read
+
+    async def incremental(scope: RunScope, *, after_sequence: int) -> tuple[SessionRecord, ...]:
+        assert after_sequence == len(received)
+        events = await read_log(scope, after_sequence=after_sequence)
+        received.extend(event.sequence for event in events)
+        return events
+
+    monkeypatch.setattr(store, "read", incremental)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
 
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED
+    assert received == [event.sequence for event in store.records[:-1]]
     assert finished == ["second-read", "first-read"]
     assert gateway.step_requests[0].parallel_tool_calls
     assert [

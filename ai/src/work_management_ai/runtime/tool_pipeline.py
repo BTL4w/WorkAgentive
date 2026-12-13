@@ -9,7 +9,6 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from contextlib import nullcontext
 from typing import Literal, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -33,6 +32,7 @@ from work_management_ai.runtime.session_log import (
     InvocationDescriptor,
     InvocationReceipt,
     InvocationStartedError,
+    SegmentJournal,
     SessionLogPort,
     SettledInvocation,
 )
@@ -232,11 +232,11 @@ class ToolPipeline:
         scope: RunScope,
         lease: RunLease,
         event: EventDraft,
-        journal_lock: asyncio.Lock | None,
+        journal: SegmentJournal,
     ) -> None:
         # A batch shares one event sequence. Keep the CAS read and append together.
-        async with journal_lock or nullcontext():
-            records = await self.store.read(scope, after_sequence=0)
+        async with journal.lock:
+            records = await journal.refresh()
             await self.store.append(
                 scope, event, expected_sequence=records[-1].sequence if records else 0, lease=lease
             )
@@ -249,7 +249,7 @@ class ToolPipeline:
         kind: str,
         safe_code: str | None = None,
         *,
-        journal_lock: asyncio.Lock | None = None,
+        journal: SegmentJournal,
     ) -> None:
         event = EventDraft.model_validate(
             dict(
@@ -260,7 +260,7 @@ class ToolPipeline:
                 causation_id=receipt.requested_event_id,
             )
         )
-        await self._append(scope, lease, event, journal_lock)
+        await self._append(scope, lease, event, journal)
 
     async def _deny(
         self,
@@ -297,6 +297,7 @@ class ToolPipeline:
         resume_wait: WaitReference | None = None,
         batch: ToolBatchPosition | None = None,
         journal_lock: asyncio.Lock | None = None,
+        journal: SegmentJournal | None = None,
     ) -> ToolOutcome:
         invocation_id = self.invocation_id(scope, call.call_id)
         tool: AdmittedTool | None = None
@@ -304,7 +305,10 @@ class ToolPipeline:
         started = False
         budget: BudgetReceipt | None = None
         binding = current_candidate_budget()
-        journal = journal_lock or nullcontext()
+        if journal is None:
+            journal = SegmentJournal(self.store, scope, lock=journal_lock)
+        elif journal.scope != scope or journal.store is not self.store or journal_lock is not None:
+            raise ValueError("TOOL_RUNTIME_SCOPE_INVALID")
         try:
             if (
                 binding is None
@@ -411,7 +415,7 @@ class ToolPipeline:
                         invocation=descriptor,
                         payload_ref=ref,
                     ),
-                    journal_lock,
+                    journal,
                 )
                 receipt = await self.store.get_invocation(scope, invocation_id)
                 assert receipt is not None
@@ -443,9 +447,7 @@ class ToolPipeline:
                 await binding.store.settle(scope, budget, None)
                 return outcome
             if not resume:
-                await self._event(
-                    scope, lease, receipt, "tool.authorized", journal_lock=journal_lock
-                )
+                await self._event(scope, lease, receipt, "tool.authorized", journal=journal)
             if resume and prepared.decision == "NEEDS_INPUT":
                 raise ToolPolicyError("CONTINUATION_INPUT_REQUIRED", stop_segment=True)
             if prepared.decision == "NEEDS_INPUT" and not resume:
@@ -465,7 +467,7 @@ class ToolPipeline:
                 return DeferredToolResult(
                     invocation_id=invocation_id, call_id=call.call_id, wait_ref=wait
                 )
-            async with journal:
+            async with journal.lock:
                 fresh = not resume and await self.store.start_invocation(
                     scope, receipt, lease=lease
                 )
@@ -523,7 +525,7 @@ class ToolPipeline:
                     payload_ref=ref,
                     evidence=result.evidence,
                 )
-            async with journal:
+            async with journal.lock:
                 await self.store.settle_invocation(scope, receipt, settlement, lease=lease)
             await binding.store.settle(scope, budget, None)
             return outcome
@@ -555,7 +557,7 @@ class ToolPipeline:
             started=started,
             budget=budget,
             error=error,
-            journal_lock=journal_lock,
+            journal=journal,
         )
 
     async def _reject_failed_invocation(
@@ -570,14 +572,14 @@ class ToolPipeline:
         started: bool,
         budget: BudgetReceipt | None,
         error: ToolPolicyError,
-        journal_lock: asyncio.Lock | None,
+        journal: SegmentJournal,
     ) -> RejectedToolResult:
         binding = current_candidate_budget()
         # A started invocation requires a terminal outcome from its backend.
         rejected_terminal = False
         if receipt is not None and receipt.settlement is None and (not started or error.terminal):
             try:
-                async with journal_lock or nullcontext():
+                async with journal.lock:
                     await self.store.settle_invocation(
                         scope,
                         receipt,
@@ -594,9 +596,7 @@ class ToolPipeline:
         if receipt is not None and receipt.settlement is None and started and not rejected_terminal:
             error = ToolPolicyError(error.code, stop_segment=True)
             try:
-                await self._event(
-                    scope, lease, receipt, "tool.denied", error.code, journal_lock=journal_lock
-                )
+                await self._event(scope, lease, receipt, "tool.denied", error.code, journal=journal)
             except Exception:
                 error = ToolPolicyError("TOOL_RUNTIME_UNAVAILABLE", stop_segment=True)
         if budget is not None and binding is not None and rejected_terminal:

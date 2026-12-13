@@ -389,6 +389,9 @@ async def test_settlement_replays_without_duplicate_and_updates_cursor(journal: 
     )
     receipt = await recorder.get_invocation(scope, invocation)
     assert receipt is not None and receipt.settlement is None
+    forged = receipt.model_copy(update={"requested_sequence": receipt.requested_sequence + 1})
+    with pytest.raises(SessionError, match="INVOCATION_CONFLICT"):
+        await recorder.start_invocation(scope, forged, lease=lease)
     result = await recorder.put_payload(
         scope,
         {"goal": "20 employees"},
@@ -747,3 +750,31 @@ async def test_journal_bulk_headers_and_checkpoint_validation(journal: Journal) 
         invalid = checkpoint.model_copy(update={"sequence": 4, "payload_refs": (*refs, forged)})
         with pytest.raises(SessionError, match=error):
             await recorder.checkpoint(scope, invalid, lease=lease)
+
+
+@pytest.mark.asyncio
+async def test_incremental_journal_rechecks_authority_even_for_empty_suffix(
+    journal: Journal,
+) -> None:
+    from work_management_ai.runtime.session_log import SegmentJournal
+
+    engine, _, actor, recorder, scope, lease, _, _ = journal
+    view = SegmentJournal(recorder, scope)
+    first = await recorder.append(
+        scope, EventDraft(event_id=uuid4(), kind="turn.started"), expected_sequence=0, lease=lease
+    )
+    assert await view.refresh() == (first,)
+    other = PostgreSQLToolLoopRecorder(service=recorder.service, actor=actor)
+    second = await other.append(
+        scope, EventDraft(event_id=uuid4(), kind="tool.observed"), expected_sequence=1, lease=lease
+    )
+    assert await view.refresh() == (first, second)
+    assert await recorder.read(scope, after_sequence=1) == (second,)
+    assert await view.refresh() == (first, second)
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE memberships SET is_active=false WHERE id=:id"),
+            {"id": actor.membership_id},
+        )
+    with pytest.raises(SessionError, match="SESSION_NOT_FOUND"):
+        await view.refresh()

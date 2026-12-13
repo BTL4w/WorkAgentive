@@ -450,12 +450,17 @@ class SessionService:
             return await repo.events(scope, after=after_sequence, invocation_id=invocation_id)
 
     async def read_with_headers(
-        self, actor: AuthenticatedActor, scope: SessionScope, *, after_sequence: int
+        self,
+        actor: AuthenticatedActor,
+        scope: SessionScope,
+        *,
+        after_sequence: int,
+        invocation_id: UUID | None = None,
     ) -> tuple[tuple[StoredSessionEvent, ...], dict[UUID, PayloadHeader]]:
         if type(after_sequence) is not int or after_sequence < 0:
             raise SessionError("SEQUENCE_INVALID")
         async with self._transaction(actor, scope) as repo:
-            events = await repo.events(scope, after=after_sequence)
+            events = await repo.events(scope, after=after_sequence, invocation_id=invocation_id)
             ids = {v.event.payload_id for v in events if v.event.payload_id is not None}
             headers = await repo.payload_headers(scope, ids, live=False)
             if headers.keys() != ids:

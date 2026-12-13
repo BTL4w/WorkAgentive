@@ -101,7 +101,13 @@ from work_management_ai.runtime.session_history import (
     ToolResultPayload,
     model_history_bytes,
 )
-from work_management_ai.runtime.session_log import EventDraft, SessionLogPort, SessionRecord
+from work_management_ai.runtime.session_log import (
+    EventDraft,
+    InvalidJournal,
+    SegmentJournal,
+    SessionLogPort,
+    SessionRecord,
+)
 from work_management_ai.runtime.skill_loading import SkillLoader, SkillLoadingError
 from work_management_ai.runtime.tool_catalog import PreparedToolSet, ToolCatalog, ToolCatalogError
 from work_management_ai.runtime.tool_loop_contracts import (
@@ -214,6 +220,7 @@ class _SegmentRun:
     lease: RunLease
     interval_id: UUID
     checkpoint: ToolLoopCheckpoint
+    journal: SegmentJournal
     prior_turns: tuple[PriorTurn, ...] = ()
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
@@ -543,6 +550,10 @@ class OrchestratorRunner:
                 finally:
                     run.close_admitted()
                     await run.abort_preview()
+        except InvalidJournal:
+            return _fallback_response(
+                code="HISTORY_INVALID", stop_reason="HISTORY_INVALID", model_refs=(), call_ids=()
+            )
         except asyncio.CancelledError:
             # The next job claim recovers the original interval and any started handoff.
             interrupted = True
@@ -637,6 +648,7 @@ class OrchestratorRunner:
                 lease=lease,
                 interval_id=interval_id,
                 checkpoint=initial_state,
+                journal=SegmentJournal(self.store, scope),
             )
 
         # Recover existing run: replay canonical completed observations (including overflow reads).
@@ -647,6 +659,7 @@ class OrchestratorRunner:
             lease=lease,
             interval_id=interval_id,
             checkpoint=state,
+            journal=SegmentJournal(self.store, scope),
         )
         if (
             existing.scope != scope
@@ -660,7 +673,10 @@ class OrchestratorRunner:
             run.recovery_error = "CHECKPOINT_VERSION_MISMATCH"
             return run
 
-        records = await self.store.read(scope, after_sequence=0)
+        records = await run.journal.refresh()
+        if len(records) < existing.sequence:
+            run.recovery_error = "HISTORY_INVALID"
+            return run
         # Revalidate and check expiry BEFORE reading any historical payload during recovery.
         completed_refs = tuple(
             record.settlement.payload_ref
@@ -872,7 +888,7 @@ class _GraphHandlers:
                     "route": "fallback",
                 }
 
-        records = await self._orch.store.read(self._run.scope, after_sequence=0)
+        records = await self._run.journal.refresh()
         seq = records[-1].sequence if records else 0
         self._run.checkpoint = self._run.checkpoint.model_copy(
             update={"sequence": seq, "catalog_fingerprint": admitted.fingerprint}
@@ -1294,13 +1310,13 @@ class _GraphHandlers:
                         lease=self._run.lease,
                         resume_wait=self._run.resume_wait,
                         batch=state["recovered_batch"],
+                        journal=self._run.journal,
                     ),
                 )
             else:
                 batch_id = uuid5(
                     self._run.scope.orchestration_run_id, _digest([call.call_id for call in calls])
                 )
-                lock = asyncio.Lock()
                 async with asyncio.TaskGroup() as group:
                     tasks = [
                         group.create_task(
@@ -1310,7 +1326,7 @@ class _GraphHandlers:
                                 admitted=admitted,
                                 lease=self._run.lease,
                                 batch=ToolBatchPosition(id=batch_id, index=index),
-                                journal_lock=lock,
+                                journal=self._run.journal,
                             )
                         )
                         for index, call in enumerate(calls)
@@ -1342,7 +1358,7 @@ class _GraphHandlers:
 
     async def _observe_tool(self, outcome: ToolOutcome) -> dict[str, object]:
         self._run.last_invocation_id = outcome.invocation_id
-        records = await self._orch.store.read(self._run.scope, after_sequence=0)
+        records = await self._run.journal.refresh()
         seq = records[-1].sequence if records else 0
 
         if isinstance(outcome, DeferredToolResult):
@@ -1556,7 +1572,7 @@ class _GraphHandlers:
                 else block.model_dump(mode="json")
                 for block in published.output.blocks
             ]
-        records = await self._orch.store.read(self._run.scope, after_sequence=0)
+        records = await self._run.journal.refresh()
         seq = records[-1].sequence if records else 0
         msg_ref = await self._orch.store.put_payload(
             self._run.scope,

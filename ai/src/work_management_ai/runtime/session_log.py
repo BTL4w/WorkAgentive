@@ -1,5 +1,6 @@
 """Private ordered journal port. Event headers carry IDs, never raw model context."""
 
+import asyncio
 from typing import Literal, Protocol, Self
 from uuid import UUID
 
@@ -198,3 +199,29 @@ class SessionLogPort(Protocol):
         ttl_seconds: int | None = None,
     ) -> PayloadReference: ...
     async def get_payload(self, scope: RunScope, reference: PayloadReference) -> JsonValue: ...
+
+
+class InvalidJournal(ValueError):
+    """The store returned an invalid suffix of the ordered journal."""
+
+
+class SegmentJournal:
+    """One segment's immutable event headers. Never retain bodies or access decisions."""
+
+    def __init__(
+        self, store: SessionLogPort, scope: RunScope, *, lock: asyncio.Lock | None = None
+    ) -> None:
+        self.store = store
+        self.scope = scope
+        self.lock = lock or asyncio.Lock()
+        self._records: tuple[SessionRecord, ...] = ()
+
+    async def refresh(self) -> tuple[SessionRecord, ...]:
+        # The runner is sequential. Parallel tools hold lock across refresh and CAS append.
+        cursor = len(self._records)
+        suffix = await self.store.read(self.scope, after_sequence=cursor)
+        for expected, event in enumerate(suffix, start=cursor + 1):
+            if event.scope != self.scope or event.sequence != expected:
+                raise InvalidJournal("HISTORY_INVALID")
+        self._records += suffix
+        return self._records
