@@ -30,6 +30,7 @@ from app.modules.assistant.adapters.session_usage_models import OrchestrationUsa
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.domain.models import AssistantTurnStatus, OrchestrationRunStatus
 from app.modules.assistant.domain.session import (
+    PayloadHeader,
     RuntimeState,
     SessionError,
     SessionEvent,
@@ -351,6 +352,27 @@ class PostgreSQLSessionRepository:
         if value is None or value <= await self.now():
             raise SessionError("CONTEXT_EXPIRED")
         return value
+
+    async def payload_headers(
+        self, scope: SessionScope, ids: set[UUID], *, live: bool
+    ) -> dict[UUID, PayloadHeader]:
+        if not ids:
+            return {}
+        p = PayloadRow
+        query = select(p.id, p.organization_id, p.fingerprint, p.expires_at).where(
+            p.organization_id == scope.organization_id,
+            p.orchestration_run_id == scope.orchestration_run_id,
+            p.id.in_(ids),
+        )
+        if live:
+            query = query.where(
+                p.expires_at > func.clock_timestamp(),
+                live_payload(p, "orchestration_session_payloads"),
+            )
+        return {
+            row.id: PayloadHeader(row.id, row.organization_id, row.fingerprint, row.expires_at)
+            for row in await self.session.execute(query)
+        }
 
     async def payload_live(self, scope: SessionScope, payload_id: UUID) -> bool:
         return (

@@ -323,3 +323,26 @@ def test_request_budget_uses_only_enforced_limits(
         request_limit=30000,
     )
     assert (None if result is None else (result.fits, result.headroom)) == expected
+
+
+@pytest.mark.parametrize(
+    ("reported", "tokens", "disabled"),
+    [
+        ("openrouter:demo", 1512, None),
+        ("openrouter:demo", 1513, "COUNTER_DRIFT"),
+        ("openai:demo", 1000, "MODEL_CHANGED"),
+        ("openrouter:other", 1000, "MODEL_CHANGED"),
+    ],
+)
+def test_route_uses_configured_gateway_identity(
+    reported: str, tokens: int, disabled: str | None
+) -> None:
+    from work_management_ai.runtime.request_budget import RequestBudget
+
+    policy = RequestBudget[Answer](
+        "demo", 32000, 4000, 512, lambda _: 1000, response_model_ref="openrouter:demo"
+    )
+    assert policy.enabled_for("demo") and not policy.enabled_for("openrouter:demo")
+    policy.observe(1000, ModelUsage(tokens, 1), model_ref=reported)
+    assert policy.disabled_reason == disabled
+    assert policy.enabled_for("demo") == (disabled is None)

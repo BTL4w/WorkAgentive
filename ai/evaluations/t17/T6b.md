@@ -1,6 +1,6 @@
 # T6b · Đo dung lượng context của từng request
 
-Ngày 13/12/2026. Root native hỗ trợ bộ đếm cục bộ do runtime cung cấp. **Live vẫn dùng giới hạn byte cũ.** Chưa có tokenizer và cửa sổ context đã xác minh cho tuyến DeepSeek đang dùng. Chỉ bật sau khi xác minh cả tuyến cố định, định dạng SDK, dự trù output, sai số trên usage thực và chạy T10. Root vẫn gửi `max_output_tokens=None`.
+Ngày 13/12/2026. **T6b đang bật thử nghiệm trên ba worker của tổ chức demo** cho root native v16 trên tuyến DeepSeek đã kiểm chứng. Xem [kết quả T10 và giới hạn áp dụng](T10.md). Cấu hình mặc định của ứng dụng vẫn dùng cận byte. Root vẫn gửi `max_output_tokens=None`.
 
 ## Dữ liệu trước khi bật
 

@@ -93,8 +93,8 @@ class RiskRepository(SqlAlchemyBlockerRepository):
         manager = role in {"ADMIN", "MANAGER"}
         result = None
         if manager:
-            result = await self.current(task_id)
             inputs = await self.inputs(task_id)
+            result = await self._assessment_for(inputs, limited=False)
             facts = inputs.facts
         else:
             facts_list = [
@@ -326,33 +326,40 @@ class RiskRepository(SqlAlchemyBlockerRepository):
                     * sum(start <= d <= end for d in days)
                     / len(days)
                 )
-        tasks = (
-            await self.session.scalars(
-                select(TaskModel)
-                .outerjoin(
-                    ProjectWeekModel,
-                    (ProjectWeekModel.organization_id == TaskModel.organization_id)
-                    & (ProjectWeekModel.id == TaskModel.project_week_id),
-                )
-                .where(
-                    TaskModel.organization_id == self.org,
-                    TaskModel.assignee_membership_id == membership_id,
-                    TaskModel.status != TaskStatus.DONE,
-                    or_(
-                        (ProjectWeekModel.start_date <= end) & (ProjectWeekModel.end_date >= start),
-                        TaskModel.due_date <= end,
-                        TaskModel.project_week_id.is_(None),
-                    ),
-                )
+        # Keep a NULL effort for tasks with no current report or a previous owner.
+        projection = TaskActualProjectionModel
+        observation = TaskProgressObservationModel
+        efforts = await self.session.scalars(
+            select(observation.remaining_hours)
+            .select_from(TaskModel)
+            .outerjoin(
+                ProjectWeekModel,
+                (ProjectWeekModel.organization_id == TaskModel.organization_id)
+                & (ProjectWeekModel.id == TaskModel.project_week_id),
             )
-        ).all()
-        efforts: list[Decimal | None] = []
-        for task in tasks:
-            obs = await self.effective_observation(task.id)
-            # Reassignment makes previous-owner estimates stale.
-            efforts.append(
-                obs.remaining_hours if obs and obs.owner_membership_id == membership_id else None
+            .outerjoin(
+                projection,
+                (projection.organization_id == TaskModel.organization_id)
+                & (projection.task_id == TaskModel.id),
             )
+            .outerjoin(
+                observation,
+                (observation.organization_id == projection.organization_id)
+                & (observation.id == projection.observation_id)
+                & (observation.task_id == projection.task_id)
+                & (observation.owner_membership_id == membership_id),
+            )
+            .where(
+                TaskModel.organization_id == self.org,
+                TaskModel.assignee_membership_id == membership_id,
+                TaskModel.status != TaskStatus.DONE,
+                or_(
+                    (ProjectWeekModel.start_date <= end) & (ProjectWeekModel.end_date >= start),
+                    TaskModel.due_date <= end,
+                    TaskModel.project_week_id.is_(None),
+                ),
+            )
+        )
         remaining_days = sum(
             (observed_on + timedelta(days=i)).weekday() < 5
             for i in range((end - observed_on).days + 1)
@@ -682,6 +689,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
             task = await self.permitted_task(task_id)
             inputs = RiskInputs(task_id=task.id, task_version=task.version, facts=())
             limited = True
+        return await self._assessment_for(inputs, limited=limited)
+
+    async def _assessment_for(self, inputs: RiskInputs, *, limited: bool) -> RiskAssessment | None:
+        task_id = inputs.task_id
         pending = await self.session.scalar(
             select(RiskJobModel)
             .where(

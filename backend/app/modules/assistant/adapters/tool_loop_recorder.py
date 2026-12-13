@@ -8,6 +8,7 @@ from pydantic import TypeAdapter
 
 from app.modules.assistant.application.session_service import SessionService
 from app.modules.assistant.domain.session import (
+    PayloadHeader,
     SessionError,
     SessionEvent,
     SessionLease,
@@ -64,7 +65,7 @@ def _pins(state: ToolLoopCheckpoint) -> SessionPins:
     )
 
 
-def _reference(payload: SessionPayload) -> PayloadReference:
+def _reference(payload: SessionPayload | PayloadHeader) -> PayloadReference:
     return PayloadReference(
         payload_id=payload.id,
         organization_id=payload.organization_id,
@@ -183,10 +184,14 @@ class PostgreSQLToolLoopRecorder:
 
     async def get_payload(self, scope: RunScope, reference: PayloadReference) -> JsonValue:
         """Live scoped bytes; history must additionally revalidate resource access."""
-        await self._check_reference(scope, reference)
+        self._assert_scope(scope)
+        if reference.organization_id != scope.organization_id:
+            raise SessionError("SESSION_NOT_FOUND")
         payload = await self.service.payload(
             self._actor, session_scope(scope), reference.payload_id
         )
+        if _reference(payload) != reference:
+            raise SessionError("PAYLOAD_REFERENCE_MISMATCH")
         return cast(JsonValue, payload.body)
 
     async def checkpoint(
@@ -196,9 +201,9 @@ class PostgreSQLToolLoopRecorder:
         if state.scope != scope:
             raise SessionError("CHECKPOINT_SCOPE_MISMATCH")
         refs = (*state.payload_refs, state.objective_ref, state.working_plan_ref)
-        for ref in refs:
-            if ref is not None:
-                await self._check_reference(scope, ref)
+        self._assert_scope(scope)
+        if any(ref.organization_id != scope.organization_id for ref in refs if ref is not None):
+            raise SessionError("SESSION_NOT_FOUND")
         await self.service.checkpoint(
             self._actor,
             session_scope(scope),
@@ -206,19 +211,30 @@ class PostgreSQLToolLoopRecorder:
             state.model_dump(mode="json"),
             state.sequence,
             lease=session_lease(lease),
-            references=tuple(ref.payload_id for ref in refs if ref is not None),
+            references=tuple(
+                PayloadHeader(ref.payload_id, ref.organization_id, ref.fingerprint, ref.expires_at)
+                for ref in refs
+                if ref is not None
+            ),
         )
 
     async def load_checkpoint(self, scope: RunScope) -> ToolLoopCheckpoint | None:
         value = await self.service.load_checkpoint(self._actor, session_scope(scope))
         return None if value is None else ToolLoopCheckpoint.model_validate(value.body)
 
-    async def _record(self, scope: RunScope, value: StoredSessionEvent) -> SessionRecord:
+    async def _record(
+        self,
+        scope: RunScope,
+        value: StoredSessionEvent,
+        headers: dict[UUID, PayloadHeader] | None = None,
+    ) -> SessionRecord:
         event = value.event
         ref = None
         if event.payload_id is not None:
             ref = _reference(
-                await self.service.payload(
+                headers[event.payload_id]
+                if headers is not None
+                else await self.service.payload(
                     self._actor, session_scope(scope), event.payload_id, live=False
                 )
             )
@@ -308,10 +324,10 @@ class PostgreSQLToolLoopRecorder:
 
     async def read(self, scope: RunScope, *, after_sequence: int) -> tuple[SessionRecord, ...]:
         """Safe headers survive expiry; never feed their payloads to a model directly."""
-        values = await self.service.read(
+        values, headers = await self.service.read_with_headers(
             self._actor, session_scope(scope), after_sequence=after_sequence
         )
-        return tuple([await self._record(scope, value) for value in values])
+        return tuple([await self._record(scope, value, headers) for value in values])
 
     async def get_invocation(
         self, scope: RunScope, invocation_id: UUID

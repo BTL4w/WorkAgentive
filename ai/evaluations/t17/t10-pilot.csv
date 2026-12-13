@@ -1,0 +1,10 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,review
+1,multi,dfd58c23,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,58.4,7,0,8,32776,5583,7,0,0,1,f,,pass
+1,clear,00951a5f,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,44.9,7,0,7,30476,5345,6,0,0,1,f,,pass
+1,ambiguous,18c2e5ab,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,9.5,2,0,1,8955,249,1,0,0,,,,pass
+1,graph,122a3b3d,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,65.9,7,0,8,34286,5870,7,0,0,,,,pass
+1,large100,d2b03ac2,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,40.0,7,0,4,28309,2998,3,0,0,,,,pass
+1,resolved,3e60b32e,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,32.3,7,0,4,28849,3430,3,0,0,,,,pass
+1,follow,07af7f17,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,44.1,6,0,4,27410,3989,3,0,0,1,f,,pass
+1,follow,07af7f17,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,81.6,6,0,4,24899,4418,3,0,0,,,,pass
+1,large500,99e09839,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,36.2,7,0,5,28831,3297,4,0,0,,,,pass

@@ -42,6 +42,14 @@ class SessionLease:
 
 
 @dataclass(frozen=True, slots=True)
+class PayloadHeader:
+    id: UUID
+    organization_id: UUID
+    fingerprint: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class SessionPayload:
     id: UUID
     organization_id: UUID

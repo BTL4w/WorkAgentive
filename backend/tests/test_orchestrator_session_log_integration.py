@@ -36,7 +36,12 @@ from work_management_ai.runtime.session_log import (
     InvocationDescriptor,
     SettledInvocation,
 )
-from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopCheckpoint
+from work_management_ai.runtime.tool_loop_contracts import (
+    PayloadReference,
+    RunLease,
+    RunScope,
+    ToolLoopCheckpoint,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -473,12 +478,17 @@ async def test_expired_payload_not_replayed_and_retention_purges_only_body(
     await asyncio.sleep(1.05)
     with pytest.raises(SessionError, match="CONTEXT_EXPIRED"):
         await recorder.get_payload(scope, ref)
+    expired = journal[6].model_copy(update={"sequence": 1, "payload_refs": (ref,)})
+    with pytest.raises(SessionError, match="CONTEXT_EXPIRED"):
+        await recorder.checkpoint(scope, expired, lease=lease)
     from app.modules.feedback.adapters.payload_repository import RetentionTransactions
     from app.modules.feedback.application.retention_service import RetentionService
 
     await RetentionService(RetentionTransactions(sessions)).purge_once(
         organization_id=scope.organization_id, now=datetime.now(UTC), limit=100
     )
+    (header,) = await recorder.read(scope, after_sequence=0)
+    assert header.payload_ref == ref
     async with engine.connect() as conn:
         assert (
             await conn.scalar(
@@ -689,3 +699,51 @@ async def test_storage_errors_do_not_expose_private_sql_values(journal: Journal)
                 text("SELECT CAST(:private AS integer)"), {"private": "private-sql-value"}
             )
     assert "private-sql-value" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.asyncio
+async def test_journal_bulk_headers_and_checkpoint_validation(journal: Journal) -> None:
+    from sqlalchemy import event
+
+    engine, _, _, recorder, scope, lease, checkpoint, _ = journal
+    refs: list[PayloadReference] = []
+    counts: list[tuple[int, int]] = []
+    for index in range(4):
+        ref = await recorder.put_payload(
+            scope, {"index": index}, classification="RAW_CONTEXT", kind="CONTEXT", lease=lease
+        )
+        refs.append(ref)
+        await recorder.append(
+            scope,
+            EventDraft(event_id=uuid4(), kind="context.selected", payload_ref=ref),
+            expected_sequence=index,
+            lease=lease,
+        )
+        if index in (0, 3):
+            queries = 0
+
+            def count_query(*args: object) -> None:
+                nonlocal queries
+                queries += 1
+
+            event.listen(engine.sync_engine, "before_cursor_execute", count_query)
+            try:
+                records = await recorder.read(scope, after_sequence=0)
+                assert [record.payload_ref for record in records] == refs
+                read_count = queries
+                state = checkpoint.model_copy(
+                    update={"sequence": index + 1, "payload_refs": tuple(refs)}
+                )
+                await recorder.checkpoint(scope, state, lease=lease)
+                counts.append((read_count, queries - read_count))
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", count_query)
+    assert counts[0] == counts[1]
+    for changes, error in (
+        ({"fingerprint": "b" * 64}, "PAYLOAD_REFERENCE_MISMATCH"),
+        ({"payload_id": uuid4()}, "SESSION_NOT_FOUND"),
+    ):
+        forged = refs[0].model_copy(update=changes)
+        invalid = checkpoint.model_copy(update={"sequence": 4, "payload_refs": (*refs, forged)})
+        with pytest.raises(SessionError, match=error):
+            await recorder.checkpoint(scope, invalid, lease=lease)

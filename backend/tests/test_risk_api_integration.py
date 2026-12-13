@@ -358,6 +358,49 @@ async def test_remaining_work_cross_project_uses_confirmed_hours_not_estimates(h
         assert result.available_hours is None and result.overload is None
         assert unknown and raw.weekly_capacity is None
 
+    await harness.sql(
+        "UPDATE tasks SET assignee_membership_id=:member WHERE id=:id",
+        {"member": manager.membership_id, "id": UUID(first)},
+    )
+    async with service.transactions(manager) as repo:
+        assert isinstance(repo, RiskRepository)
+        await repo.authenticate()
+        reassigned = await repo.load_remaining_work(
+            actor=manager, membership_id=manager.membership_id, observed_on=datetime.now(UTC).date()
+        )
+        assert reassigned.efforts == (None,)
+
+
+@pytest.mark.asyncio
+async def test_manager_risk_read_query_count_does_not_scale_with_assigned_tasks(harness: Harness):
+    from sqlalchemy import event
+
+    from app.modules.risk.application.read_service import RiskReadService
+
+    task = UUID(await seed_task(harness))
+    _, service, _, manager = await setup(harness)
+    reader = RiskReadService(service.transactions)
+
+    async def measure() -> int:
+        count = 0
+
+        def count_query(*args: object) -> None:
+            nonlocal count
+            count += 1
+
+        connection = harness.connection.sync_connection
+        event.listen(connection, "before_cursor_execute", count_query)
+        try:
+            await reader.read(manager, task)
+        finally:
+            event.remove(connection, "before_cursor_execute", count_query)
+        return count
+
+    baseline = await measure()
+    for _ in range(6):
+        await seed_task(harness)
+    assert await measure() == baseline > 0
+
 
 @pytest.mark.asyncio
 async def test_confirmed_ignored_warnings_remain_reviewable_after_new_report(harness: Harness):

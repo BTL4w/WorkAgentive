@@ -16,6 +16,7 @@ from app.modules.assistant.application.session_ports import (
     SessionTransactionFactory,
 )
 from app.modules.assistant.domain.session import (
+    PayloadHeader,
     RuntimeState,
     SessionError,
     SessionEvent,
@@ -331,7 +332,7 @@ class SessionService:
         sequence: int,
         *,
         lease: SessionLease,
-        references: tuple[UUID, ...],
+        references: tuple[PayloadHeader, ...],
     ) -> None:
         self._checkpoint_body(body, scope, pins, sequence)
         async with self._transaction(actor, scope) as repo:
@@ -340,8 +341,15 @@ class SessionService:
                 raise SessionError("PIN_CONFLICT")
             if sequence != state.sequence or sequence < state.checkpoint_sequence:
                 raise SessionError("SEQUENCE_CONFLICT")
-            for reference in references:
-                await self._payload(repo, scope, reference)
+            headers = await repo.payload_headers(scope, {ref.id for ref in references}, live=True)
+            for ref in references:
+                if ref.id not in headers:
+                    # Preserve the distinction between a missing and an expired payload.
+                    if await repo.payload_headers(scope, {ref.id}, live=False):
+                        raise SessionError("CONTEXT_EXPIRED")
+                    raise SessionError("SESSION_NOT_FOUND")
+                if headers[ref.id] != ref:
+                    raise SessionError("PAYLOAD_REFERENCE_MISMATCH")
             if state.checkpoint_payload_id is not None and state.checkpoint_sequence == sequence:
                 current = await self._payload(repo, scope, state.checkpoint_payload_id)
                 if current.fingerprint == fingerprint(body):
@@ -440,6 +448,19 @@ class SessionService:
             raise SessionError("SEQUENCE_INVALID")
         async with self._transaction(actor, scope) as repo:
             return await repo.events(scope, after=after_sequence, invocation_id=invocation_id)
+
+    async def read_with_headers(
+        self, actor: AuthenticatedActor, scope: SessionScope, *, after_sequence: int
+    ) -> tuple[tuple[StoredSessionEvent, ...], dict[UUID, PayloadHeader]]:
+        if type(after_sequence) is not int or after_sequence < 0:
+            raise SessionError("SEQUENCE_INVALID")
+        async with self._transaction(actor, scope) as repo:
+            events = await repo.events(scope, after=after_sequence)
+            ids = {v.event.payload_id for v in events if v.event.payload_id is not None}
+            headers = await repo.payload_headers(scope, ids, live=False)
+            if headers.keys() != ids:
+                raise SessionError("SESSION_NOT_FOUND")
+            return events, headers
 
     async def settle(
         self,

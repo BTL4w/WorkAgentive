@@ -50,6 +50,8 @@ class RequestBudget[T: BaseModel]:
     margin: int
     count_input: Callable[[ToolModelRequest[T]], int | None]
     disabled_reason: str | None = None
+    # The runtime pin can be bare while the gateway reports a provider-qualified ID.
+    response_model_ref: str | None = None
 
     def enabled_for(self, model_ref: str) -> bool:
         return (
@@ -89,7 +91,7 @@ class RequestBudget[T: BaseModel]:
     def observe(
         self, count: int, usage: ModelUsage | None, *, model_ref: str | None = None
     ) -> None:
-        if model_ref is not None and model_ref != self.model_ref:
+        if model_ref is not None and model_ref != (self.response_model_ref or self.model_ref):
             self.disabled_reason = "MODEL_CHANGED"
         elif usage is not None and abs(usage.input_tokens - count) > self.margin:
             self.disabled_reason = "COUNTER_DRIFT"
