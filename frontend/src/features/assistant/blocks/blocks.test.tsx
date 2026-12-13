@@ -5,6 +5,7 @@ import { renderWithAppProviders } from "@/test/render";
 
 import { ActivityBlock } from "./activity-block";
 import { PlanningBlock } from "./planning-block";
+import { SafeErrorBlock } from "./safe-error-block";
 import { TeamRecommendationBlock } from "./team-recommendation-block";
 import { UnavailableBlock } from "./unavailable-block";
 import { WorkEvidenceBlock } from "./work-evidence-block";
@@ -32,6 +33,44 @@ const detailedProposalContent = {
   dependencies: [{ predecessor_ref: "t1", successor_ref: "t2" }],
   assumptions: [{ description: "The release date is fixed", source: "Manager request" }],
 };
+
+describe("SafeErrorBlock", () => {
+  const block = {
+    kind: "safe_error",
+    code: "TOOL_OUTPUT_LIMIT",
+    message_key: "assistant.errors.tool_output_limit",
+    manual_fallback: "WORK_VIEW",
+  } as const;
+
+  it.each([
+    ["vi", "Kết quả điều tra quá lớn để tổng hợp trong lượt này. Hãy chọn một mốc hoặc một nhóm công việc để xem chi tiết.", "Tiếp tục thủ công"],
+    ["en", "The investigation returned too much information for one reply. Choose a milestone or a group of tasks to examine.", "Continue manually"],
+  ] as const)("renders scoped guidance for oversized results (%s)", (locale, guidance, label) => {
+    const onContinue = vi.fn();
+    renderWithAppProviders(<SafeErrorBlock block={block} onContinueManually={onContinue} />, locale);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(guidance);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/TOOL_OUTPUT_LIMIT|WORK_VIEW|assistant.errors/);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(onContinue).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["UNKNOWN_ERROR", "The request could not be completed. Internal details are not displayed."],
+    ["RISK_CONTEXT_UNAVAILABLE", "Access or source data has changed. Open Work to inspect current permitted information."],
+  ])("uses the existing message for %s regardless of message key", (code, message) => {
+    renderWithAppProviders(<SafeErrorBlock block={{ ...block, code }} />, "en");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(alert).not.toHaveTextContent(code);
+    expect(alert).not.toHaveTextContent(/WORK_VIEW|assistant.errors|Choose a milestone/);
+  });
+
+  it("keeps oversized result details out of the alert", () => {
+    renderWithAppProviders(<SafeErrorBlock block={{ ...block, manual_fallback: "internal payload" }} />);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("internal payload");
+  });
+});
 
 describe("Assistant blocks", () => {
   afterEach(() => vi.unstubAllGlobals());

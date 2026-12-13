@@ -721,7 +721,7 @@
     "teamDecision": { "title": "Kết quả đề xuất đội ngũ", "APPROVE": "Đã phê duyệt đội ngũ", "REJECT": "Đã từ chối đội ngũ" },
     "assignmentResult": { "title": "Kết quả giao Task", "success": "Đã giao Task · v{version}", "warnings": { "CAPACITY_EXCEEDED": "Khối lượng vượt capacity đã biết", "CAPACITY_UNKNOWN": "Chưa có dữ liệu capacity đầy đủ", "UNKNOWN": "Có cảnh báo cần xem xét" } },
     "unavailable": { "title": "Khả năng chưa khả dụng", "dailyUpdate": "Daily Update chưa khả dụng trong phase hiện tại.", "default": "Khả năng này chưa khả dụng trong phase hiện tại." },
-    "error": { "title": "Không thể hoàn tất yêu cầu", "safe": "Không thể hoàn tất yêu cầu lúc này. Dữ liệu nội bộ không được hiển thị.", "manual": "Tiếp tục thủ công", "reference": "Mã tham chiếu: {requestId}" }
+    "error": { "title": "Không thể hoàn tất yêu cầu", "safe": "Không thể hoàn tất yêu cầu lúc này. Dữ liệu nội bộ không được hiển thị.", "outputLimit": "Kết quả điều tra quá lớn để tổng hợp trong lượt này. Hãy chọn một mốc hoặc một nhóm công việc để xem chi tiết.", "manual": "Tiếp tục thủ công", "reference": "Mã tham chiếu: {requestId}" }
   },
   "planning": {
     "live": {
