@@ -46,6 +46,9 @@ class DeepSeekCounter:
             )
         )
 
+    def clear_cache(self) -> None:
+        self._counts.clear()
+
     def count(self, payload: dict[str, Any]) -> int:
         if payload.get("model") != MODEL or payload.keys() - {"model", "messages", "tools"}:
             raise ValueError("Unsupported payload")

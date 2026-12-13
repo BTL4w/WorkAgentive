@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+from statistics import median, quantiles
+from time import perf_counter
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -79,6 +81,7 @@ async def render(counter: DeepSeekCounter, measured: bool, code: str) -> dict:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--benchmark", action="store_true", help="Time repeated S3 token counts")
     args = parser.parse_args()
     counter = DeepSeekCounter(args.directory)
     for measured in (False, True):
@@ -98,6 +101,22 @@ async def main() -> None:
         probe.count(changed)
         if probe.tokenizer.encode.call_count != 2:
             raise ValueError("Changed projection reused a count")
+        if args.benchmark:
+            samples: dict[str, list[float]] = {"hit": [], "miss": []}
+            # The previous count populated the cache. Every miss repopulates it.
+            for index in range(24):
+                order = ("hit", "miss") if index % 2 else ("miss", "hit")
+                for mode in order:
+                    if mode == "miss":
+                        counter.clear_cache()
+                    start = perf_counter()
+                    count = counter.count(payload)
+                    samples[mode].append((perf_counter() - start) * 1000)
+                    if count != expected:
+                        raise ValueError("Inconsistent count during benchmark")
+            for mode, times in samples.items():
+                p95 = quantiles(times, n=20, method="inclusive")[18]
+                print(f"P2,tokens-{expected},{mode},{len(times)},{median(times):.3f},{p95:.3f}")
         print(
             "pilot" if measured else "control",
             len(payload["messages"]),
