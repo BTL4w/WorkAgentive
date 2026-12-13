@@ -94,6 +94,7 @@ _READS = (
     ("work.read_my_tasks", "work.read_my_tasks", _MyTasksRead),
     ("risk.read", "risk", RiskToolInput),
 )
+_RECORD_LIMIT = 16
 _EVIDENCE_FALLBACK_CODES = frozenset(
     {
         "BUDGET_EXHAUSTED",
@@ -102,6 +103,7 @@ _EVIDENCE_FALLBACK_CODES = frozenset(
         "MODEL_TIMEOUT",
         "MODEL_UNAVAILABLE",
         "TOOL_ARGUMENTS_INVALID",
+        "WORK_VERIFIED_EVIDENCE_ONLY",
         "WORK_MODEL_BUDGET_EXHAUSTED",
         "WORK_TOOL_BUDGET_EXHAUSTED",
     }
@@ -365,6 +367,14 @@ class WorkInvestigation:
                     "items": (*self.prompt, *history, *tool_repair_items, final_only, *repair),
                 }
             )
+        # A final-only generation cannot gather more facts. Let the parent synthesize
+        # small verified reads once, using the same authorization path as fallback.
+        if (
+            (not request.tools or repair_hint == "WORK_GROUNDING_FAILED")
+            and not tool_repair_items
+            and self._can_return_records(history)
+        ):
+            raise SpecialistLoopStop("WORK_VERIFIED_EVIDENCE_ONLY")
         if self.evidence and (_input_bound(request) > remaining_input or repair_hint):
             request = self._compact_final(request, remaining_input, (*tool_repair_items, *repair))
         if not request.tools:
@@ -376,6 +386,39 @@ class WorkInvestigation:
                 }
             )
         return request
+
+    def _can_return_records(self, history: tuple[ToolItem, ...]) -> bool:
+        # Keep clarification, pagination, risk verification and non-scalar data
+        # on the normal path. Never intentionally drop rows to save a model call.
+        return (
+            self.manifest.agent.version == INVESTIGATION_WORK_VERSION
+            and not self.next_task_ids
+            and 0 < len(self.evidence) <= _RECORD_LIMIT
+            and all(
+                isinstance(event.content, dict)
+                and event.content.get("status") == "SUCCEEDED"
+                and isinstance(data := event.content.get("untrusted_data"), dict)
+                and data.get("resolution") == "UNIQUE"
+                for event in history
+                if event.kind == "tool_result"
+            )
+            and any(
+                page.tool in {"work.read_dependency_graph", "work.read_blockers"}
+                for page, _ in self.pages
+            )
+            and all(
+                page.next_page is None and not page.depth_limited and not page.page_limited
+                for page, _ in self.pages
+            )
+            and all(
+                item.resource_type in {"TASK", "PROJECT", "DEPENDENCY", "BLOCKER"}
+                and all(
+                    value is None or isinstance(value, str | bool | int | float)
+                    for value in item.fields.values()
+                )
+                for item in self.evidence.values()
+            )
+        )
 
     def coverage(self, visible: set[str]) -> tuple[WorkReadCoverage, ...]:
         result: list[WorkReadCoverage] = []
@@ -759,7 +802,7 @@ class WorkInvestigation:
         if self.evidence and (safe_code in _EVIDENCE_FALLBACK_CODES or rejected_decision):
             try:
                 await self.authorize()
-                evidence = tuple(reversed(tuple(self.evidence.values())))[:16]
+                evidence = tuple(reversed(tuple(self.evidence.values())))[:_RECORD_LIMIT]
                 for item in evidence:
                     await self.revalidate_risk(item)
             except SpecialistLoopStop as error:
@@ -830,7 +873,18 @@ class WorkInvestigation:
                     if vi
                     else "Blockers cover only task, status and page filters in read_coverage."
                 )
-                if not any(item.resource_type == "DEPENDENCY" for item in output.evidence):
+                has_edges = any(item.resource_type == "DEPENDENCY" for item in output.evidence)
+                if not has_edges and not any(
+                    page.tool == "work.read_dependency_graph" for page in coverage
+                ):
+                    limits.append(
+                        "Lượt đọc này chưa kiểm tra đồ thị phụ thuộc. Chưa xác định được "
+                        "có hay không có quan hệ phụ thuộc hoặc tác động dây chuyền."
+                        if vi
+                        else "This investigation did not check the graph. Whether dependency edges "
+                        "or downstream impacts exist is unknown."
+                    )
+                elif not has_edges:
                     limits.append(
                         "Kết quả này không có bằng chứng về cạnh phụ thuộc. Tên task và hạn "
                         "không chứng minh chuỗi phụ thuộc hay tác động đến task khác."

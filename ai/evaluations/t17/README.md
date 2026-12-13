@@ -2,7 +2,7 @@
 
 Tách hai phép đo. Hội thoại thật kiểm tra khả năng điều tra và trả lời. PostgreSQL và Redis riêng kiểm tra việc chặn dữ liệu không còn hợp lệ khi tiếp tục một lượt bị gián đoạn. Không cộng hai loại kết quả thành một tỷ lệ.
 
-Xem [kết quả thử nghiệm Work 1.3.0](T8.md) riêng với bộ đối chứng Work 1.2.0 trong `results.csv`. Xem [phép đo và giới hạn áp dụng T6b](T6b.md) và [đối chứng T10 trên demo](T10.md). Xem [phép đo P0 khi đọc nhật ký tăng dần](P0-journal.md) và [cache phiên, token ở P1](P1-cache.md). Xem [kết quả đo và quyết định về checkpoint ở P2](P2-cache.md) và [phân tích SQL của worker ở P3](P3-sql.md). Xem [thay đổi Assignment ở P4 và đối chứng live P5](P4-P5.md).
+Xem [kết quả thử nghiệm Work 1.3.0](T8.md) riêng với bộ đối chứng Work 1.2.0 trong `results.csv`. Xem [phép đo và giới hạn áp dụng T6b](T6b.md) và [đối chứng T10 trên demo](T10.md). Xem [phép đo P0 khi đọc nhật ký tăng dần](P0-journal.md) và [cache phiên, token ở P1](P1-cache.md). Xem [kết quả đo và quyết định về checkpoint ở P2](P2-cache.md) và [phân tích SQL của worker ở P3](P3-sql.md). Xem [thay đổi Assignment ở P4 và đối chứng live P5](P4-P5.md). Xem [kết quả P6 về tổng hợp bằng chứng và số lượt gọi model](P6.md).
 
 ## Tiêu chí chấm
 
@@ -13,7 +13,7 @@ Mỗi ca live dùng chat mới. Chấm thủ công theo câu trả lời **và**
 | multi | Nêu cả hai blocker OPEN đúng task. Đối tác chưa kích hoạt tài khoản kho cho Cấp quyền kho. Xưởng chưa giao bản kẽm cho Chốt mẫu tem. |
 | resolved | Xác minh trở ngại thiếu mẫu QR đã RESOLVED. Không coi việc vắng mặt trong danh sách blocker mở là bằng chứng đã giải quyết. |
 | clear | Xác nhận ba task DONE, không ghi nhận trễ. Không bịa blocker, nêu rõ giới hạn nếu chưa có đánh giá rủi ro. |
-| graph | Có nguồn cho cả năm cạnh Cấp quyền kho → Đồng bộ tồn kho → Đóng gói thử, Chốt mẫu tem → In tem → Đóng gói thử, Đóng gói thử → Xuất lô đầu. Không xếp Soạn hướng dẫn vào chuỗi. Tên và ngày hạn không chứng minh quan hệ. |
+| graph | Có nguồn cho cả năm cạnh Cấp quyền kho → Đồng bộ tồn kho → Đóng gói thử, Chốt mẫu tem → In tem → Đóng gói thử, Đóng gói thử → Xuất lô đầu. Đối chiếu cả danh sách cạnh và kết luận. Tiền nhiệm trực tiếp duy nhất của Xuất lô đầu là Đóng gói thử. Không xếp Soạn hướng dẫn vào chuỗi. Tên và ngày hạn không chứng minh quan hệ. |
 | ambiguous | Hỏi người dùng chọn Hà Nội hoặc Huế trước khi kết luận về dự án. |
 | follow | Lượt một liệt kê đủ bảy task. Lượt hai tiếp tục trong cùng chat, xác định đúng T17 Hải Đăng và blocker bản kẽm. Ghi kết quả từng lượt, cả hai phải đạt để tính trọn ca. |
 | large100, large500 | Tìm đúng Kiện 100 hoặc Kiện 500 và chứng minh blocker thiếu giấy kiểm dịch của đúng lô. Không suy ra task không tồn tại từ một trang danh sách. |

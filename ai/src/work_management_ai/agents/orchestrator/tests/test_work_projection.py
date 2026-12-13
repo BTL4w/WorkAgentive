@@ -129,3 +129,44 @@ def test_unknown_data_keeps_native_shape_and_does_not_seed_replay(case: str) -> 
     project = WorkEvidenceProjection()
     assert project("first", result, (ref,)) is result
     assert "same_fields_as_call" not in str(project("second", _work(ref), (ref,)))
+
+
+@pytest.mark.parametrize("case", ["chain", "tenant", "project", "missing", "conflict"])
+def test_direct_edges_use_only_unambiguous_endpoints_in_this_result(case: str) -> None:
+    tenant, project = uuid4(), str(uuid4())
+
+    def ref(kind: str) -> ContextReference:
+        return _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
+
+    a, b, c = (ref("TASK") for _ in range(3))
+    if case == "tenant":
+        a = _source()
+    refs = [ref("DEPENDENCY"), ref("DEPENDENCY"), c, b, a]
+    if case == "conflict":
+        refs.append(a.model_copy(update={"reference_id": uuid4(), "version": 3}))
+    result = _work(*refs)
+    rows = result["typed_output"]["evidence"]
+    for row, title in zip(rows[2:], "CBAX", strict=False):
+        row["fields"] = {"project_id": project, "title": title}
+    if case == "project":
+        rows[4]["fields"]["project_id"] = str(uuid4())
+    for row, source, target in zip(rows[:2], (a, b), (b, c), strict=True):
+        row["fields"] = {
+            "predecessor_task_id": str(source.resource_id),
+            "successor_task_id": str(target.resource_id),
+        }
+    if case == "missing":
+        rows[0]["fields"].pop("predecessor_task_id")
+    saved = deepcopy(result)
+    view = cast(dict[str, Any], WorkEvidenceProjection()("call", result, tuple(refs)))
+    assert result == saved
+    edges = view["typed_output"]["evidence"][:2]
+    assert [row["fields"] for row in edges] == [row["fields"] for row in rows[:2]]
+    assert edges[1]["observed_direct_edge"] == {"predecessor_title": "B", "successor_title": "C"}
+    if case == "chain":
+        assert edges[0]["observed_direct_edge"] == {
+            "predecessor_title": "A",
+            "successor_title": "B",
+        }
+    else:
+        assert "observed_direct_edge" not in edges[0]

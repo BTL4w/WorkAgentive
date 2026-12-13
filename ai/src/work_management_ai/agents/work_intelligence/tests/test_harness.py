@@ -1120,6 +1120,12 @@ async def test_work_agent_returns_requested_handoff_instead_of_calling_planning(
         "last_page",
         "unknown_tool",
         "shared_budget",
+        "records",
+        "partial_records",
+        "repair_records",
+        "graph_records",
+        "limited_graph",
+        "nested_records",
     ],
 )
 async def test_investigation_pages_and_verified_sources(
@@ -1181,7 +1187,15 @@ async def test_investigation_pages_and_verified_sources(
     )
     page = _tool_result(*tasks[:20])
     page.typed_output["next_page"] = 2
+    if case == "nested_records":
+        blocker.fields["nested"] = {"value": True}
+    blocker_result = _tool_result(blocker)
+    if case == "partial_records":
+        blocker_result.typed_output["next_page"] = 2
     graph = _tool_result(root, target, edge)
+    if case in {"graph_records", "limited_graph"}:
+        page = _tool_result(root)
+        graph.typed_output["depth_limited"] = case == "limited_graph"
     if case == "changed":
         graph = _tool_result(
             _evidence("TASK", resource_id=root.resource_id, version=2, fields=root.fields)
@@ -1191,7 +1205,7 @@ async def test_investigation_pages_and_verified_sources(
             "work.read_project_tasks": page,
             "work.search_tasks": _tool_result(target),
             "work.read_dependency_graph": graph,
-            "work.read_blockers": _tool_result(blocker),
+            "work.read_blockers": blocker_result,
         }
     )
 
@@ -1222,7 +1236,18 @@ async def test_investigation_pages_and_verified_sources(
             page=1000 if case == "last_page" else 1,
             limit=10,
         )
-    elif case in {"search", "unknown_tool"}:
+    elif case in {
+        "search",
+        "unknown_tool",
+        "records",
+        "partial_records",
+        "repair_records",
+        "nested_records",
+    }:
+        if case in {"records", "partial_records", "nested_records"}:
+            goal = goal.model_copy(
+                update={"budget": goal.budget.model_copy(update={"max_tool_calls": 2})}
+            )
         read("search_tasks", project_id=project, title="Package 20", assigned_to_me=False, page=1)
     elif case != "unseen":
         read("read_project_tasks", project_id=project, assigned_to_me=True, page=1, limit=20)
@@ -1240,7 +1265,7 @@ async def test_investigation_pages_and_verified_sources(
         read("unavailable")
         read("unavailable")
     ids = [target.evidence_id, blocker.evidence_id]
-    if case in {"graph", "compact"}:
+    if case in {"graph", "compact", "graph_records", "limited_graph"}:
         ids.extend([root.evidence_id, edge.evidence_id])
     final = {
         "final": {
@@ -1262,7 +1287,7 @@ async def test_investigation_pages_and_verified_sources(
             "requested_handoff": None,
         }
     }
-    if case in {"compact", "unsupported"}:
+    if case in {"compact", "unsupported", "repair_records"}:
         steps.append(
             {
                 "final": {
@@ -1321,6 +1346,23 @@ async def test_investigation_pages_and_verified_sources(
     assert result.status is AgentRunStatus.COMPLETED, result.stop_reason
     coverage = _output(result).read_coverage
     assert coverage[-1].filters["status"] == "ALL" and coverage[-1].shown == 1
+    if case in {"records", "repair_records", "graph_records"}:
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert len(gateway.step_requests) == (2 if case == "records" else 3)
+        assert not _output(result).claims and _output(result).limitations
+        assert {item.evidence_id for item in _output(result).evidence} == set(ids)
+        assert all(page.omitted == 0 for page in coverage)
+        unchecked = any("did not check the graph" in text for text in _output(result).limitations)
+        assert unchecked == (case != "graph_records")
+        return
+    if case in {"limited_graph", "nested_records"}:
+        assert len(gateway.step_requests) == (4 if case == "limited_graph" else 3)
+        assert _output(result).claims
+        return
+    if case == "partial_records":
+        assert len(gateway.step_requests) == 3
+        assert coverage[-1].next_page == 2 and _output(result).claims
+        return
     if case == "unsupported":
         assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
         assert not _output(result).claims and _output(result).limitations

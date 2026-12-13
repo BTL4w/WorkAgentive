@@ -44,9 +44,23 @@ class WorkEvidenceProjection:
                 or not isinstance(row.get("fields"), dict)
                 or "reference_id" in row
                 or "same_fields_as_call" in row
+                or "observed_direct_edge" in row
             ):
                 return output
             joined.append((ref, row))
+
+        # Join by scoped IDs only. Titles are untrusted display data, never keys.
+        tasks: dict[tuple[UUID, str], tuple[str, str]] = {}
+        counts = Counter((ref.organization_id, ref.resource_id) for ref, _ in joined)
+        for ref, row in joined:
+            if counts[ref.organization_id, ref.resource_id] != 1:
+                continue
+            fields = row["fields"]
+            if ref.resource_type != "TASK" or not isinstance(fields, dict):
+                continue
+            title, project = fields.get("title"), fields.get("project_id")
+            if isinstance(title, str) and 0 < len(title) <= 160 and isinstance(project, str):
+                tasks[ref.organization_id, str(ref.resource_id)] = project, title
 
         projected: list[JsonValue] = []
         repeated = 0
@@ -61,6 +75,18 @@ class WorkEvidenceProjection:
                 repeated += 1
             else:
                 self._seen[ref.reference_id] = (ref, facts, call_id)
+            fields = item.get("fields")
+            if ref.resource_type == "DEPENDENCY" and isinstance(fields, dict):
+                source = fields.get("predecessor_task_id")
+                target = fields.get("successor_task_id")
+                if isinstance(source, str) and isinstance(target, str):
+                    before = tasks.get((ref.organization_id, source))
+                    after = tasks.get((ref.organization_id, target))
+                    if before and after and before[0] == after[0]:
+                        item["observed_direct_edge"] = {
+                            "predecessor_title": before[1],
+                            "successor_title": after[1],
+                        }
             projected.append(item)
 
         view = dict(output)
