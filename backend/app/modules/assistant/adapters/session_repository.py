@@ -341,17 +341,23 @@ class PostgreSQLSessionRepository:
         )
 
     async def retention_deadline(self, scope: SessionScope) -> datetime:
-        value = await self.session.scalar(
-            select(RetentionPayloadModel.expires_at).where(
+        _, deadline = await self.retention_window(scope)
+        return deadline
+
+    async def retention_window(self, scope: SessionScope) -> tuple[datetime, datetime]:
+        """Read the database clock and the live run deadline in the same statement."""
+        result = await self.session.execute(
+            select(func.clock_timestamp(), RetentionPayloadModel.expires_at).where(
                 RetentionPayloadModel.organization_id == scope.organization_id,
                 RetentionPayloadModel.storage_kind == "orchestration_runs",
                 RetentionPayloadModel.owner_id == scope.orchestration_run_id,
                 RetentionPayloadModel.purged_at.is_(None),
             )
         )
-        if value is None or value <= await self.now():
+        row = result.one_or_none()
+        if row is None or row[1] <= row[0]:
             raise SessionError("CONTEXT_EXPIRED")
-        return value
+        return row[0], row[1]
 
     async def payload_headers(
         self, scope: SessionScope, ids: set[UUID], *, live: bool

@@ -172,7 +172,11 @@ class PostgreSQLToolLoopRecorder:
         )
         return _reference(value)
 
-    async def _check_reference(self, scope: RunScope, reference: PayloadReference) -> None:
+    async def _checked_headers(
+        self, scope: RunScope, reference: PayloadReference | None
+    ) -> dict[UUID, PayloadHeader]:
+        if reference is None:
+            return {}
         self._assert_scope(scope)
         if reference.organization_id != scope.organization_id:
             raise SessionError("SESSION_NOT_FOUND")
@@ -181,6 +185,7 @@ class PostgreSQLToolLoopRecorder:
         )
         if _reference(metadata) != reference:
             raise SessionError("PAYLOAD_REFERENCE_MISMATCH")
+        return {metadata.id: metadata}
 
     async def get_payload(self, scope: RunScope, reference: PayloadReference) -> JsonValue:
         """Live scoped bytes; history must additionally revalidate resource access."""
@@ -222,20 +227,14 @@ class PostgreSQLToolLoopRecorder:
         value = await self.service.load_checkpoint(self._actor, session_scope(scope))
         return None if value is None else ToolLoopCheckpoint.model_validate(value.body)
 
-    async def _record(
-        self,
+    @staticmethod
+    def _record(
         scope: RunScope,
         value: StoredSessionEvent,
-        headers: dict[UUID, PayloadHeader] | None = None,
+        headers: dict[UUID, PayloadHeader],
     ) -> SessionRecord:
         event = value.event
-        ref = None
-        if event.payload_id is not None:
-            ref = _reference(
-                headers[event.payload_id]
-                if headers is not None
-                else await self.service.header(self._actor, session_scope(scope), event.payload_id)
-            )
+        ref = _reference(headers[event.payload_id]) if event.payload_id is not None else None
         invocation = None
         if event.invocation_id is not None:
             invocation = InvocationDescriptor.model_validate(
@@ -292,8 +291,7 @@ class PostgreSQLToolLoopRecorder:
         self, scope: RunScope, event: EventDraft, *, expected_sequence: int, lease: RunLease
     ) -> SessionRecord:
         event = EventDraft.model_validate(event)
-        if event.payload_ref is not None:
-            await self._check_reference(scope, event.payload_ref)
+        headers = await self._checked_headers(scope, event.payload_ref)
         binding = current_candidate_budget()
         if binding is not None and event.kind == "tool.requested":
             if binding.scope != scope or binding.lease != lease:
@@ -318,25 +316,25 @@ class PostgreSQLToolLoopRecorder:
             expected_sequence=expected_sequence,
             lease=session_lease(lease),
         )
-        return await self._record(scope, value)
+        return self._record(scope, value, headers)
 
     async def read(self, scope: RunScope, *, after_sequence: int) -> tuple[SessionRecord, ...]:
         """Safe headers survive expiry; never feed their payloads to a model directly."""
         values, headers = await self.service.read_with_headers(
             self._actor, session_scope(scope), after_sequence=after_sequence
         )
-        return tuple([await self._record(scope, value, headers) for value in values])
+        return tuple(self._record(scope, value, headers) for value in values)
 
     async def get_invocation(
         self, scope: RunScope, invocation_id: UUID
     ) -> InvocationReceipt | None:
-        values = await self.service.read(
+        values, headers = await self.service.read_with_headers(
             self._actor, session_scope(scope), after_sequence=0, invocation_id=invocation_id
         )
         requested = next((v for v in values if v.event.kind == "tool.requested"), None)
         if requested is None:
             return None
-        record = await self._record(scope, requested)
+        record = self._record(scope, requested, headers)
         assert record.invocation is not None and record.payload_ref is not None
         settled = next(
             (
@@ -346,7 +344,7 @@ class PostgreSQLToolLoopRecorder:
             ),
             None,
         )
-        result = await self._record(scope, settled) if settled else None
+        result = self._record(scope, settled, headers) if settled else None
         return InvocationReceipt(
             scope=scope,
             descriptor=record.invocation,
@@ -370,7 +368,7 @@ class PostgreSQLToolLoopRecorder:
         )
         if not records or records[0].sequence != receipt.requested_sequence:
             raise SessionError("INVOCATION_CONFLICT")
-        original = await self._record(scope, records[0], headers)
+        original = self._record(scope, records[0], headers)
         if (
             original.event_id != receipt.requested_event_id
             or original.kind != "tool.requested"
@@ -410,9 +408,8 @@ class PostgreSQLToolLoopRecorder:
             )
         ):
             raise SessionError("INVOCATION_CONFLICT")
-        if value.payload_ref is not None:
-            await self._check_reference(scope, value.payload_ref)
-        records = await self.service.read(
+        result_headers = await self._checked_headers(scope, value.payload_ref)
+        records, headers = await self.service.read_with_headers(
             self._actor,
             session_scope(scope),
             after_sequence=0,
@@ -421,7 +418,7 @@ class PostgreSQLToolLoopRecorder:
         original = next((v for v in records if v.event.kind == "tool.requested"), None)
         if original is None:
             raise SessionError("INVOCATION_CONFLICT")
-        actual = await self._record(scope, original)
+        actual = self._record(scope, original, headers)
         if (actual.event_id, actual.sequence, actual.invocation, actual.payload_ref) != (
             receipt.requested_event_id,
             receipt.requested_sequence,
@@ -458,4 +455,4 @@ class PostgreSQLToolLoopRecorder:
             if str(exc) == "INVOCATION_ALREADY_STARTED":
                 raise InvocationStartedError("INVOCATION_ALREADY_STARTED") from None
             raise
-        return await self._record(scope, result)
+        return self._record(scope, result, result_headers)

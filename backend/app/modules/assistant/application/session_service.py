@@ -72,11 +72,12 @@ class SessionService:
     ) -> RuntimeState:
         if lease.scope != scope:
             raise SessionError("LEASE_LOST")
+        deadline = None
         if lease.job_attempt is not None:
             deadline = await repo.lock_job_expiry(
                 scope, lease.job_id, lease.worker_id, lease.job_attempt
             )
-            if deadline is None or deadline <= await repo.now():
+            if deadline is None:
                 raise SessionError("LEASE_LOST")
         state = await repo.state(scope, lock=True)
         if state is None:
@@ -87,10 +88,12 @@ class SessionService:
             or current.job_attempt != lease.job_attempt
             or (current.lease_id, current.job_id, current.worker_id, current.fencing_token)
             != (lease.lease_id, lease.job_id, lease.worker_id, lease.fencing_token)
-            or current.expires_at <= await repo.now()
         ):
             raise SessionError("LEASE_LOST")
-        await repo.retention_deadline(scope)
+        # Sample time only after both locks, including any time spent waiting.
+        now, _ = await repo.retention_window(scope)
+        if current.expires_at <= now or (deadline is not None and deadline <= now):
+            raise SessionError("LEASE_LOST")
         return state
 
     @staticmethod
@@ -134,13 +137,13 @@ class SessionService:
             raise SessionError("PAYLOAD_INVALID") from None
         if len(encoded.encode()) > 65536:
             raise SessionError("PAYLOAD_TOO_LARGE")
-        now = await repo.now()
         seconds = get_settings().ai_raw_context_retention_days * 86400
         if ttl_seconds is not None:
             if type(ttl_seconds) is not int or not 0 < ttl_seconds <= seconds:
                 raise SessionError("PAYLOAD_TTL_INVALID")
             seconds = ttl_seconds
-        deadline = min(now + timedelta(seconds=seconds), await repo.retention_deadline(scope))
+        now, retention = await repo.retention_window(scope)
+        deadline = min(now + timedelta(seconds=seconds), retention)
         if deadline <= now:
             raise SessionError("CONTEXT_EXPIRED")
         value = SessionPayload(

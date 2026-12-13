@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 from sqlalchemy import func, select, text
@@ -55,7 +55,7 @@ pytestmark = [
 
 def _actor(org: UUID, membership: UUID) -> AuthenticatedActor:
     return AuthenticatedActor(
-        user_id=uuid4(),
+        user_id=uuid5(membership, "assistant-test-user"),
         email=f"{membership.hex}@example.test",
         display_name="Assistant tester",
         membership_id=membership,
@@ -74,7 +74,7 @@ class _NoPlanningSnapshot:
 
 async def _seed_members(connection: object, pairs: tuple[tuple[UUID, UUID], ...]) -> None:
     for organization_id, membership_id in pairs:
-        user_id = uuid4()
+        user_id = _actor(organization_id, membership_id).user_id
         await connection.execute(  # type: ignore[attr-defined]
             text("INSERT INTO organizations (id, slug, name) VALUES (:id, :slug, 'Assistant')"),
             {"id": organization_id, "slug": f"assistant-{organization_id.hex}"},
@@ -172,7 +172,7 @@ async def test_owner_snapshot_isolated_and_conversation_creation_replays() -> No
                 connection,
                 ((organization_id, owner_id), (foreign_org, foreign_member)),
             )
-            other_user = uuid4()
+            other_user = other.user_id
             await connection.execute(
                 text(
                     "INSERT INTO users "
@@ -593,7 +593,7 @@ async def test_service_persists_two_ordered_turns_and_lists_only_owner_data() ->
     try:
         async with engine.begin() as connection:
             await _seed_members(connection, ((organization_id, owner_id),))
-            other_user = uuid4()
+            other_user = other.user_id
             await connection.execute(
                 text(
                     "INSERT INTO users "

@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -363,7 +363,7 @@ async def test_driver_pin_survives_flag_change(journal: Journal) -> None:
 
 @pytest.mark.asyncio
 async def test_settlement_replays_without_duplicate_and_updates_cursor(journal: Journal) -> None:
-    _, _, _, recorder, scope, lease, checkpoint, _ = journal
+    engine, _, _, recorder, scope, lease, checkpoint, _ = journal
     invocation = uuid4()
     args = await recorder.put_payload(
         scope,
@@ -403,8 +403,21 @@ async def test_settlement_replays_without_duplicate_and_updates_cursor(journal: 
     settled = await recorder.settle_invocation(scope, receipt, value, lease=lease)
     assert settled.sequence == 2
     assert await recorder.settle_invocation(scope, receipt, value, lease=lease) == settled
-    restored = await recorder.get_invocation(scope, invocation)
+    from sqlalchemy import event
+
+    queries = 0
+
+    def count_query(*args: object) -> None:
+        nonlocal queries
+        queries += 1
+
+    event.listen(engine.sync_engine, "before_cursor_execute", count_query)
+    try:
+        restored = await recorder.get_invocation(scope, invocation)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", count_query)
     assert restored is not None and restored.settlement == value
+    assert restored.arguments_ref == args and queries <= 5
     with pytest.raises(SessionError, match="INVOCATION_CONFLICT"):
         await recorder.settle_invocation(
             scope, receipt, SettledInvocation(status="FAILED", safe_code="TIMEOUT"), lease=lease
@@ -742,6 +755,8 @@ async def test_journal_bulk_headers_and_checkpoint_validation(journal: Journal) 
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", count_query)
     assert counts[0] == counts[1]
+    # Two setup statements, one authorization, events and all referenced headers.
+    assert counts[0][0] <= 5
     for changes, error in (
         ({"fingerprint": "b" * 64}, "PAYLOAD_REFERENCE_MISMATCH"),
         ({"payload_id": uuid4()}, "SESSION_NOT_FOUND"),
@@ -874,3 +889,84 @@ async def test_session_cache_rechecks_live_headers_and_access(
             await second.get_payload(scope, short)
     finally:
         await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_candidate_rechecks_actor_and_claim_in_one_transaction(journal: Journal) -> None:
+    from unittest.mock import Mock
+
+    from sqlalchemy import event
+
+    from app.modules.assistant.adapters.candidate_access import CandidateAccess
+    from app.modules.assistant.application.context_service import ContextReadService
+    from app.modules.assistant.domain.models import AssistantJobClaimLost
+    from work_management_ai.runtime.tool_catalog import CatalogAccess
+    from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+
+    engine, sessions, actor, _, scope, _, _, job_id = journal
+    transactions = PostgreSQLAssistantTransactionFactory(sessions)
+    now = datetime.now(UTC)
+    async with transactions(scope.organization_id) as tx:
+        job = await tx.repository.claim_job(
+            organization_id=scope.organization_id,
+            worker_id="test",
+            now=now,
+            lease_until=now + timedelta(minutes=2),
+        )
+        assert job is not None and job.id == job_id
+        await tx.commit()
+    access = CandidateAccess(
+        facts=CatalogAccess(
+            scope=scope,
+            role="MANAGER",
+            enabled=True,
+            permission_revision="test",
+            activation_revision="test",
+            allowed_tools=frozenset(),
+            active_tools=frozenset(),
+            allowed_skills=frozenset(),
+        ),
+        actor=actor,
+        job=job,
+        transactions=transactions,
+        contexts=Mock(spec=ContextReadService),
+        model_ref="test",
+    )
+    begins = 0
+
+    def begin(*args: object) -> None:
+        nonlocal begins
+        begins += 1
+
+    event.listen(engine.sync_engine, "begin", begin)
+    try:
+        await access.ensure_authorized(scope)
+    finally:
+        event.remove(engine.sync_engine, "begin", begin)
+    assert begins == 1
+
+    async with transactions(actor) as tx:
+        assert not await tx.repository.is_current_actor(replace(actor, user_id=uuid4()))
+        assert not await tx.repository.is_current_actor(replace(actor, organization_id=uuid4()))
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE memberships SET role='ADMIN' WHERE id=:id"), {"id": actor.membership_id}
+        )
+    with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
+        await access.ensure_authorized(scope)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE memberships SET role='MANAGER', is_active=false WHERE id=:id"),
+            {"id": actor.membership_id},
+        )
+    with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
+        await access.ensure_authorized(scope)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE memberships SET is_active=true WHERE id=:id"), {"id": actor.membership_id}
+        )
+        await conn.execute(
+            text("UPDATE assistant_jobs SET locked_by='replacement' WHERE id=:id"), {"id": job_id}
+        )
+    with pytest.raises(AssistantJobClaimLost):
+        await access.ensure_authorized(scope)

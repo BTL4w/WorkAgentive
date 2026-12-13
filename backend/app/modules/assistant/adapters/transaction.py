@@ -49,19 +49,19 @@ class PostgreSQLAssistantTransaction(AssistantTransaction):
         try:
             await self._transaction.__aenter__()
             await self._session.execute(text("SET LOCAL ROLE app_runtime"))
-            await self._session.execute(
-                text("SELECT set_config('app.ai_raw_retention_days',:days,true)"),
-                {"days": str(get_settings().ai_raw_context_retention_days)},
+            # Bind the local settings together, after assuming the restricted role.
+            settings = (
+                "SELECT set_config('app.ai_raw_retention_days', :days, true), "
+                "set_config('app.organization_id', :org, true)"
             )
-            await self._session.execute(
-                text("SELECT set_config('app.organization_id', :value, true)"),
-                {"value": str(self._organization_id)},
-            )
+            params = {
+                "days": str(get_settings().ai_raw_context_retention_days),
+                "org": str(self._organization_id),
+            }
             if self._membership_id is not None:
-                await self._session.execute(
-                    text("SELECT set_config('app.membership_id', :value, true)"),
-                    {"value": str(self._membership_id)},
-                )
+                settings += ", set_config('app.membership_id', :member, true)"
+                params["member"] = str(self._membership_id)
+            await self._session.execute(text(settings), params)
         except BaseException as error:
             with CancelScope(shield=True):
                 if isinstance(error, asyncio.CancelledError):

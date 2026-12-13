@@ -64,6 +64,7 @@ from app.modules.feedback.adapters.payload_repository import assert_context_live
 from app.modules.identity.adapters.active_scope import active_actor_scope, organization_is_active
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.optimization.application.admission import NewWorkGuard
+from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.planning_runs.adapters.database_models import OutboxEventModel, WorkflowEventModel
 from app.modules.planning_runs.domain.models import WorkflowEvent
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
@@ -2037,6 +2038,10 @@ class PostgreSQLAssistantRepository:
             resumed += 1
         await self._session.flush()
         return resumed
+
+    async def is_current_actor(self, actor: AuthenticatedActor) -> bool:
+        current = active_actor_scope(actor).where(MembershipModel.role == actor.role)
+        return await self._session.scalar(select(current)) is True
 
     async def assert_job_claim(self, *, job: AssistantJob) -> None:
         await assert_context_live(self._session, job.organization_id, "assistant_jobs", job.id)

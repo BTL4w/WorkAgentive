@@ -56,13 +56,9 @@ class CandidateAccess:
 
     async def ensure_authorized(self, scope: RunScope) -> None:
         self.current(scope)
-        try:
-            current = await self.contexts.current_actor(actor=self.actor)
-        except ContextReadError:
-            raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True) from None
-        if current.role != self.actor.role:
-            raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
-        async with self._transactions(current) as transaction:
+        async with self._transactions(self.actor) as transaction:
+            if not await transaction.repository.is_current_actor(self.actor):
+                raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
             await transaction.repository.assert_job_claim(job=self.job)
             await transaction.commit()
 
