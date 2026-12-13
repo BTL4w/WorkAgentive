@@ -1,0 +1,5 @@
+case,conversation,turn,prompt_version,status,stop_reason,attempt_count,seconds,requests,pending,calls,tokens_in,tokens_out,reads,duplicates,rejected,pages_read,more_pages,codes,root_tools,prior_offered,prior_used,review
+follow,1ca5bf5e,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,54.1,6,0,4,27102,1445,3,0,0,1,f,,explore_projects@1+delegate_agent@2,0,0,pass
+follow,1ca5bf5e,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,25.5,4,0,5,19117,1660,4,0,0,,,,delegate_agent@2,1,1,pass
+follow,eb16502c,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,98.2,9,0,5,36958,4969,3,0,0,1,f,,explore_projects@1+read_project_context@1+delegate_agent@2,0,0,pass
+follow,eb16502c,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,83.5,6,0,6,25488,4599,5,0,0,,,,delegate_agent@2,1,1,pass
