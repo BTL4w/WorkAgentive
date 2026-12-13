@@ -562,6 +562,8 @@ class SessionHistory:
         skill_access: SkillPinAccessPort | None = None,
         compactable_tools: frozenset[str] = frozenset(),
         available_input_bytes: int | None = None,
+        delegation_view: Callable[[str, JsonValue, tuple[ContextReference, ...]], JsonValue]
+        | None = None,
     ) -> ModelHistory:
         """Return READY only when every retained pair/payload passed current gates."""
         checkpoint = ToolLoopCheckpoint.model_validate(checkpoint)
@@ -803,6 +805,8 @@ class SessionHistory:
                     refs.append(result_ref)
                     evidence.extend(result.references)
                     output = _model_tool_output(desc.tool_reference, result.output)
+                    if delegation_view is not None and desc.tool_reference == "delegate_agent@2":
+                        output = delegation_view(desc.call_id, output, result.references)
                     if result.loaded_skill is not None:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")
@@ -866,10 +870,12 @@ class SessionHistory:
             ):
                 raise _Stop("HISTORY_INVALID")
             unique_evidence: dict[UUID, ContextReference] = {}
-            for ref in evidence:
-                if ref.reference_id in unique_evidence and unique_evidence[ref.reference_id] != ref:
+            for index, ref in enumerate(evidence):
+                original = unique_evidence.setdefault(ref.reference_id, ref)
+                if not original.same_observation(ref):
                     raise _Stop("HISTORY_INVALID")
-                unique_evidence[ref.reference_id] = ref
+                # Keep occurrence counts for compaction without refreshing the timestamp.
+                evidence[index] = original
             current_refs = tuple(dict.fromkeys(refs))
             current_evidence = tuple(unique_evidence.values())
             max_bytes = limits.max_bytes

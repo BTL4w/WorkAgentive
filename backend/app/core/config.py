@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     ai_provider: Literal["disabled", "mock", "openai", "openrouter"] = "disabled"
     orchestrator_driver: Literal["legacy", "tool_loop"] = "legacy"
     orchestrator_tool_loop_organizations: tuple[UUID, ...] = ()
+    orchestrator_investigation_organizations: tuple[UUID, ...] = ()
     retrieval_enabled: bool = False
     retrieval_provider: Literal["disabled", "mock", "exa"] = "disabled"
     retrieval_core_exit_verified: bool = False

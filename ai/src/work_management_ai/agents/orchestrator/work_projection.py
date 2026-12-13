@@ -1,0 +1,76 @@
+"""A turn-local model view of Work reads. Never used to authorize a handoff."""
+
+import json
+from collections import Counter
+from uuid import UUID
+
+from work_management_ai.runtime.contracts import ContextReference, JsonValue
+
+
+class WorkEvidenceProjection:
+    """Rebuild from ordered, retained tool pairs on every history projection."""
+
+    def __init__(self) -> None:
+        self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
+
+    def __call__(
+        self, call_id: str, output: JsonValue, refs: tuple[ContextReference, ...]
+    ) -> JsonValue:
+        if (
+            not refs
+            or not isinstance(output, dict)
+            or output.get("agent_id") != "work_intelligence"
+            or output.get("status") != "COMPLETED"
+            or output.get("evidence") != [ref.model_dump(mode="json") for ref in refs]
+            or len({ref.reference_id for ref in refs}) != len(refs)
+        ):
+            return output
+        data = output.get("typed_output")
+        if not isinstance(data, dict):
+            return output
+        rows = data.get("evidence")
+        if not isinstance(rows, list) or len(rows) != len(refs):
+            return output
+
+        # Only join a complete one-to-one mirror. Keep unfamiliar shapes intact.
+        joined: list[tuple[ContextReference, dict[str, JsonValue]]] = []
+        for ref, row in zip(refs, rows, strict=True):
+            if (
+                not isinstance(row, dict)
+                or row.get("resource_type") != ref.resource_type
+                or row.get("resource_id") != str(ref.resource_id)
+                or row.get("resource_version") != ref.version
+                or row.get("observed_at") != ref.observed_at.isoformat().replace("+00:00", "Z")
+                or not isinstance(row.get("fields"), dict)
+                or "reference_id" in row
+                or "same_fields_as_call" in row
+            ):
+                return output
+            joined.append((ref, row))
+
+        projected: list[JsonValue] = []
+        repeated = 0
+        for ref, row in joined:
+            # Compare all facts, including nested timestamps and exact JSON scalar types.
+            facts = json.dumps({k: v for k, v in row.items() if k != "observed_at"}, sort_keys=True)
+            previous = self._seen.get(ref.reference_id)
+            item = {**row, "reference_id": str(ref.reference_id)}
+            if previous and previous[0].same_observation(ref) and previous[1] == facts:
+                del item["fields"]
+                item["same_fields_as_call"] = previous[2]
+                repeated += 1
+            else:
+                self._seen[ref.reference_id] = (ref, facts, call_id)
+            projected.append(item)
+
+        view = dict(output)
+        if view.get("artifact_refs") == view["evidence"]:
+            del view["artifact_refs"]
+        del view["evidence"]
+        view["typed_output"] = {**data, "evidence": projected}
+        view["work_coverage"] = {
+            "returned_by_type": dict(Counter(ref.resource_type for ref in refs)),
+            "repeated_rows": repeated,
+            "new_or_changed_rows": len(refs) - repeated,
+        }
+        return view

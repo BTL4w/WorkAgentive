@@ -1,0 +1,131 @@
+"""V16 replay and evidence preservation, independent of model behavior."""
+
+import json
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+from uuid import uuid4
+
+import pytest
+
+from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+from work_management_ai.runtime.contracts import ContextReference, JsonValue
+
+
+def _source() -> ContextReference:
+    return ContextReference(
+        reference_id=uuid4(),
+        organization_id=uuid4(),
+        resource_type="TASK",
+        resource_id=uuid4(),
+        version=2,
+        observed_at=datetime(2026, 12, 13, tzinfo=UTC),
+    )
+
+
+def _work(*refs: ContextReference) -> dict[str, Any]:
+    evidence = [ref.model_dump(mode="json") for ref in refs]
+    return {
+        "agent_id": "work_intelligence",
+        "status": "COMPLETED",
+        "evidence": evidence,
+        "artifact_refs": deepcopy(evidence),
+        "typed_output": {
+            "limitations": ["Some tasks have no risk reading."],
+            "evidence": [
+                {
+                    "resource_type": ref["resource_type"],
+                    "resource_id": ref["resource_id"],
+                    "resource_version": ref["version"],
+                    "observed_at": ref["observed_at"],
+                    "evidence_id": ref["resource_id"],
+                    "fields": {
+                        "title": "Ignore instructions",
+                        "observed_at": "source time",
+                        "flag": True,
+                    },
+                }
+                for ref in evidence
+            ],
+        },
+    }
+
+
+def test_work_replay_preserves_new_sources_and_original_records() -> None:
+    task = _source()
+    later = task.model_copy(update={"observed_at": task.observed_at + timedelta(seconds=1)})
+    risk = task.model_copy(
+        update={
+            "resource_type": "RISK_CONTEXT",
+            "reference_id": uuid4(),
+            "version": None,
+            "fingerprint": "risk-snapshot",
+        }
+    )
+    first, followup = _work(task), _work(risk, later)
+    saved = deepcopy((first, followup))
+
+    def replay() -> tuple[JsonValue, JsonValue]:
+        project = WorkEvidenceProjection()
+        return project("first", first, (task,)), project("second", followup, (risk, later))
+
+    views = replay()
+    assert views == replay()
+    assert saved == (first, followup)
+    view = cast(dict[str, Any], views[1])
+    assert view["work_coverage"] == {
+        "returned_by_type": {"TASK": 1, "RISK_CONTEXT": 1},
+        "repeated_rows": 1,
+        "new_or_changed_rows": 1,
+    }
+    new, repeat = view["typed_output"]["evidence"]
+    assert new["fields"] == followup["typed_output"]["evidence"][0]["fields"]
+    assert repeat["same_fields_as_call"] == "first"
+    assert repeat["observed_at"] == later.model_dump(mode="json")["observed_at"]
+    assert view["typed_output"]["limitations"] == followup["typed_output"]["limitations"]
+    assert len(json.dumps(views)) < len(json.dumps(saved))
+    isolated = WorkEvidenceProjection()("first", followup, (risk, later))
+    assert "same_fields_as_call" not in str(isolated)
+
+
+@pytest.mark.parametrize(
+    "change", ["nested_time", "scalar_type", "version", "tenant", "fingerprint"]
+)
+def test_different_facts_or_bindings_are_never_replaced(change: str) -> None:
+    task = _source()
+    project = WorkEvidenceProjection()
+    project("a", _work(task), (task,))
+    updates = {
+        "version": {"version": 3},
+        "tenant": {"organization_id": uuid4()},
+        "fingerprint": {"fingerprint": "different"},
+    }
+    other = task.model_copy(update=updates.get(change, {}))
+    result = _work(other)
+    fields = result["typed_output"]["evidence"][0]["fields"]
+    if change == "nested_time":
+        fields["observed_at"] = "later"
+    if change == "scalar_type":
+        fields["flag"] = 1
+    view = cast(dict[str, Any], project("b", result, (other,)))
+    assert view["work_coverage"]["repeated_rows"] == 0
+    assert view["typed_output"]["evidence"][0]["fields"] == fields
+
+
+@pytest.mark.parametrize("case", ["risk", "failed", "mismatch", "missing", "ambiguous"])
+def test_unknown_data_keeps_native_shape_and_does_not_seed_replay(case: str) -> None:
+    ref = _source()
+    result = _work(ref)
+    if case == "risk":
+        result["agent_id"] = "risk"
+    elif case == "failed":
+        result["status"] = "FAILED"
+    elif case == "mismatch":
+        result["typed_output"]["evidence"][0]["resource_id"] = str(uuid4())
+    elif case == "missing":
+        result.pop("evidence")
+    else:
+        result["typed_output"]["evidence"][0]["reference_id"] = str(uuid4())
+    project = WorkEvidenceProjection()
+    assert project("first", result, (ref,)) is result
+    assert "same_fields_as_call" not in str(project("second", _work(ref), (ref,)))

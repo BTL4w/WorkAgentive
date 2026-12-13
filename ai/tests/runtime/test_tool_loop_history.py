@@ -921,3 +921,34 @@ async def test_restart_after_access_failure_never_builds_a_model_request(code: s
     history = await f.project()
     assert history.status == code
     assert not history.items and not history.evidence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift", [False, True])
+async def test_repeated_work_evidence_in_history(drift: bool) -> None:
+    f = Fixture()
+    ref = ContextReference(
+        reference_id=uuid4(),
+        organization_id=f.scope.organization_id,
+        resource_type="TASK",
+        resource_id=uuid4(),
+        version=1,
+        observed_at=f.now,
+    )
+    later = ref.model_copy(
+        update={"observed_at": f.now + timedelta(seconds=1), "version": 2 if drift else 1}
+    )
+    for item in (ref, later):
+        _, result = f.pair()
+        f.payloads.values[result.payload_id] = {
+            "kind": "TOOL_RESULT",
+            "output": "task status",
+            "references": [item.model_dump(mode="json")],
+        }
+    history = await f.project()
+    if drift:
+        assert history.status == "HISTORY_INVALID"
+        assert not history.items
+    else:
+        assert history.status == "READY"
+        assert history.evidence == (ref,)

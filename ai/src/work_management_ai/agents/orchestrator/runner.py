@@ -20,8 +20,11 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    INVESTIGATION_PROMPT_VERSION,
+    INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
     build_conversation_prompt,
+    specialist_overview,
 )
 from work_management_ai.agents.orchestrator.retrieval_projection import project_retrieval_answer
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
@@ -32,6 +35,7 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     PublishedResponse,
     SuspendedWorkflow,
 )
+from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
@@ -88,6 +92,7 @@ from work_management_ai.runtime.session_history import (
     HistoryLimits,
     MessagePayload,
     PriorTurn,
+    RevalidatedContext,
     SessionHistory,
     ToolArgumentsPayload,
     ToolBatchPosition,
@@ -217,6 +222,7 @@ class _SegmentRun:
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
+    investigation_refs: list[ContextReference] = field(default_factory=_empty_evidence_list)
     observed_call_ids: list[str] = field(default_factory=_empty_str_list)
     draft_available: bool = False
     proposal_pending: bool = False
@@ -256,6 +262,8 @@ async def _collect_delegation_evidence(
     retrieval_projection: RetrievalAnswerProjection | None,
 ) -> None:
     run.observed_evidence.extend(result.evidence)
+    if result.agent_id in (AgentId.WORK_INTELLIGENCE, AgentId.RISK):
+        run.investigation_refs.extend(result.evidence)
     if (
         retrieval_projection is not None
         and result.agent_id is AgentId.RETRIEVE
@@ -773,7 +781,10 @@ class _GraphHandlers:
 
         selector = self._orch.delegate_specialists
         try:
-            specialists = tuple(selector(self._run.scope)) if selector is not None else ()
+            specialists = specialist_overview(
+                tuple(selector(self._run.scope)) if selector is not None else (),
+                self._orch.prompt_version,
+            )
         except DelegationError as exc:
             return {
                 "fallback_code": exc.code,
@@ -805,6 +816,19 @@ class _GraphHandlers:
                         "route": "fallback",
                     }
             schemas.append(schema)
+        # Reconciliation must still recognize an already reserved operation.
+        admitted_schemas = tuple(schemas)
+        remaining = await self._orch.budget.remaining(self._run.scope)
+        available = remaining.available
+        if self._orch.prompt_version in INVESTIGATION_VERSIONS and self._run.investigation_refs:
+            # A new read needs another model request to interpret its result.
+            if (
+                min(available.root_model_requests, available.total_model_requests) <= 1
+                or not available.total_tool_calls
+            ):
+                schemas.clear()
+            elif not available.handoffs:
+                schemas = [schema for schema in schemas if schema.reference != "delegate_agent@2"]
         self._run.step_tools = tuple(schemas)
         admitted_tools = [admitted.resolve(schema.wire_name) for schema in schemas]
         self._run.parallel_reads = tuple(
@@ -838,8 +862,8 @@ class _GraphHandlers:
             parallel_read_tools=self._run.parallel_reads,
             repair_hint=state["repair_hint"],
             prompt_version=self._orch.prompt_version,
+            remaining=available,
         )
-        remaining = await self._orch.budget.remaining(self._run.scope)
         # A UTF-8 byte bound keeps this provider-independent. Reserve the tool
         # schemas, system prompt, repair items, and native request framing.
         input_overhead = (
@@ -866,6 +890,11 @@ class _GraphHandlers:
             prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
             available_input_bytes=input_limit - input_overhead,
+            delegation_view=(
+                WorkEvidenceProjection()
+                if self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
+                else None
+            ),
             compactable_tools=frozenset(
                 tool.reference
                 for tool in admitted_tools
@@ -955,7 +984,7 @@ class _GraphHandlers:
                 ),
             )
             try:
-                validate_tool_calls(self._run.step_tools, calls)
+                validate_tool_calls(admitted_schemas, calls)
             except ModelInvalidToolCallsError as error:
                 # A pending invocation belongs to reconciliation, not model repair.
                 return {
@@ -1059,7 +1088,7 @@ class _GraphHandlers:
                     "fallback_stop_reason": "BUDGET_EXHAUSTED",
                     "route": "fallback",
                 }
-        if self._orch.preview_factory is not None:
+        if self._orch.preview_factory is not None and not self._run.investigation_refs:
             self._run.preview = self._orch.preview_factory()
         preview = self._run.preview
         try:
@@ -1377,22 +1406,44 @@ class _GraphHandlers:
                 "fallback_stop_reason": "FINAL_VERIFICATION_FAILED",
                 "route": "fallback",
             }
-        review_refs = tuple(
-            dict.fromkeys(
-                ref
-                for ref in self._run.observed_evidence
-                if ref.resource_type == REVIEW_SIGNAL_RESOURCE
-            )
+        # Shared by live and replayed delegations. Access can change while the
+        # model is composing a response, even for evidence it does not cite.
+        review_refs = (
+            ref
+            for ref in self._run.observed_evidence
+            if ref.resource_type == REVIEW_SIGNAL_RESOURCE
         )
-        if review_refs:
-            current = await self._orch.access.revalidate(self._run.scope, review_refs)
-            if not current.allowed or not current.fresh:
+        # Keep the first observation, as in history replay. A changed binding
+        # for the same ID must never be hidden by deduplication.
+        sources: dict[UUID, ContextReference] = {}
+        for ref in (*self._run.investigation_refs, *review_refs):
+            if not sources.setdefault(ref.reference_id, ref).same_observation(ref):
                 await self._run.abort_preview()
                 return {
                     "fallback_code": "CONTEXT_STALE",
                     "fallback_stop_reason": "CONTEXT_STALE",
                     "route": "fallback",
                 }
+        refs = tuple(sources.values())
+        if refs:
+            try:
+                current = RevalidatedContext.model_validate(
+                    await self._orch.access.revalidate(self._run.scope, refs)
+                )
+            except Exception:
+                code = "CONTEXT_UNAVAILABLE"
+            else:
+                if not current.allowed:
+                    code = "CONTEXT_REVOKED"
+                elif current.references != refs:
+                    code = "CONTEXT_UNAVAILABLE"
+                elif not current.fresh:
+                    code = "CONTEXT_STALE"
+                else:
+                    code = None
+            if code:
+                await self._run.abort_preview()
+                return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
         artifacts = ObservedArtifactState(
             draft_available=self._run.draft_available,
             proposal_pending=self._run.proposal_pending,

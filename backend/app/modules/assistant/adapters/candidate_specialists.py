@@ -129,7 +129,7 @@ class CandidateReferences:
             if ref.organization_id != self.projector.scope.organization_id:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
             known = self.evidence.setdefault(ref.reference_id, ref)
-            if known != ref:
+            if not known.same_observation(ref):
                 raise DelegationError("DELEGATION_CONTEXT_CONFLICT", stop_segment=True)
 
     async def verify(self, handoff: AgentHandoffV2) -> None:

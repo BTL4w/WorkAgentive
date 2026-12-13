@@ -208,3 +208,44 @@ def test_message_contract_rejects_client_driver_and_tenant_selection(field: str)
         )
     assert invalid.value.errors()[0]["loc"] == (field,)
     assert invalid.value.errors()[0]["type"] == "extra_forbidden"
+
+
+def test_investigation_prompt_is_opt_in_and_survives_rollback() -> None:
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        DriverAdmission,
+        build_candidate_artifacts,
+    )
+
+    actor = AuthenticatedActor(
+        user_id=uuid4(),
+        email="manager@example.test",
+        display_name="Manager",
+        membership_id=uuid4(),
+        organization_id=uuid4(),
+        organization_name="Demo",
+        role=MembershipRole.MANAGER,
+    )
+    settings = Settings(
+        orchestrator_driver="tool_loop",
+        ai_provider="mock",
+        orchestrator_tool_loop_organizations=(actor.organization_id,),
+    )
+    artifacts = build_candidate_artifacts()
+    default = DriverAdmission(settings, artifacts)
+    pilot = DriverAdmission(
+        settings.model_copy(
+            update={"orchestrator_investigation_organizations": (actor.organization_id,)}
+        ),
+        artifacts,
+    )
+    normal = default.select(actor, verified_action=False, continuation_source=None)
+    trial = pilot.select(actor, verified_action=False, continuation_source=None)
+    assert normal and trial
+    assert normal.prompt_version == "orchestrator-tool-loop.v13"
+    assert trial == normal.model_copy(update={"prompt_version": "orchestrator-tool-loop.v16"})
+    assert default.select(actor, verified_action=False, continuation_source=trial) == trial
+    earlier = trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v14"})
+    assert default.resolve_saved(earlier) == earlier
+    previous = trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v15"})
+    assert default.resolve_saved(previous) == previous
+    assert pilot.select(actor, verified_action=False, continuation_source=normal) == normal

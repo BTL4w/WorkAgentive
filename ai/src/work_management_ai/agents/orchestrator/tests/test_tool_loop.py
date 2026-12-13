@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from datetime import timedelta
 from importlib.resources import files
-from typing import Any, Literal, cast
+from typing import Any, Literal, Never, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
@@ -430,7 +430,7 @@ async def test_workload_observation_changes_next_model_decision_for_same_prompt(
     assert isinstance(result, PublishedResponse)
     usage = (await orch.budget.remaining(scope)).usage
     assert usage.handoffs == (1 if hours == 32 else 2)
-    assert usage.total_tool_calls == 0
+    assert usage.total_tool_calls == usage.handoffs
     assert [
         DelegateAgentInputV2.model_validate(args.model_dump()).agent_id
         for _, args in delegate_backend.calls
@@ -1708,7 +1708,7 @@ async def test_planning_handoff_skips_unnecessary_reads(has_verified_context: bo
 
     gw.assert_complete()
     assert explore_calls == 0
-    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 0
+    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 1
     assert resources.bodies_read == 0
     if has_verified_context:
         messages = json.dumps([item.content for item in gw.step_requests[0].items])
@@ -2444,7 +2444,7 @@ async def test_execution_revocation_after_wire_admission_denies_handoff() -> Non
     assert result.output.stop_reason == "PERMISSION_DENIED"
     assert backend.calls == []
     usage = (await orch.budget.remaining(scope)).usage
-    assert (usage.handoffs, usage.total_tool_calls) == (1, 0)
+    assert (usage.handoffs, usage.total_tool_calls) == (1, 1)
     invocation_id = ToolPipeline.invocation_id(scope, "revoke-after-admission")
     receipt = await store.get_invocation(scope, invocation_id)
     assert receipt is not None and receipt.settlement is not None
@@ -2948,3 +2948,316 @@ async def test_overflow_requires_consecutive_matching_failures(different_goal: b
     assert result.output.status is OrchestratorStatus.COMPLETED
     assert (await orch.budget.remaining(scope)).usage.handoffs == len(calls)
     gateway.assert_complete()
+
+
+async def _partial_work_result(
+    ctx: ToolInvocationContext, args: BaseModel, ref: ContextReference | None = None
+) -> BackendToolResult:
+    ref = ref or ContextReference(
+        reference_id=uuid4(),
+        organization_id=ctx.scope.organization_id,
+        resource_type="TASK",
+        resource_id=uuid4(),
+        version=1,
+        observed_at=_NOW,
+    )
+    return BackendToolResult(
+        output=DelegateAgentOutputV2(
+            agent_id=AgentId.WORK_INTELLIGENCE,
+            agent_version="1.2.0",
+            child_agent_run_id=uuid4(),
+            resolved_action="work.answer_question",
+            status=AgentRunStatus.COMPLETED,
+            summary="Only task status is known",
+            evidence=(ref,),
+            stop_reason="VERIFIED",
+        ),
+        evidence=(ref,),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["allowed", "revoked", "stale", "unavailable", "incomplete"])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("version", ["v13", "v16"])
+async def test_work_context_rechecked_before_publication(
+    verdict: str, restart: bool, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    def preview() -> Never:
+        raise AssertionError("Unverified work must not stream")
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        orch.preview_factory = preview
+        return await _partial_work_result(ctx, args)
+
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(_work_call("status", "Check task status"), _answer_fixture("Partial result")),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        prompt_version=f"orchestrator-tool-loop.{version}",
+        message="Check task status and cause",
+        locale="en",
+    )
+    checks: list[int] = []
+
+    class Access(_AllowContextAccess):
+        async def revalidate(self, scope: RunScope, refs: tuple[Any, ...]) -> RevalidatedContext:
+            if len(gateway.step_requests) == 2:
+                checks.append(len(refs))
+                if verdict == "unavailable":
+                    raise TimeoutError
+                if verdict == "incomplete":
+                    return RevalidatedContext(references=(), allowed=True)
+                return RevalidatedContext(
+                    references=refs, allowed=verdict != "revoked", fresh=verdict != "stale"
+                )
+            return await super().revalidate(scope, refs)
+
+    orch.access = Access()
+    if restart:
+        from work_management_ai.runtime.tool_loop_contracts import RunLease
+
+        checkpoint = store.checkpoint
+
+        async def interrupt(scope: RunScope, state: ToolLoopCheckpoint, *, lease: RunLease) -> None:
+            await checkpoint(scope, state, lease=lease)
+            if any(event.kind == "tool.completed" for event in store.records):
+                raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "checkpoint", interrupt)
+            with pytest.raises(asyncio.CancelledError):
+                await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert checks == [1]
+    if verdict == "allowed":
+        assert result.output.status == OrchestratorStatus.COMPLETED
+    else:
+        expected = (
+            "CONTEXT_UNAVAILABLE" if verdict == "incomplete" else f"CONTEXT_{verdict.upper()}"
+        )
+        assert result.output.stop_reason == expected
+        assert all(event.kind != "turn.completed" for event in store.records)
+        assert "Partial result" not in result.output.model_dump_json()
+
+
+@pytest.mark.parametrize("parallel", [(), ("explore_projects",)])
+def test_investigation_prompt_preserves_tool_guidance(parallel: tuple[str, ...]) -> None:
+    baseline = str(build_conversation_prompt(skills=(), parallel_read_tools=parallel).content)
+    trial = str(
+        build_conversation_prompt(
+            skills=(), parallel_read_tools=parallel, prompt_version="orchestrator-tool-loop.v14"
+        ).content
+    )
+    assert "## Evidence coverage" in trial and "## Evidence coverage" not in baseline
+    for prompt in (baseline, trial):
+        assert ("independent reads per response" in prompt) == bool(parallel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "limits",
+    [
+        ToolLoopLimits(root_model_requests=2),
+        ToolLoopLimits(root_model_requests=2, total_model_requests=2),
+        ToolLoopLimits(total_tool_calls=1),
+    ],
+)
+async def test_investigation_last_request_uses_verified_partial_result(
+    limits: ToolLoopLimits,
+) -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("status", "Check task status"), _answer_fixture("Cause unknown.")),
+        backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
+        message="Check task status and cause",
+        locale="en",
+        limits=limits,
+        prompt_version="orchestrator-tool-loop.v14",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status == OrchestratorStatus.COMPLETED
+    first, last = gateway.step_requests
+    assert first.tools and not last.tools
+    assert f"Root requests including this one: {limits.root_model_requests - 1}" in str(
+        last.items[0].content
+    )
+    assert "Only task status is known" in str(last.items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("risk_enabled", [False, True])
+@pytest.mark.parametrize("version", ["v15", "v16"])
+async def test_investigation_specialist_scope_is_visible_only_when_admitted(
+    risk_enabled: bool,
+    version: str,
+) -> None:
+    specialists = [(AgentId.WORK_INTELLIGENCE, "Read work records.")]
+    if risk_enabled:
+        specialists.append((AgentId.RISK, "Explain recorded risks."))
+    runner, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_answer_fixture("Hello."),),
+        specialists=tuple(specialists),
+        prompt_version=f"orchestrator-tool-loop.{version}",
+    )
+    await runner.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    request = gateway.step_requests[0]
+    delegation = next(tool for tool in request.tools if tool.reference == "delegate_agent@2")
+    for description in (str(request.items[0].content), delegation.description):
+        assert "project-wide" in description
+        assert ("one Task" in description) is risk_enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["v13", "v15", "v16"])
+async def test_repeated_work_source_checked_once_at_publication(version: str) -> None:
+    checks: list[tuple[ContextReference, ...]] = []
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        ref = first if len(gateway.step_requests) == 1 else later
+        result = await _partial_work_result(ctx, args, ref)
+        assert isinstance(result.output, DelegateAgentOutputV2)
+        row = {
+            "resource_type": "TASK",
+            "resource_id": str(ref.resource_id),
+            "resource_version": ref.version,
+            "observed_at": ref.model_dump(mode="json")["observed_at"],
+            "fields": {"title": "Check sandbox", "status": "IN_PROGRESS"},
+            "evidence_id": f"TASK:{ref.resource_id}:1",
+        }
+        output = result.output.model_copy(
+            update={"typed_output": {"evidence": [row]}, "artifact_refs": (ref,)}
+        )
+        return BackendToolResult(output=output, evidence=(ref,))
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            _work_call("first", "Check task status"),
+            _work_call("next", "Check task dependencies"),
+            _answer_fixture("Only status is known."),
+        ),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        message="Check status and dependencies",
+        prompt_version=f"orchestrator-tool-loop.{version}",
+    )
+    first = ContextReference(
+        reference_id=uuid4(),
+        organization_id=scope.organization_id,
+        resource_type="TASK",
+        resource_id=uuid4(),
+        version=1,
+        observed_at=_NOW,
+    )
+    later = first.model_copy(update={"observed_at": _NOW + timedelta(seconds=1)})
+
+    class Access(_AllowContextAccess):
+        async def revalidate(self, scope: RunScope, refs: tuple[Any, ...]) -> RevalidatedContext:
+            if len(gateway.step_requests) == 3:
+                checks.append(refs)
+            return await super().revalidate(scope, refs)
+
+    orch.access = Access()
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status == OrchestratorStatus.COMPLETED
+    assert checks == [(first,)]
+
+    items = [item.content for item in gateway.step_requests[-1].items if item.kind == "tool_result"]
+    assert len(items) == 2
+    original, repeat = cast(list[dict[str, Any]], items)
+    if version == "v16":
+        assert original["typed_output"]["evidence"][0]["fields"]["title"] == "Check sandbox"
+        assert original["typed_output"]["evidence"][0]["reference_id"] == str(first.reference_id)
+        assert repeat["work_coverage"] == {
+            "returned_by_type": {"TASK": 1},
+            "repeated_rows": 1,
+            "new_or_changed_rows": 0,
+        }
+        assert repeat["typed_output"]["evidence"][0]["same_fields_as_call"] == "first"
+        assert "fields" not in repeat["typed_output"]["evidence"][0]
+        assert "artifact_refs" not in repeat
+    else:
+        assert "work_coverage" not in original and "work_coverage" not in repeat
+        assert repeat["typed_output"]["evidence"][0]["fields"]["title"] == "Check sandbox"
+        assert repeat["artifact_refs"] == repeat["evidence"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["v15", "v16"])
+async def test_work_replay_under_same_history_budget(version: str) -> None:
+    """Two broad Work results, then one missing risk record, with a fixed byte cap."""
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2)
+        if ctx.call_id == "risk":
+            assert args.context_ref_ids == (tasks[0].reference_id,)
+            refs = (risk,)
+        else:
+            refs = tasks
+        rows: list[JsonValue] = [
+            {
+                "resource_type": ref.resource_type,
+                "resource_id": str(ref.resource_id),
+                "resource_version": ref.version,
+                "observed_at": ref.model_dump(mode="json")["observed_at"],
+                "fields": (
+                    {"blocker.1.status": "OPEN", "blocker.1.text": "Sandbox not issued"}
+                    if ref is risk
+                    else {"title": f"Task {i}", "status": "IN_PROGRESS"}
+                ),
+                "evidence_id": f"{ref.resource_type}:{ref.resource_id}:1",
+            }
+            for i, ref in enumerate(refs)
+        ]
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.WORK_INTELLIGENCE,
+                agent_version="1.2.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="work.answer_question",
+                status=AgentRunStatus.COMPLETED,
+                typed_output={"evidence": rows},
+                evidence=refs,
+                artifact_refs=refs,
+                stop_reason="WORK_VERIFIED_EVIDENCE_ONLY",
+            ),
+            evidence=refs,
+        )
+
+    target = uuid4()
+    followup = _work_call("risk", "Read the open blocker for Task 0")
+    cast(dict[str, Any], followup["tool_call"])["arguments"]["context_ref_ids"] = [str(target)]
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            _work_call("one", "Check all project tasks"),
+            _work_call("two", "Check project dependencies"),
+            followup,
+            _answer_fixture("Sandbox not issued."),
+        ),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        message="Check delivery blockers",
+        prompt_version=f"orchestrator-tool-loop.{version}",
+    )
+    tasks = tuple(
+        ContextReference(
+            reference_id=target if i == 0 else uuid4(),
+            organization_id=scope.organization_id,
+            resource_type="TASK",
+            resource_id=uuid4(),
+            version=1,
+            observed_at=_NOW,
+        )
+        for i in range(10)
+    )
+    risk = tasks[0].model_copy(update={"reference_id": uuid4(), "resource_type": "RISK_CONTEXT"})
+    orch.history_limits = HistoryLimits(max_bytes=18_000)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    if version == "v15":
+        assert result.output.stop_reason == "HISTORY_LIMIT"
+        assert len(gateway.step_requests) < 4
+    else:
+        gateway.assert_complete()
+        assert result.output.status is OrchestratorStatus.COMPLETED
+        assert "Sandbox not issued" in str(gateway.step_requests[-1].items[-1].content)

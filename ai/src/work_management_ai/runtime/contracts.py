@@ -78,6 +78,15 @@ class ContextReference(_StrictFrozenModel):
     observed_at: datetime
     freshness_required: bool = True
 
+    def same_observation(self, other: "ContextReference") -> bool:
+        """Repeated versioned Work reads can differ only in their observation time."""
+        return self == other or (
+            self.resource_type
+            in {"PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "RISK_CONTEXT"}
+            and (self.version is not None or self.fingerprint is not None)
+            and self == other.model_copy(update={"observed_at": self.observed_at})
+        )
+
 
 class DelegationBrief(_StrictFrozenModel):
     objective: str = Field(min_length=1, max_length=4000)

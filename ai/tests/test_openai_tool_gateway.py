@@ -1274,3 +1274,63 @@ def test_preview_extractor_ignores_other_blocks_and_rejects_ambiguous_prefixes()
     assert extractor.feed('{"outcome":"ANSWER","blocks":[{"kind":"work_evidence",') == ()
     with pytest.raises(ValueError):
         extractor.feed(r'"k\u0069nd":"text","text":"Unverified evidence')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_dsml_tool_markup_is_never_published_as_markdown(stream: bool) -> None:
+    from collections.abc import AsyncIterator
+    from contextlib import nullcontext
+
+    from langchain_core.messages import AIMessageChunk
+
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.model_gateway.answer_preview import answer_preview_scope
+
+    pieces = [
+        "Status\n<",
+        "\uff5cDS",
+        "ML\uff5c calls>",
+        '<\uff5cDSML\uff5c invoke name="delegate_agent">',
+    ]
+    preview = Preview()
+
+    class StreamingChat(StubChat):
+        async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
+            for part in pieces:
+                yield AIMessageChunk(content=part)
+            yield AIMessageChunk(
+                content="",
+                response_metadata={"finish_reason": "stop"},
+                usage_metadata={"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
+            )
+
+    stub = StreamingChat(
+        AIMessage(
+            content="".join(pieces),
+            usage_metadata={"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
+        )
+    )
+
+    def factory(**_: object) -> StreamingChat:
+        return stub
+
+    adapter = ChatCompletionsToolGateway(
+        model_name="configured-model",
+        api_key=SecretStr("fake-key"),
+        chat_model_factory=factory,
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="turn-1.step-1",
+        items=request().items,
+        tools=(),
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+    )
+    scope = answer_preview_scope(preview, ModelFinalResponse) if stream else nullcontext()
+    with scope, pytest.raises(ModelInvalidOutputError) as error:
+        await adapter.generate_step(req)
+    assert error.value.usage == ModelUsage(5, 7)
+    if stream:
+        assert preview.aborted
+        assert "".join(text for _, text in preview.parts) == "Status\n"

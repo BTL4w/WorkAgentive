@@ -61,6 +61,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    INVESTIGATION_PROMPT_VERSION,
     PROMPT_VERSION,
     SUPPORTED_PROMPT_VERSIONS,
 )
@@ -366,7 +367,14 @@ class DriverAdmission:
                 "retrieval.search_web", RetrievalActivationPolicy(lambda: settings).context()
             ):
                 planning_version = PLANNING_LIVE_VERSION
-        return self._pin(planning_version=planning_version)
+        return self._pin(
+            planning_version=planning_version,
+            prompt_version=(
+                INVESTIGATION_PROMPT_VERSION
+                if actor.organization_id in settings.orchestrator_investigation_organizations
+                else PROMPT_VERSION
+            ),
+        )
 
 
 class _CanonicalExploration:

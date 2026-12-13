@@ -16,6 +16,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     EVALUATOR_ID,
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import PROMPT_VERSION
 from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WORKFLOW_ID
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
@@ -266,14 +267,16 @@ class InMemoryBudget:
             self.total_calls += 1
             if reservation.allocation_id is None:
                 self.root_calls += 1
-        elif reservation.kind == "TOOL":
-            if self.tool_calls >= self.limits.total_tool_calls:
+        elif reservation.kind in {"TOOL", "HANDOFF"}:
+            # Match the shared tool pool charged by SessionUsageService.
+            handoff = reservation.kind == "HANDOFF"
+            if self.tool_calls >= self.limits.total_tool_calls or (
+                handoff and self.handoffs >= self.limits.handoffs
+            ):
                 raise BudgetError("BUDGET_EXHAUSTED")
             self.tool_calls += 1
-        elif reservation.kind == "HANDOFF":
-            if self.handoffs >= self.limits.handoffs:
-                raise BudgetError("BUDGET_EXHAUSTED")
-            self.handoffs += 1
+            if handoff:
+                self.handoffs += 1
         self.reservations.append(reservation)
         return BudgetReceipt(scope=scope, lease=lease, reservation=reservation)
 
@@ -415,6 +418,7 @@ class ReadyPort:
 def make_harness(
     *,
     responses: tuple[object, ...],
+    prompt_version: str = PROMPT_VERSION,
     backends: dict[str, Any] | None = None,
     limits: ToolLoopLimits | None = None,
     locale: Literal["vi", "en"] = "vi",
@@ -639,6 +643,7 @@ def make_harness(
     )
 
     orchestrator = OrchestratorRunner(
+        prompt_version=prompt_version,
         gateway=gateway,
         catalog=catalog,
         pipeline=pipeline,

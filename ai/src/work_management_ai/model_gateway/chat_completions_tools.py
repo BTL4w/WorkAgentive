@@ -238,6 +238,11 @@ def _visible_text(raw: AIMessage) -> str:
     return "\n".join(text)
 
 
+# A provider may emit its native tool protocol as plain text when tools
+# are unavailable. Only structured tool calls may enter the tool pipeline.
+_DSML_MARKER = "<\uff5cDSML\uff5c"
+
+
 async def _stream_final(
     runnable: _Runnable,
     messages: list[BaseMessage],
@@ -251,6 +256,7 @@ async def _stream_final(
     extractor = None if plain_text else AnswerTextExtractor()
     preview_active = True
     preview_characters = 0
+    pending = ""
     async with aclosing(runnable.astream(messages)) as stream:
         async for chunk in stream:
             if not isinstance(chunk, AIMessageChunk):
@@ -282,7 +288,16 @@ async def _stream_final(
                     preview_characters += len(chunk.content)
                     if preview_characters > MAX_PREVIEW_CHARACTERS:
                         raise ValueError("preview exceeds output limit")
-                    parts = ((0, chunk.content),)
+                    text = pending + chunk.content
+                    if _DSML_MARKER in text:
+                        raise ValueError("unexpected tool markup")
+                    # Hold only a possible marker prefix across stream boundaries.
+                    start = text.rfind("<")
+                    pending = (
+                        text[start:] if start >= 0 and _DSML_MARKER.startswith(text[start:]) else ""
+                    )
+                    visible = text.removesuffix(pending)
+                    parts = ((0, visible),) if visible else ()
                 else:
                     parts = extractor.feed(chunk.content)
             except (ValueError, RecursionError):
@@ -293,6 +308,8 @@ async def _stream_final(
                     await preview.append(index, text)
     if combined is None:
         raise ValidationError.from_exception_data("empty native stream", [])
+    if preview_active and pending:
+        await preview.append(0, pending)
     # Trailing chunks can repeat both the finish reason and the aggregate usage.
     return combined.model_copy(
         update={
@@ -474,6 +491,8 @@ class ChatCompletionsToolGateway:
             if finish is not None and (finish == "tool_calls") != bool(raw.tool_calls):
                 raise ValueError("native finish state contradicts response")
             text = _visible_text(raw)
+            if text_to_final is not None and _DSML_MARKER in text:
+                raise ValueError("unexpected tool markup")
             if raw.tool_calls:
                 if len(raw.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
                     raise ValueError("native tool batch exceeds the call limit")

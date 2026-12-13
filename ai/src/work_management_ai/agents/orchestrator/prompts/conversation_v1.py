@@ -7,12 +7,23 @@ import yaml
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.tool_contracts import MAX_TOOL_CALLS_PER_STEP, ToolItem
 from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.runtime.tool_loop_contracts import ToolLoopUsage
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
 PREVIOUS_PROMPT_VERSION = "orchestrator-tool-loop.v11"
 PROMPT_VERSION = "orchestrator-tool-loop.v13"
+SCOPED_PROMPT_VERSION = "orchestrator-tool-loop.v15"
+INVESTIGATION_PROMPT_VERSION = "orchestrator-tool-loop.v16"
+INVESTIGATION_VERSIONS = frozenset(
+    ("orchestrator-tool-loop.v14", SCOPED_PROMPT_VERSION, INVESTIGATION_PROMPT_VERSION)
+)
 SUPPORTED_PROMPT_VERSIONS = frozenset(
-    (PREVIOUS_PROMPT_VERSION, "orchestrator-tool-loop.v12", PROMPT_VERSION)
+    (
+        PREVIOUS_PROMPT_VERSION,
+        "orchestrator-tool-loop.v12",
+        PROMPT_VERSION,
+        *INVESTIGATION_VERSIONS,
+    )
 )
 
 _ORCHESTRATOR_DEVELOPER = """\
@@ -81,6 +92,22 @@ and return one coherent response. Coordinate work through the tools available fo
 Write the reply directly in Markdown. Use short paragraphs separated by blank lines and
 put each numbered or bulleted list item on its own line."""
 
+_INVESTIGATION_RULES = """\
+## Evidence coverage
+For an investigation, check each requested conclusion against current sources.
+A completed handoff can contain partial evidence. Use verified records even when
+there are no claims. If a material fact is missing and resources permit, pursue
+the specific gap using observed identifiers and a narrower objective. Respect
+the scope of each capability. A project is not a task. Resolve the relevant
+tasks before asking for task-specific risk. If a read fails, correct its scope
+or explain what remains unknown. Never repeat an unchanged failed request.
+Distinguish symptoms from causes and open blockers from resolved ones. Trace
+only supported dependency links, keep independent branches separate, and
+distinguish potential impact from certain delay. Drop disproven explanations.
+When evidence suffices, answer now. Leave room for a final response. If further
+verification is unaffordable, state supported findings and specific gaps.
+Keep internal limits and routing private."""
+
 _SERIAL_TOOL_RULE = (
     "Reassess after each result. Return one permitted tool call "
     "if it can make meaningful progress,\n"
@@ -104,6 +131,28 @@ _REQUEST_INTENT_RULES = """\
 """
 
 
+def specialist_overview(
+    specialists: tuple[tuple[AgentId, str], ...], prompt_version: str
+) -> tuple[tuple[AgentId, str], ...]:
+    """Describe the target granularity without changing the authorized catalog."""
+    if prompt_version not in (SCOPED_PROMPT_VERSION, INVESTIGATION_PROMPT_VERSION):
+        return specialists
+    boundaries = {
+        AgentId.WORK_INTELLIGENCE: (
+            "Use for project-wide investigations, including tracing dependencies and "
+            "reading current blockers on relevant tasks. Can start with a Project."
+        ),
+        AgentId.RISK: (
+            "Requires one Task. Supply its single verified TASK reference_id in context_ref_ids "
+            "or an exact Task title from the user. Cannot investigate a Project or a list of Tasks."
+        ),
+    }
+    return tuple(
+        (agent, f"{summary} {boundaries[agent]}" if agent in boundaries else summary)
+        for agent, summary in specialists
+    )
+
+
 def build_conversation_prompt(
     *,
     skills: tuple[SkillMetadata, ...],
@@ -114,12 +163,13 @@ def build_conversation_prompt(
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
     prompt_version: str = PROMPT_VERSION,
+    remaining: ToolLoopUsage | None = None,
 ) -> ToolItem:
     """Combine the shared and role-specific instructions in one system message."""
     if prompt_version not in SUPPORTED_PROMPT_VERSIONS:
         raise ValueError("unsupported Orchestrator prompt version")
     tool_rule = _SERIAL_TOOL_RULE
-    if parallel_read_tools and prompt_version == PROMPT_VERSION:
+    if parallel_read_tools and prompt_version in (PROMPT_VERSION, *INVESTIGATION_VERSIONS):
         tools = ", ".join(f"`{name}`" for name in parallel_read_tools)
         tool_rule = (
             f"You may group up to {MAX_TOOL_CALLS_PER_STEP} independent reads per response "
@@ -131,6 +181,23 @@ def build_conversation_prompt(
     rules = f"{_ORCHESTRATOR_DEVELOPER}\n\n{tool_rule}"
     if prompt_version != PREVIOUS_PROMPT_VERSION:
         rules += f"\n\n{_REQUEST_INTENT_RULES}"
+    if prompt_version in INVESTIGATION_VERSIONS:
+        rules += f"\n\n{_INVESTIGATION_RULES}"
+        if remaining is not None:
+            rules += (
+                f"\nRoot requests including this one: {remaining.root_model_requests}. "
+                f"Shared model requests including this one: {remaining.total_model_requests}. "
+                f"Shared tool calls left: {remaining.total_tool_calls}. "
+                f"Handoffs left: {remaining.handoffs}."
+            )
+    if prompt_version == INVESTIGATION_PROMPT_VERSION:
+        rules += """
+
+Work coverage describes returned rows only. same_fields_as_call points to the
+earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
+blocker. If evidence is missing, narrow the next objective to that gap and pass
+the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
+repeating a project survey. If no new facts can be checked, report the gap."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"

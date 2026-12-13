@@ -409,3 +409,75 @@ Cả 15 câu đối chứng trả ANSWERED trong một lần nhận job. Không 
 - E và H có đối chứng tất định về thu hồi quyền và phục hồi child ở T3b. J có mười câu chào đều không gọi tool. Chưa chạy đầy đủ D, G, I và các biến thể tra hạn ở J trên provider thật. Không suy rộng kết quả sang các ca đó.
 - Chưa đủ căn cứ tăng giới hạn. T6b chưa có dấu hiệu HISTORY_LIMIT trên UI. T7 cần xác định chiều ngân sách của lượt dừng trước khi đổi cách phân bổ. T8 cần đo trường dữ liệu cần đọc và số lần đọc lại, vì chưa có mẫu live vượt trần. T9 chưa có bằng chứng mất khả năng đọc lại tham chiếu hợp lệ. Giữ các ca S1–S3 làm đối chứng cho lần sửa tiếp theo.
 - Khi cần hoàn tác, xử lý xong lượt đang chạy rồi đưa API và worker về phiên bản tương thích theo quy trình triển khai hiện có. Giữ journal, child và receipt. Không tự phát lại job cũ. Chưa triển khai hay hoàn tác dịch vụ chính trong T5b.
+
+## 12. P0 · Điều tra Sao Mai Checkout ngày 13/12/2026
+
+**Giữ v13 cho các lượt tool loop mới theo mặc định.** V15 chỉ dành cho tổ chức đã được phép dùng tool loop và có trong `APP_ORCHESTRATOR_INVESTIGATION_ORGANIZATIONS`. Đặt danh sách này về `[]` để ngừng nhận lượt thử nghiệm mới. Các lượt đã lưu tiếp tục dùng phiên bản đã ghim, kể cả v14.
+
+### Đối chiếu với T5b
+
+Mỗi phiên bản có 5 lượt cho từng biến thể A, B và C ở mục 8. Tách lời chào khỏi các chỉ số. Chấm nguyên nhân khi câu trả lời chỉ ra ngân hàng chưa cấp mã merchant sandbox và có bằng chứng tương ứng. Chỉ số này không đánh giá toàn bộ chuỗi phụ thuộc.
+
+| Prompt | ANSWERED | Đúng nguyên nhân có nguồn | Request model | Tool và handoff | Đọc trùng / tổng | Đọc bị từ chối | Giây trung vị / tối đa |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v13 (T5b) | 14/15 | 10/15 | 154 | 141 | 2/110 | 16 | 59,4 / 89,7 |
+| v14 | 14/15 | 4/15 | 168 | 146 | 2/105 | 18 | 64,4 / 104,4 |
+| v15 | 12/15 | 9/15 | 139 | 141 | 17/118 | 2 | 49,2 / 97,7 |
+
+V14 đưa ngân sách còn lại và hướng dẫn kiểm chứng vào prompt. V15 bổ sung phạm vi của Work và Risk trong danh sách chuyên gia được phép. Work có thể bắt đầu từ dự án, Risk cần một task xác định. Trong v15 chỉ có một lượt chạy chuyên gia Risk, kết thúc ở `STORED_RATIONALE_FALLBACK`. V15 dùng 745.146 token vào và 112.030 token ra. Cả 139 request model đã quyết toán. Mã băm dự án, task, quan hệ, blocker và đánh giá rủi ro sau v15 khớp với sau v14.
+
+| Nhóm v15 | ANSWERED | Đúng nguyên nhân có nguồn | Lượt chưa trả lời, theo tiền tố ID hội thoại |
+|---|---:|---:|---|
+| A | 4/5 | 2/5 | `e2a12187` dừng ở `HISTORY_LIMIT` |
+| B | 3/5 | 2/5 | `eb54bf74` gặp `MODEL_INVALID_OUTPUT`. `427e645a` hết 3 lần thử với `TOOL_RECONCILIATION_REQUIRED` |
+| C | 5/5 | 5/5 | Không có |
+
+Ở `fbf82f81`, `123382bc` và `e2a12187`, mỗi lượt nhận hai kết quả Work cùng kích thước 12.561 byte, mỗi kết quả có 11 nguồn và thiếu RISK_CONTEXT. Mỗi lượt có 4 lần đọc trùng. Cần đánh giá riêng việc bổ sung bằng chứng còn thiếu khi giao lại Work. Chưa có căn cứ tăng giới hạn hoặc kết luận v15 tốt hơn v13.
+
+### Kiểm tra trước khi công bố
+
+Runtime kiểm tra lại quyền và độ mới của các nguồn Work và Risk trước khi công bố, kể cả sau phục hồi. Khi có các nguồn này, runtime giữ lại nội dung xem trước cho đến khi kiểm tra xong. Với cùng ID và cùng phiên bản hoặc dấu vân tay, các trường còn lại phải khớp ngoại trừ thời điểm quan sát của các loại nguồn Work được hỗ trợ. Giữ thời điểm đầu tiên. Nếu cùng ID trỏ đến dữ liệu khác, dừng công bố.
+
+Sau đợt live, bổ sung test `test_repeated_work_source_checked_once_at_publication` và loại kiểm tra trùng trong cùng lần công bố. Test tái hiện hai tham chiếu trước sửa và chỉ còn một sau sửa. Thay đổi này không giảm số lần model yêu cầu đọc tool trong bảng trên. Chưa chạy lại provider sau sửa.
+
+## 13. V16 · Dùng lại bằng chứng Work trong cùng lượt
+
+### Quyết định thiết kế
+
+Ở v15, khi Orchestrator giao lại Work với mục tiêu khác, ID lần gọi và thời điểm quan sát thay đổi ngay cả khi toàn bộ dữ kiện giữ nguyên. So sánh chuỗi mục tiêu hoặc kích thước phản hồi không xác định được trường hợp này. V16 đối chiếu các bản ghi thực tế khi dựng lịch sử cho model. Giữ nguyên luồng gọi tool, ngân sách, nhật ký và kiểm tra quyền.
+
+| Tham khảo | Cách áp dụng trong WorkAgentive |
+|---|---|
+| [DeepSeek Harness, ToolHistoryProjection](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/core/session/src/tool-history.ts) | DSH dựng trạng thái định nghĩa tool từ các sự kiện đã ghi. V16 áp dụng nguyên tắc dựng lại trạng thái cho bằng chứng Work. Mỗi lần dựng lịch sử dùng một bộ nhớ tạm mới, kể cả sau khi worker khởi động lại. |
+| [Hermes Agent, tool guardrails](https://github.com/NousResearch/hermes-agent/blob/main/agent/tool_guardrails.py) | Hermes có cơ chế thay kết quả trùng bằng tham chiếu. V16 đối chiếu từng dòng để vẫn giữ blocker mới, kể cả khi phần lớn task đã xuất hiện. |
+| [OpenAI, Unrolling the Codex agent loop](https://openai.com/index/unrolling-the-codex-agent-loop/) | Đưa kết quả đã xử lý vào lần suy luận tiếp theo, giữ cặp gọi và trả kết quả. Đo dung lượng lịch sử trước khi gọi model. |
+| [Anthropic, How we built our multi-agent research system](https://www.anthropic.com/engineering/built-multi-agent-research-system) | Nêu rõ phạm vi giao việc. Khi cần điều tra tiếp, model chọn mục tiêu hẹp hơn và ID tham chiếu của nguồn liên quan. |
+
+### Hành vi và giới hạn
+
+- Với kết quả Work đã hoàn thành, ghép từng dòng với `reference_id` từ tham chiếu gốc nếu các danh sách khớp đầy đủ. Giữ nguyên định dạng cũ nếu không khớp. Dùng `reference_id` trong `context_ref_ids` của lần giao tiếp theo. Quyền truy cập và phạm vi vẫn do runtime kiểm tra.
+- `work_coverage` đếm theo loại nguồn trong kết quả hiện tại và cho biết số dòng mới, thay đổi hoặc trùng. Không có dòng `RISK_CONTEXT` chỉ cho biết lần đọc này chưa trả nguồn đó. Một dòng rủi ro cũng chưa đủ chứng minh một blocker đang mở.
+- Khi tham chiếu và dữ kiện trùng, `same_fields_as_call` trỏ tới lần xuất hiện đầy đủ. Giữ thời điểm quan sát hiện tại, các giới hạn, kết luận và câu hỏi của chuyên gia. So sánh cả trường lồng nhau. Không gộp dữ liệu của hai cuộc trò chuyện. Việc thu gọn diễn ra sau khi gọi tool nên không tiết kiệm chính lần đọc đã diễn ra.
+- V13 vẫn là mặc định. Lượt mới của tổ chức đã bật thử nghiệm qua `APP_ORCHESTRATOR_INVESTIGATION_ORGANIZATIONS` dùng v16. API và worker phải hỗ trợ v16 trước khi bật. Đặt lại `[]` để ngừng nhận lượt thử nghiệm mới. Giữ nguyên phiên bản của lượt đã lưu.
+
+### Đánh giá ngoại tuyến
+
+- Dựng lại 20 kết quả Work hoàn thành từ bộ dữ liệu v15, nhóm theo lượt, dùng ID child làm ID lần gọi có độ dài cố định cho cả hai phía. Đo `model_history_bytes` trên riêng các item kết quả tool, mỗi item một lần. Tổng dung lượng từ 258.833 xuống 114.179 byte, giảm 55,9%. Mỗi cặp ở `fbf82f81`, `123382bc`, `e2a12187` giảm từ 25.240 xuống 10.024 byte. Phép đo này không bao gồm prompt, schema hay các lần gửi lại lịch sử.
+- Chạy `cd ai && uv run --locked python -m pytest -q src/work_management_ai/agents/orchestrator/tests/test_work_projection.py src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py -k 'projection or work_replay or repeated_work_source'`. Ca `test_work_replay_under_same_history_budget` dùng giới hạn nhân tạo 18.000 byte cho cả hai bản. Hai lần đọc 10 task rồi một lần đọc rủi ro có mục tiêu làm v15 dừng ở HISTORY_LIMIT. V16 giữ được bằng chứng blocker để trả lời. Model mô phỏng đã được cấp sẵn chuỗi quyết định, nên phép thử chỉ chứng minh khả năng giữ dữ liệu.
+
+### Kết quả live ngày 13/12/2026
+
+Chromium trên bản demo riêng, cùng dữ liệu Sao Mai Checkout và tiêu chí mục 11. Cả 20 lượt gồm 15 câu hỏi và 5 lời chào đều ghim v16. Chạy 9 cuộc trò chuyện đầu với ba phiên trình duyệt đồng thời, 6 cuộc sau với hai phiên để giữ dự phòng chi phí. Một số test ngoại tuyến chạy đồng thời. Đây là các đợt chạy nối tiếp, chưa đủ để tách ảnh hưởng của tải máy và biến động model.
+
+| Nhóm | ANSWERED | Nguyên nhân đúng có nguồn | Request model | Đọc trùng / tổng | Giây trung vị / tối đa |
+|---|---:|---:|---:|---:|---:|
+| A · hỏi trực tiếp | 5/5 | 5/5 | 45 | 1/38 | 45,0 / 69,6 |
+| B · sau hello | 5/5 | 4/5 | 60 | 2/37 | 72,5 / 80,5 |
+| C · đổi cách hỏi | 5/5 | 5/5 | 56 | 5/48 | 61,2 / 86,0 |
+| Tổng | 15/15 | 14/15 | 161 | 8/123 | 61,2 / 86,0 |
+
+- Trong 14 câu xác định đúng việc ngân hàng chưa cấp mã merchant sandbox, 12 câu có nguồn từ Work. Hai câu `5b5fecb7` và `30d2e961` có bản ghi blocker OPEN từ Risk mặc dù điểm rủi ro không khả dụng. Lượt `c98141a3` thiếu nguồn xác nhận nguyên nhân sau hai kết quả Work gồm 11 và 10 dòng. Chỉ số 14/15 không đo tính đúng đắn của toàn bộ chuỗi phụ thuộc.
+- Cả 15 lượt đều kết thúc ở lần nhận job đầu tiên. Không có HISTORY_LIMIT. Có 2 lần đọc bị từ chối và ba lượt ghi mã trung gian WORK_MANUAL_READ_FALLBACK, DELEGATION_BUDGET_EXHAUSTED hoặc RISK_CONTEXT_UNAVAILABLE. Năm lời chào không gọi tool.
+- Tổng 152 tool và handoff, 782.533 token vào, 131.823 token ra, không có request model thiếu quyết toán. So với v15, số lần đọc trùng giảm từ 17 xuống 8 nhưng request model tăng từ 139 lên 161 và trung vị tăng từ 49,2 lên 61,2 giây. Lịch sử gọn hơn trên cùng dữ liệu chưa làm giảm tổng số token trong đợt live.
+- 186 phản hồi có chi phí provider, gồm cả lời chào và tiêu đề, tổng 0,0439978474 USD cho v16. Sổ kiểm soát có lúc đạt 0,468642 USD gồm dự phòng, dưới trần 0,50 USD. Các mã băm dự án, task, quan hệ, blocker và đánh giá rủi ro khớp trước và sau.
+- 1.531 test AI offline, 10 test backend và 16 test tích hợp PostgreSQL/Redis đạt. Bộ đánh giá Orchestrator mặc định đạt 20 lần thử trên 12 ca. Giữ v16 ở chế độ thử nghiệm theo tổ chức. Cần đánh giá thêm dự án khác, blocker đã đóng và độ phủ từng quan hệ trước khi đổi mặc định.
