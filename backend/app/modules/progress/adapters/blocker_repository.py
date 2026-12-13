@@ -197,6 +197,46 @@ class SqlAlchemyBlockerRepository(SqlAlchemyDailyUpdateRepository):
         )
         return tuple(Blocker.model_validate(row.payload) for row in rows)
 
+    async def investigate(
+        self, *, task_id: UUID | None, blocker_id: UUID | None, status: str, page: int
+    ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]:
+        query = select(BlockerModel).where(BlockerModel.organization_id == self.org)
+        if task_id is not None:
+            await self.permitted_task(task_id)
+            query = query.where(BlockerModel.task_id == task_id)
+        else:
+            query = query.where(BlockerModel.id == blocker_id)
+        if status != "ALL":
+            query = query.where(BlockerModel.status == status)
+        rows = await self.session.scalars(
+            query.order_by(BlockerModel.created_at, BlockerModel.id).offset((page - 1) * 3).limit(4)
+        )
+        result: list[tuple[Blocker, tuple[BlockerTransition, ...]]] = []
+        for row in rows:
+            if task_id is None:
+                await self.permitted_task(row.task_id)
+            blocker = Blocker.model_validate(row.payload)
+            if (
+                blocker.task_id != row.task_id
+                or blocker.id != row.id
+                or blocker.version != row.version
+            ):
+                raise BlockerError("RESOURCE_NOT_FOUND", 404)
+            history = await self.session.scalars(
+                select(BlockerTransitionModel)
+                .where(
+                    BlockerTransitionModel.organization_id == self.org,
+                    BlockerTransitionModel.blocker_id == row.id,
+                    BlockerTransitionModel.version <= row.version,
+                )
+                .order_by(BlockerTransitionModel.version.desc())
+                .limit(4)
+            )
+            result.append(
+                (blocker, tuple(BlockerTransition.model_validate(t.payload) for t in history))
+            )
+        return tuple(result)
+
     async def lifecycle_history(self, blocker_id: UUID) -> tuple[BlockerTransition, ...]:
         row = await self.session.scalar(
             select(BlockerModel).where(

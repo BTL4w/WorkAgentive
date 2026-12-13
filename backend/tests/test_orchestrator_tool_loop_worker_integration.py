@@ -281,6 +281,16 @@ async def test_worker_recovers_committed_large_child(
     await _run_work_result(case == "overflow", monkeypatch, record_property, restart=case)
 
 
+@pytest.mark.parametrize("case", ["compact", "revoked", "stale", "tenant"])
+async def test_v16_rechecks_work_after_interruption(
+    case: RecoveryCase,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
+    """T17: the same saved child must be usable only while its sources remain valid."""
+    await _run_work_result(False, monkeypatch, record_property, restart=case, investigation=True)
+
+
 async def _interrupt_work(
     worker: AssistantJobService,
     engine: AsyncEngine,
@@ -387,6 +397,7 @@ async def _run_work_result(
     record_property: Callable[[str, object], None],
     *,
     restart: RecoveryCase | None = None,
+    investigation: bool = False,
 ) -> None:
     """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
     from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
@@ -414,6 +425,7 @@ async def _run_work_result(
         ai_provider="mock",
         orchestrator_driver="tool_loop",
         orchestrator_tool_loop_organizations=(organization_id,),
+        orchestrator_investigation_organizations=(organization_id,) if investigation else (),
     )
     engine = create_database_engine(settings)
     try:
@@ -477,7 +489,20 @@ async def _run_work_result(
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
-        pin = next(p for p in artifacts.specialist_pins if p.reference == "work_intelligence")
+        driver = admission.select(actor, verified_action=False, continuation_source=None)
+        assert driver is not None
+        pin = next(p for p in driver.specialist_versions if p.reference == "work_intelligence")
+        coverage: list[JsonValue] = [
+            {
+                "tool": "work.read_project_tasks",
+                "filters": {"page": 1, "limit": 20},
+                "resolution": "UNIQUE",
+                "read": 20,
+                "shown": 10,
+                "omitted": 10,
+                "next_page": 2,
+            }
+        ]
         dispatches: list[str] = []
         sizes: list[tuple[int, int]] = []
         allowed: tuple[ContextReference, ...] = ()
@@ -509,6 +534,8 @@ async def _run_work_result(
                 sample = work_observation(
                     scope, 16_683 + 16_385 - tool_output_size_bytes(compact(sample))
                 )
+            if investigation:
+                sample.typed_output["read_coverage"] = coverage
             if restart == "tenant" and job.attempt_count == 1:
                 first, *others = sample.evidence
                 sample = sample.model_copy(
@@ -524,7 +551,7 @@ async def _run_work_result(
                     dispatches.append(handoff.idempotency_key)
                     return GoalDirectedAgentResult(
                         agent_id=sample.agent_id,
-                        agent_version=sample.agent_version,
+                        agent_version=pin.version,
                         status=AgentRunStatus.COMPLETED,
                         resolved_action=sample.resolved_action,
                         typed_output=sample.typed_output,
@@ -587,6 +614,15 @@ async def _run_work_result(
                 allowed = tuple(ref.model_copy(update={"version": 2}) for ref in allowed)
         assert await worker.run_once(worker_id="work-test", organization_id=organization_id)
         async with engine.connect() as connection:
+            if investigation:
+                version = await connection.scalar(
+                    text(
+                        "SELECT prompt_version FROM orchestration_runtime_states "
+                        "WHERE orchestration_run_id=:run"
+                    ),
+                    params,
+                )
+                assert version == "orchestrator-tool-loop.v16"
             job_state = (
                 await connection.execute(
                     text(
@@ -713,6 +749,12 @@ async def _run_work_result(
                 payload = gateway.step_requests[-1].items[-1].content
                 assert isinstance(payload, dict)
                 assert payload["artifact_refs"] == payload["evidence"]
+            elif investigation:
+                assert sizes[0][0] > 16_683 and sizes[0][1] <= 16_384
+                payload = gateway.step_requests[-1].items[-1].content
+                assert isinstance(payload, dict)
+                data = payload["typed_output"]
+                assert isinstance(data, dict) and data["read_coverage"] == coverage
             else:
                 assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]

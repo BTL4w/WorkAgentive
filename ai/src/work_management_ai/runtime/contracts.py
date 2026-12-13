@@ -82,7 +82,7 @@ class ContextReference(_StrictFrozenModel):
         """Repeated versioned Work reads can differ only in their observation time."""
         return self == other or (
             self.resource_type
-            in {"PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "RISK_CONTEXT"}
+            in {"PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "BLOCKER", "RISK_CONTEXT"}
             and (self.version is not None or self.fingerprint is not None)
             and self == other.model_copy(update={"observed_at": self.observed_at})
         )

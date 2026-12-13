@@ -116,7 +116,7 @@ def _handoff(
 
 
 def _evidence(
-    resource_type: Literal["PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION"],
+    resource_type: Literal["PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "BLOCKER"],
     *,
     resource_id: UUID | None = None,
     version: int | None = 1,
@@ -1104,3 +1104,243 @@ async def test_work_agent_returns_requested_handoff_instead_of_calling_planning(
     assert result.requested_handoff is not None
     assert result.requested_handoff.target_capability == "planning.create"
     assert executor.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "graph",
+        "search",
+        "compact",
+        "unseen",
+        "changed",
+        "unsupported",
+        "clarify",
+        "last_page",
+        "unknown_tool",
+        "shared_budget",
+    ],
+)
+async def test_investigation_pages_and_verified_sources(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if case == "shared_budget":
+        from types import SimpleNamespace
+
+        from work_management_ai.runtime.tool_loop_contracts import ToolLoopUsage
+
+        allowance = ToolLoopUsage(total_tool_calls=1, total_model_requests=3)
+        monkeypatch.setattr(
+            "work_management_ai.agents.work_intelligence.tool_loop.current_candidate_budget",
+            lambda: SimpleNamespace(allowance=allowance),
+        )
+
+    actor = _actor()
+    legacy = _handoff(actor, question="Check the prerequisite and its blocker.")
+    goal = AgentHandoffV2.model_validate(
+        {
+            **legacy.model_dump(
+                exclude={"schema_version", "typed_input", "objective", "capability"}
+            ),
+            "target_agent_version": "1.3.0",
+            "locale": "en",
+            "timezone": "UTC",
+            "source_turn_ref": uuid4(),
+            "brief": DelegationBrief(
+                objective=legacy.objective, expected_result="Verified blocker"
+            ),
+            "budget": legacy.budget.model_copy(
+                update={"max_tool_calls": 3, "max_model_attempts": 5}
+            ),
+        }
+    )
+    project = str(uuid4())
+    tasks = [
+        _evidence(
+            "TASK",
+            fields={
+                "project_id": project,
+                "title": f"Package {i}",
+                "status": "TO_DO",
+                "due_date": None,
+            },
+        )
+        for i in range(21)
+    ]
+    root, target = tasks[0], tasks[-1]
+    edge = _evidence(
+        "DEPENDENCY",
+        fields={
+            "predecessor_task_id": str(target.resource_id),
+            "successor_task_id": str(root.resource_id),
+        },
+    )
+    blocker = _evidence(
+        "BLOCKER", fields={"task_id": str(target.resource_id), "status": "RESOLVED", "text": "QR"}
+    )
+    page = _tool_result(*tasks[:20])
+    page.typed_output["next_page"] = 2
+    graph = _tool_result(root, target, edge)
+    if case == "changed":
+        graph = _tool_result(
+            _evidence("TASK", resource_id=root.resource_id, version=2, fields=root.fields)
+        )
+    executor = RecordingToolExecutor(
+        {
+            "work.read_project_tasks": page,
+            "work.search_tasks": _tool_result(target),
+            "work.read_dependency_graph": graph,
+            "work.read_blockers": _tool_result(blocker),
+        }
+    )
+
+    class Actors:
+        async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
+            return ResolvedActorContext(**reference.model_dump(), role="MANAGER", is_active=True)
+
+    steps: list[object] = []
+
+    def read(name: str, **args: object) -> None:
+        steps.append(
+            {
+                "tool_call": {
+                    "call_id": f"call-{len(steps)}",
+                    "name": "work__" + name,
+                    "arguments": args,
+                }
+            }
+        )
+
+    if case in {"clarify", "last_page", "shared_budget"}:
+        page.typed_output["evidence"] = [t.model_dump(mode="json") for t in tasks[:10]]
+        page.typed_output["next_page"] = None if case == "last_page" else 2
+        read(
+            "read_project_tasks",
+            project_id=project,
+            assigned_to_me=False,
+            page=1000 if case == "last_page" else 1,
+            limit=10,
+        )
+    elif case in {"search", "unknown_tool"}:
+        read("search_tasks", project_id=project, title="Package 20", assigned_to_me=False, page=1)
+    elif case != "unseen":
+        read("read_project_tasks", project_id=project, assigned_to_me=True, page=1, limit=20)
+        read(
+            "read_dependency_graph",
+            task_id=str(root.resource_id),
+            direction="UPSTREAM",
+            page=1,
+            limit=5,
+            max_depth=6,
+        )
+    if case not in {"clarify", "last_page", "shared_budget"}:
+        read("read_blockers", task_id=str(target.resource_id), status="ALL", page=1)
+    if case == "unknown_tool":
+        read("unavailable")
+        read("unavailable")
+    ids = [target.evidence_id, blocker.evidence_id]
+    if case in {"graph", "compact"}:
+        ids.extend([root.evidence_id, edge.evidence_id])
+    final = {
+        "final": {
+            "question_kind": "RISK",
+            "claims": [
+                {
+                    "text": "Resolved",
+                    "evidence_ids": ids,
+                    "assertions": [
+                        {
+                            "evidence_id": blocker.evidence_id,
+                            "field": "status",
+                            "value_json": "RESOLVED",
+                        }
+                    ],
+                }
+            ],
+            "clarification_question": None,
+            "requested_handoff": None,
+        }
+    }
+    if case in {"compact", "unsupported"}:
+        steps.append(
+            {
+                "final": {
+                    **final["final"],
+                    "claims": [
+                        {
+                            "text": "Unsupported",
+                            "evidence_ids": ["unknown"],
+                            "assertions": [
+                                {"evidence_id": "unknown", "field": "status", "value_json": "OPEN"}
+                            ],
+                        }
+                    ],
+                }
+            }
+        )
+    if case in {"unseen", "clarify", "last_page", "shared_budget"}:
+        final = {"final": {**final["final"], "claims": [], "clarification_question": "Which task?"}}
+    steps.append(steps[-1] if case == "unsupported" else final)
+    fixtures = {f"work_intelligence.en.step:{i}": v for i, v in enumerate(steps, 1)}
+    gateway = MockModelGateway(
+        fixtures=fixtures, usage_fixtures={key: ModelUsage(500, 60) for key in fixtures}
+    )
+    result = await WorkIntelligenceHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        native_gateway=gateway,
+        tool_executor=executor,
+        actor_resolver=Actors(),
+    ).run(goal)
+    if case == "changed":
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+        assert not result.evidence
+        return
+    if case == "shared_budget":
+        first, second = gateway.step_requests
+        assert first.tools and "Read slots remaining: 1." in str(first.items)
+        assert not second.tools and len(executor.requests) == 1
+        assert goal.budget.max_tool_calls == 3
+    if case in {"clarify", "last_page", "shared_budget"}:
+        assert result.status is AgentRunStatus.AWAITING_INPUT
+        (snapshot,) = _output(result).read_coverage
+        assert (snapshot.read, snapshot.shown, snapshot.omitted) == (10, 0, 10)
+        assert snapshot.next_page == (None if case == "last_page" else 2)
+        assert snapshot.page_limited == (case == "last_page")
+        assert not result.evidence
+        return
+    if case == "unknown_tool":
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert not _output(result).claims and _output(result).limitations
+        assert len(executor.requests) == 2
+        assert _output(result).evidence[0] == blocker
+        return
+    if case == "unseen":
+        assert not executor.requests and not _output(result).read_coverage
+        return
+    assert result.status is AgentRunStatus.COMPLETED, result.stop_reason
+    coverage = _output(result).read_coverage
+    assert coverage[-1].filters["status"] == "ALL" and coverage[-1].shown == 1
+    if case == "unsupported":
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert not _output(result).claims and _output(result).limitations
+        assert _output(result).evidence[0] == blocker
+        assert coverage[0].omitted == 7
+        return
+    assert {item.evidence_id for item in _output(result).evidence} == set(ids)
+    if case == "search":
+        assert coverage[0].filters["title"] == "Package 20" and len(executor.requests) == 2
+        assert any("dependency edges" in limit for limit in _output(result).limitations)
+        return
+    assert '"next_page": 2' in json.dumps(gateway.step_requests[1].items[-2].content)
+    assert target.evidence_id in str(gateway.step_requests[2].items)
+    assert (coverage[0].read, coverage[0].shown, coverage[0].omitted) == (20, 1, 19)
+    assert coverage[0].filters["assigned_to_me"] and coverage[0].next_page == 2
+    assert coverage[1].read == coverage[1].shown == 1
+    assert not any("dependency edges" in limit for limit in _output(result).limitations)
+    assert any("filters" in limit for limit in _output(result).limitations)
+    if case == "compact":
+        data = json.loads(str(gateway.step_requests[-1].items[2].content))
+        first = data["read_coverage"][0]
+        assert first["read"] == 20 and first["omitted"] > 0 and first["next_page"] == 2
+        assert first["shown"] == sum(t.evidence_id in data["untrusted_data"] for t in tasks[:20])

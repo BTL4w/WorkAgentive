@@ -170,6 +170,7 @@ class SqlAlchemyTaskRepository:
         own_only: bool,
         page: int,
         page_size: int,
+        title: str | None = None,
     ) -> TaskPage:
         await self._activate(actor)
         predicates = [TaskModel.organization_id == actor.organization_id]
@@ -179,6 +180,8 @@ class SqlAlchemyTaskRepository:
             predicates.append(TaskModel.assignee_membership_id == assignee_membership_id)
         if project_id is not None:
             predicates.append(TaskModel.project_id == project_id)
+        if title is not None:
+            predicates.append(TaskModel.title.icontains(title, autoescape=True))
         if status is not None:
             predicates.append(TaskModel.status == status)
         if due_from is not None:

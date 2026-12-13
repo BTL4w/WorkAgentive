@@ -726,6 +726,7 @@ async def _use_child_interval(
     brief: DelegationBrief,
     *,
     resumable: bool,
+    allowance: ToolLoopUsage | None = None,
 ) -> AsyncGenerator[None]:
     allocation_id = interval.reservation.allocation_id
     assert allocation_id is not None
@@ -736,6 +737,7 @@ async def _use_child_interval(
         interval_id=interval.reservation.operation_id,
         allocation_id=allocation_id,
         delegation_brief=brief,
+        allowance=allowance,
     )
     interrupted = False
     try:
@@ -800,7 +802,9 @@ async def _inline_child_budget(
     except BaseException:
         await binding.store.close_child(context.scope, allocation_id, lease=context.lease)
         raise
-    async with _use_child_interval(context, binding, child_interval, brief, resumable=resumable):
+    async with _use_child_interval(
+        context, binding, child_interval, brief, resumable=resumable, allowance=allowance
+    ):
         yield
 
 

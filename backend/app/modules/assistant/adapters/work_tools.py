@@ -27,6 +27,8 @@ from app.modules.planning_runs.domain.models import (
     PlanningRunForbiddenError,
     PlanningRunNotFoundError,
 )
+from app.modules.progress.application.blocker_service import BlockerService
+from app.modules.progress.domain.blockers import Blocker, BlockerError, BlockerTransition
 from app.modules.work.application.project_service import ProjectService
 from app.modules.work.application.task_service import TaskService
 from app.modules.work.domain.projects import Project, ProjectNotFoundError
@@ -35,7 +37,8 @@ from app.modules.work.planning.application.manual_service import (
     ManualPlanningService,
     PlanningNotFoundError,
 )
-from work_management_ai.agents.work_intelligence.contracts import EvidenceItem
+from app.modules.work.planning.domain.dependencies import TaskDependency
+from work_management_ai.agents.work_intelligence.contracts import EvidenceItem, ReadToolEnvelope
 from work_management_ai.runtime.contracts import (
     ActorReference,
     ContextReference,
@@ -45,12 +48,15 @@ from work_management_ai.runtime.contracts import (
     ToolExecutorPort,
 )
 from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryError
+from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersInput
+from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
 from work_management_ai.tools.work.read_project_tasks.contracts import (
     ReadProjectTasksInput,
     ReadProjectTasksOutput,
 )
 from work_management_ai.tools.work.read_resource.contracts import ReadResourceInput
+from work_management_ai.tools.work.search_tasks.contracts import SearchTasksInput
 from work_management_ai.tracing import trace_span
 
 
@@ -220,6 +226,9 @@ class RecordingToolExecutor:
                     "automation.preview",
                     "reporting.read",
                     "reporting.chat",
+                    "work.search_tasks",
+                    "work.read_dependency_graph",
+                    "work.read_blockers",
                     "work.read_project_tasks",
                 } or (
                     request.tool_id == "work.read_resource"
@@ -303,6 +312,56 @@ def _task_evidence(task: object) -> EvidenceItem:
     )
 
 
+def _edge_evidence(resource: TaskDependency) -> EvidenceItem:
+    return EvidenceItem(
+        evidence_id=f"DEPENDENCY:{resource.id}:{resource.version}",
+        resource_type="DEPENDENCY",
+        resource_id=resource.id,
+        resource_version=resource.version,
+        fields={
+            "predecessor_task_id": str(resource.predecessor_task_id),
+            "successor_task_id": str(resource.successor_task_id),
+        },
+        observed_at=datetime.now(UTC),
+    )
+
+
+def _blocker_evidence(blocker: Blocker, history: tuple[BlockerTransition, ...]) -> EvidenceItem:
+    fields: dict[str, JsonValue] = {
+        "task_id": str(blocker.task_id),
+        "status": blocker.status,
+        "text": blocker.text,
+        "severity": blocker.severity,
+        "archived": blocker.archived,
+    }
+    valid = 0
+    expected = blocker.status
+    for transition in history:
+        if (
+            transition.blocker_id != blocker.id
+            or transition.version != blocker.version - valid
+            or transition.to_status != expected
+        ):
+            break
+        fields[f"change_{valid}"] = transition.action
+        fields[f"at_{valid}"] = transition.at.isoformat()
+        fields[f"from_{valid}"] = transition.from_status
+        fields[f"to_{valid}"] = transition.to_status
+        expected = transition.from_status
+        valid += 1
+    fields["history"] = (
+        "COMPLETE" if valid == blocker.version else "PARTIAL" if valid else "MISSING"
+    )
+    return EvidenceItem(
+        evidence_id=f"BLOCKER:{blocker.id}:{blocker.version}",
+        resource_type="BLOCKER",
+        resource_id=blocker.id,
+        resource_version=blocker.version,
+        fields=fields,
+        observed_at=datetime.now(UTC),
+    )
+
+
 class WorkToolExecutor:
     def __init__(
         self,
@@ -312,6 +371,7 @@ class WorkToolExecutor:
         task_service: TaskService,
         project_service: ProjectService,
         planning_service: ManualPlanningService,
+        blocker_service: BlockerService | None = None,
         project_progress: ProjectProgressReader | None = None,
     ) -> None:
         self._actor_resolver = actor_resolver
@@ -319,6 +379,7 @@ class WorkToolExecutor:
         self._tasks = task_service
         self._projects = project_service
         self._planning = planning_service
+        self._blockers = blocker_service
         self._project_progress = project_progress
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
@@ -337,9 +398,72 @@ class WorkToolExecutor:
             return await self._read_my_tasks(actor, request)
         if request.tool_id == "work.read_resource":
             return await self._read_resource(actor, request)
-        if request.tool_id == "work.read_project_tasks":
+        if request.tool_id == "work.read_dependency_graph":
+            return await self._graph(actor, request)
+        if request.tool_id == "work.read_blockers":
+            return await self._blocker_page(actor, request)
+        if request.tool_id in {"work.read_project_tasks", "work.search_tasks"}:
             return await self._read_project_tasks(actor, request)
         return self._rejected("TOOL_NOT_ALLOWED")
+
+    async def _graph(
+        self, actor: AuthenticatedActor, request: ToolExecutionRequest
+    ) -> ToolExecutionResult:
+        try:
+            query = ReadDependencyGraphInput.model_validate(request.typed_input)
+        except ValueError:
+            return self._rejected("TOOL_INPUT_INVALID")
+        try:
+            task = await self._tasks.get_task(actor=actor, task_id=query.task_id)
+            edges, more, depth_limited = await self._planning.dependency_graph(
+                actor=actor, project_id=task.project_id, **query.model_dump()
+            )
+            tasks = {task.id: task}
+            for edge in edges:
+                for node in (edge.predecessor_task_id, edge.successor_task_id):
+                    if node not in tasks:
+                        endpoint = await self._tasks.get_task(actor=actor, task_id=node)
+                        if endpoint.project_id != task.project_id:
+                            return self._not_found(actor.organization_id)
+                        tasks[node] = endpoint
+        except (PlanningNotFoundError, TaskNotFoundError):
+            return self._not_found(actor.organization_id)
+        return self._work_result(
+            actor,
+            ReadToolEnvelope(
+                resolution="UNIQUE",
+                evidence=tuple(_task_evidence(t) for t in tasks.values())
+                + tuple(_edge_evidence(e) for e in edges),
+                next_page=query.page + 1 if more and query.page < 8 else None,
+                page_limited=more and query.page == 8,
+                depth_limited=depth_limited,
+            ),
+        )
+
+    async def _blocker_page(
+        self, actor: AuthenticatedActor, request: ToolExecutionRequest
+    ) -> ToolExecutionResult:
+        if self._blockers is None:
+            return self._rejected("TOOL_NOT_ALLOWED")
+        try:
+            query = ReadBlockersInput.model_validate(request.typed_input)
+        except ValueError:
+            return self._rejected("TOOL_INPUT_INVALID")
+        try:
+            rows = await self._blockers.investigate(
+                actor, task_id=query.task_id, status=query.status, page=query.page
+            )
+        except BlockerError:
+            return self._not_found(actor.organization_id)
+        return self._work_result(
+            actor,
+            ReadToolEnvelope(
+                resolution="UNIQUE",
+                evidence=tuple(_blocker_evidence(*row) for row in rows[:3]),
+                next_page=query.page + 1 if len(rows) > 3 and query.page < 1000 else None,
+                page_limited=len(rows) > 3 and query.page == 1000,
+            ),
+        )
 
     async def verify_reference(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
         if ref.organization_id != actor.organization_id:
@@ -355,14 +479,20 @@ class WorkToolExecutor:
                     actor, project, expected_fingerprint=ref.fingerprint
                 )
                 version = project.version
+            elif ref.resource_type == "BLOCKER" and self._blockers is not None:
+                rows = await self._blockers.investigate(actor, blocker_id=ref.resource_id)
+                if len(rows) != 1 or rows[0][0].id != ref.resource_id:
+                    return False
+                fields = _blocker_evidence(*rows[0]).fields
+                version = rows[0][0].version
             elif ref.resource_type == "DEPENDENCY":
                 row = await self._planning.get_dependency(
                     actor=actor, dependency_id=ref.resource_id
                 )
-                fields = {
-                    "predecessor_task_id": str(row.predecessor_task_id),
-                    "successor_task_id": str(row.successor_task_id),
-                }
+                if actor.role is MembershipRole.EMPLOYEE:
+                    for node in (row.predecessor_task_id, row.successor_task_id):
+                        await self._tasks.get_task(actor=actor, task_id=node)
+                fields = _edge_evidence(row).fields
                 version = row.version
             elif ref.resource_type == "ACCEPTANCE_CRITERION":
                 rule = await self._planning.get_acceptance_criterion(
@@ -376,7 +506,7 @@ class WorkToolExecutor:
                 version = rule.version
             else:
                 return False
-        except (ProjectNotFoundError, TaskNotFoundError, PlanningNotFoundError):
+        except (ProjectNotFoundError, TaskNotFoundError, PlanningNotFoundError, BlockerError):
             return False
         return version == ref.version and (
             ref.fingerprint is None or _fingerprint(fields) == ref.fingerprint
@@ -467,13 +597,27 @@ class WorkToolExecutor:
             next_task_id=str(next_task.id) if next_task else None,
         )
 
+    def _work_result(
+        self, actor: AuthenticatedActor, output: ReadToolEnvelope
+    ) -> ToolExecutionResult:
+        return ToolExecutionResult(
+            status="SUCCEEDED",
+            typed_output=output.model_dump(mode="json"),
+            evidence=self._evidence_refs(actor.organization_id, output.evidence),
+        )
+
     async def _read_project_tasks(
         self, actor: AuthenticatedActor, request: ToolExecutionRequest
     ) -> ToolExecutionResult:
         try:
-            value = ReadProjectTasksInput.model_validate(request.typed_input)
+            value = (
+                SearchTasksInput.model_validate(request.typed_input)
+                if request.tool_id == "work.search_tasks"
+                else ReadProjectTasksInput.model_validate(request.typed_input)
+            )
         except ValueError:
             return self._rejected("TOOL_INPUT_INVALID")
+        limit = 10 if isinstance(value, SearchTasksInput) else value.limit
         try:
             await self._projects.get_project(actor=actor, project_id=value.project_id)
         except ProjectNotFoundError:
@@ -485,13 +629,27 @@ class WorkToolExecutor:
                 assignee_membership_id=actor.membership_id if value.assigned_to_me else None,
                 status=None,
                 page=value.page,
-                page_size=value.limit,
+                page_size=limit,
+                title=value.title if isinstance(value, SearchTasksInput) else None,
             )
+            if isinstance(value, SearchTasksInput):
+                matches = ReadToolEnvelope(
+                    resolution="NOT_FOUND"
+                    if not page.items
+                    else "UNIQUE"
+                    if page.total == 1
+                    else "AMBIGUOUS",
+                    evidence=tuple(_task_evidence(task) for task in page.items),
+                    next_page=value.page + 1
+                    if value.page < 1000 and value.page * limit < page.total
+                    else None,
+                )
+                return self._work_result(actor, matches)
             output = ReadProjectTasksOutput(
                 resolution="UNIQUE",
                 evidence=tuple(_task_evidence(task) for task in page.items),
                 next_page=value.page + 1
-                if value.page < 1000 and value.page * value.limit < page.total
+                if value.page < 1000 and value.page * limit < page.total
                 else None,
             )
         return ToolExecutionResult(
@@ -575,19 +733,12 @@ class WorkToolExecutor:
                 resource = await self._planning.get_dependency(
                     actor=actor, dependency_id=UUID(value.reference)
                 )
-            except (ValueError, PlanningNotFoundError):
+                if actor.role is MembershipRole.EMPLOYEE:
+                    for node in (resource.predecessor_task_id, resource.successor_task_id):
+                        await self._tasks.get_task(actor=actor, task_id=node)
+            except (ValueError, PlanningNotFoundError, TaskNotFoundError):
                 return self._not_found(actor.organization_id)
-            evidence = EvidenceItem(
-                evidence_id=f"DEPENDENCY:{resource.id}:{resource.version}",
-                resource_type="DEPENDENCY",
-                resource_id=resource.id,
-                resource_version=resource.version,
-                fields={
-                    "predecessor_task_id": str(resource.predecessor_task_id),
-                    "successor_task_id": str(resource.successor_task_id),
-                },
-                observed_at=datetime.now(UTC),
-            )
+            evidence = _edge_evidence(resource)
             return self._success(
                 organization_id=actor.organization_id,
                 resolution="UNIQUE",

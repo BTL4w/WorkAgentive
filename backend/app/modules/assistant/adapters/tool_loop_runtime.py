@@ -82,7 +82,11 @@ from work_management_ai.agents.retrieve.versions import (
     RETRIEVE_TOOL_LOOP_MANIFESTS,
 )
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
-from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_MANIFEST
+from work_management_ai.agents.work_intelligence.tool_loop import (
+    INVESTIGATION_WORK_MANIFEST,
+    INVESTIGATION_WORK_VERSION,
+    WORK_TOOL_LOOP_MANIFEST,
+)
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
@@ -244,6 +248,9 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", resource)
     if retrieval_enabled:
         registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
+    registry.register_resource(
+        "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
+    )
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
         registry.register_resource("work_management_ai.agents.planning", resource)
 
@@ -272,6 +279,7 @@ class DriverAdmission:
         *,
         planning_version: str | None = None,
         previous_specialists: frozenset[tuple[AgentId, str]] = frozenset(),
+        investigation_work: bool = False,
         prompt_version: str = PROMPT_VERSION,
     ) -> PinnedDriver:
         provider = self._settings.ai_provider
@@ -289,6 +297,15 @@ class DriverAdmission:
             )
             overrides[AgentId.PLANNING.value] = VersionPin(
                 reference=AgentId.PLANNING.value,
+                version=manifest.agent.version,
+                fingerprint=canonical_manifest_fingerprint(manifest),
+            )
+        if investigation_work:
+            manifest = load_agent_manifest_resource(
+                "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
+            )
+            overrides[AgentId.WORK_INTELLIGENCE.value] = VersionPin(
+                reference=manifest.agent.id.value,
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
@@ -330,6 +347,8 @@ class DriverAdmission:
             == self._pin(
                 planning_version=version,
                 previous_specialists=previous_specialists,
+                investigation_work=saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
+                == INVESTIGATION_WORK_VERSION,
                 prompt_version=pin.prompt_version,
             )
             for version in (None, *ADAPTIVE_PLANNING_MANIFESTS)
@@ -369,6 +388,8 @@ class DriverAdmission:
                 planning_version = PLANNING_LIVE_VERSION
         return self._pin(
             planning_version=planning_version,
+            investigation_work=actor.organization_id
+            in settings.orchestrator_investigation_organizations,
             prompt_version=(
                 INVESTIGATION_PROMPT_VERSION
                 if actor.organization_id in settings.orchestrator_investigation_organizations

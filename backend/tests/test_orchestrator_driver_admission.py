@@ -242,10 +242,17 @@ def test_investigation_prompt_is_opt_in_and_survives_rollback() -> None:
     trial = pilot.select(actor, verified_action=False, continuation_source=None)
     assert normal and trial
     assert normal.prompt_version == "orchestrator-tool-loop.v13"
-    assert trial == normal.model_copy(update={"prompt_version": "orchestrator-tool-loop.v16"})
+    old_trial = normal.model_copy(update={"prompt_version": "orchestrator-tool-loop.v16"})
+    assert default.resolve_saved(old_trial) == old_trial
+    assert trial == old_trial.model_copy(update={"specialist_versions": trial.specialist_versions})
+    assert [
+        (p.reference, p.version)
+        for p in trial.specialist_versions
+        if p not in normal.specialist_versions
+    ] == [("work_intelligence", "1.3.0")]
     assert default.select(actor, verified_action=False, continuation_source=trial) == trial
-    earlier = trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v14"})
+    earlier = old_trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v14"})
     assert default.resolve_saved(earlier) == earlier
-    previous = trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v15"})
+    previous = old_trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v15"})
     assert default.resolve_saved(previous) == previous
     assert pilot.select(actor, verified_action=False, continuation_source=normal) == normal

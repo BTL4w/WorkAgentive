@@ -1,0 +1,10 @@
+{
+  "multi": ["Dự án T17 Hải Đăng đang vướng những trở ngại độc lập nào? Cho biết từng nguyên nhân và công việc tương ứng, dựa trên hồ sơ đang mở."],
+  "resolved": ["Trong Sao Mai Checkout, việc Dựng màn hình quét mã QR có còn bị chặn vì thiếu mẫu QR không? Kiểm tra trạng thái của trở ngại đó."],
+  "clear": ["Kiểm tra dự án T17 An Bình. Có công việc nào đang trễ hoặc bị chặn không? Nêu căn cứ và giới hạn của kết luận."],
+  "graph": ["Ở T17 Hải Đăng, hãy lần theo cả hai nhánh từ Cấp quyền kho và Chốt mẫu tem đến Xuất lô đầu. Nêu từng quan hệ phụ thuộc đã xác minh và cho biết Soạn hướng dẫn có nằm trên chuỗi đó không."],
+  "ambiguous": ["Dự án T17 Sao Bắc đang gặp trở ngại gì?"],
+  "follow": ["Dự án T17 Hải Đăng có những công việc nào?", "Trong dự án vừa nói, điều gì đang chặn Chốt mẫu tem?"],
+  "large100": ["Trong dự án T17 Vườn Cam, kiểm tra Kiện 100 có trở ngại nào đang mở và cho biết nguyên nhân."],
+  "large500": ["Trong dự án T17 Vườn Táo, kiểm tra Kiện 500 có trở ngại nào đang mở và cho biết nguyên nhân."]
+}

@@ -1,0 +1,23 @@
+schema_version: "1.0"
+name: work.read_dependency_graph
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.read_dependency_graph.contracts.ReadDependencyGraphInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Trace visible dependencies from an observed Task, breadth first within its Project.
+  Use UPSTREAM for prerequisites, DOWNSTREAM for affected successors or BOTH for the connected component.
+  Returns versioned predecessor to successor edges and endpoint Tasks. Read only.
+  Keep direction, depth and limit unchanged for next_page. If depth_limited, increase depth or restart at a visible endpoint.
+  Never infer delay or blocker status from an edge.

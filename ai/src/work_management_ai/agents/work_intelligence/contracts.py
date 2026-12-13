@@ -35,7 +35,9 @@ class WorkIntelligenceInput(_StrictFrozenModel):
 
 class EvidenceItem(_StrictFrozenModel):
     evidence_id: str = Field(min_length=1, max_length=200)
-    resource_type: Literal["PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "RISK_CONTEXT"]
+    resource_type: Literal[
+        "PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION", "BLOCKER", "RISK_CONTEXT"
+    ]
     resource_id: UUID
     resource_version: int | None = Field(default=None, ge=1)
     fields: dict[str, JsonValue]
@@ -54,7 +56,36 @@ class GroundedClaim(_StrictFrozenModel):
     assertions: tuple[EvidenceAssertion, ...] = Field(min_length=1, max_length=32)
 
 
+class WorkReadCoverage(_StrictFrozenModel):
+    """A single page at read time. Never an aggregate or an authorization token."""
+
+    tool: Literal[
+        "work.search_tasks",
+        "work.read_project_tasks",
+        "work.read_my_tasks",
+        "work.read_dependency_graph",
+        "work.read_blockers",
+    ]
+    filters: dict[str, JsonValue]
+    resolution: Literal["UNIQUE", "AMBIGUOUS", "NOT_FOUND"]
+    read: int = Field(ge=0)
+    shown: int = Field(ge=0)
+    omitted: int = Field(ge=0)
+    next_page: int | None = Field(default=None, ge=2, le=1000)
+    depth_limited: bool = False
+    page_limited: bool = False
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> "WorkReadCoverage":
+        if self.shown + self.omitted != self.read:
+            raise ValueError("inconsistent page counts")
+        return self
+
+
 class WorkIntelligenceOutput(_StrictFrozenModel):
+    read_coverage: tuple[WorkReadCoverage, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
     question_kind: WorkQuestionKind
     claims: tuple[GroundedClaim, ...] = Field(max_length=16)
     evidence: tuple[EvidenceItem, ...] = Field(max_length=64)
@@ -101,6 +132,8 @@ class ReadToolEnvelope(_StrictFrozenModel):
     resolution: Literal["UNIQUE", "AMBIGUOUS", "NOT_FOUND"]
     evidence: tuple[EvidenceItem, ...] = Field(max_length=64)
     next_task_id: UUID | None = None
+    depth_limited: bool = Field(default=False, exclude_if=lambda value: not value)
+    page_limited: bool = Field(default=False, exclude_if=lambda value: not value)
     next_page: int | None = Field(default=None, ge=2, le=1000)
 
 

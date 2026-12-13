@@ -3114,6 +3114,16 @@ async def test_investigation_specialist_scope_is_visible_only_when_admitted(
 async def test_repeated_work_source_checked_once_at_publication(version: str) -> None:
     checks: list[tuple[ContextReference, ...]] = []
 
+    page = {
+        "tool": "work.read_project_tasks",
+        "filters": {"page": 1, "limit": 10, "assigned_to_me": True},
+        "resolution": "UNIQUE",
+        "read": 10,
+        "shown": 1,
+        "omitted": 9,
+        "next_page": 2,
+    }
+
     async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
         ref = first if len(gateway.step_requests) == 1 else later
         result = await _partial_work_result(ctx, args, ref)
@@ -3127,7 +3137,13 @@ async def test_repeated_work_source_checked_once_at_publication(version: str) ->
             "evidence_id": f"TASK:{ref.resource_id}:1",
         }
         output = result.output.model_copy(
-            update={"typed_output": {"evidence": [row]}, "artifact_refs": (ref,)}
+            update={
+                "typed_output": {
+                    "evidence": [row],
+                    **({"read_coverage": [page]} if version == "v16" else {}),
+                },
+                "artifact_refs": (ref,),
+            }
         )
         return BackendToolResult(output=output, evidence=(ref,))
 
@@ -3167,6 +3183,8 @@ async def test_repeated_work_source_checked_once_at_publication(version: str) ->
     assert len(items) == 2
     original, repeat = cast(list[dict[str, Any]], items)
     if version == "v16":
+        assert original["typed_output"]["read_coverage"] == [page]
+        assert repeat["typed_output"]["read_coverage"] == [page]
         assert original["typed_output"]["evidence"][0]["fields"]["title"] == "Check sandbox"
         assert original["typed_output"]["evidence"][0]["reference_id"] == str(first.reference_id)
         assert repeat["work_coverage"] == {

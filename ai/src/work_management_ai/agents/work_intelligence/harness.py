@@ -24,6 +24,8 @@ from work_management_ai.agents.work_intelligence.prompts import (
 )
 from work_management_ai.agents.work_intelligence.skills import AnswerWorkQuestionSkillLoader
 from work_management_ai.agents.work_intelligence.tool_loop import (
+    INVESTIGATION_WORK_MANIFEST,
+    INVESTIGATION_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
     WORK_TOOL_LOOP_VERSION,
     WorkInvestigation,
@@ -90,14 +92,18 @@ class WorkIntelligenceHarness:
         self._graph = WorkIntelligenceGraph(self)
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
-        if (
-            isinstance(handoff, AgentHandoffV2)
-            and handoff.target_agent_version == WORK_TOOL_LOOP_VERSION
+        if isinstance(handoff, AgentHandoffV2) and handoff.target_agent_version in (
+            WORK_TOOL_LOOP_VERSION,
+            INVESTIGATION_WORK_VERSION,
         ):
             return await WorkInvestigation(
                 handoff,
                 load_yaml_resource(
-                    _AGENT_PACKAGE, WORK_TOOL_LOOP_MANIFEST, GoalDirectedAgentManifest
+                    _AGENT_PACKAGE,
+                    INVESTIGATION_WORK_MANIFEST
+                    if handoff.target_agent_version == INVESTIGATION_WORK_VERSION
+                    else WORK_TOOL_LOOP_MANIFEST,
+                    GoalDirectedAgentManifest,
                 ),
                 self._tool_executor,
                 self._actor_resolver,

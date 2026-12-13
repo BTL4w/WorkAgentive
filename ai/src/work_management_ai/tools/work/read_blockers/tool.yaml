@@ -1,0 +1,22 @@
+schema_version: "1.0"
+name: work.read_blockers
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.read_blockers.contracts.ReadBlockersInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read up to three visible blockers of an observed Task with current status and recent lifecycle changes.
+  Use ALL to distinguish reopened, open and resolved records. Status filters apply to current state.
+  Follow next_page with the same filter. Missing history or an empty page cannot prove resolution.
+  For risk scoring use risk.read. Read only.

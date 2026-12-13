@@ -51,6 +51,7 @@ class TaskService:
         status: TaskStatus | None,
         page: int,
         page_size: int,
+        title: str | None = None,
     ) -> TaskPage:
         async with self._transactions() as repository:
             return await repository.list_tasks(
@@ -61,6 +62,7 @@ class TaskService:
                 due_from=None,
                 due_to=None,
                 own_only=False,
+                title=title,
                 page=page,
                 page_size=page_size,
             )

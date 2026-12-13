@@ -179,6 +179,17 @@ class ManualPlanningRepository(Protocol):
         page: int,
         page_size: int,
     ) -> PlanningPage: ...
+    async def dependency_layer(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        frontier: set[UUID],
+        direction: str,
+        seen: set[UUID],
+        limit: int,
+    ) -> tuple[TaskDependency, ...]: ...
+
     async def get_dependency(
         self, *, actor: AuthenticatedActor, dependency_id: UUID
     ) -> TaskDependency | None: ...

@@ -1,0 +1,23 @@
+schema_version: "1.0"
+name: work.search_tasks
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.search_tasks.contracts.SearchTasksInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Find visible Tasks by literal title within one observed Project before pagination.
+  Prefer this over scanning Project pages when a Task is named. Use assigned_to_me only for own Tasks.
+  Returns up to ten candidates with IDs and versions, resolution and next_page.
+  AMBIGUOUS requires disambiguation. NOT_FOUND is limited to visible matches.
+  Do not use for Project discovery or listing all tasks. Read-only.

@@ -47,7 +47,11 @@ from work_management_ai.runtime.manifests import (
     load_tool_manifest_resource,
 )
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
-from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
+from work_management_ai.runtime.run_budget import (
+    CandidateBudget,
+    candidate_budget,
+    current_candidate_budget,
+)
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     RunScope,
@@ -218,6 +222,9 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
 
     class Runner:
         async def run(self, handoff: AgentHandoffV2):
+            active = current_candidate_budget()
+            assert active and active.allowance and active.allowance.total_tool_calls == 1
+            assert handoff.budget.max_tool_calls > 1
             seen.append(handoff)
             return child_run_id, GoalDirectedAgentResult(
                 agent_id=handoff.target_agent_id,
@@ -269,7 +276,7 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(to
     context = _context(scope, args).model_copy(
         update={"tool_reference": "delegate_agent@2", "tool_version": tool_version}
     )
-    budget = _FakeBudget()
+    budget = _FakeBudget(total_tools_available=1)
     binding = CandidateBudget(scope=scope, lease=context.lease, store=budget, interval_id=uuid4())
     with candidate_budget(binding):
         result = await adapter.execute(context, args)

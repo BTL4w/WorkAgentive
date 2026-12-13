@@ -1030,6 +1030,46 @@ class SqlAlchemyManualPlanningRepository:
         )
         return PlanningPage(tuple(_dependency(item) for item in models), page, page_size, total)
 
+    async def dependency_layer(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        frontier: set[UUID],
+        direction: str,
+        seen: set[UUID],
+        limit: int,
+    ) -> tuple[TaskDependency, ...]:
+        await self._activate(actor)
+        visible = select(TaskModel.id).where(
+            TaskModel.organization_id == actor.organization_id, TaskModel.project_id == project_id
+        )
+        if actor.role is MembershipRole.EMPLOYEE:
+            visible = visible.where(TaskModel.assignee_membership_id == actor.membership_id)
+        edge = TaskDependencyModel
+        upstream = edge.successor_task_id.in_(frontier)
+        downstream = edge.predecessor_task_id.in_(frontier)
+        adjacent = (
+            upstream
+            if direction == "UPSTREAM"
+            else downstream
+            if direction == "DOWNSTREAM"
+            else upstream | downstream
+        )
+        query = (
+            select(edge)
+            .where(
+                edge.organization_id == actor.organization_id,
+                edge.predecessor_task_id.in_(visible),
+                edge.successor_task_id.in_(visible),
+                adjacent,
+                edge.id.not_in(seen),
+            )
+            .order_by(edge.id)
+            .limit(limit)
+        )
+        return tuple(_dependency(row) for row in await self._session.scalars(query))
+
     async def get_dependency(
         self, *, actor: AuthenticatedActor, dependency_id: UUID
     ) -> TaskDependency | None:

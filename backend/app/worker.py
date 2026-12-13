@@ -80,12 +80,14 @@ from app.modules.planning_runs.application.outbox_service import (
 )
 from app.modules.planning_runs.application.proposal_service import ProposalService
 from app.modules.planning_runs.application.run_service import PlanningRunService
+from app.modules.progress.adapters.blocker_repository import SqlAlchemyBlockerTransactions
 from app.modules.progress.adapters.daily_update_runtime import (
     build_daily_services,
     image_token_bound,
 )
 from app.modules.progress.adapters.evidence_repository import SqlAlchemyEvidenceTransactionFactory
 from app.modules.progress.adapters.filesystem_storage import FilesystemEvidenceStorage
+from app.modules.progress.application.blocker_service import BlockerService
 from app.modules.progress.application.evidence_service import EvidenceService
 from app.modules.reporting.adapters.generation_repository import GenerationTransactions
 from app.modules.reporting.adapters.narrative_runtime import ReportNarrativeRuntime
@@ -489,6 +491,7 @@ async def _run_worker_with_tracing(
         SqlAlchemyExplicitAssignmentTransactionFactory(session_factory)
     )
     work_tool_backend = WorkToolExecutor(
+        blocker_service=BlockerService(SqlAlchemyBlockerTransactions(session_factory)),
         actor_resolver=actor_resolver,
         tool_registry=tool_registry,
         task_service=task_service,

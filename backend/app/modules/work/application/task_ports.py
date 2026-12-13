@@ -43,6 +43,7 @@ class TaskRepository(Protocol):
         own_only: bool,
         page: int,
         page_size: int,
+        title: str | None = None,
     ) -> TaskPage: ...
     async def get_task(self, *, actor: AuthenticatedActor, task_id: UUID) -> Task | None: ...
     async def create_task(

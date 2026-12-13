@@ -398,6 +398,53 @@ class ManualPlanningService:
                 actor=actor, project_id=project_id, task_id=task_id, page=page, page_size=page_size
             )
 
+    async def dependency_graph(
+        self,
+        *,
+        actor: AuthenticatedActor,
+        project_id: UUID,
+        task_id: UUID,
+        direction: str,
+        max_depth: int,
+        page: int,
+        limit: int,
+    ) -> tuple[tuple[TaskDependency, ...], bool, bool]:
+        """Return a bounded breadth-first page, another-page flag and depth cutoff."""
+        if direction not in {"UPSTREAM", "DOWNSTREAM", "BOTH"} or not (
+            1 <= max_depth <= 6 and 1 <= page <= 8 and 1 <= limit <= 5
+        ):
+            raise ValueError("Invalid graph bounds")
+        stop = page * limit
+        frontier = {task_id}
+        visited = {task_id}
+        edges: dict[UUID, TaskDependency] = {}
+        depth_limited = False
+        async with self._transactions() as repository:
+            for depth in range(max_depth + 1):
+                if not frontier:
+                    break
+                layer = await repository.dependency_layer(
+                    actor=actor,
+                    project_id=project_id,
+                    frontier=frontier,
+                    direction=direction,
+                    seen=set(edges),
+                    limit=1 if depth == max_depth else stop + 1 - len(edges),
+                )
+                if depth == max_depth:
+                    depth_limited = bool(layer)
+                    break
+                edges.update((edge.id, edge) for edge in layer)
+                if len(edges) > stop:
+                    break
+                frontier = {
+                    node
+                    for edge in layer
+                    for node in (edge.predecessor_task_id, edge.successor_task_id)
+                } - visited
+                visited.update(frontier)
+        return tuple(edges.values())[stop - limit : stop], len(edges) > stop, depth_limited
+
     async def get_dependency(
         self, *, actor: AuthenticatedActor, dependency_id: UUID
     ) -> TaskDependency:

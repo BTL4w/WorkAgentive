@@ -190,6 +190,7 @@ class CandidateBudget:
     retry_of: UUID | None = None
     repair_of: UUID | None = None
     delegation_brief: DelegationBrief | None = None
+    allowance: ToolLoopUsage | None = None
 
 
 _CANDIDATE: ContextVar[CandidateBudget | None] = ContextVar(

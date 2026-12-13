@@ -481,3 +481,35 @@ Chromium trên bản demo riêng, cùng dữ liệu Sao Mai Checkout và tiêu c
 - Tổng 152 tool và handoff, 782.533 token vào, 131.823 token ra, không có request model thiếu quyết toán. So với v15, số lần đọc trùng giảm từ 17 xuống 8 nhưng request model tăng từ 139 lên 161 và trung vị tăng từ 49,2 lên 61,2 giây. Lịch sử gọn hơn trên cùng dữ liệu chưa làm giảm tổng số token trong đợt live.
 - 186 phản hồi có chi phí provider, gồm cả lời chào và tiêu đề, tổng 0,0439978474 USD cho v16. Sổ kiểm soát có lúc đạt 0,468642 USD gồm dự phòng, dưới trần 0,50 USD. Các mã băm dự án, task, quan hệ, blocker và đánh giá rủi ro khớp trước và sau.
 - 1.531 test AI offline, 10 test backend và 16 test tích hợp PostgreSQL/Redis đạt. Bộ đánh giá Orchestrator mặc định đạt 20 lần thử trên 12 ca. Giữ v16 ở chế độ thử nghiệm theo tổ chức. Cần đánh giá thêm dự án khác, blocker đã đóng và độ phủ từng quan hệ trước khi đổi mặc định.
+
+## 14. T17 · Kiểm tra khả năng tổng quát hóa của v16 ngày 13/12/2026
+
+[Quy trình, câu hỏi và tiêu chí](ai/evaluations/t17/README.md) · [Số đo từng lượt và nhãn chấm](ai/evaluations/t17/results.csv)
+
+Hai đợt chạy Chromium với manager demo trên bản sao riêng, 8 hội thoại mới mỗi đợt. Mỗi đợt có 9 câu hỏi vì ca hỏi tiếp có hai lượt. Đảo thứ tự ca giữa hai đợt. Dùng cùng worker, model và giới hạn chi phí như mục 13. Đợt đầu dùng trình điều khiển cục bộ đã dùng cho Sao Mai, đợt sau dùng [script T17](frontend/scripts/eval-t17.mjs). Cả hai lấy cùng bộ prompt. Chấm thủ công từng câu theo dữ liệu nguồn. Mỗi hội thoại chỉ đạt khi mọi lượt đều đạt. Điểm 14/15 ở mục 13 đo một nguyên nhân trên một dự án, không thể dùng trực tiếp để tính mức tăng giảm trên bộ này.
+
+**Kết quả T17 đạt 7/16 hội thoại (43,75%).** Cả 18 lượt đều ANSWERED trong lần nhận job đầu tiên, nhưng chỉ 9/18 lượt đạt tiêu chí nội dung. Chưa nên bật v16 mặc định. Mỗi tình huống có hai mẫu, chưa thể suy ra tỷ lệ thành công chung.
+
+| Ca | Đợt 1 | Đợt 2 |
+|---|---|---|
+| Hai blocker độc lập | Đạt | Đạt |
+| Kiểm tra blocker đã đóng | Chưa đạt | Chưa đạt |
+| Ba task đã hoàn thành | Đạt | Đạt |
+| Truy vết hai nhánh phụ thuộc | Chưa đạt | Chưa đạt |
+| Tên dự án gần trùng | Đạt | Đạt |
+| Hỏi tiếp cùng chat | Chỉ đạt lượt hai | Đạt cả hai |
+| Tìm Kiện 100 trong 100 task | Chưa đạt | Chưa đạt |
+| Tìm Kiện 500 trong 500 task | Chưa đạt | Chưa đạt |
+
+Trung vị 51,7 giây, tối đa 85,8 giây. Có 11/94 lần đọc trùng (11,7%), gồm cả kiểm tra lại nguồn. 151 request model đã quyết toán, 123 tool và handoff, 721.727 token vào và 100.334 token ra. Tính cả tiêu đề, 169 phản hồi provider có tổng chi phí 0,0346597082 USD. Mức cao nhất của sổ có dự phòng là 0,4908672576 USD, dưới trần 0,50 USD. Mã băm dự án, task, quan hệ, blocker và đánh giá rủi ro không đổi sau khi tạo fixture và chạy cả hai đợt.
+
+### Chẩn đoán từ các lần chạy
+
+- **Danh sách chưa đầy đủ.** Cả bốn cuộc hỏi Kiện 100 và Kiện 500 đều chưa tìm được blocker giấy kiểm dịch. Đợt đầu chỉ đọc trang 1, đợt sau đọc trang 1 và 2. Tool trả 20 task mỗi trang và còn trang tiếp. [Hợp đồng đọc task](ai/src/work_management_ai/tools/work/read_project_tasks/contracts.py) có phân trang, chưa có trường tìm theo tiêu đề. Duyệt tuần tự đến trang 25 của dự án 500 task vượt ngân sách 12 tool. Lượt `0e694af6` ghi DELEGATION_BUDGET_EXHAUSTED. Không nên yêu cầu người dùng sửa tên task chỉ vì chưa tìm thấy trong các trang đã đọc.
+- **Lịch sử blocker.** Bản ghi thiếu mẫu QR có trạng thái RESOLVED. [Risk repository](backend/app/modules/risk/adapters/repository.py) loại bản ghi RESOLVED khi đọc blocker hiện hành. Ở `027834f3`, tool đã đọc 10 task và tra Risk của đúng task, nhưng Work trả câu hỏi làm rõ chỉ nhắc 5 task. Orchestrator khẳng định dự án chỉ có 5 task. Ở `49bbee53`, task DONE được xác nhận đúng nhưng kết luận không lưu bản ghi riêng là sai. Cần phân biệt dữ liệu hiện thời, lịch sử và giới hạn của nguồn.
+- **Quan hệ phụ thuộc.** Hai lượt `c929275a` và `473211bf` đều thấy bảy task nhưng chưa xác minh được chuỗi gồm năm cạnh. Cả hai đều ghi WORK_MANUAL_READ_FALLBACK. Nêu rõ giới hạn là phản hồi thận trọng, vẫn chưa hoàn thành yêu cầu.
+- **Hỏi tiếp.** Lượt đầu của `ec700bca` dừng ở WORK_MODEL_BUDGET_EXHAUSTED bên Work. Lượt sau vẫn xác định đúng blocker bản kẽm. Ở `5dee06fb`, cả danh sách và câu hỏi tiếp nối đều đạt. Risk có bản ghi OPEN dù thiếu điểm đánh giá.
+
+### Đối chứng runtime
+
+Bốn ca v16 trên PostgreSQL và Redis riêng đều đạt. Một child hợp lệ được dùng lại đúng một lần. Ba ca quyền bị thu hồi, nguồn đổi phiên bản và sai tổ chức đều chặn kết quả cũ, không gọi model lần hai. Dùng resolver kiểm thử cho ba thay đổi này. Bốn test Risk riêng kiểm tra dữ liệu và quyền thật trong database test. Đây là kiểm tra theo tình huống, không phải số đo tỷ lệ vi phạm trên mọi tổ chức.

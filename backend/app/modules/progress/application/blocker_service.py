@@ -20,6 +20,9 @@ class BlockerRepository(Protocol):
     async def authorize(self, task_id: UUID) -> None: ...
     async def apply(self, command: BlockerCommand, update_id: UUID | None = None) -> Blocker: ...
     async def list(self, task_id: UUID) -> tuple[Blocker, ...]: ...
+    async def investigate(
+        self, *, task_id: UUID | None, blocker_id: UUID | None, status: str, page: int
+    ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]: ...
     async def lifecycle_history(self, blocker_id: UUID) -> tuple[BlockerTransition, ...]: ...
     async def replay(
         self, operation: str, key: str, fingerprint: str
@@ -82,6 +85,27 @@ class BlockerService:
         async with self.transactions(actor) as repo:
             await repo.authenticate()
             return await repo.list(task_id)
+
+    async def investigate(
+        self,
+        actor: AuthenticatedActor,
+        *,
+        task_id: UUID | None = None,
+        blocker_id: UUID | None = None,
+        status: str = "ALL",
+        page: int = 1,
+    ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]:
+        if (
+            (task_id is None) == (blocker_id is None)
+            or not 1 <= page <= 1000
+            or status not in {"ALL", "OPEN", "ACKNOWLEDGED", "RESOLVED"}
+        ):
+            raise ValueError("Invalid blocker scope")
+        async with self.transactions(actor) as repo:
+            await repo.authenticate()
+            return await repo.investigate(
+                task_id=task_id, blocker_id=blocker_id, status=status, page=page
+            )
 
     async def history(
         self, actor: AuthenticatedActor, blocker_id: UUID
