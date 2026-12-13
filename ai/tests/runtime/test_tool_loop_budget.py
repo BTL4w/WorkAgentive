@@ -289,3 +289,37 @@ async def test_invalid_timeout_denied_before_reservation(binding: tuple[Candidat
             replace(request(), timeout_seconds=float("nan"))
         )
     assert store.reservations == provider.calls == []
+
+
+@pytest.mark.parametrize(
+    "limited,left,count,reserve,expected",
+    [
+        (False, 0, 20000, 4000, (True, 7000)),
+        (True, 21000, 20000, 4000, (True, 1000)),
+        (True, 0, 1, 4000, (False, 0)),
+        (False, 0, 27000, 4000, (True, 0)),
+        (False, 0, 27001, 4000, (False, 0)),
+        (False, 0, 1, 33000, (False, 0)),
+        (False, 0, None, 4000, None),
+        (False, 0, 0, 4000, (True, 27000)),
+    ],
+)
+def test_request_budget_uses_only_enforced_limits(
+    limited: bool, left: int, count: int | None, reserve: int, expected: tuple[bool, int] | None
+) -> None:
+    from work_management_ai.runtime.request_budget import request_capacity
+
+    rem = RemainingBudget(
+        available=ToolLoopUsage(input_tokens=left),
+        usage=ToolLoopUsage(),
+        input_tokens_limited=limited,
+    )
+    result = request_capacity(
+        count,
+        remaining=rem,
+        window=32000,
+        reserved_output=reserve,
+        margin=1000,
+        request_limit=30000,
+    )
+    assert (None if result is None else (result.fits, result.headroom)) == expected

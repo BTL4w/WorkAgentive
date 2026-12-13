@@ -585,6 +585,10 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
     assert wire_bytes > 0 and request_bytes > 0
     record_property("sdk_bytes", (request_bytes, wire_bytes))
     payload = captured[0]
+    assert adapter.input_payload(req) == {
+        key: payload[key]
+        for key in ("model", "messages", "tools", "response_format", "parallel_tool_calls")
+    }
     assert payload["model"] == "configured-model"
     assert payload["parallel_tool_calls"] is False
     assert payload["store"] is False
@@ -815,6 +819,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
             ToolItem(kind="tool_result", call_id=call.call_id, content={"status": "ok"})
             for call in native_result.tool_calls
         ),
+        ToolItem(kind="message", role="developer", content="Repair the rejected tool call."),
     )
     final_result = await native.generate_step(
         native_request.model_copy(update={"items": continued_items})
@@ -845,6 +850,20 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
     assert final_result.usage == ModelUsage(10, 3)
     assert native_result.model_ref == structured_result.model_ref == f"openrouter:{model}"
     assert len(captured) == 4
+    for candidate, body in zip(
+        (
+            native_request,
+            native_request.model_copy(update={"items": continued_items}),
+            native_request.model_copy(
+                update={"items": continued_items, "tools": (), "parallel_tool_calls": False}
+            ),
+        ),
+        captured[:3],
+        strict=True,
+    ):
+        assert native.input_payload(candidate) == {
+            key: body[key] for key in ("model", "messages", "tools")
+        }
     assert captured[0]["max_tokens"] == 120
     expected_routing: dict[str, object] = {
         "require_parameters": True,
@@ -1221,6 +1240,8 @@ async def test_only_native_final_text_streams_before_schema_validation(
         response_schema=ModelFinalResponse,
     )
     with answer_preview_scope(preview, ModelFinalResponse):
+        measured = adapter.input_payload(req)
+        assert "response_format" in measured and "tools" not in measured
         result = await adapter.generate_step(req)
     assert not preview.aborted
     assert "".join(text for _, text in preview.parts) == "Xin\n😀"

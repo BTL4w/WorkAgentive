@@ -11,6 +11,7 @@ from work_management_ai.model_gateway.tool_contracts import validate_history
 from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.runtime.session_history import (
     ContextAccessPort,
+    HistoryFit,
     HistoryLimits,
     HistoryReference,
     PriorTurn,
@@ -199,6 +200,7 @@ class Fixture:
         access: ContextAccessPort | None = None,
         compactable_tools: frozenset[str] = frozenset(),
         available_input_bytes: int | None = None,
+        request_fits: HistoryFit | None = None,
     ):
         return await SessionHistory(self.payloads, now=lambda: self.now).project(
             self.scope,
@@ -209,6 +211,7 @@ class Fixture:
             limits=limits or HistoryLimits(),
             compactable_tools=compactable_tools,
             available_input_bytes=available_input_bytes,
+            request_fits=request_fits,
         )
 
 
@@ -391,7 +394,9 @@ async def test_history_budget_preserves_active_wait_and_refs() -> None:
         settlement=SettledInvocation(status="DEFERRED", wait_ref=wait),
     )
     f.checkpoint = f.checkpoint.model_copy(update={"pending_wait": wait})
-    history = await f.project()
+    history = await f.project(
+        request_fits=lambda items, compacted, omitted: pytest.fail("wait is not a model request")
+    )
     assert history.status == "WAITING"
     assert history.pending_wait == wait
     assert history.pending_call == desc
@@ -952,3 +957,27 @@ async def test_repeated_work_evidence_in_history(drift: bool) -> None:
     else:
         assert history.status == "READY"
         assert history.evidence == (ref,)
+
+
+@pytest.mark.asyncio
+async def test_token_fit_preserves_authorization_and_full_latest_pair() -> None:
+    f = Fixture()
+    first, _, _ = f.context_pair("Đầu", count=3, source="ắ" * 1600)
+    last, _, _ = f.context_pair("Cuối", count=3, source="ề" * 1600)
+    tools = frozenset({first.tool_reference})
+    history = await f.project(
+        compactable_tools=tools, request_fits=lambda items, compact, _: compact
+    )
+    assert history.status == "READY" and history.compacted_call_ids == (first.call_id,)
+    assert history.items[-1].call_id == last.call_id
+    validate_history(history.items)
+
+    def revoke(compact: bool) -> bool:
+        if compact:
+            f.access.revoked = True
+        return compact
+
+    denied = await f.project(
+        compactable_tools=tools, request_fits=lambda _, compact, __: revoke(compact)
+    )
+    assert denied.status == "CONTEXT_REVOKED" and not denied.items

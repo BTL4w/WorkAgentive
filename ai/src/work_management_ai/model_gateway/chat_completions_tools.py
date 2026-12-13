@@ -349,6 +349,97 @@ class ChatCompletionsToolGateway:
     def model_name(self) -> str:
         return self._model_name
 
+    def _prepare_input[T: BaseModel](
+        self, request: ToolModelRequest[T]
+    ) -> tuple[
+        list[BaseMessage], list[dict[str, object]], _BindingOptions, AnswerPreviewSink | None, bool
+    ]:
+        if not self._model_name.strip():
+            raise ValueError("missing configured model")
+        text_to_final = request.text_to_final
+        final_schema = (
+            _strict_schema(request.response_schema.model_json_schema(), root=True)
+            if text_to_final is None
+            else None
+        )
+        declarations: list[dict[str, object]] = []
+        for schema in request.tools:
+            if schema.input_contract is None:
+                raise ValueError("registered input contract required")
+            declarations.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": schema.wire_name,
+                        "description": schema.description,
+                        "strict": True,
+                        "parameters": _strict_schema(schema.parameters, root=True),
+                    },
+                }
+            )
+        preview = (
+            current_answer_preview(request.response_schema)
+            if final_schema is None or not declarations
+            else None
+        )
+        # Keep the same final function when a specialist runs out of read tools.
+        # A streamed answer preview still needs text chunks to render.
+        use_final_tool = (
+            self._provider == "openrouter" and preview is None and final_schema is not None
+        )
+        if use_final_tool:
+            declarations.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": _FINAL_TOOL_NAME,
+                        "description": (
+                            "Call this function alone to return the final response or ask "
+                            "for clarification. Put the response in the function arguments."
+                        ),
+                        "strict": True,
+                        "parameters": final_schema,
+                    },
+                }
+            )
+        messages = _messages(request.items)
+        options: _BindingOptions = {"stream_usage": True} if preview else {}
+        if final_schema is not None and not use_final_tool:
+            options["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "orchestrator_final",
+                    "strict": True,
+                    "schema": final_schema,
+                },
+            }
+        return messages, declarations, options, preview, use_final_tool
+
+    def input_payload[T: BaseModel](self, request: ToolModelRequest[T]) -> dict[str, object]:
+        """Build the SDK prompt fields offline without credentials or generation options."""
+        from langchain_openai.chat_models import base as sdk
+
+        messages, tools, options, _, _ = self._prepare_input(request)
+        payload: dict[str, object] = {
+            "model": self._model_name,
+            "messages": [sdk._convert_message_to_dict(message) for message in messages],  # pyright: ignore[reportPrivateUsage,reportUnknownMemberType]
+        }
+        if tools:
+            payload["tools"] = tools
+            if self._provider == "openai":
+                payload["parallel_tool_calls"] = request.parallel_tool_calls
+        if "response_format" in options:
+            fmt = options["response_format"]
+            if tools:
+                # bind_tools normalizes the schema again, unlike bind without tools.
+                schema = cast(dict[str, dict[str, object]], fmt["json_schema"])["schema"]
+                payload["response_format"] = sdk._convert_to_openai_response_format(  # pyright: ignore[reportPrivateUsage,reportUnknownMemberType]
+                    schema, strict=True
+                )
+            else:
+                payload["response_format"] = fmt
+        return payload
+
     async def generate_step[OutputT: BaseModel](
         self,
         request: ToolModelRequest[OutputT],
@@ -358,55 +449,8 @@ class ChatCompletionsToolGateway:
         except (ValidationError, ValueError):
             raise ModelInvalidInputError("native model request is invalid") from None
         try:
-            if not self._model_name.strip():
-                raise ValueError("missing configured model")
             text_to_final = request.text_to_final
-            final_schema = (
-                _strict_schema(request.response_schema.model_json_schema(), root=True)
-                if text_to_final is None
-                else None
-            )
-            declarations: list[dict[str, object]] = []
-            for schema in request.tools:
-                if schema.input_contract is None:
-                    raise ValueError("registered input contract required")
-                declarations.append(
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": schema.wire_name,
-                            "description": schema.description,
-                            "strict": True,
-                            "parameters": _strict_schema(schema.parameters, root=True),
-                        },
-                    }
-                )
-            preview = (
-                current_answer_preview(request.response_schema)
-                if final_schema is None or not declarations
-                else None
-            )
-            # Keep the same final function when a specialist runs out of read tools.
-            # A streamed answer preview still needs text chunks to render.
-            use_final_tool = (
-                self._provider == "openrouter" and preview is None and final_schema is not None
-            )
-            if use_final_tool:
-                declarations.append(
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": _FINAL_TOOL_NAME,
-                            "description": (
-                                "Call this function alone to return the final response or ask "
-                                "for clarification. Put the response in the function arguments."
-                            ),
-                            "strict": True,
-                            "parameters": final_schema,
-                        },
-                    }
-                )
-            messages = _messages(request.items)
+            messages, declarations, options, preview, use_final_tool = self._prepare_input(request)
         except (TypeError, ValueError, RecursionError):
             raise ModelUnavailableError("native tool protocol is unsupported") from None
         try:
@@ -434,16 +478,6 @@ class ChatCompletionsToolGateway:
                         **generation_options,
                     ),
                 )
-                options: _BindingOptions = {"stream_usage": True} if preview else {}
-                if final_schema is not None and not use_final_tool:
-                    options["response_format"] = {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "orchestrator_final",
-                            "strict": True,
-                            "schema": final_schema,
-                        },
-                    }
                 async with asyncio.timeout(request.timeout_seconds):
                     if declarations:
                         runnable = chat.bind_tools(

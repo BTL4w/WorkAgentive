@@ -78,10 +78,12 @@ from work_management_ai.runtime.contracts import (
     WorkEvidenceResponseBlock,
 )
 from work_management_ai.runtime.delegation import DelegationError, filtered_delegate_v2_tool_schema
+from work_management_ai.runtime.request_budget import MeasurementUnavailable, RequestBudget
 from work_management_ai.runtime.run_budget import (
     BudgetedToolLoopGateway,
     BudgetError,
     CandidateBudget,
+    RemainingBudget,
     RunBudgetPort,
     UsageReservation,
     candidate_budget,
@@ -215,6 +217,7 @@ class _SegmentRun:
     prior_turns: tuple[PriorTurn, ...] = ()
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
+    measured_history: bool = False
     step_tools: tuple[ToolSchema, ...] = ()
     tool_repair_items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
@@ -402,6 +405,7 @@ class OrchestratorRunner:
         self,
         *,
         gateway: NativeToolGateway,
+        request_budget: RequestBudget[ModelFinalResponse] | None = None,
         catalog: ToolCatalog,
         pipeline: ToolPipeline,
         store: SessionLogPort,
@@ -422,6 +426,7 @@ class OrchestratorRunner:
         retrieval_projection: RetrievalAnswerProjection | None = None,
     ) -> None:
         self.gateway = gateway
+        self.request_budget = request_budget
         self.catalog = catalog
         self.pipeline = pipeline
         self.store = store
@@ -761,6 +766,24 @@ class _GraphHandlers:
         self._orch = orchestrator
         self._run = run
 
+    def _model_request(
+        self, items: tuple[ToolItem, ...], rem: RemainingBudget
+    ) -> ToolModelRequest[ModelFinalResponse]:
+        return ToolModelRequest[ModelFinalResponse](
+            invocation_key=f"orchestrator.tool_loop:{self._run.scope.orchestration_run_id}",
+            items=items,
+            tools=self._run.step_tools,
+            parallel_tool_calls=bool(self._run.parallel_reads)
+            and rem.available.total_tool_calls > 1,
+            response_schema=ModelFinalResponse,
+            text_to_final=ModelFinalResponse.from_markdown,
+            timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
+            max_output_tokens=None,
+            model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
+            if self._run.step_tools or self._run.observed_call_ids
+            else None,
+        )
+
     async def prepare_step(self, state: ToolLoopGraphState) -> dict[str, object]:
         self._run.close_admitted()
         if self._run.recovery_error is not None:
@@ -864,24 +887,8 @@ class _GraphHandlers:
             prompt_version=self._orch.prompt_version,
             remaining=available,
         )
-        # A UTF-8 byte bound keeps this provider-independent. Reserve the tool
-        # schemas, system prompt, repair items, and native request framing.
-        input_overhead = (
-            model_history_bytes(
-                (
-                    prompt(has_compacted_observations=True, has_omitted_prior_turns=True),
-                    *self._run.tool_repair_items,
-                )
-            )
-            + sum(len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas)
-            + 512
-        )
-        input_limit = (
-            remaining.available.input_tokens
-            if remaining.input_tokens_limited
-            else self._orch.limits.input_tokens
-        )
-        projected = await self._orch.history.project(
+        project = partial(
+            self._orch.history.project,
             self._run.scope,
             records,
             access=self._orch.access,
@@ -889,12 +896,6 @@ class _GraphHandlers:
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
             skill_access=self._orch.skill_loader,
-            available_input_bytes=input_limit - input_overhead,
-            delegation_view=(
-                WorkEvidenceProjection()
-                if self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
-                else None
-            ),
             compactable_tools=frozenset(
                 tool.reference
                 for tool in admitted_tools
@@ -902,6 +903,61 @@ class _GraphHandlers:
                 and tool.output_contract is ContextReadObservation
             ),
         )
+        policy = self._orch.request_budget
+        use_counter = policy is not None and policy.enabled_for(self._orch.model_ref)
+        run_limited = False
+
+        def fits(items: tuple[ToolItem, ...], compacted: bool, omitted: bool) -> bool:
+            nonlocal run_limited
+            assert policy is not None
+            system = prompt(has_compacted_observations=compacted, has_omitted_prior_turns=omitted)
+            request = self._model_request((system, *items, *self._run.tool_repair_items), remaining)
+            count = policy.measure(request)
+            capacity = policy.capacity(count, remaining, self._orch.limits.input_tokens)
+            run_limited = capacity.run_exhausted
+            return capacity.fits
+
+        def work_view() -> WorkEvidenceProjection | None:
+            return (
+                WorkEvidenceProjection()
+                if self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
+                else None
+            )
+
+        projected = None
+        if use_counter:
+            try:
+                projected = await project(request_fits=fits, delegation_view=work_view())
+            except MeasurementUnavailable:
+                use_counter = False
+        if projected is None:
+            # A UTF-8 byte bound keeps this provider-independent. Reserve the tool
+            # schemas, system prompt, repair items, and native request framing.
+            input_overhead = (
+                model_history_bytes(
+                    (
+                        prompt(has_compacted_observations=True, has_omitted_prior_turns=True),
+                        *self._run.tool_repair_items,
+                    )
+                )
+                + sum(len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas)
+                + 512
+            )
+            input_limit = (
+                remaining.available.input_tokens
+                if remaining.input_tokens_limited
+                else self._orch.limits.input_tokens
+            )
+            projected = await project(
+                available_input_bytes=input_limit - input_overhead, delegation_view=work_view()
+            )
+        self._run.measured_history = use_counter
+        if use_counter and run_limited and projected.status == "HISTORY_LIMIT":
+            return {
+                "fallback_code": "BUDGET_EXHAUSTED",
+                "fallback_stop_reason": "BUDGET_EXHAUSTED",
+                "route": "fallback",
+            }
         resumed = (
             self._run.resume_wait is not None
             and projected.status == "WAITING"
@@ -1057,20 +1113,21 @@ class _GraphHandlers:
                 "route": "fallback",
             }
         step = state["step"] + 1
-        req = ToolModelRequest[ModelFinalResponse](
-            invocation_key=f"orchestrator.tool_loop:{self._run.scope.orchestration_run_id}",
-            items=self._run.step_items,
-            tools=self._run.step_tools,
-            parallel_tool_calls=bool(self._run.parallel_reads)
-            and rem.available.total_tool_calls > 1,
-            response_schema=ModelFinalResponse,
-            text_to_final=ModelFinalResponse.from_markdown,
-            timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
-            max_output_tokens=None,
-            model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
-            if self._run.step_tools or self._run.observed_call_ids
-            else None,
-        )
+        req = self._model_request(self._run.step_items, rem)
+        policy = self._orch.request_budget if self._run.measured_history else None
+        measured = None
+        if self._run.measured_history:
+            if policy is None or not policy.enabled_for(self._orch.model_ref):
+                return {"route": "prepare"}
+            try:
+                measured = policy.measure(req)
+            except MeasurementUnavailable:
+                # No reservation yet. Rebuild once under the conservative projection.
+                return {"route": "prepare"}
+            capacity = policy.capacity(measured, rem, self._orch.limits.input_tokens)
+            if not capacity.fits:
+                code = "BUDGET_EXHAUSTED" if capacity.run_exhausted else "HISTORY_LIMIT"
+                return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
         manual_receipt = None
         if not isinstance(self._orch.gateway, BudgetedToolLoopGateway):
             try:
@@ -1094,6 +1151,8 @@ class _GraphHandlers:
         try:
             with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
                 response = await self._orch.gateway.generate_step(req)
+            if policy is not None and measured is not None:
+                policy.observe(measured, response.usage, model_ref=response.model_ref)
             # Recheck the current filtered catalog even for gateways that skip validation.
             validate_response_calls(
                 req,
@@ -1102,6 +1161,8 @@ class _GraphHandlers:
                 reserved_call_ids=self._run.compacted_call_ids,
             )
         except ModelInvalidOutputError as error:
+            if policy is not None and measured is not None:
+                policy.observe(measured, error.usage)
             await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, error.usage)

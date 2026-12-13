@@ -45,6 +45,8 @@ class _Contract(BaseModel):
     )
 
 
+# Arguments are the complete retained history and the two system prompt flags.
+type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool]
 type HistoryReference = PayloadReference | ContextReference
 type HistoryStatus = Literal[
     "READY",
@@ -358,6 +360,17 @@ class _CurrentHistory:
     evidence: tuple[ContextReference, ...]
 
 
+def _canonical_evidence(evidence: list[ContextReference]) -> tuple[ContextReference, ...]:
+    unique_evidence: dict[UUID, ContextReference] = {}
+    for index, ref in enumerate(evidence):
+        original = unique_evidence.setdefault(ref.reference_id, ref)
+        if not original.same_observation(ref):
+            raise _Stop("HISTORY_INVALID")
+        # Keep occurrence counts for compaction without refreshing the timestamp.
+        evidence[index] = original
+    return tuple(unique_evidence.values())
+
+
 def _history_items(
     units: list[tuple[int, tuple[ToolItem, ...]]],
     *,
@@ -366,6 +379,8 @@ def _history_items(
     compactable: dict[str, _CompactRead],
     refs: list[PayloadReference],
     evidence: list[ContextReference],
+    request_fits: HistoryFit | None,
+    has_prior: bool,
 ) -> _CurrentHistory:
     """Compact oldest complete groups until the model view fits all three budgets."""
     groups = [group for _, group in sorted(units, key=lambda unit: unit[0])]
@@ -399,6 +414,10 @@ def _history_items(
             len(history.items) <= limits.max_items
             and len(history.refs) + len(history.evidence) <= limits.max_references
             and model_history_bytes(history.items) <= max_bytes
+            and (
+                request_fits is None
+                or request_fits(history.items, bool(history.compacted_ids), has_prior)
+            )
         )
 
     history = render()
@@ -495,6 +514,7 @@ class SessionHistory:
         max_bytes: int,
         access: ContextAccessPort,
         gaps: list[HistoryGap],
+        request_fits: HistoryFit | None,
     ) -> tuple[tuple[ToolItem, ...], tuple[PayloadReference, ...], int]:
         for prior in prior_turns:
             if (
@@ -538,6 +558,17 @@ class SessionHistory:
             if size > remaining_bytes or len(bindings) > remaining_refs:
                 omitted = len(prior_turns) - index
                 break
+            if request_fits is not None:
+                candidate = (
+                    *pair,
+                    *(item for group, _ in reversed(retained) for item in group),
+                    *current.items,
+                )
+                if not request_fits(
+                    candidate, bool(current.compacted_ids), index + 1 < len(prior_turns)
+                ):
+                    omitted = len(prior_turns) - index
+                    break
             retained.append((pair, payloads))
             remaining_items -= len(pair)
             remaining_bytes -= size
@@ -562,6 +593,7 @@ class SessionHistory:
         skill_access: SkillPinAccessPort | None = None,
         compactable_tools: frozenset[str] = frozenset(),
         available_input_bytes: int | None = None,
+        request_fits: HistoryFit | None = None,
         delegation_view: Callable[[str, JsonValue, tuple[ContextReference, ...]], JsonValue]
         | None = None,
     ) -> ModelHistory:
@@ -869,23 +901,22 @@ class SessionHistory:
                 and checkpoint.pending_invocation_id not in requests
             ):
                 raise _Stop("HISTORY_INVALID")
-            unique_evidence: dict[UUID, ContextReference] = {}
-            for index, ref in enumerate(evidence):
-                original = unique_evidence.setdefault(ref.reference_id, ref)
-                if not original.same_observation(ref):
-                    raise _Stop("HISTORY_INVALID")
-                # Keep occurrence counts for compaction without refreshing the timestamp.
-                evidence[index] = original
             current_refs = tuple(dict.fromkeys(refs))
-            current_evidence = tuple(unique_evidence.values())
+            current_evidence = _canonical_evidence(evidence)
             max_bytes = limits.max_bytes
-            if available_input_bytes is not None and pending_call is None and pending_wait is None:
+            if pending_call is not None or pending_wait is not None:
+                request_fits = None
+            elif available_input_bytes is not None:
                 max_bytes = min(max_bytes, max(0, available_input_bytes))
+            if request_fits is not None:
+                await self._access(scope, (*current_refs, *current_evidence), access)
             current = _history_items(
                 units,
                 limits=limits,
                 max_bytes=max_bytes,
                 compactable=compactable_calls,
+                request_fits=request_fits,
+                has_prior=bool(prior_turns),
                 refs=refs,
                 evidence=evidence,
             )
@@ -896,6 +927,7 @@ class SessionHistory:
                 scope,
                 prior_turns,
                 current=current,
+                request_fits=request_fits,
                 limits=limits,
                 max_bytes=max_bytes,
                 access=access,

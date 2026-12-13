@@ -90,6 +90,7 @@ from work_management_ai.runtime.manifests import (
     GoalDirectedAgentManifest,
     load_yaml_resource,
 )
+from work_management_ai.runtime.request_budget import RequestBudget
 from work_management_ai.runtime.run_budget import (
     UsageReservation,
 )
@@ -1896,19 +1897,44 @@ async def test_context_measurements_do_not_change_request(
 
 
 @pytest.mark.asyncio
-async def test_model_request_fits_remaining_input_budget_with_long_prior_turns() -> None:
+@pytest.mark.parametrize(
+    "mode",
+    ["legacy", "measured", "omit", "missing", "wrong_route", "failed", "late_failure", "bytes"],
+)
+async def test_model_request_fits_remaining_input_budget_with_long_prior_turns(mode: str) -> None:
     limits = ToolLoopLimits(input_tokens=25_000)
     orch, value, scope, lease, gateway, store, _, _ = _make_harness(
         responses=(_answer_fixture("Current answer"),),
         message="Current question",
         limits=limits,
     )
+    measured: list[int] = []
+    adapter = ChatCompletionsToolGateway(model_name=orch.model_ref, api_key=SecretStr("offline"))
+
+    def counter(req: ToolModelRequest[ModelFinalResponse]) -> int | None:
+        assert req.tools and req.items[-1].content == "Current question"
+        measured.append(len(req.items))
+        if mode == "failed" or (mode == "late_failure" and len(measured) > 4):
+            raise ValueError("offline counter unavailable")
+        if mode == "omit" and len(req.items) >= 6:
+            return 25_001
+        if mode == "missing":
+            return None
+        # A synthetic capacity test. No real model tokenizer is assumed.
+        return len(json.dumps(adapter.input_payload(req), ensure_ascii=False)) // 2
+
+    if mode != "legacy":
+        orch.request_budget = RequestBudget(
+            "other" if mode == "wrong_route" else orch.model_ref, 32000, 4000, 1000, counter
+        )
+    if mode == "bytes":
+        orch.history_limits = HistoryLimits(max_bytes=9000)
     prior: list[PriorTurn] = []
     for index, size in enumerate((5_000, 3_000, 1_000)):
         prior_scope = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
         question = await store.put_payload(
             prior_scope,
-            {"kind": "MESSAGE", "role": "user", "text": f"Earlier question {index}"},
+            {"kind": "MESSAGE", "role": "user", "text": f"Earlier question {index} 🔎"},
             classification="RAW_CONTEXT",
             kind="OBJECTIVE",
             lease=lease,
@@ -1929,6 +1955,19 @@ async def test_model_request_fits_remaining_input_budget_with_long_prior_turns()
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.COMPLETED
     (request,) = gateway.step_requests
+    if mode == "measured":
+        assert measured == [2, 4, 6, 8, 8]
+        assert "Earlier completed turns may be outside" not in str(request.items[0].content)
+        assert "Earlier question 0 🔎" in request.model_dump_json()
+        assert len(request.model_dump_json(exclude_none=True).encode()) > limits.input_tokens
+        return
+    if mode == "omit":
+        assert measured == [2, 4, 6, 4]
+        assert "Earlier question 1" not in request.model_dump_json()
+    if mode == "wrong_route":
+        assert not measured
+    if mode in {"missing", "failed", "late_failure"}:
+        assert orch.request_budget and orch.request_budget.disabled_reason == "COUNTER_UNAVAILABLE"
     assert "Earlier completed turns may be outside" in str(request.items[0].content)
     assert "Earlier question 0" not in request.model_dump_json()
     assert "Earlier question 2" in request.model_dump_json()
@@ -3064,8 +3103,10 @@ def test_investigation_prompt_preserves_tool_guidance(parallel: tuple[str, ...])
         ToolLoopLimits(total_tool_calls=1),
     ],
 )
+@pytest.mark.parametrize("measured", [True, False])
 async def test_investigation_last_request_uses_verified_partial_result(
     limits: ToolLoopLimits,
+    measured: bool,
 ) -> None:
     orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(_work_call("status", "Check task status"), _answer_fixture("Cause unknown.")),
@@ -3075,11 +3116,22 @@ async def test_investigation_last_request_uses_verified_partial_result(
         limits=limits,
         prompt_version="orchestrator-tool-loop.v14",
     )
+    catalogs: list[tuple[str, ...]] = []
+
+    def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
+        catalogs.append(tuple(tool.wire_name for tool in req.tools))
+        return 1000
+
+    if measured:
+        orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 2000, counter)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.status == OrchestratorStatus.COMPLETED
     first, last = gateway.step_requests
     assert first.tools and not last.tools
+    if measured:
+        assert catalogs[0] == tuple(tool.wire_name for tool in first.tools)
+        assert catalogs[-2:] == [(), ()]
     assert f"Root requests including this one: {limits.root_model_requests - 1}" in str(
         last.items[0].content
     )
@@ -3279,3 +3331,67 @@ async def test_work_replay_under_same_history_budget(version: str) -> None:
         gateway.assert_complete()
         assert result.output.status is OrchestratorStatus.COMPLETED
         assert "Sandbox not issued" in str(gateway.step_requests[-1].items[-1].content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["request_cap", "balance", "unlimited", "byte_cap", "changed"])
+async def test_request_check_precedes_model_reservation(case: str) -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+    from work_management_ai.runtime.run_budget import RemainingBudget
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(responses=(_answer_fixture("OK"),))
+    counted: list[int] = []
+
+    class Balance(InMemoryBudget):
+        async def remaining(self, scope: RunScope) -> RemainingBudget:
+            rem = await super().remaining(scope)
+            if case in {"balance", "unlimited"}:
+                return rem.model_copy(
+                    update={
+                        "input_tokens_limited": case == "balance",
+                        "available": rem.available.model_copy(
+                            update={"input_tokens": 0 if counted else 1000}
+                        ),
+                    }
+                )
+            return rem
+
+    def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
+        counted.append(len(req.items))
+        return 1001 if case == "request_cap" or (case == "changed" and len(counted) > 1) else 1000
+
+    budget = Balance(orch.limits)
+    orch.budget = budget
+    orch.request_budget = RequestBudget(orch.model_ref, 2000, 900, 100, counter)
+    if case == "byte_cap":
+        orch.history_limits = HistoryLimits(max_bytes=1)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == {
+        "balance": "BUDGET_EXHAUSTED",
+        "unlimited": "ANSWER_READY",
+    }.get(case, "HISTORY_LIMIT")
+    assert budget.root_calls == len(gateway.step_requests) == int(case == "unlimited")
+    if case == "byte_cap":
+        assert not counted
+
+
+@pytest.mark.asyncio
+async def test_measurement_drift_during_repair_restores_legacy_projection() -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            ModelInvalidOutputError("invalid", usage=ModelUsage(1201, 20)),
+            _answer_fixture("Repaired"),
+        )
+    )
+    seen: list[int] = []
+
+    def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
+        seen.append(len(req.items))
+        return 1000
+
+    orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 200, counter)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWER_READY"
+    assert len(gateway.step_requests) == 2 and len(seen) == 2
+    assert orch.request_budget.disabled_reason == "COUNTER_DRIFT"
