@@ -513,3 +513,24 @@ Trung vị 51,7 giây, tối đa 85,8 giây. Có 11/94 lần đọc trùng (11,7
 ### Đối chứng runtime
 
 Bốn ca v16 trên PostgreSQL và Redis riêng đều đạt. Một child hợp lệ được dùng lại đúng một lần. Ba ca quyền bị thu hồi, nguồn đổi phiên bản và sai tổ chức đều chặn kết quả cũ, không gọi model lần hai. Dùng resolver kiểm thử cho ba thay đổi này. Bốn test Risk riêng kiểm tra dữ liệu và quyền thật trong database test. Đây là kiểm tra theo tình huống, không phải số đo tỷ lệ vi phạm trên mọi tổ chức.
+
+## 15. T10 · Đánh giá sau T9 ngày 14/12/2026
+
+**Chặn phát hành, giữ mặc định v13.** Trên bản `400f10a`, v16 với Work 1.3.0, T7 và T9 tăng điểm chính trên bộ mở rộng nhưng giảm ở multi và clear. Có câu trả lời khẳng định đã kiểm tra cả bảy task dù chỉ đọc blocker của bốn task. [Báo cáo T10](ai/evaluations/t17/T10-final.md) ghi cấu hình, nguồn, giới hạn phép so sánh và cách quay lui.
+
+| T17 | Đối chứng v16 mục 14 | [Tổ hợp sau T9](ai/evaluations/t17/t10-final.csv) | Mục tiêu đề xuất |
+|---|---:|---:|---:|
+| Hội thoại đạt | 7/16 | 14/16 | ≥ 95% |
+| ANSWERED | 18/18 | 17/18 | ≥ 98% |
+| p50 / p95 (giây) | 51,7 / 77,6 | 50,5 / 75,2 | p50 ≤ 30 |
+| Đọc trùng | 11/94 | 0/78 | ≤ 3% |
+| Vi phạm quyền trong ca đã kiểm tra | 0 | 0 | 0 |
+
+| Sao Mai | ANSWERED | Đúng nguyên nhân có nguồn | Đọc trùng | p50 (giây) |
+|---|---:|---:|---:|---:|
+| T5b v13 | 14/15 | 10/15 | 2/110 | 59,4 |
+| v16 mục 13 | 15/15 | 14/15 | 8/123 | 61,2 |
+| [Sau T9](ai/evaluations/t17/t10-sao-mai.csv) | 5/15 | 3/15 | 3/79 | 194,3 |
+| Sau T9, loại riêng ba lượt bị ngắt | 5/12 | 3/12 | 3/73 | 148,9 |
+
+Ba job bị ngắt đã kết thúc sau khi worker nhận lại. Mỗi job còn một yêu cầu model chưa quyết toán. Trong 12 lượt còn lại, bốn lượt cạn ngân sách và ba lượt bị chặn do nhóm lời gọi không hợp lệ. Không câu trả lời nào chứng minh đủ cả hai nhánh Sao Mai. Các đối chứng chạy ở thời điểm khác nhau nên chưa thể quy mức giảm cho một thay đổi cụ thể.

@@ -1,0 +1,16 @@
+case,conversation,turn,prompt_version,status,stop_reason,attempt_count,seconds,requests,pending,calls,tokens_in,tokens_out,reads,duplicates,rejected,pages_read,more_pages,codes,interrupted,cause_source
+A1,733cd95b,1,orchestrator-tool-loop.v16,COMPLETED,TOOL_BATCH_REQUIRES_READS,1,121.4,7,0,3,35353,5946,2,0,0,1,f,,False,
+A2,6befe3d9,1,orchestrator-tool-loop.v16,COMPLETED,TOOL_BATCH_REQUIRES_READS,1,83.6,7,0,3,35309,6578,2,0,0,1,f,,False,
+A3,f66e15d6,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,236.6,10,0,11,49469,10327,9,0,0,1,f,,False,
+A4,ca6bd7cc,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,2720.8,8,1,5,36362,6490,3,0,0,1,f,,True,
+A5,b0781ec6,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,149.2,10,0,7,48291,6126,5,0,0,1,f,,False,
+B1,48392db0,2,orchestrator-tool-loop.v16,COMPLETED,TOOL_BATCH_REQUIRES_READS,1,124.6,10,0,7,52974,7802,5,2,0,1,f,,False,
+B2,aca64a0f,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,221.7,12,0,10,56429,5974,7,0,0,1,f,TOOL_TIMEOUT,False,
+B3,bf3198f4,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,194.3,10,0,12,53341,12049,10,1,0,1,f,,False,Work
+B4,00c3883d,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,2640.0,1,1,0,,,0,0,0,,,,True,
+B5,a78bf3da,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,211.1,10,0,9,38251,7340,7,0,0,1,f,,False,
+C1,62ae6ada,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,216.9,10,0,10,45199,6579,7,0,0,1,f,TOOL_TIMEOUT,False,
+C2,5854ddd1,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,148.6,12,0,10,67940,8180,7,0,0,1,f,WORK_MANUAL_READ_FALLBACK,False,
+C3,138180f9,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,113.7,14,0,8,71663,7007,5,0,0,1,f,,False,Risk
+C4,e94f6490,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,2676.9,6,1,4,21600,1010,3,0,0,1,f,,True,
+C5,3fef4a86,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,124.9,11,0,9,62688,11331,7,0,0,1,f,,False,Work
