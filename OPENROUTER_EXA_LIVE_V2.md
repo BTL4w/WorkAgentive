@@ -352,3 +352,60 @@ Sau khi gián đoạn, mỗi ca dùng lại đúng một child, một lần cấ
 Để chạy lại, dùng lệnh integration ở mục 8 và thêm `tests/test_orchestrator_recovery_integration.py`. Có thể chọn riêng các ca Work bằng `-k "large_work_result or committed_large_child or pipeline_replays_work_harness"`.
 
 **Kết quả ngày 13/12/2026** — 78/78 test integration đạt, gồm 72 ca thuộc ba module ở mục 8 và 6 ca hồi quy phục hồi. Suite AI offline đạt 1.482 test, loại 17 test theo marker. Đánh giá Orchestrator đạt 12 ca mock và 40 ca context tiên quyết. Ruff, format và Pyright đạt trên phần thay đổi.
+
+## 11. T5b · Đối chiếu sau T2, T3b và T4 ngày 13/12/2026
+
+**Quyết định tạm giữ phát hành.** Một lượt có thể hoàn tất ngay lần nhận đầu tiên nhưng vẫn thiếu bằng chứng về nguyên nhân và quan hệ phụ thuộc. Cần tách chất lượng điều tra khỏi khả năng phục hồi của worker.
+
+### Điều kiện đo
+
+- Mã ứng dụng trên `main` tại `4587f59`. Chromium dùng bản build Next.js mới. API và worker nạp mã từ cùng checkout. Cùng manager demo, tiếng Việt, model, provider, giới hạn, ba biến thể và cách tính như mục 8. Manifest Orchestrator `76c8655ec79f`, Work và Risk 1.2.0. Ba worker chỉ nhận chat và tiêu đề của tổ chức demo. Mỗi biến thể có 5 cuộc trò chuyện mới. Tách câu chào khỏi số liệu điều tra.
+- Bản sao PostgreSQL cục bộ giữ cùng dự án, 10 task, 11 quan hệ và hai blocker. Bản gốc có bản ghi cũ không thỏa khóa ngoại ở tổ chức khác. Bản sao dùng khóa ngoại `NOT VALID` cho dữ liệu có sẵn, vẫn kiểm tra ghi mới. So sánh mã băm dự án, task, quan hệ, blocker và đánh giá rủi ro trước và sau từng nhóm. T5a từng có cập nhật đánh giá nền. T5b chạy đồng thời từ đầu. Chênh lệch giữa hai đợt chỉ mang tính mô tả.
+- Đếm lần đọc trùng theo tool và đầu vào JSON giống nhau trong cùng lượt, kể cả lần bị từ chối. Với Explore dùng fingerprint của sự kiện bắt đầu. Handoff tính trong tổng tool nhưng không tính là đọc trùng. Ghi nhận nguyên nhân khi câu trả lời nêu đúng việc ngân hàng chưa cấp mã merchant sandbox và nguồn hiện hành xác nhận. Đánh giá riêng các cạnh phụ thuộc.
+
+### Kết quả 15 câu hỏi chính
+
+| Biến thể | ANSWERED | Đúng nguyên nhân có nguồn | p50 / p95 (giây) | Request model | Tool kể cả handoff | Token vào / ra |
+|---|---:|---:|---:|---:|---:|---:|
+| Hỏi thẳng | 5/5 | 4/5 | 58,8 / 66,9 | 51 | 49 | 219.642 / 36.723 |
+| Chào “hello” rồi hỏi | 5/5 | 4/5 | 60,6 / 62,9 | 50 | 47 | 219.484 / 37.239 |
+| Diễn đạt khác | 4/5 | 2/5 | 61,7 / 89,7 | 53 | 45 | 228.671 / 34.511 |
+| T5b | 14/15 | 10/15 | 59,4 / 89,7 | 154 | 141 | 667.797 / 108.473 |
+| T5a | 14/15 | 10/15 | 57,8 / 79,8 | 166 | 146 | 755.276 / 109.869 |
+
+Cả hai đợt có 110 lần đọc theo cách tính trên. Số lần trùng giảm từ 4 xuống 2. Số lần bị từ chối giảm từ 18 xuống 16. Năm câu “hello” ở T5b đều dùng một request, không gọi tool. Không thiếu quyết toán model trong 15 lượt điều tra.
+
+Có 14 job hoàn tất trong một lần nhận. Một job ở nhóm diễn đạt khác nhận hai lần rồi trả block `BUDGET_EXHAUSTED`. Trong lượt đó, hai kết quả Work có kích thước 13.918 và 12.558 byte, đều dưới trần. Đã có nguồn về blocker ở một kết quả. Ba handoff đều ghi COMPLETED. Chưa xác định được nguyên nhân nhận lại job hoặc chiều ngân sách cạn. Không có dấu hiệu thử lại do cùng output quá lớn.
+
+Dựng lại 16 kết quả Work từ child cho kích thước 11.459–15.596 byte, không thay đổi sau bước thu gọn. Không lượt live nào kích hoạt T2 hoặc cảnh báo T4. Bốn câu trả lời thiếu nguyên nhân không có nguồn xác nhận blocker mở trong kết quả Work. Có lượt chỉ thấy tín hiệu nghiêm trọng qua callback, có lượt dùng tên dự án ở nơi cần tham chiếu task. Không coi tín hiệu đó là bằng chứng về việc ngân hàng chưa cấp mã.
+
+Nguồn Work thể hiện tối đa hai quan hệ mỗi kết quả. Chưa có câu nào chứng minh đủ cả hai nhánh từ callback qua kiểm thử và đối soát, lịch sử thanh toán tới nghiệm thu và triển khai thử. Một câu mô tả mọi việc phía sau đều bị kéo theo dù không có nguồn quan hệ trong kết quả Work. Quan hệ phụ thuộc chỉ cho thấy nguy cơ. Chưa đủ cơ sở kết luận tất cả task sẽ trễ. Mã băm cả năm nhóm dữ liệu giữ nguyên qua 15 câu hỏi.
+
+### Đối chứng bổ sung
+
+Mỗi nhóm có 5 chat mới, tối đa 5 worker. Dùng API trên bản sao để đổi tên, trả lại tên gốc rồi đóng blocker. Trạng thái sau đóng là RESOLVED, phiên bản 2. Mã băm của năm nhóm dữ liệu giữ nguyên trong từng nhóm chat. Không so sánh trực tiếp độ trễ với nhóm ba worker.
+
+| Thay đổi | Kết quả | p50 / p95 (giây) | Model / tool | Token vào / ra | Đọc trùng |
+|---|---|---:|---:|---:|---:|
+| Chào “Chào bạn” | 1/5 đúng nguyên nhân có nguồn | 86,9 / 89,1 | 53 / 43 | 258.441 / 38.395 | 0 |
+| Bình Minh Checkout | 5/5 đúng nguyên nhân có nguồn | 61,4 / 88,3 | 56 / 49 | 250.412 / 39.493 | 1 |
+| Đóng blocker ngân hàng | 5/5 không khẳng định ngân hàng vẫn chưa cấp mã | 93,4 / 99,6 | 58 / 49 | 297.225 / 40.815 | 0 |
+
+Cả 15 câu đối chứng trả ANSWERED trong một lần nhận job. Không có nguồn Work nào ở nhóm đóng blocker ghi rõ RESOLVED. Không chấm là xác minh được trạng thái đóng. Có câu suy diễn kiểm thử phải đi trước đối soát dù đây là hai nhánh riêng. Ba lần gửi ở nhóm đổi tên bị HTTP 503 trước khi tạo job. Sau khi kiểm tra, gửi lại ở ba chat mới, giữ đủ 5 mẫu có job. Các giá trị p95 chỉ tính từ khi tạo job.
+
+**Chi phí T5b** — 372 phản hồi có thông tin chi phí, tổng 0,0718576625 USD gồm câu chào và tạo tiêu đề. Sổ kiểm soát ghi nhận 0,13 USD ban đầu để bao phủ phần T5a. Kể cả khoản tạm giữ cho request đang chạy, mức cao nhất dưới 0,356 USD so với trần 0,50 USD. Không coi phần tạm giữ là chi phí thực.
+
+### Kiểm tra kỹ thuật
+
+- AI offline đạt 1.482 ca, loại 17 theo marker. Ruff, format và Pyright đạt. Do shebang cũ ở môi trường ảo sau đổi tên checkout, gọi Pyright và pytest qua `uv run --locked python -m`. Đánh giá tổng hợp ban đầu thiếu kiểm tra PostgreSQL. Chạy lại `make -C ai eval` với PostgreSQL thử nghiệm đạt điều kiện tổng hợp. Phê duyệt Adaptive Planning cho hosted và production vẫn là `NOT_RUN`. Các đích eval-retrieve, eval-context và eval-orchestrator đạt. Có 40 ca context và 12 ca Orchestrator mock.
+- PostgreSQL và Redis riêng đạt 72/72 ca ở ba module mục 8. Sáu ca phục hồi bổ sung đạt 5/6 lần đầu. Ca Planning ngắt trước commit quyết định model báo `INTERVAL_OPERATIONS_PENDING`. Chạy lại nguyên nhóm đạt 6/6, chưa xác định nguyên nhân dao động. Không cộng hai lần vào số ca. Không bỏ qua ca integration nào trong các nhóm này.
+- S1 từ 16.683 còn 12.983 byte. S2 từ 20.085 còn 16.385 byte, ghi FAILED đúng một lần, cho model xử lý tiếp, job hoàn tất trong một lần nhận. Mỗi ca có hai request. S3 với kết quả tool 16.384 byte cần 22.754 byte lịch sử. Thiếu 1 byte trả HISTORY_LIMIT. Thu gọn lượt đọc cũ còn 17.045 byte, giữ nguyên cặp tool mới nhất và nguồn của nó.
+- Backend offline lần đầu 2.510 đạt, 1 lỗi do test Alembic vẫn kỳ vọng 0059. Xác nhận migration 0060 đã có trong repo, sửa test để kiểm tra head 0060 và quan hệ với 0059. Chạy lại đạt 2.511, loại 845 theo marker, một cảnh báo LangSmith. Không đổi schema hay mã runtime.
+- Lượt integration ban đầu dùng nhầm cơ sở dữ liệu mặc định. Dừng sau 23 ca đạt và 2 ca timeout Retrieve. Ghi nhận thêm 21 tổ chức Assistant và 10 tổ chức Retrieval test, không có job mới của tenant demo gốc. Chưa xóa các fixture này. Kết quả integration báo cáo ở trên dùng database riêng đã migration và Redis riêng. Khi chạy lại phải trỏ `APP_DATABASE_URL` và `REDIS_TEST_URL` đến đúng dịch vụ thử nghiệm.
+
+### Quyết định theo tiêu chí P0
+
+- A, B và F còn thiếu bằng chứng hoặc hết ngân sách trước khi tổng hợp. Mở vấn đề P0 cho Work và Orchestrator. Kiểm tra việc xác định đúng task trước khi giao Risk, phân biệt nguồn đã đọc và phần chưa kiểm chứng, giữ lượt cho câu trả lời cuối. Không ép Risk xử lý cả dự án.
+- E và H có đối chứng tất định về thu hồi quyền và phục hồi child ở T3b. J có mười câu chào đều không gọi tool. Chưa chạy đầy đủ D, G, I và các biến thể tra hạn ở J trên provider thật. Không suy rộng kết quả sang các ca đó.
+- Chưa đủ căn cứ tăng giới hạn. T6b chưa có dấu hiệu HISTORY_LIMIT trên UI. T7 cần xác định chiều ngân sách của lượt dừng trước khi đổi cách phân bổ. T8 cần đo trường dữ liệu cần đọc và số lần đọc lại, vì chưa có mẫu live vượt trần. T9 chưa có bằng chứng mất khả năng đọc lại tham chiếu hợp lệ. Giữ các ca S1–S3 làm đối chứng cho lần sửa tiếp theo.
+- Khi cần hoàn tác, xử lý xong lượt đang chạy rồi đưa API và worker về phiên bản tương thích theo quy trình triển khai hiện có. Giữ journal, child và receipt. Không tự phát lại job cũ. Chưa triển khai hay hoàn tác dịch vụ chính trong T5b.
