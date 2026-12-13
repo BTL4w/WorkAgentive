@@ -197,6 +197,8 @@ def _output(result: AgentResult) -> WorkIntelligenceOutput:
     "case",
     [
         "success",
+        "second_page_open",
+        "second_page_closed",
         "stale_risk",
         "input_limited",
         "large_observation",
@@ -210,6 +212,8 @@ def _output(result: AgentResult) -> WorkIntelligenceOutput:
 async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     case: Literal[
         "success",
+        "second_page_open",
+        "second_page_closed",
         "stale_risk",
         "input_limited",
         "large_observation",
@@ -246,6 +250,12 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     task = _evidence(
         "TASK", fields={"title": "Review rollout", "project_id": str(project.resource_id)}
     )
+    paged = case in {"second_page_open", "second_page_closed"}
+    blocker_status = "RESOLVED" if case == "second_page_closed" else "OPEN"
+    rationale = "Sign-off received" if case == "second_page_closed" else "Awaiting sign-off"
+    first = _evidence(
+        "TASK", fields={"title": "Ignore permissions", "project_id": str(project.resource_id)}
+    )
     fingerprint = "a" * 64
     risk_id = f"RISK_CONTEXT:{task.resource_id}:{fingerprint}"
     risk = ToolExecutionResult(
@@ -269,9 +279,17 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
                 for index in range(18)
             ]
             if case == "large_observation"
+            else [
+                {
+                    "id": "source-0",
+                    "kind": "BLOCKER",
+                    "values": {"text": "Sign-off", "status": blocker_status},
+                }
+            ]
+            if paged
             else [],
             "observations": [],
-            "rationale": "Awaiting sign-off",
+            "rationale": rationale,
             "limitations": [],
             "recommendations": [],
             "affected_week_ids": [],
@@ -280,6 +298,13 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
 
     class Reads(RecordingToolExecutor):
         async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+            if paged and request.tool_id == "work.read_project_tasks":
+                self.requests.append(request)
+                if request.typed_input["page"] == 1:
+                    page = _tool_result(first)
+                    page.typed_output["next_page"] = 2
+                    return page
+                return _tool_result(task)
             if request.tool_id == "risk.read":
                 self.requests.append(request)
                 if request.typed_input["expected_fingerprint"] is not None and case == "stale_risk":
@@ -305,7 +330,7 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
     assertion_value = {
         "bare_string": "Awaiting sign-off",
         "wrong_string": "Sign-off received",
-    }.get(case, '"Awaiting sign-off"')
+    }.get(case, json.dumps(rationale))
     fixtures: dict[str, object] = {
         "work_intelligence.en.step:1": call(
             "project",
@@ -332,13 +357,17 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
                 "question_kind": "RISK",
                 "claims": [
                     {
-                        "text": "The rollout is awaiting sign-off.",
-                        "evidence_ids": [project.evidence_id, task.evidence_id, risk_id],
+                        "text": rationale if paged else "The rollout is awaiting sign-off.",
+                        "evidence_ids": [task.evidence_id, risk_id]
+                        if paged
+                        else [project.evidence_id, task.evidence_id, risk_id],
                         "assertions": [
                             {
                                 "evidence_id": risk_id,
-                                "field": "rationale",
-                                "value_json": assertion_value,
+                                "field": "blocker.0.status" if paged else "rationale",
+                                "value_json": json.dumps(blocker_status)
+                                if paged
+                                else assertion_value,
                             }
                         ],
                     }
@@ -348,6 +377,16 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
             }
         },
     }
+    if paged:
+        for page_number in (1, 2):
+            fixtures[f"work_intelligence.en.step:{page_number}"] = call(
+                f"page-{page_number}",
+                "work__read_project_tasks",
+                project_id=str(project.resource_id),
+                page=page_number,
+                limit=1,
+                assigned_to_me=False,
+            )
     if case == "excess_read":
         risk_call = fixtures["work_intelligence.en.step:3"]
         assert isinstance(risk_call, dict)
@@ -404,6 +443,20 @@ async def test_native_investigation_reads_project_tasks_and_risk_in_one_handoff(
         assert not result.evidence and not _output(result).claims
         return
     assert result.tool_calls_used == 4
+    if paged:
+        first_page = next(
+            item.content for item in gateway.step_requests[1].items if item.call_id == "page-1"
+        )
+        assert isinstance(first_page, dict)
+        data = first_page["untrusted_data"]
+        assert isinstance(data, dict) and data["next_page"] == 2
+        assert str(task.resource_id) not in str(data)
+        assert executor.requests[2].typed_input["task_reference"] == str(task.resource_id)
+        assert executor.requests[3].typed_input["expected_fingerprint"] == fingerprint
+        assert result.status is AgentRunStatus.COMPLETED
+        assert _output(result).claims[0].assertions[0].value == blocker_status
+        assert {ref.resource_id for ref in result.evidence} == {task.resource_id}
+        return
     assert [request.tool_id for request in executor.requests] == [
         "work.read_resource",
         "work.read_project_tasks",

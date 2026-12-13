@@ -3,6 +3,7 @@
 import json
 import logging
 import traceback
+from collections.abc import Callable
 from typing import Literal, cast
 
 import httpx
@@ -472,8 +473,12 @@ async def test_unbounded_schema_fails_before_provider_creation() -> None:
 @pytest.mark.parametrize("with_call", [False, True])
 @pytest.mark.parametrize("max_output_tokens", [120, None])
 async def test_installed_sdk_sends_strict_stateless_payload_offline(
-    with_call: bool, max_output_tokens: int | None, monkeypatch: pytest.MonkeyPatch
+    with_call: bool,
+    max_output_tokens: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
 ) -> None:
+    wire_sizes: list[int] = []
     captured: list[dict[str, object]] = []
 
     class DocumentedSection(BaseModel):
@@ -496,6 +501,7 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
 
     def respond(req: httpx.Request) -> httpx.Response:
         assert req.url.path.endswith("/chat/completions")
+        wire_sizes.append(len(req.content))
         captured.append(json.loads(req.content))
         return httpx.Response(
             200,
@@ -574,6 +580,10 @@ async def test_installed_sdk_sends_strict_stateless_payload_offline(
         else:
             assert result.final == Answer(text="ok")
     assert len(captured) == 1
+    (wire_bytes,) = wire_sizes
+    request_bytes = len(req.model_dump_json(exclude_none=True).encode())
+    assert wire_bytes > 0 and request_bytes > 0
+    record_property("sdk_bytes", (request_bytes, wire_bytes))
     payload = captured[0]
     assert payload["model"] == "configured-model"
     assert payload["parallel_tool_calls"] is False

@@ -69,6 +69,26 @@ class PlanningSnapshot:
         return None
 
 
+async def _seed_manager(
+    engine: AsyncEngine, organization_id: UUID, membership_id: UUID
+) -> AuthenticatedActor:
+    async with engine.begin() as connection:
+        await seed_members(connection, ((organization_id, membership_id),))
+        user_id = await connection.scalar(
+            text("SELECT user_id FROM memberships WHERE id=:id"), {"id": membership_id}
+        )
+    assert isinstance(user_id, UUID)
+    return AuthenticatedActor(
+        user_id=user_id,
+        email="actor@example.test",
+        display_name="Minh",
+        membership_id=membership_id,
+        organization_id=organization_id,
+        organization_name="Pilot",
+        role=MembershipRole.MANAGER,
+    )
+
+
 async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads() -> None:
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
@@ -85,21 +105,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
     )
     engine = create_database_engine(settings)
     try:
-        async with engine.begin() as connection:
-            await seed_members(connection, ((organization_id, membership_id),))
-            user_id = await connection.scalar(
-                text("SELECT user_id FROM memberships WHERE id=:id"), {"id": membership_id}
-            )
-        assert isinstance(user_id, UUID)
-        actor = AuthenticatedActor(
-            user_id=user_id,
-            email="actor@example.test",
-            display_name="Minh",
-            membership_id=membership_id,
-            organization_id=organization_id,
-            organization_name="Pilot",
-            role=MembershipRole.MANAGER,
-        )
+        actor = await _seed_manager(engine, organization_id, membership_id)
         sessions = create_session_factory(engine)
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
@@ -252,6 +258,321 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
             actor=actor, conversation_id=separate, include_context_usage=True
         )
         assert other.context_usage is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("overflow", [False, True], ids=["compact", "still-too-large"])
+async def test_worker_large_work_result(
+    overflow: bool, monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None]
+) -> None:
+    """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
+    from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        CandidateBackends,
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+        register_candidate_specialists,
+    )
+    from app.modules.assistant.domain.session import SessionError
+    from work_management_ai.evaluation.work_observation import work_observation
+    from work_management_ai.runtime import delegation
+    from work_management_ai.runtime.contracts import (
+        AgentHandoffV2,
+        AgentRunStatus,
+        ContextReference,
+        GoalDirectedAgentResult,
+    )
+    from work_management_ai.runtime.tool_pipeline import tool_output_size_bytes
+    from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+
+    organization_id, membership_id = uuid4(), uuid4()
+    settings = Settings(
+        environment="test",
+        ai_provider="mock",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(organization_id,),
+    )
+    engine = create_database_engine(settings)
+    try:
+        actor = await _seed_manager(engine, organization_id, membership_id)
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLAssistantTransactionFactory(sessions)
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        artifacts = build_candidate_artifacts()
+        admission = DriverAdmission(settings, artifacts)
+        service = AssistantService(
+            transaction_factory=transactions,
+            planning_snapshot=PlanningSnapshot(),
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=admission,
+        )
+        conversation = await service.create_conversation(
+            actor=actor, locale="en", title="Work", request_id="work", idempotency_key="work"
+        )
+        submitted = await service.post_message(
+            actor=actor,
+            conversation_id=conversation.conversation.id,
+            message="Check blockers",
+            locale="en",
+            card_action=None,
+            if_match_version=None,
+            request_id="read",
+            idempotency_key="read",
+        )
+        key = f"orchestrator.tool_loop:{submitted.run.id}"
+        responses: tuple[dict[str, JsonValue], ...] = (
+            {
+                "tool_call": {
+                    "call_id": "work",
+                    "name": "delegate_agent",
+                    "arguments": {
+                        "agent_id": "work_intelligence",
+                        "objective": "Check blockers",
+                        "context_ref_ids": [],
+                        "constraints": [],
+                        "expected_result": "Evidence",
+                    },
+                }
+            },
+            {
+                "final": {
+                    "outcome": "ANSWER",
+                    "summary": "Partial evidence.",
+                    "blocks": [
+                        {
+                            "kind": "text",
+                            "text": "More investigation is needed.",
+                            "citations": [],
+                        }
+                    ],
+                    "artifact_state": "NONE",
+                    "stop_reason": "ANSWERED",
+                }
+            },
+        )
+        gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
+        registry, _ = build_agent_registry()
+        register_candidate_specialists(registry, retrieval_enabled=False)
+        pin = next(p for p in artifacts.specialist_pins if p.reference == "work_intelligence")
+        dispatches: list[str] = []
+        sizes: list[tuple[int, int]] = []
+        allowed: tuple[ContextReference, ...] = ()
+        compact = delegation._compact_work_references  # pyright: ignore[reportPrivateUsage]
+
+        def measure(value: DelegateAgentOutputV2) -> DelegateAgentOutputV2:
+            result = compact(value)
+            sizes.append((tool_output_size_bytes(value), tool_output_size_bytes(result)))
+            return result
+
+        monkeypatch.setattr(delegation, "_compact_work_references", measure)
+
+        async def verify(current: AuthenticatedActor, ref: ContextReference) -> bool:
+            return current.membership_id == membership_id and ref in allowed
+
+        async def backends(
+            candidate_actor: AuthenticatedActor,
+            scope: RunScope,
+            job: AssistantJob,
+            recorder: PostgreSQLExecutionRecorder,
+            root_id: UUID,
+            access: CandidateAccess,
+            projector: ExplorationProjector,
+            locale: Literal["vi", "en"],
+        ) -> CandidateBackends:
+            nonlocal allowed
+            sample = work_observation(scope, 16_683)
+            if overflow:
+                sample = work_observation(
+                    scope, 16_683 + 16_385 - tool_output_size_bytes(compact(sample))
+                )
+            allowed = sample.evidence
+
+            class Work:
+                async def run(self, handoff: AgentHandoffV2) -> GoalDirectedAgentResult:
+                    dispatches.append(handoff.idempotency_key)
+                    return GoalDirectedAgentResult(
+                        agent_id=sample.agent_id,
+                        agent_version=sample.agent_version,
+                        status=AgentRunStatus.COMPLETED,
+                        resolved_action=sample.resolved_action,
+                        typed_output=sample.typed_output,
+                        evidence=sample.evidence,
+                        stop_reason=sample.stop_reason,
+                    )
+
+            delegate = DelegationAdapterV2(
+                scope=scope,
+                parent_agent_run_id=root_id,
+                actor_role=candidate_actor.role.value,
+                locale=locale,
+                timezone="UTC",
+                agent_registry=registry,
+                specialist_pins=(pin,),
+                references=CandidateReferences(access, projector),
+                runners={
+                    AgentId.WORK_INTELLIGENCE: PostgreSQLGoalSpecialistRunner(
+                        recorder=recorder,
+                        harness=Work(),
+                        pin=pin,
+                    )
+                },
+                tool_registry=artifacts.tools,
+            )
+            return CandidateBackends(
+                {
+                    "delegate_agent@2": BackendDelegationTool(
+                        actor=candidate_actor, adapter=delegate
+                    )
+                },
+                specialists=lambda _: delegate.available_specialists(),
+            )
+
+        executor = ToolLoopTurnExecutor(
+            sessions=sessions,
+            transactions=transactions,
+            actors=actors,
+            admission=admission,
+            artifacts=artifacts,
+            gateway=gateway,
+            backend_factory=backends,
+            specialist_registry=registry,
+            reference_check=verify,
+        )
+        execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+        errors: list[str] = []
+        attempts: list[tuple[int, str, str | None]] = []
+
+        async def execute(*, job: AssistantJob, worker_id: str) -> None:
+            try:
+                await execution.execute(job=job, worker_id=worker_id)
+            except Exception as error:
+                leaf: BaseException = error
+                while isinstance(leaf, BaseExceptionGroup):
+                    leaf = cast(BaseExceptionGroup[BaseException], leaf).exceptions[0]
+                errors.append(type(leaf).__name__)
+                if isinstance(leaf, SessionError) and leaf.args == ("INTERVAL_OPERATIONS_PENDING",):
+                    errors[-1] += ":INTERVAL_OPERATIONS_PENDING"
+                raise
+
+        worker = AssistantJobService(
+            transaction_factory=transactions, handler=execute, organization_scopes={organization_id}
+        )
+        params = {"run": submitted.run.id}
+        job_state = None
+        for _ in range(submitted.job.max_attempts):
+            assert await worker.run_once(worker_id="work-test", organization_id=organization_id)
+            async with engine.begin() as connection:
+                job_state = (
+                    await connection.execute(
+                        text(
+                            "SELECT status,attempt_count,safe_error_code FROM assistant_jobs "
+                            "WHERE orchestration_run_id=:run"
+                        ),
+                        params,
+                    )
+                ).one()
+                attempts.append(
+                    (job_state.attempt_count, job_state.status, job_state.safe_error_code)
+                )
+                # Advance only this fixture's retry clock without touching the lease.
+                if job_state.status != "QUEUED":
+                    break
+                await connection.execute(
+                    text(
+                        "UPDATE assistant_jobs SET available_at=now() "
+                        "WHERE orchestration_run_id=:run"
+                    ),
+                    params,
+                )
+        async with engine.connect() as connection:
+            events = (
+                await connection.execute(
+                    text(
+                        "SELECT kind,settlement_status,safe_code "
+                        "FROM orchestration_session_events "
+                        "WHERE orchestration_run_id=:run ORDER BY sequence"
+                    ),
+                    params,
+                )
+            ).all()
+            children = (
+                await connection.execute(
+                    text(
+                        "SELECT id,parent_agent_run_id,status FROM agent_runs "
+                        "WHERE orchestration_run_id=:run "
+                        "AND agent_id='work_intelligence'"
+                    ),
+                    params,
+                )
+            ).all()
+            handoffs = (
+                await connection.execute(
+                    text(
+                        "SELECT operation_id,closed FROM orchestration_usage "
+                        "WHERE orchestration_run_id=:run "
+                        "AND kind='HANDOFF'"
+                    ),
+                    params,
+                )
+            ).all()
+        assert job_state is not None
+        (child,) = children
+        (handoff,) = handoffs
+        assert child.status == "COMPLETED"
+        assert child.parent_agent_run_id is not None
+        assert len(dispatches) == 1
+        assert len(sizes) == len(attempts)
+        assert len(set(sizes)) == 1
+        settlements = [e.settlement_status for e in events if e.settlement_status]
+
+        # One physical dispatch. Worker retries only replay the saved child.
+        record_property(
+            "work_dispatch",
+            {
+                "case": "S2" if overflow else "S1",
+                "run": str(submitted.run.id),
+                "parent": str(child.parent_agent_run_id),
+                "child": str(child.id),
+                "operation": str(handoff.operation_id),
+                "output_bytes_before": sizes[0][0],
+                "output_bytes_after": sizes[0][1],
+                "safe_codes": [e.safe_code for e in events if e.safe_code],
+                "attempts": attempts,
+                "errors": errors,
+                "settlements": settlements,
+                "model_requests": len(gateway.step_requests),
+            },
+        )
+        if overflow:
+            assert sizes[0][1] == 16_385
+            if job_state.status == "FAILED":
+                assert len(attempts) == submitted.job.max_attempts
+                assert all(code == "ASSISTANT_EXECUTION_FAILED" for _, _, code in attempts)
+                assert len(gateway.step_requests) == 1
+                assert not handoff.closed
+                assert not settlements
+                assert [(e.kind, e.safe_code) for e in events if e.safe_code] == [
+                    ("tool.denied", "TOOL_OUTPUT_LIMIT")
+                ]
+                assert errors == ["SessionError:INTERVAL_OPERATIONS_PENDING"] * len(attempts)
+                pytest.xfail("T2: started Work invocation has no FAILED settlement")
+            assert settlements == ["FAILED"]
+        else:
+            assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
+            assert settlements == ["COMPLETED"]
+            assert len(allowed) == 13
+            assert all(
+                str(ref.reference_id) in gateway.step_requests[-1].model_dump_json()
+                for ref in allowed
+            )
+        assert handoff.closed
+        assert attempts == [(1, "COMPLETED", None)]
+        assert not errors
+        assert len(gateway.step_requests) == 2
+        gateway.assert_complete()
     finally:
         await engine.dispose()
 

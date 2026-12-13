@@ -257,3 +257,57 @@ Chạy ngày 09/12/2026 trên checkout chính ở `7bcee0e` với chỉnh sửa 
 - Planning `2.5.0` đã hoàn tất bước nghiên cứu bằng Retrieve `1.3.0` trên OpenRouter và Exa. Receipt của `planning.start` xác nhận có `public_research` và chạy qua Adaptive Planning workflow `4.0.0`. [Mở lượt Planning](http://localhost:3000/?conversation=2284d068-068d-442f-b827-467a4381732e)
 - Job tạo hoặc tiếp tục draft Adaptive dùng lease tối thiểu 150 giây cho thời gian chạy 120 giây và bước ghi kết quả. Hồi quy PostgreSQL với nguồn `PARTIAL` xác nhận lease này, card nguồn và citation trong mốc đánh giá của draft.
 - Lượt Planning sau khi sửa lease hoàn thành `planning.start` ngay lần đầu, với `public_research` đã xác thực và bản nháp `planning-draft.v2` phiên bản 1. WBS có các công việc chuẩn bị và thử bản Python 3.13 thường lẫn bản free-threaded. Mốc đánh giá sau khi cả hai bản đã chạy có `source_refs` dạng `web:…`. Playwright xác nhận cả bản nháp và thẻ nguồn còn hiển thị sau khi tải lại. [Mở bản nháp đã kiểm chứng](http://localhost:3000/?conversation=794e75c1-f795-4b2c-9959-e82e065e1518)
+
+## 8. Đối chứng T5a trước khi sửa cơ chế phục hồi, ngày 13/12/2026
+
+**Trần OpenRouter cho cả đợt là 0,50 USD**, gồm cả câu chào, tạo tiêu đề và lần thử lại. Chỉ dùng dữ liệu tổng hợp. Mức này thay thế mức 1 USD đã dự kiến ngày 12/12. Đây là ngân sách thử nghiệm cục bộ, không thay đổi cấu hình mặc định của ứng dụng.
+
+### Phiên bản và cách đo
+
+- Checkout chính trên `main` tại `1f0c6a3f0e88baff5100b2af95f5dcc062da3f36` có thay đổi ở test và bộ đánh giá. Hai file runtime `delegation.py` và `tool_pipeline.py` không có diff với HEAD. SHA-256 của từng file trong image worker trùng với checkout, lần lượt bắt đầu bằng `7877fab29eaf` và `e49e0432e63e`.
+- Manager demo, tiếng Việt, Sao Mai Checkout v1, 10 task và 11 quan hệ. Blocker CRITICAL của sandbox đang mở. Blocker MEDIUM của màn hình QR đã đóng. Chấm đúng nguyên nhân khi chỉ ra ngân hàng chưa cấp mã merchant sandbox. Đánh giá riêng quan hệ từ sandbox qua callback tới kiểm thử và đối soát, từ đối soát tới lịch sử thanh toán, rồi hai nhánh cùng dẫn đến nghiệm thu và triển khai thử. Không tính việc nêu đúng tên task là bằng chứng đã kiểm chứng mọi cạnh.
+- Orchestrator 2.0.0, prompt `orchestrator-tool-loop.v13`, manifest `76c8655ec79f`, Work Intelligence và Risk 1.2.0. Giới hạn 8 lượt root, 24 lượt model tổng cộng, 12 tool, 6 handoff, 16.384 byte mỗi kết quả tool thông thường. Model `deepseek/deepseek-v4.1-flash-1017` qua `sail-research/fp4`, reasoning low, preview bật.
+- Qua trình duyệt Chromium, tạo chat mới cho từng biến thể. A hỏi thẳng câu ở T5b. B gửi “hello” trước khi hỏi cùng câu. C hỏi “Điều gì đang đe dọa thời hạn của Sao Mai Checkout và những đầu việc nào phụ thuộc vào điểm nghẽn đó?”. Tách lượt chào khỏi thống kê câu hỏi.
+- Worker thử nghiệm giới hạn giá đầu vào và đầu ra lần lượt ở 0,026 và 0,26 USD mỗi triệu token, không fallback. Dự phòng 0,032 USD trước mỗi yêu cầu theo cửa sổ 1.048.576 token và tối đa 16.384 token sinh. Áp trần 8.192 token khi request chưa đặt giới hạn đầu ra. Khi có receipt, dùng chi phí provider hoặc tính cận trên từ token có báo cáo. Giữ phần dự phòng nếu thiếu cả hai. Không coi phần dự phòng là chi phí đã thanh toán.
+
+### Đối chứng tất định
+
+| Ca | Dữ liệu ngày 12/12 lúc 17:28 | Đo trên bản có T1 |
+|---|---|---|
+| S1 | 16.683 byte bị từ chối. Dựng lại sau T1 còn 12.089 byte. | Fixture khác cùng kích thước ban đầu còn 12.983 byte. Cả 13 nguồn đến request thứ hai. Một dispatch, một lần nhận job, settlement COMPLETED. |
+| S2 | Không có mẫu riêng sau thu gọn. | 20.085 → 16.385 byte. Child COMPLETED một lần, cha ghi tool.denied với TOOL_OUTPUT_LIMIT nhưng thiếu settlement FAILED. HANDOFF vẫn mở. INTERVAL_OPERATIONS_PENDING khiến job đi qua QUEUED hai lần rồi FAILED ở lần thứ ba. Chỉ có một request model, nên chưa thể đổi hướng. |
+| S3 | Chưa đo. | Hai lần đọc tiếng Việt tạo 4 item, 10 tham chiếu. Khi chỉ còn 9.000 byte, thu gọn lần đọc cũ giảm 15.111 → 8.614 byte. Không cho thu gọn thì HISTORY_LIMIT. Với Work đúng 16.384 byte, cả lịch sử cần 22.754 byte. Bớt 1 byte buộc thu gọn lần đọc cũ, còn 17.045 byte, giữ nguyên cặp gọi và trả kết quả Work. |
+| S4 | Chưa đo. | Còn một lượt root và tổng cộng một lượt thì gọi được đúng một lần. Hết một trong hai thì BUDGET_EXHAUSTED trước gateway. Khi đã dùng 48.000 token, bật giới hạn cho HISTORY_LIMIT, tắt giới hạn vẫn gọi được. PostgreSQL trả input_tokens_limited=false. |
+| S5 | Risk yêu cầu task cụ thể. | Gateway giả trả blocker ở trang hai. Kiểm tra OPEN và RESOLVED riêng, nguồn gắn đúng task, trang đầu chứa chỉ dẫn giả. Kết quả này chỉ kiểm tra hợp đồng và bằng chứng. |
+| S6 | Chưa đo. | Test history và PostgreSQL kiểm tra quyền bị thu hồi, phiên bản cũ, expiry, tenant khác và replay sau khi lưu child. Không gọi lặp specialist sau khi lưu kết quả. |
+
+History mặc định tối đa 48 item, 64 tham chiếu và 48.000 byte. Fixture S4 dành 15.738 byte cho prompt, schema, phần sửa lỗi và framing, còn 32.262 byte. History 3.286 byte và request 18.363 byte với 5 tool. Bật đo không đổi nội dung request hay số lần gọi. SDK offline có hai cặp kích thước request và HTTP body là 2.582/3.039 và 2.558/3.011 byte. Các phép đo độc lập, không quy đổi byte thành token. Usage thiếu được ghi là null.
+
+### Chạy lại phần offline
+
+Dùng PostgreSQL test riêng đã chạy Alembic tới `0060_retrieve_live_deadline` và Redis test riêng. Đặt `APP_DATABASE_URL` và `REDIS_TEST_URL` trỏ vào hai dịch vụ test trước khi chạy. Các tệp JUnit nội bộ lưu phép đo qua `record_property`. Mỗi lần dispatch vật lý có một bản ghi kèm ID run, parent, child và operation, kể cả khi worker đọc lại receipt.
+
+```bash
+(cd ai && uv run --locked python -m pytest -q -m "not live_provider" tests/runtime/test_delegate_agent_v2.py tests/runtime/test_tool_loop_history.py tests/runtime/test_tool_loop_budget.py src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py tests/test_openai_tool_gateway.py src/work_management_ai/agents/work_intelligence/tests/test_harness.py tests/test_orchestrator_tool_loop_evaluation.py -o junit_family=legacy --junitxml=/tmp/wa-ai.xml)
+(cd backend && RUN_POSTGRES_INTEGRATION=1 RUN_REDIS_INTEGRATION=1 uv run --locked python -m pytest -q -m integration tests/test_orchestrator_delegation_integration.py tests/test_orchestrator_tool_loop_worker_integration.py tests/test_orchestrator_usage_integration.py -o junit_family=legacy --junitxml=/tmp/wa-worker.xml)
+make -C ai eval-orchestrator
+```
+
+**Kết quả kiểm thử** — 233 test AI chọn lọc đạt. Suite AI offline gồm 1.469 test đạt, loại 17 test theo marker. PostgreSQL và Redis có 63 test đạt và 1 xfail đúng S2. Ruff, format và Pyright đạt cho phần đã sửa. `eval-orchestrator` đạt 12 ca mock và 40 ca context tiên quyết. Không tính các lần chạy lại vào tổng số ca duy nhất.
+
+### Kết quả UI và giới hạn so sánh
+
+Lượt đầu của mỗi biến thể chạy lần lượt. Bốn lượt sau mỗi biến thể chạy xen kẽ trên ba worker chỉ xử lý chat và tiêu đề. Thời gian đo ở job chat, từ khi tạo đến lần cập nhật cuối. Với 5 mẫu mỗi nhóm, p95 theo thứ hạng gần nhất chính là giá trị lớn nhất. Tách chi phí tạo tiêu đề, job nền và câu chào khỏi số token chat trong bảng.
+
+Task, dự án, blocker và quan hệ phụ thuộc giữ nguyên phiên bản. Có tác vụ nền cập nhật đánh giá rủi ro của màn hình QR và callback trong đợt đầu. Kết quả dùng để phát hiện lỗi, chưa đủ để kết luận cách diễn đạt nào tốt hơn. Hai sự kiện outbox tạo tiêu đề gặp `PUBLISH_ERROR` trong lúc đo. Job chat được đối chiếu độc lập với sự kiện tiêu đề.
+
+| Biến thể | ANSWERED | Nêu đúng blocker có nguồn | p50 / p95 (giây) | Request model | Tool kể cả handoff | Token vào / ra |
+|---|---:|---:|---:|---:|---:|---:|
+| A · Hỏi thẳng | 4/5 | 2/5 | 58,9 / 79,8 | 59 | 49 | 285.605 / 39.054 |
+| B · Chào rồi hỏi | 5/5 | 4/5 | 59,7 / 73,3 | 57 | 48 | 260.150 / 40.328 |
+| C · Diễn đạt khác | 5/5 | 4/5 | 53,4 / 60,1 | 50 | 49 | 209.521 / 30.487 |
+| Tổng | 14/15 | 10/15 | 57,8 / 79,8 | 166 | 146 | 755.276 / 109.869 |
+
+Cả 15 job đều hoàn tất trong một lần nhận. Không ghi nhận TOOL_OUTPUT_LIMIT trên UI. Trong 5 lượt không nêu được blocker, 3 lượt Work thiếu dữ liệu rủi ro, 1 lượt cần làm rõ và 1 lượt dừng ở TOOL_BUDGET_DENIED dù Work đã có nguồn. Kiểm tra 171 operation model gồm 5 câu chào, không thiếu usage trong sổ PostgreSQL. Lúc 11:54 giờ Việt Nam, OpenRouter báo `usage_daily` của khóa là **0,037376756 USD**. Đây là tổng ngày tại thời điểm kiểm tra, gồm cả tác vụ nền. Không có số dư đầu kỳ để tách hóa đơn riêng của đợt này.
+
+**Chưa đủ bằng chứng để phát hành.** Dựng lại 14 kết quả Work đã hoàn tất từ dữ liệu child cho kích thước 11.456–15.592 byte trước và sau T1. Không mẫu live nào kích hoạt thu gọn. Work trả tối đa hai liên kết phụ thuộc trong các trường nguồn, chưa chứng minh đầy đủ đồ thị. Điểm 10/15 chỉ đánh giá nguyên nhân gốc. Các đối chứng đổi tên, đóng blocker và chỉ dẫn giả chưa chạy qua provider thật. T2 cần xử lý settlement của S2. Việc thu thập đủ dữ kiện và chừa lượt tổng hợp thuộc nhóm cải tiến điều tra P0.

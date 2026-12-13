@@ -455,6 +455,8 @@ async def test_child_pool_conservation_and_aggregate_request_25(journal: Journal
     await store.allocate_child(scope, allocation, lease=lease)
     remaining = await store.remaining(scope)
     assert remaining.available.total_model_requests == 0
+    assert not remaining.input_tokens_limited
+    assert remaining.available.root_model_requests == 0
     assert remaining.usage.total_model_requests == 0
     with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
         await store.allocate_child(

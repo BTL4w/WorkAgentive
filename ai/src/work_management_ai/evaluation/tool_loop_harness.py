@@ -305,7 +305,13 @@ class InMemoryBudget:
                 output_tokens=outputs,
             ),
             available=ToolLoopUsage(
-                root_model_requests=max(0, self.limits.root_model_requests - self.root_calls),
+                root_model_requests=max(
+                    0,
+                    min(
+                        self.limits.root_model_requests - self.root_calls,
+                        self.limits.total_model_requests - self.total_calls,
+                    ),
+                ),
                 total_model_requests=max(0, self.limits.total_model_requests - self.total_calls),
                 total_tool_calls=max(0, self.limits.total_tool_calls - self.tool_calls),
                 handoffs=max(0, self.limits.handoffs - self.handoffs),

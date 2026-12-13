@@ -1,6 +1,7 @@
 """Replay canonical pairs without tools, hidden reasoning or stale authority."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -112,6 +113,7 @@ class Fixture:
         *,
         batch: dict[str, object] | None = None,
         tool_reference: str = "assignment.analyze_workload@1",
+        tool_version: str = "1.0.0",
     ) -> tuple[InvocationDescriptor, PayloadReference]:
         body: dict[str, object] = {"kind": "TOOL_ARGUMENTS", "arguments": {"member": "Lan"}}
         if batch is not None:
@@ -121,7 +123,7 @@ class Fixture:
             invocation_id=uuid4(),
             call_id=f"call_{len(self.records)}",
             tool_reference=tool_reference,
-            tool_version="1.0.0",
+            tool_version=tool_version,
             arguments_fingerprint=args.fingerprint,
         )
         self.event("tool.requested", invocation=descriptor, payload_ref=args)
@@ -460,7 +462,46 @@ async def test_default_budget_compacts_fewer_than_twelve_large_reads() -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_input_bytes_compacts_large_reads_below_item_and_reference_limits() -> None:
+async def test_work_at_tool_limit_still_needs_history_space(
+    record_property: Callable[[str, object], None],
+) -> None:
+    from work_management_ai.evaluation.work_observation import work_observation
+    from work_management_ai.runtime.tool_pipeline import tool_output_size_bytes
+
+    f = Fixture()
+    older, _, _ = f.context_pair("Dự án trước", source="ắ" * 1600)
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="work")
+    f.checkpoint = f.checkpoint.model_copy(
+        update={"tool_versions": (*f.checkpoint.tool_versions, pin)}
+    )
+    call, payload = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    output = work_observation(f.scope, 16_384)
+    assert tool_output_size_bytes(output) == 16_384
+    f.payloads.values[payload.payload_id] = {
+        "kind": "TOOL_RESULT",
+        "output": output.model_dump(mode="json"),
+        "references": [ref.model_dump(mode="json") for ref in output.evidence],
+    }
+    full = await f.project()
+    assert full.status == "READY"
+    size = model_history_bytes(full.items)
+    assert size > 16_384
+    assert (await f.project(available_input_bytes=size - 1)).status == "HISTORY_LIMIT"
+    compact = await f.project(
+        available_input_bytes=size - 1, compactable_tools=frozenset({older.tool_reference})
+    )
+    assert compact.status == "READY"
+    assert compact.compacted_call_ids == (older.call_id,)
+    assert compact.items[-2:] == full.items[-2:]
+    assert compact.items[-1].call_id == call.call_id
+    assert set(output.evidence).issubset(compact.evidence)
+    record_property("work_history_bytes", (size, model_history_bytes(compact.items)))
+
+
+@pytest.mark.asyncio
+async def test_live_input_bytes_compacts_large_reads_below_item_and_reference_limits(
+    record_property: Callable[[str, object], None],
+) -> None:
     f = Fixture()
     first, _, _ = f.context_pair("Dự án đầu", count=3, source="ắ" * 1600)
     latest, _, _ = f.context_pair("Dự án mới", count=3, source="ề" * 1600)
@@ -474,6 +515,11 @@ async def test_live_input_bytes_compacts_large_reads_below_item_and_reference_li
     assert model_history_bytes(baseline.items) > available
     assert history.status == "READY" and history.compacted_call_ids == (first.call_id,)
     assert history.items[-1].call_id == latest.call_id
+    record_property(
+        "history_bytes", (model_history_bytes(baseline.items), model_history_bytes(history.items))
+    )
+    blocked = await f.project(available_input_bytes=available)
+    assert blocked.status == "HISTORY_LIMIT"
     assert model_history_bytes(history.items) <= available
 
 

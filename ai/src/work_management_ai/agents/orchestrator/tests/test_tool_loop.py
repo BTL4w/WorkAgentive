@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from importlib.resources import files
 from typing import Any, Literal, cast
@@ -1799,6 +1800,99 @@ async def test_unavailable_active_context_never_reaches_model(
 
 
 # --- 11) Recovery replays overflow reads & rejects fake report revisions / stale refs ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limited", "used", "root_left", "total_left", "expected"),
+    [
+        (True, 0, 1, 1, "ANSWER_READY"),
+        (False, 48_000, 1, 1, "ANSWER_READY"),
+        (True, 48_000, 1, 1, "HISTORY_LIMIT"),
+        (False, 0, 1, 0, "BUDGET_EXHAUSTED"),
+        (False, 0, 0, 1, "BUDGET_EXHAUSTED"),
+    ],
+)
+async def test_context_measurements_do_not_change_request(
+    limited: bool,
+    used: int,
+    root_left: int,
+    total_left: int,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+    from work_management_ai.runtime.run_budget import RemainingBudget
+    from work_management_ai.runtime.session_history import ModelHistory, model_history_bytes
+
+    class Balance(InMemoryBudget):
+        async def remaining(self, scope: RunScope) -> RemainingBudget:
+            remaining = await super().remaining(scope)
+            return remaining.model_copy(update={"input_tokens_limited": limited})
+
+    async def run(measure: bool, scope: RunScope | None) -> tuple[RunScope, tuple[str, ...]]:
+        orch, value, scope, lease, gateway, *_ = _make_harness(
+            responses=(_answer_fixture("Current answer"),),
+            scope=scope,
+            message="Kiểm tra dữ liệu 🔎" * 120,
+        )
+        budget = Balance(orch.limits)
+        budget.root_calls = budget.limits.root_model_requests - root_left
+        budget.total_calls = budget.limits.total_model_requests - total_left
+        budget.model_usage[uuid4()] = ModelUsage(used, 0)
+        orch.budget = budget
+        projections: list[tuple[ModelHistory, int | None]] = []
+        if measure:
+            project = orch.history.project
+
+            async def observe(*args: Any, **kwargs: Any) -> ModelHistory:
+                projected = await project(*args, **kwargs)
+                projections.append((projected, kwargs.get("available_input_bytes")))
+                return projected
+
+            monkeypatch.setattr(orch.history, "project", observe)
+        result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+        assert isinstance(result, PublishedResponse)
+        assert result.output.stop_reason == expected
+        assert len(gateway.step_requests) == int(expected == "ANSWER_READY")
+        if measure:
+            operations = [r.operation_id for r in budget.reservations if r.kind == "MODEL"]
+            assert len(operations) == len(gateway.step_requests)
+            for operation, request in zip(operations, gateway.step_requests, strict=True):
+                projected, available = projections[-1]
+                assert projected.status == "READY"
+                assert request.items[1:] == projected.items
+                history_bytes = model_history_bytes(projected.items)
+                request_bytes = len(request.model_dump_json(exclude_none=True).encode())
+                assert available is not None and history_bytes <= available
+                assert 0 < history_bytes < request_bytes
+                usage = budget.model_usage.get(operation)
+                row = {
+                    "run": str(scope.orchestration_run_id),
+                    "operation": str(operation),
+                    "input_tokens_limited": limited,
+                    "input_tokens": usage.input_tokens if usage else None,
+                    "output_tokens": usage.output_tokens if usage else None,
+                    "available_bytes": available,
+                    "history_bytes": history_bytes,
+                    "request_bytes": request_bytes,
+                    "tools": len(request.tools),
+                    "compactions": len(projected.compacted_call_ids),
+                }
+                assert all(
+                    type(v) in (int, bool, type(None))
+                    for k, v in row.items()
+                    if k not in {"run", "operation"}
+                )
+                record_property("context_request", json.dumps(row))
+            if expected == "HISTORY_LIMIT":
+                assert projections[-1][0].status == "HISTORY_LIMIT"
+        return scope, tuple(req.model_dump_json() for req in gateway.step_requests)
+
+    scope, baseline = await run(False, None)
+    _, measured = await run(True, scope)
+    assert baseline == measured
 
 
 @pytest.mark.asyncio
