@@ -10,6 +10,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.modules.assistant.adapters.assignment_tools import (
+    AssistantAssignmentExplicitCommandAdapter,
+)
 from app.modules.assistant.adapters.database_models import (
     AssistantMessageModel,
     AssistantTurnModel,
@@ -167,16 +170,22 @@ class PostgreSQLGoalSpecialistRunner:
         pin: VersionPin,
         risk_tools: RiskToolAdapter | None = None,
         assignment_receipts: AssignmentGoalReceiptPort | None = None,
+        assignment_command: AssistantAssignmentExplicitCommandAdapter | None = None,
     ) -> None:
         self._recorder = recorder
         self._harness = harness
         self._pin = pin
         self._risk_tools = risk_tools
         self._assignment_receipts = assignment_receipts
+        self._assignment_command = assignment_command
 
     async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
         if handoff.target_agent_id is AgentId.ASSIGNMENT and self._assignment_receipts is None:
             raise ToolPolicyError("DELEGATION_RECEIPT_VERIFIER_UNAVAILABLE", stop_segment=True)
+        if handoff.target_agent_id is AgentId.ASSIGNMENT and self._assignment_command is not None:
+            self._recorder.check_handoff_scope(handoff)
+            if await self._recorder.lookup_agent_run(handoff.idempotency_key) is None:
+                handoff = await self._assignment_command.prepare(handoff)
         recorded = await self._recorder.start_agent_run(handoff)
         if recorded.existing:
             recovered = await self.reconcile(handoff)

@@ -1450,11 +1450,15 @@ async def test_planning_job_reclaim_rejects_an_old_attempt_from_the_same_worker(
         "REQUIREMENTS_DRAFT",
         "REVISE_TEAM",
         "ASSIGN_TASK_EXPLICITLY",
+        "ASSIGN_FROM_SOURCE",
     ],
 )
 async def test_goal_assignment_replays_verified_reads_and_effects(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
+    lazy = operation == "ASSIGN_FROM_SOURCE"
+    if lazy:
+        operation = "ASSIGN_TASK_EXPLICITLY"
     from app.modules.assistant.adapters.agent_runtime import build_agent_registry
     from app.modules.assistant.adapters.assignment_receipts import PostgreSQLAssignmentReceiptReader
     from app.modules.assistant.adapters.assignment_tools import (
@@ -1727,6 +1731,33 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             members=members,
         )
     )
+    if lazy:
+        pins = ()
+    command_adapter = AssistantAssignmentExplicitCommandAdapter(
+        source_turn=PostgreSQLGoalSourceTurnReader(
+            session_factory=sessions, actor=actor, scope=scope
+        ),
+        actor_resolver=actors,
+        resolver=AssistantAssignmentContextResolver(tasks=tasks, members=members),
+        command_gateway=BudgetedToolLoopGateway(
+            MockModelGateway(
+                fixtures={
+                    "assignment_command.en.resolve": {
+                        "command": {
+                            "task_title": "Discovery",
+                            "assignee_name": explicit_assignee,
+                        }
+                        if explicit_assignee is not None
+                        else None
+                    }
+                },
+                usage_fixtures={
+                    "assignment_command.en.resolve": ModelUsage(input_tokens=100, output_tokens=20)
+                },
+            ),
+            include_delegation_brief=False,
+        ),
+    )
     harness = AssignmentAgentHarness(
         model_gateway=BudgetedToolLoopGateway(
             MockModelGateway(
@@ -1752,33 +1783,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
         ),
         actor_resolver=CurrentAgentActorResolver(actors),
         goal_access=GoalAccess(),
-        explicit_command=AssistantAssignmentExplicitCommandAdapter(
-            source_turn=PostgreSQLGoalSourceTurnReader(
-                session_factory=sessions, actor=actor, scope=scope
-            ),
-            actor_resolver=actors,
-            resolver=AssistantAssignmentContextResolver(tasks=tasks, members=members),
-            command_gateway=BudgetedToolLoopGateway(
-                MockModelGateway(
-                    fixtures={
-                        "assignment_command.en.resolve": {
-                            "command": {
-                                "task_title": "Discovery",
-                                "assignee_name": explicit_assignee,
-                            }
-                            if explicit_assignee is not None
-                            else None
-                        }
-                    },
-                    usage_fixtures={
-                        "assignment_command.en.resolve": ModelUsage(
-                            input_tokens=100, output_tokens=20
-                        )
-                    },
-                ),
-                include_delegation_brief=False,
-            ),
-        ),
+        explicit_command=command_adapter,
     )
     assignment_receipts = PostgreSQLAssignmentReceiptReader(session_factory=sessions, actor=actor)
     handoffs: list[AgentHandoffV2] = []
@@ -1802,6 +1807,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
                 harness=AssignmentChild(),
                 pin=pin,
                 assignment_receipts=assignment_receipts,
+                assignment_command=command_adapter,
             )
         },
         references=VerifiedDelegationReferences(

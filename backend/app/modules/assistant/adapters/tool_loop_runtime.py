@@ -488,11 +488,6 @@ class _CandidateRetrievalProjection:
         return cast(dict[str, JsonValue], stored)
 
 
-type ActiveContextSeed = Callable[
-    [AuthenticatedActor, AssistantTurn, RunScope], Awaitable[tuple[ContextReference, ...]]
-]
-
-
 class ToolLoopTurnExecutor:
     """Consume an already admitted run without selecting a new driver or model."""
 
@@ -513,7 +508,6 @@ class ToolLoopTurnExecutor:
         reference_check: Callable[[AuthenticatedActor, ContextReference], Awaitable[bool]]
         | None = None,
         block_projector: ResponseBlockProjector | None = None,
-        active_context_seed: ActiveContextSeed | None = None,
         session_cache: SessionCache | None = None,
         answer_preview: AnswerPreviewPort | None = None,
         planning_cards: PlanningCardActionHandler | None = None,
@@ -531,7 +525,6 @@ class ToolLoopTurnExecutor:
         self._lease_seconds = lease_seconds
         self._reference_check, self._block_projector = reference_check, block_projector
         self._retrieval_runtime = retrieval_runtime
-        self._active_context_seed = active_context_seed
         self._session_cache = session_cache
         self._answer_preview = answer_preview
         self._planning_cards = planning_cards
@@ -727,18 +720,15 @@ class ToolLoopTurnExecutor:
             if specialized.observe is not None:
                 specialized.observe((imported,))
         else:
-            seeded = (
-                await self._active_context_seed(actor, turn, scope)
-                if self._active_context_seed is not None
-                else ()
-            )
+            seeded: tuple[ContextReference, ...] = ()
             if self._planning_references is not None and any(
                 verify.reference == AgentId.PLANNING.value
                 and verify.version in ADAPTIVE_PLANNING_MANIFESTS
                 for verify in pin.specialist_versions
             ):
-                seeded = (*seeded, *await self._planning_references.from_conversation(actor, turn))
-            if seeded:
+                seeded = await self._planning_references.from_conversation(actor, turn)
+            # Older interrupted runs may have recorded assignment references here.
+            if seeded or job.attempt_count > 1 or wake is not None:
                 imported_refs = await self._persist_active_refs(scope, log, lease, access, seeded)
                 if specialized.observe is not None:
                     specialized.observe(imported_refs)
@@ -1153,6 +1143,8 @@ class ToolLoopTurnExecutor:
         records = await log.read(scope, after_sequence=0)
         event_id = uuid5(scope.orchestration_run_id, "verified-active-context")
         previous = next((event for event in records if event.event_id == event_id), None)
+        if previous is None and not refs:
+            return ()
         if previous is not None:
             if previous.payload_ref is None:
                 raise SessionError("HISTORY_INVALID")

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.application.member_service import MemberForbiddenError, MemberService
@@ -699,6 +699,44 @@ class AssistantAssignmentExplicitCommandAdapter:
         self._actors = actor_resolver
         self._resolver = resolver
         self._command_gateway = command_gateway
+
+    async def prepare(self, handoff: AgentHandoffV2) -> AgentHandoffV2:
+        """Pin missing targets only after an authorized Assignment delegation.
+
+        Keep supplied observations intact. The specialist independently checks the
+        original command against these pins before dispatching a write.
+        """
+        refs = handoff.context_references
+        kinds = {ref.resource_type.upper() for ref in refs}
+        missing = {"TASK", "MEMBERSHIP"} - kinds
+        if (
+            not missing
+            or len(refs) + len(missing) > 16  # AgentHandoffV2 reference limit
+            or handoff.budget.max_model_attempts < 2
+            or handoff.budget.max_iterations < 2
+        ):
+            return handoff
+        command = await self.read(handoff)
+        if command is None:
+            return handoff
+        additions = tuple(
+            ContextReference(
+                reference_id=uuid5(handoff.orchestration_run_id, f"active:{kind}:{identifier}"),
+                organization_id=handoff.actor.organization_id,
+                resource_type=kind,
+                resource_id=identifier,
+                version=version,
+                observed_at=datetime.now(UTC),
+            )
+            for kind, identifier, version in (
+                ("TASK", command.task_id, command.expected_task_version),
+                ("MEMBERSHIP", command.assignee_membership_id, None),
+            )
+            if kind not in kinds
+        )
+        return AgentHandoffV2.model_validate(
+            {**handoff.model_dump(), "context_references": (*refs, *additions)}
+        )
 
     async def read(self, handoff: AgentHandoffV2) -> VerifiedAssignmentCommand | None:
         actor = await self._actors.resolve(

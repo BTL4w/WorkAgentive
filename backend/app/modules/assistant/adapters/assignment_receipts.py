@@ -10,6 +10,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.adapters.assignment_tools import AssignmentApplicationService
+from app.modules.assistant.adapters.database_models import AgentHandoffModel
+from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
@@ -137,27 +139,62 @@ class PostgreSQLAssignmentReceiptReader:
                 raise ToolPolicyError("ASSIGNMENT_RECEIPT_SCOPE_INVALID")
             yield session
 
+    async def _restore_targets(
+        self, session: AsyncSession, handoff: AgentHandoffV2
+    ) -> AgentHandoffV2:
+        """Use the original observations on replay, even after a committed write."""
+        if {"TASK", "MEMBERSHIP"} <= {r.resource_type.upper() for r in handoff.context_references}:
+            return handoff
+        base = handoff.idempotency_key
+        actor = self._actor
+        row = await session.scalar(
+            select(AgentHandoffModel).where(
+                AgentHandoffModel.organization_id == actor.organization_id,
+                AgentHandoffModel.id == uuid5(NAMESPACE_URL, f"handoff:{base}"),
+                AgentHandoffModel.orchestration_run_id == handoff.orchestration_run_id,
+                AgentHandoffModel.parent_agent_run_id == handoff.parent_agent_run_id,
+                AgentHandoffModel.target_agent_id == handoff.target_agent_id.value,
+                AgentHandoffModel.target_agent_version == handoff.target_agent_version,
+                AgentHandoffModel.idempotency_key == base,
+                live_payload(AgentHandoffModel, "agent_handoffs"),
+            )
+        )
+        if row is None:
+            return handoff
+        supplied = handoff.context_references
+        saved = tuple(ContextReference.model_validate(v) for v in row.context_references)
+        if (
+            row.typed_input.get("source_turn_ref") != str(handoff.source_turn_ref)
+            or saved[: len(supplied)] != supplied
+            or any(ref.organization_id != actor.organization_id for ref in saved)
+        ):
+            raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+        return handoff.model_copy(update={"context_references": saved})
+
     async def recover_goal(self, handoff: AgentHandoffV2) -> GoalDirectedAgentResult | None:
         actor = self._actor
         base = handoff.idempotency_key
-        task_refs = [
-            ref for ref in handoff.context_references if ref.resource_type.upper() == "TASK"
-        ]
-        member_refs = [
-            ref for ref in handoff.context_references if ref.resource_type.upper() == "MEMBERSHIP"
-        ]
-        assignment_key = (
-            explicit_goal_assignment_key(handoff.source_turn_ref)
-            if len(task_refs) == len(member_refs) == 1
-            else None
-        )
-        keys = (
-            f"{base}:assignment.manage_team",
-            f"{base}:assignment.manage_team:derive-requirements",
-        )
-        if assignment_key is not None:
-            keys += (assignment_key,)
         async with self._read(handoff) as session:
+            handoff = await self._restore_targets(session, handoff)
+            task_refs = [
+                ref for ref in handoff.context_references if ref.resource_type.upper() == "TASK"
+            ]
+            member_refs = [
+                ref
+                for ref in handoff.context_references
+                if ref.resource_type.upper() == "MEMBERSHIP"
+            ]
+            assignment_key = (
+                explicit_goal_assignment_key(handoff.source_turn_ref)
+                if len(task_refs) == len(member_refs) == 1
+                else None
+            )
+            keys = (
+                f"{base}:assignment.manage_team",
+                f"{base}:assignment.manage_team:derive-requirements",
+            )
+            if assignment_key is not None:
+                keys += (assignment_key,)
             records = (
                 await session.scalars(
                     select(IdempotencyRecordModel).where(

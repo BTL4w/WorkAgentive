@@ -8,7 +8,7 @@ import sys
 from collections.abc import AsyncGenerator, Sequence
 from datetime import UTC, datetime
 from typing import NoReturn, Protocol
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableType]
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -676,9 +676,7 @@ async def _run_worker_with_tracing(
     register_candidate_specialists(
         registry, retrieval_enabled=capability_enabled("retrieval.search_web", retrieval_activation)
     )
-    from app.modules.assistant.domain.models import AssistantTurn
     from app.modules.progress.domain.daily_updates import DailyUpdateError
-    from work_management_ai.runtime.tool_loop_contracts import RunScope
 
     planning_references = PlanningReferences(
         transactions=assistant_transaction_factory,
@@ -746,33 +744,6 @@ async def _run_worker_with_tracing(
             )
         return await work_tool_backend.verify_reference(actor, ref)
 
-    async def candidate_context(
-        actor: AuthenticatedActor,
-        turn: AssistantTurn,
-        scope: RunScope,
-    ) -> tuple[ContextReference, ...]:
-        values: dict[tuple[str, UUID], int | None] = {}
-        assignment = await assignment_contexts.resolve_assignment(
-            actor=actor,
-            message=turn.objective,
-            locale=turn.locale,
-        )
-        if assignment.exact_context is not None:
-            exact = assignment.exact_context
-            values["TASK", exact.task_id] = exact.task_version
-            values["MEMBERSHIP", exact.membership_id] = None
-        return tuple(
-            ContextReference(
-                reference_id=uuid5(scope.orchestration_run_id, f"active:{kind}:{identifier}"),
-                organization_id=actor.organization_id,
-                resource_type=kind,
-                resource_id=identifier,
-                version=version,
-                observed_at=turn.created_at,
-            )
-            for (kind, identifier), version in values.items()
-        )
-
     candidate_executor = ToolLoopTurnExecutor(
         sessions=session_factory,
         transactions=assistant_transaction_factory,
@@ -786,7 +757,6 @@ async def _run_worker_with_tracing(
         activation=retrieval_activation,
         lease_seconds=settings.worker_lease_seconds,
         reference_check=verify_candidate_ref,
-        active_context_seed=candidate_context,
         block_projector=retrieval_projector,
         session_cache=EncryptedSessionCache(
             RedisReadCache(redis_runtime.client, redis_runtime.namespace),

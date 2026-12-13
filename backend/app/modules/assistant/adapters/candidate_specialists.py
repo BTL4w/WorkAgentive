@@ -293,6 +293,12 @@ class CandidateSpecialists:
                 self.planning_project_context,
             )
 
+        assignment_command = AssistantAssignmentExplicitCommandAdapter(
+            source_turn=source,
+            actor_resolver=self.actors,
+            resolver=self.assignment_contexts,
+            command_gateway=BudgetedToolLoopGateway(self.gateway, include_delegation_brief=False),
+        )
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
                 model_gateway=gateway,
@@ -326,14 +332,7 @@ class CandidateSpecialists:
                 tool_executor=BudgetedSpecialistTools(self.assignment),
                 actor_resolver=actors,
                 goal_access=refs,
-                explicit_command=AssistantAssignmentExplicitCommandAdapter(
-                    source_turn=source,
-                    actor_resolver=self.actors,
-                    resolver=self.assignment_contexts,
-                    command_gateway=BudgetedToolLoopGateway(
-                        self.gateway, include_delegation_brief=False
-                    ),
-                ),
+                explicit_command=assignment_command,
             ),
             AgentId.DAILY_UPDATE: DailyUpdateHarness(
                 model_gateway=gateway,
@@ -373,6 +372,7 @@ class CandidateSpecialists:
                 harness=harnesses[agent_id],
                 pin=pin,
                 risk_tools=self.risk if agent_id is AgentId.RISK else None,
+                assignment_command=assignment_command if agent_id is AgentId.ASSIGNMENT else None,
                 assignment_receipts=PostgreSQLAssignmentReceiptReader(
                     session_factory=self.sessions,
                     actor=actor,

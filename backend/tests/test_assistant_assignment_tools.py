@@ -756,32 +756,64 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
             }
         ),
     )
-    command = await reader.read(
-        AgentHandoffV2(
-            orchestration_run_id=uuid4(),
-            parent_agent_run_id=uuid4(),
-            target_agent_id=AgentId.ASSIGNMENT,
-            target_agent_version="1.1.0",
-            brief=DelegationBrief(
-                objective='Assign "Launch brief" to "Lan"',
-                expected_result="Assignment receipt",
-            ),
-            context_references=(),
-            actor=ActorReference(
-                organization_id=actor.organization_id, membership_id=actor.membership_id
-            ),
-            source_turn_ref=uuid4(),
-            locale="en",
-            timezone="UTC",
-            budget=AgentBudget(max_iterations=1, max_tool_calls=1, timeout_seconds=30),
-            step_id="assignment",
-            idempotency_key="goal-delegate:test",
-        )
+    handoff = AgentHandoffV2(
+        orchestration_run_id=uuid4(),
+        parent_agent_run_id=uuid4(),
+        target_agent_id=AgentId.ASSIGNMENT,
+        target_agent_version="1.1.0",
+        brief=DelegationBrief(
+            objective='Assign "Launch brief" to "Lan"',
+            expected_result="Assignment receipt",
+        ),
+        context_references=(),
+        actor=ActorReference(
+            organization_id=actor.organization_id, membership_id=actor.membership_id
+        ),
+        source_turn_ref=uuid4(),
+        locale="en",
+        timezone="UTC",
+        budget=AgentBudget(max_iterations=1, max_tool_calls=1, timeout_seconds=30),
+        step_id="assignment",
+        idempotency_key="goal-delegate:test",
     )
+    assert await reader.prepare(handoff) is handoff  # one iteration cannot cover verification
+    handoff = handoff.model_copy(
+        update={"budget": handoff.budget.model_copy(update={"max_iterations": 4})}
+    )
+    prepared = await reader.prepare(handoff)
+    command = await reader.read(prepared)
     if allowed:
+        assert [
+            (r.resource_type, r.resource_id, r.version) for r in prepared.context_references
+        ] == [
+            ("TASK", task.id, 4),
+            ("MEMBERSHIP", member.membership_id, None),
+        ]
+        assert await reader.prepare(prepared) is prepared
+        original = prepared.context_references[0].model_copy(update={"version": 3})
+        partial = handoff.model_copy(update={"context_references": (original,)})
+        completed = await reader.prepare(partial)
+        assert completed.context_references[0] == original
+        assert completed.context_references[1].resource_id == member.membership_id
+        full = handoff.model_copy(
+            update={
+                "context_references": tuple(
+                    original.model_copy(
+                        update={
+                            "reference_id": uuid4(),
+                            "resource_type": "PROJECT",
+                            "resource_id": uuid4(),
+                        }
+                    )
+                    for _ in range(15)
+                )
+            }
+        )
+        assert await reader.prepare(full) is full
         assert command is not None
         assert command.task_id == task.id
         assert command.expected_task_version == 4
         assert command.assignee_membership_id == member.membership_id
     else:
+        assert prepared is handoff
         assert command is None
