@@ -1,0 +1,10 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,review
+1,ambiguous,b8161f8b,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,41.5,2,0,1,9145,217,1,0,0,,,,pass
+1,clear,9780b7e2,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,74.1,5,0,7,24911,1888,6,0,0,1,f,,pass
+1,follow,b2483c94,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,94.3,7,0,5,31942,4969,4,0,0,1,f,,pass
+1,follow,b2483c94,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,54.3,4,0,3,18840,1047,2,0,0,,,,pass
+1,graph,4e7191bd,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,52.0,5,0,8,27553,2423,7,0,0,,,,pass
+1,large100,e988cb99,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,79.1,5,0,4,23395,937,3,0,0,,,,pass
+1,large500,b1ba5409,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,71.1,5,0,4,23686,1139,3,0,0,,,,pass
+1,multi,58a807a6,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,89.5,7,0,9,41693,4048,7,0,0,1,f,WORK_MANUAL_READ_FALLBACK,pass
+1,resolved,4ecf8504,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,52.3,5,0,4,24052,1181,3,0,0,,,,pass

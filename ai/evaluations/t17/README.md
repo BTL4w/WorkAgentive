@@ -1,5 +1,9 @@
 # T17 · Điều tra dự án với Orchestrator v16
 
+Xem [T16 so sánh trực tiếp v13 và T15b trên cùng dữ liệu và model](T16.md).
+
+Xem [T15 về quyền đọc, phân trang đồ thị, thời gian tổng hợp và hai đợt live](T15.md).
+
 Xem [T13 và T14 về phạm vi bằng chứng Work, kết quả live và giới hạn chi phí](T13-T14.md).
 
 Xem [T11 và T12 về gọi tool tuần tự và thời gian tổng hợp](T11-T12.md).

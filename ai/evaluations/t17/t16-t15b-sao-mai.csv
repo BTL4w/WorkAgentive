@@ -1,0 +1,16 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,cause_source,both_branches
+1,A,00e28e40,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,92.5,17,0,12,116193,10281,6,1,0,1,f,,fail,fail
+2,A,691745a9,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,163.8,11,0,12,68688,7532,9,0,0,1,f,,Work,fail
+3,A,51db2dc4,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,104.2,9,0,9,56104,8241,7,0,0,1,f,,Work,pass
+4,A,0058dc6f,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,92.2,12,0,12,61307,10095,9,2,0,1,f,,Work,fail
+5,A,8ff04109,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,152.2,12,0,12,63180,7612,9,0,0,1,f,,Work,pass
+1,B,ab114b69,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,200.2,12,0,11,63446,8760,8,1,0,"1,2",f,,fail,fail
+2,B,a5014961,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,208.9,13,0,7,68781,9976,4,1,0,1,f,,fail,fail
+3,B,e8f49f11,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,2,15403.2,11,0,9,58517,10183,7,0,0,1,f,,fail,fail
+4,B,61813f4f,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,59.9,9,0,11,52335,7207,9,0,0,1,f,,Work,pass
+5,B,26f37f38,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,95.6,14,0,12,81437,8456,8,1,0,1,f,,fail,fail
+1,C,c72bd253,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,185.3,11,0,12,68567,9708,9,1,0,1,f,,Work,fail
+2,C,67e808fb,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,128.0,10,0,11,54631,7957,9,0,0,1,f,,Work,fail
+3,C,96ed66fc,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,96.9,13,0,12,67196,13536,9,0,0,1,f,,Risk,fail
+4,C,08c0b4c5,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,98.1,10,0,9,51537,9644,7,0,0,1,f,,fail,fail
+5,C,f96f52bb,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,103.3,14,0,12,73893,9006,8,1,0,1,f,,fail,fail

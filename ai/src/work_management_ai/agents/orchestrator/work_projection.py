@@ -6,7 +6,10 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from work_management_ai.agents.work_intelligence.contracts import WorkReadCoverage
+from work_management_ai.agents.work_intelligence.contracts import (
+    WorkReadCoverage,
+    pending_graph_pages,
+)
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
 
@@ -24,15 +27,11 @@ def _page_summary(pages: list[JsonValue], task_ids: set[str]) -> dict[str, JsonV
         task = read.filters.get("task_id")
         if read.tool == "work.read_blockers" and isinstance(task, str) and task in task_ids:
             checked.add(task)
-        if read.next_page is None:
-            continue
-        expected = {**read.filters, "page": read.next_page}
-        if not any(
-            other.tool == read.tool and other.resolution == "UNIQUE" and other.filters == expected
-            for other in reads
-        ):
+        if read.unread_filters(reads) is not None:
             pending.append({"after_read": index, "page": read.next_page})
+    graph: list[JsonValue] = list(pending_graph_pages(reads))
     return {
+        **({"graph_continuations": graph} if graph else {}),
         "tasks_with_blocker_reads": len(checked),
         "unread_next_pages": pending,
         "limited_reads": [i for i, r in enumerate(reads, 1) if r.page_limited or r.depth_limited],

@@ -218,9 +218,11 @@ def _empty_block_list() -> list[ResponseBlock]:
     return []
 
 
-# T10 final responses took up to 17.1s. Allow time for evidence checks
-# and publication as well, within the existing segment ceiling.
-_SYNTHESIS_SECONDS = 25.0
+# T14 handoffs took up to 15s just to open a child interval. Stop admitting
+# new work before the child cutoff and leave time for final source checks.
+_HANDOFF_HEADROOM = 20.0
+_SYNTHESIS_SECONDS = 35.0
+_PUBLICATION_SECONDS = 5.0
 
 
 @dataclass
@@ -259,7 +261,7 @@ class _SegmentRun:
     def synthesis_due(self) -> bool:
         return (
             self.investigation_deadline is not None
-            and asyncio.get_running_loop().time() >= self.investigation_deadline
+            and asyncio.get_running_loop().time() + _HANDOFF_HEADROOM >= self.investigation_deadline
         )
 
     async def abort_preview(self) -> None:
@@ -1150,7 +1152,9 @@ class _GraphHandlers:
 
         # A resumed turn may have a new role or activation. Recheck discovery observations
         # before including them in the next model request.
-        eligible_ids = tuple(agent_id.value for agent_id, _ in specialists)
+        # Capacity limits new handoffs. Only the freshly authorized catalog
+        # determines whether previously observed capability details are still visible.
+        eligible_ids = tuple(agent_id.value for agent_id, _ in all_specialists)
         discovery_calls = {
             item.call.call_id
             for item in projected.items
@@ -1197,6 +1201,16 @@ class _GraphHandlers:
             }
         step = state["step"] + 1
         req = self._model_request(self._run.step_items, rem)
+        if self._run.investigation_deadline is not None:
+            end = self._run.investigation_deadline + _SYNTHESIS_SECONDS
+            seconds = end - asyncio.get_running_loop().time() - _PUBLICATION_SECONDS
+            if seconds <= 0:
+                return {
+                    "fallback_code": "BUDGET_EXHAUSTED",
+                    "fallback_stop_reason": "BUDGET_EXHAUSTED",
+                    "route": "fallback",
+                }
+            req = req.model_copy(update={"timeout_seconds": min(req.timeout_seconds, seconds)})
         policy = self._orch.request_budget if self._run.measured_history else None
         measured = None
         if self._run.measured_history:

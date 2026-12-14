@@ -18,6 +18,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     WorkLoopFinal,
     WorkQuestionKind,
     WorkReadCoverage,
+    pending_graph_pages,
 )
 from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     GroundingError,
@@ -362,12 +363,20 @@ class WorkInvestigation:
             if repair_hint
             else ()
         )
+        graph = pending_graph_pages([page for page, _ in self.pages]) if tools else []
+        continuation = (
+            " For a dependency chain, prioritize unread graph pages before concluding. "
+            "Use the exact arguments for each relevant work__read_dependency_graph call. "
+            "graph_continuations=" + json.dumps(graph, separators=(",", ":"))
+            if graph
+            else ""
+        )
         budget = ToolItem(
             kind="message",
             role="developer",
             content=(
                 f"Read slots remaining: {remaining if tools else 0}. "
-                "Each risk read uses two slots including verification."
+                "Each risk read uses two slots including verification." + continuation
             ),
         )
         request = ToolModelRequest[WorkLoopFinal](
@@ -382,6 +391,13 @@ class WorkInvestigation:
         )
         remaining_input = self.handoff.budget.max_input_tokens - self.input_used
         if tools and _input_bound(request) > remaining_input:
+            # Large graph pages repeat endpoint rows. Keep a bounded choice of
+            # continuing the traversal before reverting to the final-only path.
+            if graph and not repair and not tool_repair_items and self._can_return_records(history):
+                compact = self._graph_request(request, budget)
+                if compact.tools and _input_bound(compact) <= remaining_input:
+                    self.empty_blocker_refs = ()
+                    return compact
             final_only = ToolItem(
                 kind="message",
                 role="developer",
@@ -474,7 +490,9 @@ class WorkInvestigation:
         return result.model_copy(update={"evidence": self.empty_blocker_refs})
 
     def _can_return_records(self, history: tuple[ToolItem, ...]) -> bool:
-        # Keep clarification, pagination, risk verification and non-scalar data
+        # Graph edges are useful even with more pages. Preserve every page
+        # and its gaps for the parent instead of spending a final-only generation.
+        # Keep clarification, other pagination, risk verification and non-scalar data
         # on the normal path. Never intentionally drop rows to save a model call.
         return (
             self.manifest.agent.version == INVESTIGATION_WORK_VERSION
@@ -493,7 +511,9 @@ class WorkInvestigation:
                 for page, _ in self.pages
             )
             and all(
-                page.next_page is None and not page.depth_limited and not page.page_limited
+                (page.next_page is None or page.tool == "work.read_dependency_graph")
+                and not page.depth_limited
+                and not page.page_limited
                 for page, _ in self.pages
             )
             and all(
@@ -512,6 +532,37 @@ class WorkInvestigation:
             shown = sum(key in visible for key in ids)
             result.append(page.model_copy(update={"shown": shown, "omitted": len(ids) - shown}))
         return tuple(result)
+
+    def _graph_request(
+        self, request: ToolModelRequest[WorkLoopFinal], budget: ToolItem
+    ) -> ToolModelRequest[WorkLoopFinal]:
+        # retain one copy per verified evidence ID, with full fields for grounding
+        facts = {key: item.fields for key, item in self.evidence.items()}
+        observation = ToolItem(
+            kind="message",
+            role="user",
+            content=json.dumps(
+                {
+                    "untrusted_data": facts,
+                    "read_coverage": [
+                        page.model_dump(mode="json", exclude_defaults=True)
+                        for page in self.coverage(set(facts))
+                    ],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+        )
+        return request.model_copy(
+            update={
+                "tools": tuple(
+                    tool
+                    for tool in request.tools
+                    if tool.reference == "work.read_dependency_graph@1"
+                ),
+                "items": (*self.prompt, observation, budget),
+            }
+        )
 
     def _compact_final(
         self,

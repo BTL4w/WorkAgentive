@@ -2362,7 +2362,10 @@ async def test_capability_discovery_reads_only_the_selected_eligible_agent(
 
 
 @pytest.mark.asyncio
-async def test_capability_details_are_not_projected_after_specialist_access_changes() -> None:
+@pytest.mark.parametrize(("version", "revoke"), [("v13", True), ("v16", True), ("v16", False)])
+async def test_capability_details_at_synthesis_recheck_access_not_capacity(
+    version: str, revoke: bool
+) -> None:
     available = [(AgentId.PLANNING, "Prepares plan proposals.")]
 
     def specialists(_scope: RunScope) -> tuple[tuple[AgentId, str], ...]:
@@ -2373,7 +2376,8 @@ async def test_capability_details_are_not_projected_after_specialist_access_chan
             self, context: ToolInvocationContext, result: BackendToolResult
         ) -> None:
             await super().revalidate_result(context, result)
-            available.clear()
+            if revoke:
+                available.clear()
 
     orch, value, scope, lease, gateway, _, _, _ = _make_harness(
         message="What can Planning do?",
@@ -2385,7 +2389,10 @@ async def test_capability_details_are_not_projected_after_specialist_access_chan
                     "arguments": {"agent_id": "planning"},
                 }
             },
+            _answer_fixture("Capabilities summarized."),
         ),
+        prompt_version=f"orchestrator-tool-loop.{version}",
+        limits=ToolLoopLimits(root_model_requests=2),
         use_packaged_manifest=True,
         backends={CAPABILITIES_TOOL: RevokingCapabilitiesBackend(specialists)},
     )
@@ -2394,8 +2401,14 @@ async def test_capability_details_are_not_projected_after_specialist_access_chan
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
 
     assert isinstance(result, PublishedResponse)
-    assert result.output.stop_reason == "CAPABILITY_DETAILS_STALE"
-    assert len(gateway.step_requests) == 1
+    if revoke:
+        assert result.output.stop_reason == "CAPABILITY_DETAILS_STALE"
+        assert len(gateway.step_requests) == 1
+    else:
+        assert result.output.stop_reason == "ANSWER_READY"
+        first, last = gateway.step_requests
+        assert first.tools and not last.tools
+        assert "planning.create" in str(last.items)
 
 
 @pytest.mark.asyncio
@@ -3682,6 +3695,7 @@ async def test_v16_reserves_time_for_synthesis_after_work(monkeypatch: pytest.Mo
     first, last = gateway.step_requests
     assert first.tools and not last.tools
     assert "Only task status is known" in str(last.items)
+    assert 0 < last.timeout_seconds <= 20
     assert (
         isinstance(result, PublishedResponse)
         and result.output.status is OrchestratorStatus.COMPLETED
@@ -3689,7 +3703,10 @@ async def test_v16_reserves_time_for_synthesis_after_work(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_v16_drops_late_handoff_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("elapsed", [130, 160])
+async def test_v16_drops_late_handoff_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, elapsed: int
+) -> None:
     orch, value, scope, lease, gateway, store, *_ = _make_harness(
         responses=(_work_call("late", "Read status"), _answer_fixture("No verified status.")),
         prompt_version="orchestrator-tool-loop.v16",
@@ -3701,7 +3718,7 @@ async def test_v16_drops_late_handoff_before_dispatch(monkeypatch: pytest.Monkey
     async def slow_step(request: Any) -> Any:
         response = await generate(request)
         if response.tool_calls:
-            monkeypatch.setattr(loop, "time", lambda: real_time() + 160)
+            monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
         return response
 
     monkeypatch.setattr(gateway, "generate_step", slow_step)
@@ -3753,3 +3770,26 @@ async def test_rate_limit_at_last_request_does_not_start_another_attempt() -> No
     assert isinstance(result, PublishedResponse)
     assert result.output.stop_reason == "MODEL_RATE_LIMITED"
     assert len(gateway.step_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_v16_past_deadline_does_not_reserve_a_final_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+
+    async def slow_work(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        monkeypatch.setattr(loop, "time", lambda: real_time() + 181)
+        return await _partial_work_result(ctx, args)
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("status", "Read status"), _answer_fixture("Too late")),
+        backends={"delegate_agent@2": _SimpleToolBackend(slow_work)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "BUDGET_EXHAUSTED"
+    assert len(gateway.step_requests) == 1
+    assert (await orch.budget.remaining(scope)).usage.root_model_requests == 1

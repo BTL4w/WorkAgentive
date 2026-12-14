@@ -1,13 +1,15 @@
 """Typed contracts for permission-safe Work Intelligence."""
 
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from work_management_ai.runtime.contracts import JsonValue, RequestedHandoff
+from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 
 
 class _StrictFrozenModel(BaseModel):
@@ -80,6 +82,34 @@ class WorkReadCoverage(_StrictFrozenModel):
         if self.shown + self.omitted != self.read:
             raise ValueError("inconsistent page counts")
         return self
+
+    def unread_filters(self, reads: Sequence["WorkReadCoverage"]) -> dict[str, JsonValue] | None:
+        if self.resolution != "UNIQUE" or self.next_page is None:
+            return None
+        expected = {**self.filters, "page": self.next_page}
+        if any(
+            other.tool == self.tool and other.resolution == "UNIQUE" and other.filters == expected
+            for other in reads
+        ):
+            return None
+        return expected
+
+
+def pending_graph_pages(reads: Sequence[WorkReadCoverage]) -> list[dict[str, JsonValue]]:
+    """Suggest validated arguments only. Execution still checks scope and permissions."""
+    pending: list[dict[str, JsonValue]] = []
+    for read in reads:
+        if read.tool != "work.read_dependency_graph" or read.page_limited:
+            continue
+        filters = read.unread_filters(reads)
+        if filters is None or filters in pending:
+            continue
+        try:
+            ReadDependencyGraphInput.model_validate(filters)
+        except ValidationError:
+            continue
+        pending.append(filters)
+    return pending
 
 
 class WorkIntelligenceOutput(_StrictFrozenModel):

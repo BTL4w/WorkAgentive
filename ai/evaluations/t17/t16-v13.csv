@@ -1,0 +1,10 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,review
+1,ambiguous,a3c64a78,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,34.6,2,0,1,7940,229,1,0,0,,,,pass
+1,clear,28a6c32e,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,68.2,7,0,5,28184,5104,4,0,0,1,f,,pass
+1,follow,e0cccd68,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,111.6,6,0,4,26769,4800,3,0,0,1,f,,pass
+1,follow,e0cccd68,2,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,154.8,8,0,6,33517,5026,5,0,0,1,f,,pass
+1,graph,e7564887,1,orchestrator-tool-loop.v13,FAILED,JOB_ATTEMPTS_EXHAUSTED,3,201.2,9,0,12,43320,5185,10,3,0,1,f,"TOOL_RECONCILIATION_REQUIRED,TOOL_RUNTIME_UNAVAILABLE",fail
+1,large100,4d74f7d7,1,orchestrator-tool-loop.v13,FAILED,JOB_ATTEMPTS_EXHAUSTED,3,356.9,13,0,12,68473,8393,9,3,0,"1,2,3,4",t,TOOL_RECONCILIATION_REQUIRED,fail
+1,large500,63404d07,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,71.6,7,0,4,33242,4347,3,0,0,1,t,,fail
+1,multi,3d784c2f,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,62.0,7,0,6,31497,5049,5,0,2,1,f,,fail
+1,resolved,8b6c7711,1,orchestrator-tool-loop.v13,COMPLETED,ANSWERED,1,116.9,12,0,8,60520,5079,6,0,1,1,f,,fail

@@ -250,6 +250,9 @@ def test_coverage_tracks_only_matching_continuations(change_filter: bool) -> Non
     view = cast(dict[str, Any], WorkEvidenceProjection()("read", output, (task,)))
     summary = view["work_coverage"]
     assert summary["unread_next_pages"] == ([{"after_read": 1, "page": 2}] if change_filter else [])
+    assert summary.get("graph_continuations", []) == (
+        [{**filters, "page": 2}] if change_filter else []
+    )
     assert summary["limited_reads"] == [2]
     assert summary["reads_with_omissions"] == [1, 2]
     assert summary["tasks_with_blocker_reads"] == 0
@@ -278,3 +281,23 @@ def test_coverage_counts_distinct_tasks_only_in_a_valid_single_tenant_result(cas
         assert summary["tasks_with_blocker_reads"] == 1
     else:
         assert "tasks_with_blocker_reads" not in summary
+
+
+@pytest.mark.parametrize("change", [{"page": 9}, {"extra": "unexpected"}, {"limit": 0}])
+def test_invalid_graph_filters_are_not_suggested(change: dict[str, Any]) -> None:
+    task = _source()
+    output = _work(task)
+    filters = {"task_id": str(task.resource_id), "direction": "DOWNSTREAM", "page": 1, **change}
+    output["typed_output"]["read_coverage"] = [
+        {
+            "tool": "work.read_dependency_graph",
+            "filters": filters,
+            "resolution": "UNIQUE",
+            "read": 0,
+            "shown": 0,
+            "omitted": 0,
+            "next_page": change.get("page", 1) + 1,
+        }
+    ]
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", output, (task,)))
+    assert "graph_continuations" not in view["work_coverage"]

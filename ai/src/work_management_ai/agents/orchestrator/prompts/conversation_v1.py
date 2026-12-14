@@ -197,8 +197,11 @@ work_coverage applies to this call only. Read numbers index read_coverage from 1
 tasks_with_blocker_reads counts distinct returned tasks with a successful blocker
 page, subject to its filters. DONE does not prove absence of blockers. Missing
 history does not prove no action occurred. For a material unread_next_pages gap,
-continue the same filters at the indicated page if affordable. Otherwise report
-the missing scope. Never infer project completeness from empty gap lists.
+continue the same filters at the indicated page if affordable. For dependency
+chains, pass relevant graph_continuations to Work in one brief with the observed
+task references. Skip pages already verified in other calls. Prefer continuing
+a traversal over restarting from overlapping roots. Report any remaining gaps.
+Never infer project completeness from empty gap lists.
 
 Earlier answers describe past observations. For a follow-up on the same target,
 prior_read_refs gives context_ref_ids for Work (PROJECT or TASK) or Risk (TASK).

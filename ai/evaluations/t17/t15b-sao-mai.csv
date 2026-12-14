@@ -1,0 +1,4 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,cause_source
+4,A,f7d4545d,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,182.2,9,0,11,48628,7716,9,0,0,1,f,,Work
+4,B,d1ddfb87,2,orchestrator-tool-loop.v16,COMPLETED,MODEL_INVALID_OUTPUT,1,176.4,11,0,9,65453,9144,7,0,0,1,f,,fail
+4,C,0004847a,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,76.8,11,0,12,66309,7520,9,1,0,1,f,,Work

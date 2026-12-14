@@ -538,3 +538,11 @@ Ba job bị ngắt đã kết thúc sau khi worker nhận lại. Mỗi job còn 
 ## 16. T13 và T14 · Phạm vi bằng chứng Work ngày 14/12/2026
 
 V16 hiển thị số task đã đọc blocker, trang còn thiếu và giới hạn từng lần đọc. [T14](ai/evaluations/t17/T13-T14.md) đạt 12/16 hội thoại T17 theo chấm thủ công. Bộ chấm tự động từ chối [đợt B](ai/evaluations/t17/t14-b.csv) do một yêu cầu MODEL chưa quyết toán sau gián đoạn. Sao Mai có 3/15 lượt đúng nguyên nhân và 1/15 lượt đủ hai nhánh. [B5](ai/evaluations/t17/t14-b-sao-mai.csv) đọc đủ hai trang của cả hai truy vấn đồ thị. Giữ v13 mặc định.
+
+## 17. T15 · Quyền đọc, trang đồ thị và thời gian tổng hợp ngày 14/12/2026
+
+[Đợt chính](ai/evaluations/t17/T15.md) đạt [8/8 hội thoại T17](ai/evaluations/t17/t15.csv). [Sao Mai](ai/evaluations/t17/t15-sao-mai.csv) có nguồn đúng nguyên nhân ở 5/6 lượt, đủ hai nhánh ở 2/6. [Ba lượt riêng với bản rút gọn](ai/evaluations/t17/t15b-sao-mai.csv) có hai lượt xác minh đủ bảy cạnh và một lượt dừng với MODEL_INVALID_OUTPUT. Không gộp hai phiên bản. Chưa đủ mẫu để phát hành v16.
+
+## 18. T16 · So sánh trực tiếp v13 và T15b ngày 14/12/2026
+
+[So sánh theo cặp](ai/evaluations/t17/T16.md) trên cùng model và dữ liệu cho thấy T15b đạt 8/8 hội thoại T17, v13 đạt 3/8. Với Sao Mai, T15b đạt 8/15 lượt đúng nguyên nhân và 3/15 lượt đủ hai nhánh. V13 lần lượt đạt 9/15 và 0/15. Bỏ cặp B3 bị gián đoạn, T15b chậm hơn 16,55 giây theo trung vị chênh lệch từng cặp Sao Mai. Giữ v13 mặc định trong khi cải thiện độ ổn định của T15b.

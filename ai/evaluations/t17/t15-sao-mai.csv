@@ -1,0 +1,7 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,cause_source
+2,A,1ecfaeb7,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,118.7,14,0,12,80299,14337,9,0,0,1,f,,Risk
+3,A,a2f47c0c,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,181.9,10,0,10,64945,9952,7,0,0,1,f,,Work
+2,B,a9ff2470,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,190.9,10,0,12,64111,8039,9,0,0,1,f,,Work
+3,B,336d4977,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,109.8,11,0,12,70555,9434,9,0,0,1,f,,Work
+2,C,d8b2e490,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,163.0,7,0,11,47607,4740,9,0,0,1,f,,Work
+3,C,74c7f81c,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,166.7,12,0,11,71915,8682,7,0,0,1,f,WORK_MANUAL_READ_FALLBACK,fail

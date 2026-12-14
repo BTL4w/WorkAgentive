@@ -1126,6 +1126,10 @@ async def test_work_agent_returns_requested_handoff_instead_of_calling_planning(
         "repair_records",
         "graph_records",
         "limited_graph",
+        "graph_pages",
+        "graph_compact",
+        "graph_no_room",
+        "graph_gap",
         "nested_records",
     ],
 )
@@ -1199,6 +1203,9 @@ async def test_investigation_pages_and_verified_sources(
     if case in {"graph_records", "limited_graph"}:
         page = _tool_result(root)
         graph.typed_output["depth_limited"] = case == "limited_graph"
+    if case in {"graph_pages", "graph_gap", "graph_compact", "graph_no_room"}:
+        page = _tool_result(root)
+        graph.typed_output["next_page"] = 2
     if case == "changed":
         graph = _tool_result(
             _evidence("TASK", resource_id=root.resource_id, version=2, fields=root.fields)
@@ -1211,6 +1218,17 @@ async def test_investigation_pages_and_verified_sources(
             "work.read_blockers": blocker_result,
         }
     )
+
+    if case in {"graph_pages", "graph_compact"}:
+        original = executor.execute
+
+        async def paginate(request: ToolExecutionRequest) -> ToolExecutionResult:
+            first = await original(request)
+            if request.tool_id == "work.read_dependency_graph" and request.typed_input["page"] == 2:
+                return _tool_result()
+            return first
+
+        monkeypatch.setattr(executor, "execute", paginate)
 
     class Actors:
         async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
@@ -1263,7 +1281,16 @@ async def test_investigation_pages_and_verified_sources(
             limit=5,
             max_depth=6,
         )
-    if case not in {"clarify", "last_page", "shared_budget"}:
+    if case in {"graph_pages", "graph_compact"}:
+        read(
+            "read_dependency_graph",
+            task_id=str(root.resource_id),
+            direction="UPSTREAM",
+            page=2,
+            limit=5,
+            max_depth=6,
+        )
+    elif case not in {"clarify", "last_page", "shared_budget"}:
         read("read_blockers", task_id=str(target.resource_id), status="ALL", page=1)
     if case == "unknown_tool":
         read("unavailable")
@@ -1326,9 +1353,12 @@ async def test_investigation_pages_and_verified_sources(
         final = {"final": {**final["final"], "claims": [], "clarification_question": "Which task?"}}
     steps.append(steps[-1] if case == "unsupported" else final)
     fixtures = {f"work_intelligence.en.step:{i}": v for i, v in enumerate(steps, 1)}
-    gateway = MockModelGateway(
-        fixtures=fixtures, usage_fixtures={key: ModelUsage(500, 60) for key in fixtures}
-    )
+    usage = {key: ModelUsage(500, 60) for key in fixtures}
+    if case == "graph_compact":
+        usage["work_intelligence.en.step:2"] = ModelUsage(goal.budget.max_input_tokens - 11500, 60)
+    if case == "graph_no_room":
+        usage["work_intelligence.en.step:2"] = ModelUsage(goal.budget.max_input_tokens - 600, 60)
+    gateway = MockModelGateway(fixtures=fixtures, usage_fixtures=usage)
     result = await WorkIntelligenceHarness(
         model_gateway=MockModelGateway(fixtures={}),
         native_gateway=gateway,
@@ -1366,6 +1396,28 @@ async def test_investigation_pages_and_verified_sources(
     if case == "missing_blockers":
         assert coverage[-1].resolution == "NOT_FOUND" and coverage[-1].read == 0
         assert any("unverified" in limit for limit in _output(result).limitations)
+        return
+    if case in {"graph_pages", "graph_gap", "graph_compact", "graph_no_room"}:
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        if case == "graph_no_room":
+            assert len(gateway.step_requests) == len(executor.requests) == 2
+            assert coverage[-1].next_page == 2
+            assert edge.evidence_id in {item.evidence_id for item in _output(result).evidence}
+            return
+        assert len(gateway.step_requests) == 3
+        if case == "graph_compact":
+            assert edge.evidence_id in str(gateway.step_requests[2].items[-2].content)
+            assert [t.reference for t in gateway.step_requests[2].tools] == [
+                "work.read_dependency_graph@1"
+            ]
+        hint = gateway.step_requests[2].items[-1].content
+        assert isinstance(hint, str)
+        assert "graph_continuations" in hint and str(root.resource_id) in hint
+        assert coverage[1].next_page == 2
+        assert coverage[-1].filters["page"] == (
+            2 if case in {"graph_pages", "graph_compact"} else 1
+        )
+        assert edge.evidence_id in {item.evidence_id for item in _output(result).evidence}
         return
     if case == "graph_records":
         assert any("independence" in limit for limit in _output(result).limitations)
