@@ -143,6 +143,7 @@ class _AgentManifestFields(_ManifestModel):
             (AgentId.RISK, "1.2.0", "risk.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.3.0", "work_intelligence.tool_loop.v1"),
+            (AgentId.WORK_INTELLIGENCE, "1.4.0", "work_intelligence.tool_loop.v1"),
         }
         if self.runtime.max_model_attempts > 3:
             identity = (self.agent.id, self.agent.version, self.runtime.workflow)

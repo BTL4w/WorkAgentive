@@ -35,3 +35,34 @@ the field assertions. Keep these criteria separate from the exercise input.
 
 Record selection and answer quality separately. These development exercises
 do not measure automatic loading or replace the paired Work trials.
+
+## T04 offline replay
+
+Run from `ai/` with the locked development dependencies.
+
+```bash
+uv run --locked --group dev python -m pytest -q -m 'not live_provider' src/work_management_ai/agents/work_intelligence/tests
+```
+
+[The replay](../../src/work_management_ai/agents/work_intelligence/tests/test_skill_replay.py)
+uses the same synthetic evidence, brief and scripted model decisions in three isolated runs.
+
+| Arm | Work | Instruction source |
+|---|---|---|
+| A | 1.3.0 | Existing investigation prompt |
+| B | 1.4.0 | Frozen [1.0.1 body](../../tests/fixtures/investigation-v1.md) substituted only in the test |
+| C | 1.4.0 | Authorized, pinned `investigate_project_risk@1` through the Specialist loader |
+
+B and C must produce identical gateway requests including tools, schemas, message
+order and roles, apart from the transport identifier. Review any fixture update
+against the approved Skill before changing the frozen comparison. Normal,
+graph continuation, compact final and repair requests preserve the user brief
+and the final edge. If guidance would displace evidence or tools, the request
+omits guidance and the run records an empty selection for that attempt.
+
+The four failure examples reproduce symptoms from [T16](../t17/T16.md).
+A1 starts without a model attempt left. A2 supplies seven edges across two
+pages but the scripted answer cites six. B5 and C5 return task evidence
+through listing and search respectively without a verified cause. Passing
+these tests means the replay can distinguish the failures. They do not
+establish improved answers, automatic selection, live latency or cost.

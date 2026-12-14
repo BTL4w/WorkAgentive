@@ -25,6 +25,10 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     verify_grounded_answer,
 )
 from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    SKILL_WORK_VERSION,
+    WorkSkillContext,
+)
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
     MAX_TOOL_CALLS_PER_STEP,
@@ -56,6 +60,7 @@ from work_management_ai.runtime.manifests import (
 )
 from work_management_ai.runtime.policy_guard import PolicyGuard
 from work_management_ai.runtime.run_budget import BudgetError, current_candidate_budget
+from work_management_ai.runtime.specialist_skills import render_skill_blocks
 from work_management_ai.runtime.specialist_tool_loop import (
     SpecialistLoopStop,
     SpecialistRepairRequired,
@@ -73,6 +78,10 @@ INVESTIGATION_WORK_VERSION = "1.3.0"
 INVESTIGATION_WORK_MANIFEST = "agent.v1_3.yaml"
 WORK_TOOL_LOOP_VERSION = "1.2.0"
 WORK_TOOL_LOOP_MANIFEST = "agent.v1_2.yaml"
+
+
+def is_investigation_version(version: str) -> bool:
+    return version in (INVESTIGATION_WORK_VERSION, SKILL_WORK_VERSION)
 
 
 class _ResourceRead(BaseModel):
@@ -226,7 +235,12 @@ class WorkInvestigation:
         tools: ToolExecutorPort,
         actor_resolver: ActorContextResolverPort | None,
         goal_access: GoalActionAccessPort | None,
+        *,
+        skill_context: WorkSkillContext | None = None,
     ) -> None:
+        self.skill_context = skill_context
+        self.sent_skill_refs: list[tuple[str, ...]] = []
+        self._prepared_refs: tuple[str, ...] = ()
         self.handoff, self.manifest = handoff, manifest
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
@@ -236,7 +250,7 @@ class WorkInvestigation:
         # handoff intact for replay and let the budget store authorize each reservation.
         binding = current_candidate_budget()
         if (
-            manifest.agent.version == INVESTIGATION_WORK_VERSION
+            is_investigation_version(manifest.agent.version)
             and binding is not None
             and binding.allowance is not None
         ):
@@ -270,6 +284,11 @@ class WorkInvestigation:
             await self.authorize()
         except SpecialistLoopStop as error:
             return await self.fallback(error.safe_code)
+        if self.skill_context is not None:
+            try:
+                self.skill_context = self.skill_context.load(self.manifest)
+            except ValueError:
+                return await self.fallback("WORK_SKILL_UNAVAILABLE")
         for tool_id, module, contract in _READS:
             reference = f"{tool_id}@1"
             if reference not in self.manifest.allowed_tools:
@@ -286,7 +305,7 @@ class WorkInvestigation:
                 kind="message",
                 role="system",
                 content=_INVESTIGATION_SYSTEM
-                if self.manifest.agent.version == INVESTIGATION_WORK_VERSION
+                if is_investigation_version(self.manifest.agent.version)
                 else _SYSTEM,
             ),
             ToolItem(
@@ -325,11 +344,29 @@ class WorkInvestigation:
                 self.actor_resolver,
                 self.goal_access,
                 action=action,
-                skills=(),
+                skills=self.skill_context.refs if self.skill_context else (),
                 tools=(tool,) if tool else (),
             )
         except ValueError:
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED") from None
+
+    def _with_guidance(
+        self, request: ToolModelRequest[WorkLoopFinal], remaining: int
+    ) -> ToolModelRequest[WorkLoopFinal]:
+        # Fit after planning reads and preserving evidence, including compact/repair paths.
+        self._prepared_refs = ()
+        context = self.skill_context
+        if not context or not context.blocks:
+            return request
+        system, *rest = request.items
+        content = f"{system.content}\n\n{render_skill_blocks(context.blocks)}"
+        enriched = request.model_copy(
+            update={"items": (system.model_copy(update={"content": content}), *rest)}
+        )
+        if _input_bound(enriched) > remaining:
+            return request
+        self._prepared_refs = context.refs
+        return enriched
 
     async def prepare_step(
         self,
@@ -397,7 +434,7 @@ class WorkInvestigation:
                 compact = self._graph_request(request, budget)
                 if compact.tools and _input_bound(compact) <= remaining_input:
                     self.empty_blocker_refs = ()
-                    return compact
+                    return self._with_guidance(compact, remaining_input)
             final_only = ToolItem(
                 kind="message",
                 role="developer",
@@ -433,7 +470,7 @@ class WorkInvestigation:
                     )
                 }
             )
-        return request
+        return self._with_guidance(request, remaining_input)
 
     def _empty_blocker_refs(self, history: tuple[ToolItem, ...]) -> tuple[ContextReference, ...]:
         # A handoff may include tasks checked in a previous delegation. Bind only
@@ -495,7 +532,7 @@ class WorkInvestigation:
         # Keep clarification, other pagination, risk verification and non-scalar data
         # on the normal path. Never intentionally drop rows to save a model call.
         return (
-            self.manifest.agent.version == INVESTIGATION_WORK_VERSION
+            is_investigation_version(self.manifest.agent.version)
             and not self.next_task_ids
             and 0 < len(self.evidence) <= _RECORD_LIMIT
             and all(
@@ -648,6 +685,7 @@ class WorkInvestigation:
         ):
             raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
         self.attempts += 1
+        self.sent_skill_refs.append(self._prepared_refs)
         assert request.max_output_tokens is not None
         return bound, request.max_output_tokens
 
@@ -732,7 +770,7 @@ class WorkInvestigation:
                 else fingerprints.get((item.resource_type, item.resource_id, item.resource_version))
             )
             self.observe(item, context_reference(item, self.handoff.actor, fingerprint=fingerprint))
-        if self.manifest.agent.version == INVESTIGATION_WORK_VERSION and tool_id in (
+        if is_investigation_version(self.manifest.agent.version) and tool_id in (
             "work.read_project_tasks",
             "work.search_tasks",
             "work.read_dependency_graph",
@@ -850,7 +888,7 @@ class WorkInvestigation:
         ):
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
-        if self.manifest.agent.version == INVESTIGATION_WORK_VERSION:
+        if is_investigation_version(self.manifest.agent.version):
             # Keep recently revisited graph endpoints alongside their edges in compact views.
             self.evidence.pop(item.evidence_id, None)
         self.evidence[item.evidence_id] = previous
@@ -932,21 +970,30 @@ class WorkInvestigation:
         if checked.status != "SUCCEEDED":
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
+        if self.manifest.agent.version == SKILL_WORK_VERSION:
+            # Access can change while the final risk verification is in flight.
+            await self.authorize()
+
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
+        if self.manifest.agent.version == SKILL_WORK_VERSION and self.empty_blocker_refs:
+            try:
+                await self.authorize()
+            except SpecialistLoopStop as error:
+                return self._failed(error.safe_code)
         if safe_code == "WORK_VERIFIED_EVIDENCE_ONLY" and self.empty_blocker_refs:
             return self._empty_blocker_result()
         # Discard unsupported claims. Only observed records may survive failed repair.
-        rejected_decision = (
-            self.manifest.agent.version == INVESTIGATION_WORK_VERSION
-            and safe_code in {"WORK_GROUNDING_FAILED", "UNKNOWN_TOOL"}
-        )
+        rejected_decision = is_investigation_version(self.manifest.agent.version) and safe_code in {
+            "WORK_GROUNDING_FAILED",
+            "UNKNOWN_TOOL",
+        }
         if self.evidence and (safe_code in _EVIDENCE_FALLBACK_CODES or rejected_decision):
             try:
                 await self.authorize()
                 recent = tuple(reversed(tuple(self.evidence.values())))
                 evidence = (
                     select_fallback_records(recent)
-                    if self.manifest.agent.version == INVESTIGATION_WORK_VERSION
+                    if is_investigation_version(self.manifest.agent.version)
                     else recent[:_RECORD_LIMIT]
                 )
                 for item in evidence:
@@ -983,6 +1030,9 @@ class WorkInvestigation:
                     AgentRunStatus.COMPLETED,
                     "WORK_VERIFIED_EVIDENCE_ONLY",
                 )
+        return self._failed(safe_code)
+
+    def _failed(self, safe_code: str) -> GoalDirectedAgentResult:
         question = (
             "Vui lòng dùng màn hình Công việc để xem dữ liệu được phép."
             if self.handoff.locale == "vi"

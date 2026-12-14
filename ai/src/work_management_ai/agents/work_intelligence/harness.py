@@ -18,6 +18,11 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     verify_grounded_answer,
 )
 from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    SKILL_WORK_MANIFEST,
+    SKILL_WORK_VERSION,
+    WorkSkillContext,
+)
 from work_management_ai.agents.work_intelligence.prompts import (
     build_answer_messages,
     build_step_plan_messages,
@@ -62,6 +67,11 @@ from work_management_ai.runtime.manifests import (
 )
 
 _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
+_WORK_MANIFESTS = {
+    WORK_TOOL_LOOP_VERSION: WORK_TOOL_LOOP_MANIFEST,
+    INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    SKILL_WORK_VERSION: SKILL_WORK_MANIFEST,
+}
 _TOOL_PACKAGES = {
     "risk.read": "work_management_ai.tools.risk",
     "work.read_my_tasks": "work_management_ai.tools.work.read_my_tasks",
@@ -78,6 +88,7 @@ class WorkIntelligenceHarness:
         actor_resolver: ActorContextResolverPort | None = None,
         goal_access: GoalActionAccessPort | None = None,
         native_gateway: NativeToolGateway | None = None,
+        skill_context: WorkSkillContext | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -88,26 +99,25 @@ class WorkIntelligenceHarness:
         self._actor_resolver = actor_resolver
         self._goal_access = goal_access
         self._native_gateway = native_gateway
+        self._skill_context = skill_context
         self._skill_loader = AnswerWorkQuestionSkillLoader()
         self._graph = WorkIntelligenceGraph(self)
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
-        if isinstance(handoff, AgentHandoffV2) and handoff.target_agent_version in (
-            WORK_TOOL_LOOP_VERSION,
-            INVESTIGATION_WORK_VERSION,
-        ):
+        if isinstance(handoff, AgentHandoffV2) and handoff.target_agent_version in _WORK_MANIFESTS:
             return await WorkInvestigation(
                 handoff,
                 load_yaml_resource(
                     _AGENT_PACKAGE,
-                    INVESTIGATION_WORK_MANIFEST
-                    if handoff.target_agent_version == INVESTIGATION_WORK_VERSION
-                    else WORK_TOOL_LOOP_MANIFEST,
+                    _WORK_MANIFESTS[handoff.target_agent_version],
                     GoalDirectedAgentManifest,
                 ),
                 self._tool_executor,
                 self._actor_resolver,
                 self._goal_access,
+                skill_context=self._skill_context
+                if handoff.target_agent_version == SKILL_WORK_VERSION
+                else None,
             ).run(self._native_gateway)
         return await self._graph.run(
             WorkIntelligenceState(
