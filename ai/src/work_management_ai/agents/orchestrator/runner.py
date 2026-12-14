@@ -47,6 +47,7 @@ from work_management_ai.model_gateway.answer_preview import (
 )
 from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
+    ModelRateLimitError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
@@ -1279,11 +1280,18 @@ class _GraphHandlers:
                 "fallback_stop_reason": code,
                 "route": "fallback",
             }
-        except (ModelTimeoutError, ModelUnavailableError):
+        except (ModelTimeoutError, ModelUnavailableError, ModelRateLimitError) as exc:
             await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, None)
-            if state["transient_retries"] < self._orch.limits.retry_per_invocation:
+            limited = isinstance(exc, ModelRateLimitError)
+            if (
+                state["transient_retries"] < self._orch.limits.retry_per_invocation
+                and min(rem.available.root_model_requests, rem.available.total_model_requests) > 1
+            ):
+                if limited:
+                    # Retry the decision once, without replaying a completed handoff.
+                    await asyncio.sleep(1)
                 return {
                     "step": step,
                     "transient_retries": state["transient_retries"] + 1,
@@ -1292,7 +1300,7 @@ class _GraphHandlers:
             return {
                 "step": step,
                 "fallback_code": "MODEL_UNAVAILABLE",
-                "fallback_stop_reason": "MODEL_UNAVAILABLE",
+                "fallback_stop_reason": "MODEL_RATE_LIMITED" if limited else "MODEL_UNAVAILABLE",
                 "route": "fallback",
             }
         except BudgetError:

@@ -4,7 +4,41 @@ import json
 from collections import Counter
 from uuid import UUID
 
+from pydantic import ValidationError
+
+from work_management_ai.agents.work_intelligence.contracts import WorkReadCoverage
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
+
+
+def _page_summary(pages: list[JsonValue], task_ids: set[str]) -> dict[str, JsonValue]:
+    """Describe gaps in this result only. Page indices are one-based."""
+    try:
+        reads = [WorkReadCoverage.model_validate(p, strict=True) for p in pages]
+    except ValidationError:
+        return {}
+    pending: list[JsonValue] = []
+    checked: set[str] = set()
+    for index, read in enumerate(reads, 1):
+        if read.resolution != "UNIQUE":
+            continue
+        task = read.filters.get("task_id")
+        if read.tool == "work.read_blockers" and isinstance(task, str) and task in task_ids:
+            checked.add(task)
+        if read.next_page is None:
+            continue
+        expected = {**read.filters, "page": read.next_page}
+        if not any(
+            other.tool == read.tool and other.resolution == "UNIQUE" and other.filters == expected
+            for other in reads
+        ):
+            pending.append({"after_read": index, "page": read.next_page})
+    return {
+        "tasks_with_blocker_reads": len(checked),
+        "unread_next_pages": pending,
+        "limited_reads": [i for i, r in enumerate(reads, 1) if r.page_limited or r.depth_limited],
+        "reads_with_omissions": [i for i, r in enumerate(reads, 1) if r.omitted],
+        "unresolved_reads": [i for i, r in enumerate(reads, 1) if r.resolution != "UNIQUE"],
+    }
 
 
 class WorkEvidenceProjection:
@@ -95,9 +129,13 @@ class WorkEvidenceProjection:
             del view["artifact_refs"]
         del view["evidence"]
         projected_data: dict[str, JsonValue] = {**data, "evidence": projected}
+        summary: dict[str, JsonValue] = {}
         pages = data.get("read_coverage")
         # Empty successful reads have no blocker row to identify the task by name.
-        if isinstance(pages, list) and len({ref.organization_id for ref in refs}) == 1:
+        if isinstance(pages, list) and pages and len({ref.organization_id for ref in refs}) == 1:
+            summary = _page_summary(
+                pages, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
+            )
             labeled: list[JsonValue] = []
             blocker_reads: set[str] = set()
             for page in pages:
@@ -122,6 +160,7 @@ class WorkEvidenceProjection:
                         )
         view["typed_output"] = projected_data
         view["work_coverage"] = {
+            **summary,
             "returned_by_type": dict(Counter(ref.resource_type for ref in refs)),
             "repeated_rows": repeated,
             "new_or_changed_rows": len(refs) - repeated,

@@ -1,0 +1,13 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,cause_source
+2,A,22a9af68,1,orchestrator-tool-loop.v16,COMPLETED,CAPABILITY_DETAILS_STALE,1,112.1,11,0,11,59391,8450,7,2,0,1,f,,fail
+3,A,fbda2fd7,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,203.6,9,0,8,43219,6352,5,0,0,1,f,WORK_MANUAL_READ_FALLBACK,fail
+4,A,a06e7daa,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,202.8,14,0,9,69023,8957,6,1,0,1,f,,fail
+5,A,3adf557c,1,orchestrator-tool-loop.v16,FAILED,JOB_ATTEMPTS_EXHAUSTED,3,124.7,9,0,12,49546,6686,9,0,0,1,f,DAILY_UPDATE_MANUAL_FALLBACK,fail
+2,B,658e9cb9,2,orchestrator-tool-loop.v16,COMPLETED,CAPABILITY_DETAILS_STALE,1,185.1,16,0,10,77275,10455,6,0,0,1,f,,fail
+3,B,0ba06605,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,94.6,10,0,9,52606,9057,7,0,0,1,f,,Work
+4,B,4a859717,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,118.7,10,0,9,50217,10626,7,0,0,1,f,,fail
+5,B,6d21017f,2,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,152.0,12,0,12,70359,12790,9,0,0,1,f,,Work
+2,C,6f7ac3b3,1,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,2,26100.0,6,0,5,28235,5192,3,0,0,1,f,,fail
+3,C,5129019b,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,147.6,15,0,12,90675,13234,8,0,0,1,f,,Work
+4,C,6a04b853,1,orchestrator-tool-loop.v16,COMPLETED,ANSWERED,1,114.7,10,0,9,49359,8318,7,0,0,1,f,,fail
+5,C,a8d959a8,1,orchestrator-tool-loop.v16,COMPLETED,CAPABILITY_DETAILS_STALE,1,191.5,13,0,10,64913,6846,6,1,0,1,f,,fail

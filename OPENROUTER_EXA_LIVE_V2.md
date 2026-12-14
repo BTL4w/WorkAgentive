@@ -534,3 +534,7 @@ Bốn ca v16 trên PostgreSQL và Redis riêng đều đạt. Một child hợp 
 | Sau T9, loại riêng ba lượt bị ngắt | 5/12 | 3/12 | 3/73 | 148,9 |
 
 Ba job bị ngắt đã kết thúc sau khi worker nhận lại. Mỗi job còn một yêu cầu model chưa quyết toán. Trong 12 lượt còn lại, bốn lượt cạn ngân sách và ba lượt bị chặn do nhóm lời gọi không hợp lệ. Không câu trả lời nào chứng minh đủ cả hai nhánh Sao Mai. Các đối chứng chạy ở thời điểm khác nhau nên chưa thể quy mức giảm cho một thay đổi cụ thể.
+
+## 16. T13 và T14 · Phạm vi bằng chứng Work ngày 14/12/2026
+
+V16 hiển thị số task đã đọc blocker, trang còn thiếu và giới hạn từng lần đọc. [T14](ai/evaluations/t17/T13-T14.md) đạt 12/16 hội thoại T17 theo chấm thủ công. Bộ chấm tự động từ chối [đợt B](ai/evaluations/t17/t14-b.csv) do một yêu cầu MODEL chưa quyết toán sau gián đoạn. Sao Mai có 3/15 lượt đúng nguyên nhân và 1/15 lượt đủ hai nhánh. [B5](ai/evaluations/t17/t14-b-sao-mai.csv) đọc đủ hai trang của cả hai truy vấn đồ thị. Giữ v13 mặc định.

@@ -144,6 +144,32 @@ _SYSTEM = agent_system_prompt(_LEGACY_READS + _ANSWER)
 _INVESTIGATION_SYSTEM = agent_system_prompt(_INVESTIGATION_READS + _ANSWER)
 
 
+def select_fallback_records(recent: tuple[EvidenceItem, ...]) -> tuple[EvidenceItem, ...]:
+    """Preserve observed relationships and their task records when the bundle fits."""
+    if len(recent) <= _RECORD_LIMIT:
+        return recent
+    linked = {
+        value
+        for item in recent
+        if item.resource_type in {"BLOCKER", "DEPENDENCY"}
+        for key in ("task_id", "predecessor_task_id", "successor_task_id")
+        if isinstance(value := item.fields.get(key), str)
+    }
+    keep = {
+        item.evidence_id
+        for item in recent
+        if item.resource_type in {"BLOCKER", "DEPENDENCY"}
+        or (item.resource_type == "TASK" and str(item.resource_id) in linked)
+    }
+    if not keep or len(keep) > _RECORD_LIMIT:
+        return recent[:_RECORD_LIMIT]
+    for item in recent:
+        if len(keep) == _RECORD_LIMIT:
+            break
+        keep.add(item.evidence_id)
+    return tuple(item for item in recent if item.evidence_id in keep)
+
+
 def resolved_read_action(tool_id: str, arguments: dict[str, JsonValue]) -> str:
     if tool_id == "work.read_my_tasks":
         return tool_id
@@ -866,7 +892,12 @@ class WorkInvestigation:
         if self.evidence and (safe_code in _EVIDENCE_FALLBACK_CODES or rejected_decision):
             try:
                 await self.authorize()
-                evidence = tuple(reversed(tuple(self.evidence.values())))[:_RECORD_LIMIT]
+                recent = tuple(reversed(tuple(self.evidence.values())))
+                evidence = (
+                    select_fallback_records(recent)
+                    if self.manifest.agent.version == INVESTIGATION_WORK_VERSION
+                    else recent[:_RECORD_LIMIT]
+                )
                 for item in evidence:
                     await self.revalidate_risk(item)
             except SpecialistLoopStop as error:

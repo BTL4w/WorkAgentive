@@ -1,0 +1,4 @@
+batch,case,conversation,turn,prompt,job,stop,attempts,seconds,model,pending,tools,input,output,reads,duplicates,rejected,pages,more,codes,cause_source
+1,A,24a49a09,1,orchestrator-tool-loop.v16,COMPLETED,MODEL_UNAVAILABLE,1,46.0,2,0,0,0,0,0,0,0,,,,fail
+1,B,63e3b53f,2,orchestrator-tool-loop.v16,COMPLETED,BUDGET_EXHAUSTED,1,202.2,12,0,4,34791,5943,2,0,0,1,f,WORK_MANUAL_READ_FALLBACK,fail
+1,C,78169d65,1,orchestrator-tool-loop.v16,COMPLETED,MODEL_INVALID_OUTPUT,1,198.2,13,0,6,60368,6104,4,0,0,1,f,,fail

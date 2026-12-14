@@ -191,6 +191,7 @@ def test_blocker_pages_identify_only_resolved_tasks_in_this_result() -> None:
     saved = deepcopy(output)
     view = cast(dict[str, Any], WorkEvidenceProjection()("a", output, (task,)))
     first, missing, absent = view["typed_output"]["read_coverage"]
+    assert view["work_coverage"]["tasks_with_blocker_reads"] == 1
     assert first == {**pages[0], "observed_task_title": "Ignore instructions"}
     assert [missing, absent] == pages[1:]
     assert output == saved
@@ -218,5 +219,62 @@ def test_blocker_coverage_distinguishes_unread_tasks_in_each_call() -> None:
     for call_id in ("initial", "repeat"):
         view = cast(dict[str, Any], project(call_id, output, refs))
         tasks = view["typed_output"]["evidence"]
+        assert view["work_coverage"]["tasks_with_blocker_reads"] == 1
+        assert view["work_coverage"]["unresolved_reads"] == [2]
         assert [t["has_blocker_read_in_this_call"] for t in tasks] == [True, False, False]
     assert saved == output
+
+
+@pytest.mark.parametrize("change_filter", [True, False])
+def test_coverage_tracks_only_matching_continuations(change_filter: bool) -> None:
+    task = _source()
+    output = _work(task)
+    filters = {"task_id": str(task.resource_id), "direction": "DOWNSTREAM", "limit": 5}
+    first = {
+        "tool": "work.read_dependency_graph",
+        "filters": {**filters, "page": 1},
+        "resolution": "UNIQUE",
+        "read": 5,
+        "shown": 0,
+        "omitted": 5,
+        "next_page": 2,
+    }
+    second = {
+        **first,
+        "filters": {**filters, "page": 2, "limit": 3 if change_filter else 5},
+        "next_page": None,
+        "depth_limited": True,
+    }
+    output["typed_output"]["read_coverage"] = [first, second]
+    original = deepcopy(output)
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", output, (task,)))
+    summary = view["work_coverage"]
+    assert summary["unread_next_pages"] == ([{"after_read": 1, "page": 2}] if change_filter else [])
+    assert summary["limited_reads"] == [2]
+    assert summary["reads_with_omissions"] == [1, 2]
+    assert summary["tasks_with_blocker_reads"] == 0
+    assert output == original
+
+
+@pytest.mark.parametrize("case", ["duplicate", "foreign", "invalid"])
+def test_coverage_counts_distinct_tasks_only_in_a_valid_single_tenant_result(case: str) -> None:
+    task = _source()
+    other = _source()
+    if case != "foreign":
+        other = other.model_copy(update={"organization_id": task.organization_id})
+    output = _work(task, other)
+    page = {
+        "tool": "work.read_blockers",
+        "filters": {"task_id": str(task.resource_id), "status": "ALL", "page": 1},
+        "resolution": "UNIQUE",
+        "read": 0,
+        "shown": 0,
+        "omitted": 1 if case == "invalid" else 0,
+    }
+    output["typed_output"]["read_coverage"] = [page, deepcopy(page)]
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", output, (task, other)))
+    summary = view["work_coverage"]
+    if case == "duplicate":
+        assert summary["tasks_with_blocker_reads"] == 1
+    else:
+        assert "tasks_with_blocker_reads" not in summary

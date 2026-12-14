@@ -1536,3 +1536,22 @@ async def test_empty_blocker_handoff(case: str) -> None:
     else:
         assert result.status is AgentRunStatus.AWAITING_INPUT
         assert not result.evidence
+
+
+def test_fallback_keeps_blocker_and_graph_endpoints_before_unrelated_tasks() -> None:
+    from work_management_ai.agents.work_intelligence.tool_loop import select_fallback_records
+
+    tasks = [_evidence("TASK", fields={"title": f"Package {i}"}) for i in range(20)]
+    blocker = _evidence("BLOCKER", fields={"task_id": str(tasks[0].resource_id), "status": "OPEN"})
+    edge = _evidence(
+        "DEPENDENCY",
+        fields={
+            "predecessor_task_id": str(tasks[0].resource_id),
+            "successor_task_id": str(tasks[1].resource_id),
+        },
+    )
+    records = (blocker, edge, *tasks)
+    selected = select_fallback_records(records)
+    assert len(selected) == len({item.evidence_id for item in selected}) == 16
+    assert all(item in selected for item in records[:4])
+    assert select_fallback_records(records[:4]) == records[:4]

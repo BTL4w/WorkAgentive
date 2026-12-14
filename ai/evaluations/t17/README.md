@@ -1,5 +1,7 @@
 # T17 · Điều tra dự án với Orchestrator v16
 
+Xem [T13 và T14 về phạm vi bằng chứng Work, kết quả live và giới hạn chi phí](T13-T14.md).
+
 Xem [T11 và T12 về gọi tool tuần tự và thời gian tổng hợp](T11-T12.md).
 
 Xem [kết quả T10 sau T9 và quyết định chặn phát hành](T10-final.md), [điểm từng lượt T17](t10-final.csv) và [hồi quy Sao Mai](t10-sao-mai.csv).

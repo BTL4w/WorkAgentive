@@ -3271,6 +3271,11 @@ async def test_repeated_work_source_checked_once_at_publication(version: str) ->
         assert original["typed_output"]["evidence"][0]["fields"]["title"] == "Check sandbox"
         assert original["typed_output"]["evidence"][0]["reference_id"] == str(first.reference_id)
         assert repeat["work_coverage"] == {
+            "tasks_with_blocker_reads": 0,
+            "unread_next_pages": [{"after_read": 1, "page": 2}],
+            "limited_reads": [],
+            "reads_with_omissions": [1],
+            "unresolved_reads": [],
             "returned_by_type": {"TASK": 1},
             "repeated_rows": 1,
             "new_or_changed_rows": 0,
@@ -3707,3 +3712,44 @@ async def test_v16_drops_late_handoff_before_dispatch(monkeypatch: pytest.Monkey
     assert first.tools and not last.tools
     assert not any(event.kind == "tool.requested" for event in store.records)
     assert (await orch.budget.remaining(scope)).usage.handoffs == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_rate_limit_after_work_stays_in_the_same_segment(recovers: bool) -> None:
+    from work_management_ai.model_gateway.errors import ModelRateLimitError
+
+    limited = ModelRateLimitError("private provider details")
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(
+            _work_call("status", "Read status"),
+            limited,
+            _answer_fixture("Partial result") if recovers else limited,
+        ),
+        backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == ("ANSWER_READY" if recovers else "MODEL_RATE_LIMITED")
+    assert len(gateway.step_requests) == 3
+    assert "Only task status is known" in str(gateway.step_requests[-1].items)
+    assert "private provider details" not in result.model_dump_json()
+    assert sum(event.kind == "tool.observed" for event in store.records) == 1
+    usage = (await orch.budget.remaining(scope)).usage
+    assert (usage.handoffs, usage.root_model_requests) == (1, 3)
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_at_last_request_does_not_start_another_attempt() -> None:
+    from work_management_ai.model_gateway.errors import ModelRateLimitError
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(ModelRateLimitError("limited"),),
+        limits=ToolLoopLimits(root_model_requests=1),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "MODEL_RATE_LIMITED"
+    assert len(gateway.step_requests) == 1
