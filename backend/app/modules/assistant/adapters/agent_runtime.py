@@ -71,7 +71,7 @@ from work_management_ai.model_gateway.errors import (
     ModelUnavailableError,
 )
 from work_management_ai.runtime.activation import ActivationContext, capability_enabled
-from work_management_ai.runtime.agent_registry import AgentRegistry
+from work_management_ai.runtime.agent_registry import DEFAULT_AGENT_EVALUATOR_IDS, AgentRegistry
 from work_management_ai.runtime.budgeted_gateway import BudgetedDailyGateway
 from work_management_ai.runtime.contracts import (
     ActivityResponseBlock,
@@ -143,21 +143,6 @@ _AGENT_RESOURCES = (
     ("work_management_ai.agents.work_intelligence", "agent.yaml"),
     ("work_management_ai.agents.planning", "agent.yaml"),
     ("work_management_ai.agents.assignment", "agent.yaml"),
-)
-_EVALUATORS = frozenset(
-    {
-        "orchestrator_plan@1",
-        "reporting_numeric@1",
-        "reporting_grounding@1",
-        "risk_grounding@1",
-        "daily_update_grounding@1",
-        "work_grounding@1",
-        "planning_schema@1",
-        "planning_invariants@1",
-        "planning_grounding@1",
-        "assignment_explanation@1",
-        "assignment_policy@1",
-    }
 )
 _MODEL_SCOPE: ContextVar[tuple[UUID, UUID] | None] = ContextVar(
     "assistant_agent_model_scope", default=None
@@ -562,7 +547,7 @@ def build_agent_registry(
     registry = AgentRegistry(
         skill_registry=skill_registry,
         tool_registry=tool_registry,
-        evaluator_ids=_EVALUATORS | {"retrieve_grounding@1"},
+        evaluator_ids=DEFAULT_AGENT_EVALUATOR_IDS,
     )
     for package, resource in agents:
         registry.register_resource(package, resource)

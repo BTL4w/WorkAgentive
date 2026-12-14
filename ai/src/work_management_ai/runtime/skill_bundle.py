@@ -331,6 +331,14 @@ def read_skill_bundle(
         raise SkillBundleError("SKILL_BUNDLE_INVALID") from None
 
 
+def read_skill_reference(bundle: SkillBundleDescriptor, resource_id: str) -> str:
+    """Resolve only companion IDs from a verified registry descriptor."""
+    for resource in bundle.resources:
+        if resource.id == resource_id:
+            return _read_verified_text(_package_root(bundle.package), _revalidate(resource))
+    raise SkillBundleError("SKILL_RESOURCE_NOT_AVAILABLE")
+
+
 def read_skill_instructions(package: str, manifest: SkillManifestV2) -> str:
     """Read verified instructions using the tool names presented to the model."""
 

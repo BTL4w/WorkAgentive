@@ -32,6 +32,10 @@ _RESERVED_AUTHORITY_KEYS = frozenset(
 _RISK_ORDER = {RiskLevel.READ_ONLY: 0, RiskLevel.PROPOSAL_ONLY: 1, RiskLevel.EXPLICIT_WRITE: 2}
 
 
+def risk_within_ceiling(risk: RiskLevel, ceiling: RiskLevel) -> bool:
+    return _RISK_ORDER[risk] <= _RISK_ORDER[ceiling]
+
+
 class AgentPolicyError(ValueError):
     pass
 
@@ -120,7 +124,7 @@ class PolicyGuard:
             requested_tool_ids=requested_tool_ids,
             activation=activation,
         )
-        if _RISK_ORDER[action_risk] > _RISK_ORDER[manifest.permissions.risk_ceiling]:
+        if not risk_within_ceiling(action_risk, manifest.permissions.risk_ceiling):
             raise AgentPolicyError("ACTION_RISK_EXCEEDED")
 
     def _authorize_action(

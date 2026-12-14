@@ -37,6 +37,23 @@ class AgentRegistryError(ValueError):
 type CandidateEvaluator = Callable[[], Awaitable[object]]
 
 
+DEFAULT_AGENT_EVALUATOR_IDS = frozenset(
+    {
+        "orchestrator_plan@1",
+        "reporting_numeric@1",
+        "reporting_grounding@1",
+        "risk_grounding@1",
+        "daily_update_grounding@1",
+        "work_grounding@1",
+        "retrieve_grounding@1",
+        "planning_schema@1",
+        "planning_invariants@1",
+        "planning_grounding@1",
+        "assignment_explanation@1",
+        "assignment_policy@1",
+    }
+)
+
 _RISK_ORDER = {
     RiskLevel.READ_ONLY: 0,
     RiskLevel.PROPOSAL_ONLY: 1,
