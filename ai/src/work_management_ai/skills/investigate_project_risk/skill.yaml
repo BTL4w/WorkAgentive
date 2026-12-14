@@ -1,8 +1,8 @@
 schema_version: "2.0"
 name: investigate_project_risk
-version: "1.0.0"
+version: "1.0.1"
 owner: work-intelligence
-description: Investigate a project delay or delivery risk when the user needs a verified cause or downstream impact. Skip routine task listings, explanations of a stored risk score alone, and requests to change work.
+description: Investigate why project work slipped, whether a recorded blocker still applies, or which commitments a delay could affect. Skip routine task or blocker lists, explanations of stored risk scores alone, and requests solely to change the plan.
 runnable_by_agents: [work_intelligence]
 allowed_tools:
   - work.read_blockers@1
@@ -20,18 +20,28 @@ evaluation_cases:
   - investigation_blocker_en@1
   - investigation_impact_vi@1
   - investigation_impact_en@1
+  - investigation_reopened_vi@1
+  - investigation_reopened_en@1
+  - investigation_missing_history_vi@1
+  - investigation_missing_history_en@1
+  - investigation_incomplete_path_vi@1
+  - investigation_incomplete_path_en@1
   - investigation_skip_listing_vi@1
   - investigation_skip_listing_en@1
   - investigation_skip_recorded_score_vi@1
   - investigation_skip_recorded_score_en@1
-triggers: ["a project delay needs a verified cause or an assessment of downstream impact"]
+  - investigation_skip_reschedule_vi@1
+  - investigation_skip_reschedule_en@1
+  - investigation_skip_blocker_list_vi@1
+  - investigation_skip_blocker_list_en@1
+triggers: ["verify a delay cause, current blocker status or downstream impact"]
 required_context: [authenticated_actor, tenant_scope, current_objective, context_references, remaining_budget]
 approval: NONE
 stop_conditions: [sufficient_evidence, ambiguous_resource, source_unavailable, budget_exhausted, no_progress]
 instructions:
   id: instructions
   path: investigate-project-risk/SKILL.md
-  sha256: ecdfa5552d36ce1ca061ab187f3186803ba71e738ddac772fa5aa02bd9123613
-  size_bytes: 1638
+  sha256: 2830fdc234e0019ce038ef4bf6cc669e57ee1aace3216e83b1f168600d516f09
+  size_bytes: 2260
   media_type: text/markdown
 resources: []

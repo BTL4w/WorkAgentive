@@ -19,6 +19,7 @@ from work_management_ai.runtime.skill_bundle import (
     read_skill_instructions,
 )
 from work_management_ai.runtime.skill_registry import RegisteredSkill, SkillRegistry
+from work_management_ai.runtime.specialist_skills import skill_units
 
 PACKAGE = "work_management_ai.skills.investigate_project_risk"
 REF = "investigate_project_risk@1"
@@ -44,7 +45,7 @@ def test_work_bundle(
     m = registered_work_skill.manifest
     assert isinstance(m, SkillManifestV2)
     assert registered_work_skill.bundle is not None
-    assert m.version == "1.0.0"
+    assert m.version == "1.0.1"
     assert m.runnable_by_agents == (AgentId.WORK_INTELLIGENCE,)
     assert (m.risk_level.value, m.approval) == ("READ_ONLY", "NONE")
     assert set(m.allowed_tools) == set(work_13.allowed_tools) - {"work.read_my_tasks@1"}
@@ -52,20 +53,30 @@ def test_work_bundle(
     assert resolve_contract(m.input_contract) is AgentHandoffV2
     assert resolve_contract(m.output_contract) is WorkIntelligenceOutput
     assert m.evaluators == ("work_grounding@1",)
-    assert len(read_skill_instructions(PACKAGE, m).encode()) <= 2000
+    assert skill_units(read_skill_instructions(PACKAGE, m)) <= 2000
 
 
 def test_investigation_review_cases(registered_work_skill: RegisteredSkill) -> None:
     corpus = Path(__file__).resolve().parents[1] / "evaluations/skills/investigation.jsonl"
     cases = load_skill_cases(REF, corpus)
     assert set(registered_work_skill.manifest.evaluation_cases) == {c.case_id for c in cases}
-    for locale in ("vi", "en"):
-        assert {c.fixture_id: c.should_load for c in cases if c.locale == locale} == {
-            "blocker": True,
-            "impact": True,
-            "listing": False,
-            "recorded_score": False,
-        }
+    expected = {
+        "blocker": True,
+        "impact": True,
+        "reopened": True,
+        "missing_history": True,
+        "incomplete_path": True,
+        "listing": False,
+        "recorded_score": False,
+        "reschedule": False,
+        "blocker_list": False,
+    }
+    assert len(cases) == 2 * len(expected)
+    for fixture, should_load in expected.items():
+        pair = [case for case in cases if case.fixture_id == fixture]
+        assert {case.locale for case in pair} == {"vi", "en"}
+        assert all(case.should_load == should_load for case in pair)
+        assert pair[0].assertion_ids == pair[1].assertion_ids
 
 
 def test_reader_rejects_seventeenth_companion(registered_work_skill: RegisteredSkill) -> None:
