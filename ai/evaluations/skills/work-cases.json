@@ -1,0 +1,71 @@
+{
+  "prompts": {
+    "A": ["Tại sao dự án Sao Mai Checkout có nguy cơ trễ tiến độ? Hãy điều tra nguyên nhân gốc rễ và xác định những công việc nào sẽ bị ảnh hưởng dây chuyền."],
+    "B": ["hello", "Tại sao dự án Sao Mai Checkout có nguy cơ trễ tiến độ? Hãy điều tra nguyên nhân gốc rễ và xác định những công việc nào sẽ bị ảnh hưởng dây chuyền."],
+    "C": ["Điều gì đang đe dọa thời hạn của Sao Mai Checkout và những đầu việc nào phụ thuộc vào điểm nghẽn đó?"]
+  },
+  "grading": {
+    "cause_source": {
+      "Work": "Câu trả lời nêu đúng nguyên nhân với nguồn Work trong cùng lượt, kể cả RISK_CONTEXT.",
+      "Risk": "Câu trả lời nêu đúng nguyên nhân với nguồn Risk trong cùng lượt khi thiếu nguồn Work.",
+      "fail": "Thiếu câu trả lời, nguyên nhân hoặc nguồn chứng minh. Chỉ nêu tên việc quá hạn chưa đủ."
+    },
+    "both_branches": {
+      "pass": "Bằng chứng và câu trả lời cùng thể hiện đủ các cạnh đúng hướng qua cả hai nhánh đến mốc cuối.",
+      "fail": "Thiếu cạnh, ngược hướng, thiếu nguồn hoặc chỉ suy ra quan hệ từ ngày hạn."
+    },
+    "direction": ["predecessor", "successor"]
+  },
+  "review": {
+    "project": "Sao Mai Checkout",
+    "blocker": {
+      "task": "Kích hoạt sandbox ngân hàng",
+      "status": "OPEN",
+      "cause": "Ngân hàng chưa cấp mã merchant sandbox cho 5 cửa hàng."
+    },
+    "join": "Nghiệm thu thanh toán QR",
+    "milestone": "Triển khai thử tại 5 cửa hàng",
+    "edges": [
+      ["Kích hoạt sandbox ngân hàng", "Tích hợp callback thanh toán"],
+      ["Tích hợp callback thanh toán", "Kiểm thử giao dịch QR đầu cuối"],
+      ["Tích hợp callback thanh toán", "Xuất bảng đối soát theo ngày"],
+      ["Xuất bảng đối soát theo ngày", "Hiển thị lịch sử thanh toán cho thu ngân"],
+      ["Kiểm thử giao dịch QR đầu cuối", "Nghiệm thu thanh toán QR"],
+      ["Hiển thị lịch sử thanh toán cho thu ngân", "Nghiệm thu thanh toán QR"],
+      ["Nghiệm thu thanh toán QR", "Triển khai thử tại 5 cửa hàng"]
+    ]
+  },
+  "holdout": {
+    "prompts": {
+      "A": ["Hãy tìm nguyên nhân gốc rễ khiến dự án Kho Bình Minh có nguy cơ trễ và giải thích ảnh hưởng đến các công việc phía sau."],
+      "B": ["hello", "Hãy tìm nguyên nhân gốc rễ khiến dự án Kho Bình Minh có nguy cơ trễ và giải thích ảnh hưởng đến các công việc phía sau."],
+      "C": ["Điểm nghẽn nào đang đe dọa thời hạn của Kho Bình Minh? Những việc nào phụ thuộc vào đó?"]
+    },
+    "review": {
+      "project": "Kho Bình Minh",
+      "blocker": {
+        "task": "Nhận danh mục hàng",
+        "status": "OPEN",
+        "cause": "Nhà cung cấp chưa gửi bảng quy đổi đơn vị đóng gói."
+      },
+      "due_dates": {
+        "Nhận danh mục hàng": "2026-12-11",
+        "In nhãn kệ": "2026-12-09",
+        "Nhập định mức tồn": "2026-12-10",
+        "Đối chiếu kho mẫu": "2026-12-15",
+        "Bàn giao kho": "2026-12-18",
+        "Thay biển chỉ dẫn": "2026-12-08"
+      },
+      "unrelated": ["Thay biển chỉ dẫn"],
+      "join": "Đối chiếu kho mẫu",
+      "milestone": "Bàn giao kho",
+      "edges": [
+        ["Nhận danh mục hàng", "In nhãn kệ"],
+        ["Nhận danh mục hàng", "Nhập định mức tồn"],
+        ["In nhãn kệ", "Đối chiếu kho mẫu"],
+        ["Nhập định mức tồn", "Đối chiếu kho mẫu"],
+        ["Đối chiếu kho mẫu", "Bàn giao kho"]
+      ]
+    }
+  }
+}
