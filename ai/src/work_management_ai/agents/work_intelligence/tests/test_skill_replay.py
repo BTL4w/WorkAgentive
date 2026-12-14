@@ -48,11 +48,16 @@ def test_investigation_manifest() -> None:
     current = load_yaml_resource(_PACKAGE, "agent.v1_4.yaml", GoalDirectedAgentManifest)
     assert current.agent.version == "1.4.0"
     assert current.allowed_skills == _REFS
+    assert previous.runtime.max_input_tokens == 24_000
+    assert (current.runtime.max_input_tokens, current.runtime.max_output_tokens) == (508_000, 4_000)
     assert (
         current.model_copy(
             update={
                 "agent": current.agent.model_copy(update={"version": "1.3.0"}),
                 "allowed_skills": (),
+                "runtime": current.runtime.model_copy(
+                    update={"max_input_tokens": previous.runtime.max_input_tokens}
+                ),
             }
         )
         == previous

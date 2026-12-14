@@ -22,6 +22,9 @@ permissions:
 runtime:
   workflow: work_intelligence.tool_loop.v1
   max_model_attempts: 5
+  # Cumulative per investigation. Each model request still has its own output cap.
+  max_input_tokens: 508000
+  max_output_tokens: 4000
   max_iterations: 6
   max_tool_calls: 8
   max_handoffs: 0

@@ -45,9 +45,13 @@ class RiskLevel(StrEnum):
     EXPLICIT_WRITE = "EXPLICIT_WRITE"
 
 
+# Contract ceiling only. PolicyGuard enforces the lower limits in each manifest.
+MAX_AGENT_INPUT_TOKENS = 508_000
+
+
 class AgentBudget(_StrictFrozenModel):
     max_model_attempts: int = Field(default=3, ge=0, le=5)
-    max_input_tokens: int = Field(default=24000, ge=0, le=48000)
+    max_input_tokens: int = Field(default=24000, ge=0, le=MAX_AGENT_INPUT_TOKENS)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     max_iterations: int = Field(ge=1, le=16)
     max_tool_calls: int = Field(ge=0, le=32)

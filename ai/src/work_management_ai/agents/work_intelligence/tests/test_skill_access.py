@@ -60,7 +60,14 @@ def investigation(revoke_at: int = 99) -> work.WorkInvestigation:
         source_turn_ref=uuid4(),
         locale="en",
         timezone="UTC",
-        budget=AgentBudget(max_iterations=6, max_tool_calls=8, timeout_seconds=60),
+        budget=AgentBudget(
+            max_iterations=6,
+            max_tool_calls=8,
+            timeout_seconds=60,
+            max_model_attempts=manifest.runtime.max_model_attempts,
+            max_input_tokens=manifest.runtime.max_input_tokens,
+            max_output_tokens=manifest.runtime.max_output_tokens,
+        ),
         step_id="investigate",
         idempotency_key=str(uuid4()),
     )
@@ -148,6 +155,22 @@ async def test_untrusted_selection(tamper: str) -> None:
     assert result.status == AgentRunStatus.FAILED
     assert not model.step_requests and not result.tool_calls_used
     read.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_investigation_keeps_graph_read_after_two_model_calls() -> None:
+    loop = investigation()
+    await loop.run(gateway())
+    # Simulate the remaining input after two Orchid reads.
+    loop.input_used = 8_967
+    loop.attempts = 2
+    loop.calls = 2
+    history = (ToolItem(kind="message", role="user", content="x" * 3000),)
+    request = await loop.prepare_step(3, history, (), None)
+    assert any(tool.reference == "work.read_dependency_graph@1" for tool in request.tools)
+    bound, _ = await loop.reserve_model_step(3, 1, request)
+    assert 24_000 < loop.input_used + bound <= 508_000
+    assert loop.sent_skill_refs[-1] == (REF,)
 
 
 @pytest.mark.asyncio

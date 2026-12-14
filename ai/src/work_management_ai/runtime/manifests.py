@@ -15,7 +15,7 @@ from work_management_ai.agents.retrieve.versions import (
     retrieve_timeout_ceiling,
 )
 from work_management_ai.runtime.activation import WEB_CAPABILITIES, WEB_TOOLS
-from work_management_ai.runtime.contracts import AgentId, RiskLevel
+from work_management_ai.runtime.contracts import MAX_AGENT_INPUT_TOKENS, AgentId, RiskLevel
 from work_management_ai.runtime.tool_loop_contracts import ToolLoopLimits
 
 _SEMANTIC_VERSION = re.compile(
@@ -84,7 +84,7 @@ class AgentPermissionManifest(_ManifestModel):
 
 class AgentRuntimeManifest(_ManifestModel):
     max_model_attempts: int = Field(default=3, ge=0, le=5)
-    max_input_tokens: int = Field(default=24000, ge=0, le=48000)
+    max_input_tokens: int = Field(default=24000, ge=0, le=MAX_AGENT_INPUT_TOKENS)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     workflow: str = Field(min_length=1, max_length=100)
     max_iterations: int = Field(ge=1, le=16)
