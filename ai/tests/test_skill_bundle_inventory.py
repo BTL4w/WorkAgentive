@@ -21,6 +21,7 @@ _SKILLS = (
     "explain_verified_risk",
     "explore_work_context",
     "extract_daily_update",
+    "investigate_project_risk",
     "maintain_project_plan",
     "recommend_project_team",
     "review_evidence_concerns",
