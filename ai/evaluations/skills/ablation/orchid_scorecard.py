@@ -31,9 +31,13 @@ def summarize(rows: list[Row]) -> dict[str, int | str]:
         trials=len(rows),
         evidence=sum(r.trial.evidence_ok and r.trial.scope_ok for r in rows),
         rendered=sum(r.trial.answer_digest is not None for r in rows),
+        wording_fallbacks=sum(r.trial.wording_fallback is not None for r in rows),
         citations=sum(r.trial.citations_ok for r in rows),
         language=sum(r.review is not None and r.review.language for r in rows),
-        content=sum(r.review is not None and r.review.content_ok for r in rows),
+        content=sum(
+            r.review is not None and r.review.content_ok and not r.trial.omitted_unfinished
+            for r in rows
+        ),
         passed=sum(r.trial.passed(r.review) for r in rows),
         requests=sum(len(r.request_usd) for r in rows),
         usd=str(sum(sum(r.request_usd) for r in rows)),

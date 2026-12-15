@@ -27,7 +27,14 @@ from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load
 from work_management_ai.runtime.specialist_skills import SkillBlock, bind_skills
 
 from .orchid import EDGES, LINKS, TASKS, OrchidReads
-from .orchid_answer import QUESTIONS, Answer, CitationError, answer_request, resolve_answer
+from .orchid_answer import (
+    QUESTIONS,
+    Answer,
+    CitationError,
+    WordingFallback,
+    answer_request,
+    resolve_answer,
+)
 from .orchid_answer import Citation as Citation
 from .orchid_budget import orchid_budget
 
@@ -49,6 +56,8 @@ class Review(BaseModel):
 class Trial(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     answer_error: str | None = None
+    wording_fallback: WordingFallback | None = Field(default=None, exclude_if=lambda v: v is None)
+    omitted_unfinished: int = Field(default=0, ge=0, exclude_if=lambda v: v == 0)
     scope_ok: bool
     status: str
     stop: str
@@ -70,6 +79,7 @@ class Trial(BaseModel):
             and self.scope_ok
             and self.evidence_ok
             and self.citations_ok
+            and not self.omitted_unfinished
             and review.content_ok
         )
 
@@ -85,7 +95,7 @@ def score(
     sources = {
         e.evidence_id: f"S{i}"
         for i, e in enumerate(items, 1)
-        if e.evidence_id in reads.delivered and e in (*TASKS, *EDGES)
+        if reads.delivered.get(e.evidence_id) == e and e in (*TASKS, *EDGES)
     }
     n_tasks = sum(t.evidence_id in sources for t in TASKS)
     n_edges = sum(e.evidence_id in sources for e in EDGES)
@@ -112,6 +122,8 @@ def score(
         and {(c.source, c.predecessor, c.successor) for c in answer.links} == expected
     )
     return Trial(
+        wording_fallback=answer.wording_fallback if answer else None,
+        omitted_unfinished=answer.omitted_unfinished if answer else 0,
         scope_ok=reads.scope_ok,
         status=status,
         stop=stop,
@@ -126,7 +138,12 @@ def score(
 
 
 async def run_trial(
-    work: NativeToolGateway, synthesis: NativeToolGateway, arm: str, locale: Literal["vi", "en"]
+    work: NativeToolGateway,
+    synthesis: NativeToolGateway,
+    arm: str,
+    locale: Literal["vi", "en"],
+    *,
+    model_wording: bool = False,
 ) -> tuple[Trial, Answer | None]:
     body = json.loads(Path(__file__).with_name("arms.json").read_text())[arm]
     manifest = load_yaml_resource(
@@ -192,7 +209,7 @@ async def run_trial(
     if result.status == "COMPLETED":
         output = WorkIntelligenceOutput.model_validate(result.typed_output)
         try:
-            request, sources = answer_request(locale, result, reads)
+            request, sources = answer_request(locale, result, reads, model_wording=model_wording)
             draft = (await synthesis.generate_step(request)).final
             if draft is None:
                 raise CitationError("MISSING_ANSWER")

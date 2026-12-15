@@ -4,6 +4,9 @@ Trên cùng 12 kết quả Work, số câu có đủ bảy trích dẫn đúng t
 Một vòng mới chạy cả Work và tổng hợp đạt 12/12. Kết quả chỉ áp dụng cho
 bài thử Orchid với một đồ thị giả lập, sáu biến thể A–F và hai ngôn ngữ.
 
+[Hai vòng so sánh cách viết câu dẫn](orchid-p2-wording.md) sau đó ghi nhận
+hai câu P2 đủ trích dẫn nhưng thiếu một gói chưa hoàn thành trong tóm tắt.
+
 ## Lỗi tái hiện
 
 Ở vòng cuối [P1](orchid-p1.md), Work thu đủ bằng chứng 12/12 lần nhưng

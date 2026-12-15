@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -57,10 +59,31 @@ class AnswerDraft(BaseModel):
     )
 
 
+class NarrativeDraft(AnswerDraft):
+    summary: str = Field(
+        min_length=1,
+        max_length=360,
+        description=(
+            "One short sentence in the question's language about possible delay. "
+            "Use {target} once for the milestone and {unfinished} once for the entire list "
+            "of unfinished tasks. Omit {unfinished} if the list is empty. Outside these slots "
+            "use only words, spaces and sentence punctuation. No names, numbers, IDs, "
+            "links or citations. The application supplies them."
+        ),
+    )
+
+
+type WordingFallback = Literal["INVALID_SUMMARY_SLOTS", "INVALID_SUMMARY_TEXT", "SUMMARY_TOO_LONG"]
+_MAX_SUMMARY = 3000
+_UNFINISHED = ("TO_DO", "IN_PROGRESS")
+
+
 class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-    summary: str = Field(min_length=1, max_length=3000)
+    summary: str = Field(min_length=1, max_length=_MAX_SUMMARY)
     links: tuple[Citation, ...] = Field(max_length=32)
+    wording_fallback: WordingFallback | None = None
+    omitted_unfinished: int = Field(default=0, ge=0)
 
     def render(self) -> str:
         return "\n".join(
@@ -81,7 +104,7 @@ class AnswerSources:
 
 
 def answer_request(
-    locale: str, result: AgentResult, reads: OrchidReads
+    locale: str, result: AgentResult, reads: OrchidReads, *, model_wording: bool = False
 ) -> tuple[ToolModelRequest[AnswerDraft], AnswerSources]:
     # Use the same turn-local, scoped endpoint join as the v16 Orchestrator.
     # A projection can return the original envelope when references do not match.
@@ -141,7 +164,7 @@ def answer_request(
         limitations=data["limitations"],
     )
     request = ToolModelRequest[AnswerDraft](
-        invocation_key=f"orchid.{locale}.answer",
+        invocation_key=f"orchid.{locale}.narrative" if model_wording else f"orchid.{locale}.answer",
         items=(
             ToolItem(
                 kind="message",
@@ -157,11 +180,28 @@ def answer_request(
             ToolItem(kind="message", role="user", content=json.dumps(payload, ensure_ascii=False)),
         ),
         tools=(),
-        response_schema=AnswerDraft,
+        response_schema=NarrativeDraft if model_wording else AnswerDraft,
         max_output_tokens=1600,
         timeout_seconds=60,
     )
     return request, AnswerSources(locale, tasks, edges, output.limitations)
+
+
+def _fill_summary(text: str, target: str, names: str) -> tuple[str, WordingFallback | None]:
+    """Validate slot syntax only. The independent review still grades meaning."""
+    slots = {"{target}": target}
+    if names:
+        slots["{unfinished}"] = names
+    parts = re.split(r"(\{target\}|\{unfinished\})", normalize("NFC", text))
+    if sorted(parts[1::2]) != sorted(slots):
+        return "", "INVALID_SUMMARY_SLOTS"
+    prose = "".join(parts[::2])
+    if not any(c.isalpha() for c in prose) or any(
+        not c.isalpha() and c not in " ,.:;!?'()\u2019\u2013—-" for c in prose
+    ):
+        return "", "INVALID_SUMMARY_TEXT"
+    # One pass only. A task title can itself contain braces or resemble a slot.
+    return "".join(slots.get(part, part) for part in parts), None
 
 
 def resolve_answer(draft: AnswerDraft, sources: AnswerSources) -> Answer:
@@ -202,7 +242,7 @@ def resolve_answer(draft: AnswerDraft, sources: AnswerSources) -> Answer:
         if (
             task == draft.target
             or task not in reachable
-            or sources.tasks[task].fields.get("status") not in ("TO_DO", "IN_PROGRESS")
+            or sources.tasks[task].fields.get("status") not in _UNFINISHED
         ):
             raise CitationError("UNVERIFIED_UNFINISHED_TASK")
 
@@ -214,6 +254,11 @@ def resolve_answer(draft: AnswerDraft, sources: AnswerSources) -> Answer:
 
     target = title(draft.target)
     upstream = dict.fromkeys(sources.edges[label][0] for label in ordered)
+    # Count omissions on selected paths without adding tasks or consulting the answer key.
+    omitted = sum(
+        sources.tasks[task].fields.get("status") in _UNFINISHED
+        for task in upstream.keys() - set(tasks)
+    )
     names = ", ".join(title(task) for task in upstream if task in tasks)
     if sources.locale == "vi":
         summary = (
@@ -235,4 +280,19 @@ def resolve_answer(draft: AnswerDraft, sources: AnswerSources) -> Answer:
         )
         for label in ordered
     )
-    return Answer(summary=" ".join((summary, *sources.limitations)), links=links)
+    # Only the wording can fall back. The selection above must pass every check.
+    rendered = " ".join((summary, *sources.limitations)).strip()
+    fallback = None
+    if isinstance(draft, NarrativeDraft):
+        sentence, fallback = _fill_summary(draft.summary, target, names)
+        if fallback is None:
+            candidate = " ".join((sentence, *sources.limitations)).strip()
+            if len(candidate) > _MAX_SUMMARY:
+                fallback = "SUMMARY_TOO_LONG"
+            else:
+                rendered = candidate
+    if len(rendered) > _MAX_SUMMARY:
+        raise CitationError("SUMMARY_TOO_LONG")
+    return Answer(
+        summary=rendered, links=links, wording_fallback=fallback, omitted_unfinished=omitted
+    )

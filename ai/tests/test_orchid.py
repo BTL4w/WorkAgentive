@@ -11,6 +11,7 @@ from evaluations.skills.ablation.orchid_answer import (
     AnswerDraft,
     Citation,
     CitationError,
+    NarrativeDraft,
     answer_request,
     resolve_answer,
 )
@@ -160,7 +161,8 @@ async def test_graph_pages_and_depth(reads: OrchidReads) -> None:
 
 
 @pytest.mark.asyncio
-async def test_trial() -> None:
+@pytest.mark.parametrize("wording", [None, "Insufficient evidence about {target}.", "No data."])
+async def test_trial(wording: str | None) -> None:
     calls: list[tuple[str, dict[str, JsonValue]]] = [
         (
             "search_tasks",
@@ -190,18 +192,28 @@ async def test_trial() -> None:
             for i, (name, args) in enumerate(calls, 1)
         }
     )
-    final = MockModelGateway(
-        fixtures={
-            "orchid.en.answer": {
-                "final": {"target": "T15", "unfinished_tasks": [], "dependency_sources": []}
-            }
-        }
-    )
-    trial, rendered = await run_trial(work, final, "A", "en")
-    assert rendered is not None and not rendered.links and not trial.answer_error
+    selection: dict[str, object] = {
+        "target": "T6",
+        "unfinished_tasks": [],
+        "dependency_sources": [],
+    }
+    if wording is not None:
+        selection["summary"] = wording
+    key = "orchid.en.narrative" if wording is not None else "orchid.en.answer"
+    final = MockModelGateway(fixtures={key: {"final": selection}})
+    trial, rendered = await run_trial(work, final, "A", "en", model_wording=wording is not None)
+    assert len(final.step_requests) == 1
     assert trial.pages == (1, 2) and trial.evidence_ok, trial
     assert not trial.citations_ok
     assert not trial.passed(None)
+    assert rendered is not None and not rendered.links and not trial.answer_error
+    if wording == "No data.":
+        assert trial.wording_fallback == "INVALID_SUMMARY_SLOTS"
+        assert "No data." not in rendered.summary
+    else:
+        assert trial.wording_fallback is None
+        if wording:
+            assert rendered.summary.startswith("Insufficient evidence about Milestone.")
 
 
 @pytest.mark.asyncio
@@ -270,6 +282,24 @@ async def test_answer_scored_separately_from_collection(reads: OrchidReads) -> N
         no_unsupported_claims=True,
     )
     assert good.passed(review) and not good.passed(None)
+    # The full graph can be cited while Package 4 is missing from the summary.
+    missing = draft.model_copy(update={"unfinished_tasks": task_ids[1:4] + task_ids[5:]})
+    incomplete = score(reads, output, resolve_answer(missing, sources), "COMPLETED", "ok")
+    assert incomplete.evidence_ok and incomplete.citations_ok and incomplete.omitted_unfinished == 1
+    assert not incomplete.passed(review.model_copy(update={"digest": incomplete.answer_digest}))
+    # A structurally valid sentence can still reverse the meaning of every link.
+    reversed_claim = NarrativeDraft(
+        **draft.model_dump(), summary="{target} could delay {unfinished}."
+    )
+    misleading = score(reads, output, resolve_answer(reversed_claim, sources), "COMPLETED", "ok")
+    assert misleading.citations_ok and misleading.answer_digest != good.answer_digest
+    with pytest.raises(ValueError, match="Review does not match"):
+        misleading.passed(review)
+    assert not misleading.passed(
+        review.model_copy(
+            update={"digest": misleading.answer_digest, "no_unsupported_claims": False}
+        )
+    )
     for flag in ("language", "unfinished_packages", "no_unsupported_claims"):
         assert not good.passed(review.model_copy(update={flag: False}))
     with pytest.raises(ValueError):
@@ -287,7 +317,9 @@ async def test_answer_scored_separately_from_collection(reads: OrchidReads) -> N
     ):
         bad = score(reads, output, answer.model_copy(update={"links": changed}), "COMPLETED", "ok")
         assert bad.evidence_ok and not bad.citations_ok
-    # A guessed answer with correct identifiers cannot use undelivered records.
+    # A guessed answer with correct identifiers cannot use changed or undelivered records.
+    reads.delivered[EDGES[-1].evidence_id] = EDGES[-1].model_copy(update={"resource_version": 2})
+    assert not score(reads, output, answer, "COMPLETED", "ok").evidence_ok
     reads.delivered.pop(EDGES[-1].evidence_id)
     guessed = score(reads, output, answer, "COMPLETED", "ok")
     assert not guessed.evidence_ok and not guessed.passed(review)
@@ -346,6 +378,81 @@ def work_result(reads: OrchidReads, items: tuple[EvidenceItem, ...]) -> AgentRes
         typed_output=output.model_dump(mode="json"),
         evidence=tuple(context_reference(e, reads.actor) for e in items),
     )
+
+
+def test_model_wording_preserves_verified_names_links_and_limits(reads: OrchidReads) -> None:
+    task = TASKS[1].model_copy(update={"fields": {**TASKS[1].fields, "title": "QA {target}"}})
+    items = (TASKS[0], task, EDGES[0])
+    reads.delivered.update((e.evidence_id, e) for e in items)
+    result = work_result(reads, items)
+    result.typed_output["limitations"] = ["Chỉ xét dữ liệu đã đọc."]
+    default, sources = answer_request("vi", result, reads)
+    candidate, same = answer_request("vi", result, reads, model_wording=True)
+    assert candidate.items == default.items and same == sources
+    assert candidate.max_output_tokens == default.max_output_tokens == 1600
+    assert candidate.timeout_seconds == default.timeout_seconds == 60
+    assert not candidate.tools
+    assert default.response_schema is AnswerDraft and candidate.response_schema is NarrativeDraft
+    selection = AnswerDraft(target="T1", unfinished_tasks=("T2",), dependency_sources=("S3",))
+    baseline = resolve_answer(selection, sources)
+    for phrase, expected in [
+        ("{unfinished} có thể làm trễ {target}.", "QA {target} có thể làm trễ Milestone."),
+        ("{target} có thể chậm vì {unfinished}.", "Milestone có thể chậm vì QA {target}."),
+        (
+            "Việc này ({unfinished}) có thể làm trễ {target}.",
+            "Việc này (QA {target}) có thể làm trễ Milestone.",
+        ),
+    ]:
+        draft = NarrativeDraft(**selection.model_dump(), summary=phrase)
+        answer = resolve_answer(draft, sources)
+        assert answer.wording_fallback is None
+        assert answer.summary == expected + " Chỉ xét dữ liệu đã đọc."
+        assert answer.links == baseline.links
+        assert answer.render().endswith("QA {target} → Milestone [S3]")
+        with pytest.raises(CitationError, match="UNVERIFIED_DEPENDENCY"):
+            resolve_answer(draft.model_copy(update={"dependency_sources": ("S99",)}), sources)
+    result.typed_output["limitations"] = ["x" * 2800]
+    _, limited = answer_request("vi", result, reads, model_wording=True)
+    verbose = NarrativeDraft(
+        **selection.model_dump(), summary="a" * 240 + " {unfinished} có thể làm trễ {target}."
+    )
+    fallback = resolve_answer(verbose, limited)
+    assert fallback.wording_fallback == "SUMMARY_TOO_LONG"
+    assert fallback.render() == resolve_answer(selection, limited).render()
+    result.typed_output["limitations"] = ["x" * 3000]
+    _, long = answer_request("vi", result, reads, model_wording=True)
+    with pytest.raises(CitationError, match="SUMMARY_TOO_LONG"):
+        resolve_answer(selection, long)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "{target} may slip.",
+        "{unfinished} could delay {target} and {target}.",
+        "{unfinished} could delay {target} {other}.",
+        "{unfinished} may delay {target} [S99].",
+        "{unfinished} may delay {target} by 8 days.",
+        "{unfinished} → {target}.",
+        "{unfinished} may delay {target}.\nExtra line",
+        "{target} {unfinished}",
+    ],
+)
+def test_fallback_only_replaces_invalid_wording(reads: OrchidReads, phrase: str) -> None:
+    items = (TASKS[0], TASKS[1], EDGES[0])
+    reads.delivered.update((e.evidence_id, e) for e in items)
+    _, sources = answer_request("en", work_result(reads, items), reads, model_wording=True)
+    draft = NarrativeDraft(
+        target="T1", unfinished_tasks=("T2",), dependency_sources=("S3",), summary=phrase
+    )
+    answer = resolve_answer(draft, sources)
+    baseline = resolve_answer(
+        AnswerDraft.model_validate(draft.model_dump(exclude={"summary"})), sources
+    )
+    assert answer.wording_fallback in {"INVALID_SUMMARY_TEXT", "INVALID_SUMMARY_SLOTS"}
+    assert answer.render() == baseline.render()
+    with pytest.raises(CitationError, match="DUPLICATE_DEPENDENCY"):
+        resolve_answer(draft.model_copy(update={"dependency_sources": ("S3", "S3")}), sources)
 
 
 def test_projection_uses_only_current_labels_and_observed_direction(reads: OrchidReads) -> None:
