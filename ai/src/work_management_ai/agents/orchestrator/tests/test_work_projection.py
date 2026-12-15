@@ -131,7 +131,7 @@ def test_unknown_data_keeps_native_shape_and_does_not_seed_replay(case: str) -> 
     assert "same_fields_as_call" not in str(project("second", _work(ref), (ref,)))
 
 
-@pytest.mark.parametrize("case", ["chain", "tenant", "project", "missing", "conflict"])
+@pytest.mark.parametrize("case", ["chain", "tenant", "project", "missing", "conflict", "risk"])
 def test_direct_edges_use_only_unambiguous_endpoints_in_this_result(case: str) -> None:
     tenant, project = uuid4(), str(uuid4())
 
@@ -142,6 +142,8 @@ def test_direct_edges_use_only_unambiguous_endpoints_in_this_result(case: str) -
     if case == "tenant":
         a = _source()
     refs = [ref("DEPENDENCY"), ref("DEPENDENCY"), c, b, a]
+    if case == "risk":
+        refs.append(a.model_copy(update={"reference_id": uuid4(), "resource_type": "RISK_CONTEXT"}))
     if case == "conflict":
         refs.append(a.model_copy(update={"reference_id": uuid4(), "version": 3}))
     result = _work(*refs)
@@ -163,7 +165,7 @@ def test_direct_edges_use_only_unambiguous_endpoints_in_this_result(case: str) -
     edges = view["typed_output"]["evidence"][:2]
     assert [row["fields"] for row in edges] == [row["fields"] for row in rows[:2]]
     assert edges[1]["observed_direct_edge"] == {"predecessor_title": "B", "successor_title": "C"}
-    if case == "chain":
+    if case in {"chain", "risk"}:
         assert edges[0]["observed_direct_edge"] == {
             "predecessor_title": "A",
             "successor_title": "B",

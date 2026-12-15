@@ -1,24 +1,36 @@
 """Contract and end-to-end offline checks for the synthetic Orchid benchmark."""
 
+import json
 from uuid import uuid4
 
 import pytest
 
 from evaluations.skills.ablation.orchid import EDGES, LINKS, PROJECT, TASKS, OrchidReads
+from evaluations.skills.ablation.orchid_answer import (
+    Answer,
+    AnswerDraft,
+    Citation,
+    CitationError,
+    answer_request,
+    resolve_answer,
+)
 from evaluations.skills.ablation.orchid_scorecard import Row, summarize
-from evaluations.skills.ablation.orchid_trial import Answer, Citation, Review, run_trial, score
+from evaluations.skills.ablation.orchid_trial import Review, run_trial, score
 from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
     ReadToolEnvelope,
     WorkIntelligenceOutput,
     WorkQuestionKind,
 )
-from work_management_ai.agents.work_intelligence.evidence import read_envelope
+from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import ModelEmptyResponseError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     ActorReference,
+    AgentId,
+    AgentResult,
+    AgentRunStatus,
     JsonValue,
     ToolExecutionRequest,
     ToolExecutionResult,
@@ -179,9 +191,14 @@ async def test_trial() -> None:
         }
     )
     final = MockModelGateway(
-        fixtures={"orchid.en.answer": {"final": {"summary": "Incomplete", "links": []}}}
+        fixtures={
+            "orchid.en.answer": {
+                "final": {"target": "T15", "unfinished_tasks": [], "dependency_sources": []}
+            }
+        }
     )
-    trial, _ = await run_trial(work, final, "A", "en")
+    trial, rendered = await run_trial(work, final, "A", "en")
+    assert rendered is not None and not rendered.links and not trial.answer_error
     assert trial.pages == (1, 2) and trial.evidence_ok, trial
     assert not trial.citations_ok
     assert not trial.passed(None)
@@ -219,6 +236,31 @@ async def test_answer_scored_separately_from_collection(reads: OrchidReads) -> N
     answer = Answer(
         summary="Packages 1 through 7 are unfinished and could delay Milestone.", links=links
     )
+    _, sources = answer_request("en", work_result(reads, items), reads)
+    selected = tuple(link.source for link in links)
+    task_ids = tuple(f"T{items.index(item) + 1}" for item in TASKS)
+    draft = AnswerDraft(
+        target=task_ids[0], unfinished_tasks=task_ids[1:], dependency_sources=selected
+    )
+    resolved = resolve_answer(draft, sources)
+    assert set(resolved.links) == set(answer.links)
+    assert all(f"Package {i}" in resolved.summary for i in range(1, 8))
+    assert resolved.links[0].predecessor == "Package 3"
+    partial = resolve_answer(
+        draft.model_copy(
+            update={"dependency_sources": selected[:2], "unfinished_tasks": task_ids[1:3]}
+        ),
+        sources,
+    )
+    assert partial.links == (links[1], links[0])
+    assert "Package 3" not in partial.summary
+    assert not score(reads, output, partial, "COMPLETED", "ok").citations_ok
+    with pytest.raises(CitationError, match="DISCONNECTED_DEPENDENCY"):
+        resolve_answer(draft.model_copy(update={"dependency_sources": selected[1:]}), sources)
+    with pytest.raises(CitationError, match="UNVERIFIED_UNFINISHED_TASK"):
+        resolve_answer(draft.model_copy(update={"dependency_sources": selected[:1]}), sources)
+    with pytest.raises(CitationError, match="INVALID_TASK_SELECTION"):
+        resolve_answer(draft.model_copy(update={"unfinished_tasks": task_ids + task_ids}), sources)
     good = score(reads, output, answer, "COMPLETED", "WORK_VERIFIED_EVIDENCE_ONLY")
     assert good.answer_digest
     review = Review(
@@ -246,7 +288,7 @@ async def test_answer_scored_separately_from_collection(reads: OrchidReads) -> N
         bad = score(reads, output, answer.model_copy(update={"links": changed}), "COMPLETED", "ok")
         assert bad.evidence_ok and not bad.citations_ok
     # A guessed answer with correct identifiers cannot use undelivered records.
-    reads.delivered.remove(EDGES[-1].evidence_id)
+    reads.delivered.pop(EDGES[-1].evidence_id)
     guessed = score(reads, output, answer, "COMPLETED", "ok")
     assert not guessed.evidence_ok and not guessed.passed(review)
 
@@ -286,3 +328,106 @@ async def test_two_empty_completions_before_first_read(arm: str) -> None:
     first, retry = gateway.step_requests
     assert first.invocation_key == retry.invocation_key == key
     assert first.items == retry.items
+
+
+def work_result(reads: OrchidReads, items: tuple[EvidenceItem, ...]) -> AgentResult:
+    output = WorkIntelligenceOutput(
+        question_kind=WorkQuestionKind.EVIDENCE,
+        claims=(),
+        evidence=items,
+        needs_clarification=False,
+        clarification_question=None,
+    )
+    return AgentResult(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        agent_version="1.4.0",
+        status=AgentRunStatus.COMPLETED,
+        stop_reason="WORK_VERIFIED_EVIDENCE_ONLY",
+        typed_output=output.model_dump(mode="json"),
+        evidence=tuple(context_reference(e, reads.actor) for e in items),
+    )
+
+
+def test_projection_uses_only_current_labels_and_observed_direction(reads: OrchidReads) -> None:
+    # Different titles, direction, and row order than the reference graph.
+    a, b = (
+        item.model_copy(update={"fields": {**item.fields, "title": title}})
+        for item, title in zip(TASKS[:2], ("Prepare", "Review"), strict=True)
+    )
+    edge = EDGES[0].model_copy(
+        update={
+            "fields": {
+                "predecessor_task_id": str(a.resource_id),
+                "successor_task_id": str(b.resource_id),
+            }
+        }
+    )
+    items = (b, edge, a)
+    reads.delivered.update((e.evidence_id, e) for e in items)
+    request, links = answer_request("en", work_result(reads, items), reads)
+    payload = json.loads(str(request.items[-1].content))
+    assert payload["dependencies"] == [
+        {
+            "source": "S2",
+            "predecessor": "T3",
+            "successor": "T1",
+            "predecessor_title": "Prepare",
+            "successor_title": "Review",
+        }
+    ]
+    assert all("source" not in item for item in payload["records"])
+    draft = AnswerDraft(target="T1", unfinished_tasks=("T3",), dependency_sources=("S2",))
+    assert resolve_answer(draft, links).render().splitlines()[-1] == "Prepare → Review [S2]"
+    for labels, code in [
+        (("S1",), "UNVERIFIED_DEPENDENCY"),
+        (("T3",), "UNVERIFIED_DEPENDENCY"),
+        (("S2", "S2"), "DUPLICATE_DEPENDENCY"),
+    ]:
+        with pytest.raises(CitationError, match=code):
+            resolve_answer(draft.model_copy(update={"dependency_sources": labels}), links)
+    _, partial = answer_request("vi", work_result(reads, (edge, a)), reads)
+    assert not partial.edges
+    _, reordered = answer_request("vi", work_result(reads, (edge, a, b)), reads)
+    with pytest.raises(CitationError, match="UNVERIFIED_DEPENDENCY"):
+        resolve_answer(draft, reordered)
+
+
+def test_projection_rejects_changed_or_unverified_records(reads: OrchidReads) -> None:
+    edge, a, b = EDGES[0], TASKS[0], TASKS[1]
+    items = (edge, a, b)
+    valid = work_result(reads, items)
+    reads.delivered.update((e.evidence_id, e) for e in items)
+    changed = a.model_copy(update={"fields": {**a.fields, "title": "Injected"}})
+    foreign = valid.evidence[0].model_copy(update={"organization_id": uuid4()})
+    for result in (
+        work_result(reads, (edge, changed, b)),
+        valid.model_copy(update={"evidence": (foreign, *valid.evidence[1:])}),
+        valid.model_copy(update={"evidence": valid.evidence[::-1]}),
+    ):
+        with pytest.raises(CitationError, match="UNVERIFIED_EVIDENCE"):
+            answer_request("en", result, reads)
+    reads.delivered.pop(edge.evidence_id)
+    with pytest.raises(CitationError, match="UNVERIFIED_EVIDENCE"):
+        answer_request("en", valid, reads)
+
+
+@pytest.mark.parametrize("status", ["DONE", None, "UNKNOWN"])
+def test_rejects_ineligible_predecessor_and_cycles(reads: OrchidReads, status: str | None) -> None:
+    before = TASKS[1].model_copy(update={"fields": {**TASKS[1].fields, "status": status}})
+    after = TASKS[0]
+    back = EDGES[1].model_copy(
+        update={
+            "fields": {
+                "predecessor_task_id": str(after.resource_id),
+                "successor_task_id": str(before.resource_id),
+            }
+        }
+    )
+    items = (before, after, EDGES[0], back)
+    reads.delivered.update((e.evidence_id, e) for e in items)
+    _, sources = answer_request("vi", work_result(reads, items), reads)
+    draft = AnswerDraft(target="T2", unfinished_tasks=("T1",), dependency_sources=("S3",))
+    with pytest.raises(CitationError, match="UNVERIFIED_UNFINISHED_TASK"):
+        resolve_answer(draft, sources)
+    with pytest.raises(CitationError, match="CYCLIC_DEPENDENCY"):
+        resolve_answer(draft.model_copy(update={"dependency_sources": ("S3", "S4")}), sources)

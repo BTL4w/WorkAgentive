@@ -119,7 +119,7 @@ class OrchidReads:
         self.actor = actor
         self.project_ref = context_reference(PROJECT, actor)
         self.requests: list[ToolExecutionRequest] = []
-        self.delivered: set[str] = set()
+        self.delivered: dict[str, EvidenceItem] = {}
         self.scope_ok = True
         self.graph_queries: list[ReadDependencyGraphInput] = []
 
@@ -142,7 +142,8 @@ class OrchidReads:
             return _reject("TOOL_INPUT_INVALID")
         if request.tool_id != "risk.read" and result.status == "SUCCEEDED":
             self.delivered.update(
-                e.evidence_id for e in ReadToolEnvelope.model_validate(result.typed_output).evidence
+                (e.evidence_id, e)
+                for e in ReadToolEnvelope.model_validate(result.typed_output).evidence
             )
         return result
 

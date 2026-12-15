@@ -85,7 +85,13 @@ class WorkEvidenceProjection:
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}
-        counts = Counter((ref.organization_id, ref.resource_id) for ref, _ in joined)
+        # RISK_CONTEXT uses the task UUID too. Only competing TASK rows make
+        # the endpoint ambiguous.
+        counts = Counter(
+            (ref.organization_id, ref.resource_id)
+            for ref, _ in joined
+            if ref.resource_type == "TASK"
+        )
         for ref, row in joined:
             if counts[ref.organization_id, ref.resource_id] != 1:
                 continue
