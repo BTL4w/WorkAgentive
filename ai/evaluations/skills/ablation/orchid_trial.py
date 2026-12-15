@@ -145,7 +145,13 @@ async def run_trial(
     *,
     model_wording: bool = False,
 ) -> tuple[Trial, Answer | None]:
-    body = json.loads(Path(__file__).with_name("arms.json").read_text())[arm]
+    # Only the historical text variants substitute a block. The release arm uses
+    # the same authorization and verified package loader as Work 1.4.
+    body = (
+        None
+        if arm == "release"
+        else json.loads(Path(__file__).with_name("arms.json").read_text())[arm]
+    )
     manifest = load_yaml_resource(
         "work_management_ai.agents.work_intelligence",
         investigation_skill.SKILL_WORK_MANIFEST,
@@ -187,7 +193,7 @@ async def run_trial(
             ),
             refs=refs,
         )
-        if body
+        if body or arm == "release"
         else None
     )
     harness = WorkIntelligenceHarness(

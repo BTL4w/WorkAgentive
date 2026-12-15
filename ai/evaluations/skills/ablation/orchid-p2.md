@@ -6,6 +6,8 @@ bài thử Orchid với một đồ thị giả lập, sáu biến thể A–F v
 
 [Hai vòng so sánh cách viết câu dẫn](orchid-p2-wording.md) sau đó ghi nhận
 hai câu P2 đủ trích dẫn nhưng thiếu một gói chưa hoàn thành trong tóm tắt.
+[P3](orchid-p3.md) giữ cách dựng câu mặc định khi so sánh Work có và
+không có Skill.
 
 ## Lỗi tái hiện
 

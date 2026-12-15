@@ -9,19 +9,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .orchid_trial import Review, Trial
 
+P3_ARMS = (*"ABCDEF", "release")
+
 
 class Row(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    arm: Literal["A", "B", "C", "D", "E", "F"]
+    arm: Literal["A", "B", "C", "D", "E", "F", "release"]
     locale: Literal["vi", "en"]
     trial: Trial
     review: Review | None
     request_usd: tuple[Decimal, ...] = Field(max_length=6)
 
 
-def summarize(rows: list[Row]) -> dict[str, int | str]:
-    if len(rows) != 12 or len({(r.arm, r.locale) for r in rows}) != 12:
-        raise ValueError("Expected one VI and EN trial for each arm A-F")
+def summarize(rows: list[Row], *, include_release: bool = False) -> dict[str, int | str]:
+    arms = P3_ARMS if include_release else tuple("ABCDEF")
+    expected = {(arm, locale) for arm in arms for locale in ("vi", "en")}
+    if len(rows) != len(expected) or {(r.arm, r.locale) for r in rows} != expected:
+        raise ValueError(f"Expected one VI and EN trial for each arm in {arms}")
     for row in rows:
         if bool(row.trial.answer_digest) != bool(row.review):
             raise ValueError("Review all rendered answers and only those answers")

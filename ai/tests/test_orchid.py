@@ -1,10 +1,13 @@
 """Contract and end-to-end offline checks for the synthetic Orchid benchmark."""
 
 import json
+from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 
+from evaluations.skills.ablation import orchid_trial
 from evaluations.skills.ablation.orchid import EDGES, LINKS, PROJECT, TASKS, OrchidReads
 from evaluations.skills.ablation.orchid_answer import (
     Answer,
@@ -15,8 +18,10 @@ from evaluations.skills.ablation.orchid_answer import (
     answer_request,
     resolve_answer,
 )
+from evaluations.skills.ablation.orchid_p3 import Run, schedule, summarize_runs
 from evaluations.skills.ablation.orchid_scorecard import Row, summarize
 from evaluations.skills.ablation.orchid_trial import Review, run_trial, score
+from work_management_ai.agents.work_intelligence import investigation_skill
 from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
     ReadToolEnvelope,
@@ -158,6 +163,74 @@ async def test_graph_pages_and_depth(reads: OrchidReads) -> None:
         limit=6,
     )
     assert invalid.status == "REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_verified_release_differs_from_control_only_by_guidance(reads: OrchidReads) -> None:
+    control = MockModelGateway(fixtures={})
+    release = MockModelGateway(fixtures={})
+    with (
+        patch.object(orchid_trial, "_actor", return_value=reads.actor),
+        patch.object(
+            investigation_skill, "load_verified", wraps=investigation_skill.load_verified
+        ) as loader,
+    ):
+        await run_trial(control, control, "A", "vi")
+        loader.assert_not_called()
+        await run_trial(release, release, "release", "vi")
+        loader.assert_called_once()
+    first = control.step_requests[0]
+    guided = release.step_requests[0]
+    body = (Path(__file__).parent / "fixtures/investigation-v1.md").read_text()
+    assert guided.items[0].content == f"{first.items[0].content}\n\n{body}"
+    assert first.items[1:] == guided.items[1:]
+    assert first.tools == guided.tools
+    assert first.response_schema is guided.response_schema
+    assert first.max_output_tokens == guided.max_output_tokens
+
+
+@pytest.mark.asyncio
+async def test_unavailable_release_is_not_an_unguided_trial() -> None:
+    gateway = MockModelGateway(fixtures={})
+    with patch.object(investigation_skill, "load_verified", side_effect=ValueError):
+        trial, answer = await run_trial(gateway, gateway, "release", "en")
+    assert not gateway.step_requests and answer is None
+    assert trial.stop == "WORK_SKILL_UNAVAILABLE" and not trial.evidence_ok
+
+
+def test_p3_keeps_failed_trials_and_checks_assignment(reads: OrchidReads) -> None:
+    failed = score(reads, None, None, "FAILED", "MODEL_INVALID_OUTPUT")
+    runs = [
+        Run.model_validate(
+            dict(
+                repetition=rep,
+                arm=arm,
+                locale=locale,
+                trial=failed,
+                review=None,
+                request_usd=["0.001"],
+                body_sha256=None if arm == "A" else "b" * 64,
+                work_guidance=[arm != "A"],
+                input_tokens=[100],
+                output_tokens=[10],
+                elapsed_ms=20,
+            )
+        )
+        for rep, arm, locale in schedule()
+    ]
+    assert len(runs) == 42
+    report = summarize_runs(runs)
+    assert report["A"]["guided"] == 0 and report["release"]["guided"] == 6
+    assert report["release"]["passed_vi"] == 0 and report["release"]["total_usd"] == "0.006"
+    with pytest.raises(ValueError, match="schedule"):
+        summarize_runs([*runs[:-1], runs[0]])
+    control = next(r for r in runs if r.arm == "A")
+    with pytest.raises(ValueError, match="guidance assignment"):
+        Run.model_validate({**control.model_dump(), "work_guidance": [True]})
+    with pytest.raises(ValueError, match="model usage"):
+        Run.model_validate({**control.model_dump(), "input_tokens": []})
+    with pytest.raises(ValueError, match="VI and EN"):
+        summarize([r for r in runs if r.repetition == 1 and r.arm != "A"])
 
 
 @pytest.mark.asyncio
