@@ -1,0 +1,83 @@
+"""Approved, packaged Specialist releases shared by admission and recovery."""
+
+import json
+from hashlib import sha256
+from typing import Literal
+
+from yaml import YAMLError
+
+from app.modules.assistant.application.driver_admission import SkillRelease
+from app.modules.assistant.domain.session import SessionError
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    SKILL_WORK_MANIFEST,
+    SKILL_WORK_VERSION,
+    WORK_SKILL_RESOURCES,
+)
+from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.runtime.manifests import (
+    GoalDirectedAgentManifest,
+    canonical_manifest_fingerprint,
+    load_yaml_resource,
+)
+from work_management_ai.runtime.skill_registry import SkillRegistry
+from work_management_ai.runtime.specialist_skills import SkillPin, bind_skills
+from work_management_ai.runtime.tool_loop_contracts import VersionPin
+
+WORK_FORCED_RELEASE = "work-forced-v1"
+WORK_AUTO_RELEASE = "work-auto-v1"
+WORK_AGENT_RESOURCE = ("work_management_ai.agents.work_intelligence", SKILL_WORK_MANIFEST)
+WORK_AGENT_PIN = VersionPin(
+    reference=AgentId.WORK_INTELLIGENCE.value,
+    version=SKILL_WORK_VERSION,
+    fingerprint="2cda95799528fae5087ff4ab4ee992b9006433734cca015ed38d4d893b075bc2",
+)
+_WORK_OPERATION = "work.answer_question"
+_WORK_SKILL = SkillPin(
+    ref="investigate_project_risk@1",
+    version="1.0.1",
+    manifest_sha256="cfa57d10a44b197ebd206eb9eadeab9d8da258cb9cdfaef2cd710c562b745ec0",
+    bundle_sha256="daf8218eaf93ae4fd97b259a3921e4a2d37f93cc667358dc21fd439020e0d2eb",
+)
+# Forced and auto differ in selection only. Their approved catalog is identical.
+_CATALOG_SHA256 = sha256(
+    json.dumps(
+        {
+            "agent": WORK_AGENT_PIN.model_dump(mode="json"),
+            "operation": _WORK_OPERATION,
+            "pins": [_WORK_SKILL.model_dump(mode="json")],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+).hexdigest()
+
+
+def resolve_release(release_id: str) -> SkillRelease:
+    """Verify installed bytes against the release, never paths or hashes from a job."""
+    mode: Literal["forced", "auto"]
+    if release_id == WORK_FORCED_RELEASE:
+        mode = "forced"
+    elif release_id == WORK_AUTO_RELEASE:
+        mode = "auto"
+    else:
+        raise SessionError("DRIVER_PIN_MISMATCH")
+
+    try:
+        manifest = load_yaml_resource(*WORK_AGENT_RESOURCE, GoalDirectedAgentManifest)
+        binding = bind_skills(
+            manifest,
+            SkillRegistry.from_resources(WORK_SKILL_RESOURCES),
+            _WORK_OPERATION,
+            (_WORK_SKILL.ref,),
+            _CATALOG_SHA256,
+        )
+    except (ImportError, OSError, ValueError, YAMLError):
+        raise SessionError("DRIVER_PIN_MISMATCH") from None
+    if (
+        binding.agent_id.value != WORK_AGENT_PIN.reference
+        or binding.agent_version != WORK_AGENT_PIN.version
+        or canonical_manifest_fingerprint(manifest) != WORK_AGENT_PIN.fingerprint
+        or binding.pins != (_WORK_SKILL,)
+    ):
+        raise SessionError("DRIVER_PIN_MISMATCH")
+    return SkillRelease(release_id=release_id, mode=mode, bindings=(binding,))

@@ -16,6 +16,7 @@ from app.modules.assistant.adapters.daily_update_tools import DailyUpdateContext
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
 from app.modules.assistant.adapters.report_chat_usage import report_chat_job_scope
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime, retrieval_job_scope
+from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE, resolve_release
 from app.modules.assistant.application.ports import AssistantTransactionFactory
 from app.modules.assistant.domain.models import (
     AgentModelInvocation,
@@ -59,6 +60,7 @@ from work_management_ai.agents.retrieve.budget import RetrievalUsagePort
 from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.agents.risk.harness import RiskHarness
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
+from work_management_ai.agents.work_intelligence.investigation_skill import WORK_SKILL_RESOURCES
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
     StructuredModelRequest,
@@ -515,7 +517,7 @@ class _ScopedOrchestrator:
 
 
 def build_agent_registry(
-    *, activation: ActivationContext | None = None
+    *, activation: ActivationContext | None = None, work_skill_candidate: bool = False
 ) -> tuple[AgentRegistry, ToolRegistry]:
     """Load and validate every Phase-3 activated runtime resource at startup."""
     enabled = capability_enabled("retrieval.search_web", activation)
@@ -540,6 +542,10 @@ def build_agent_registry(
         if enabled
         else _AGENT_RESOURCES
     )
+    if work_skill_candidate:
+        # Both demo modes share this single catalog. Verify before adding it to the registry.
+        resolve_release(WORK_AUTO_RELEASE)
+        skills = (*skills, *WORK_SKILL_RESOURCES)
     skill_registry = SkillRegistry.from_resources((*skills, *ADAPTIVE_SKILL_RESOURCES))
     tool_registry = ToolRegistry(
         load_yaml_resource(package, resource, ToolManifest) for package, resource in tools

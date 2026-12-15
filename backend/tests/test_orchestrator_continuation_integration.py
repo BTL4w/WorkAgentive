@@ -498,14 +498,18 @@ async def test_rejection_wake_requires_canonical_current_proposal_and_approval(
         assert payload is None
 
 
-@pytest.mark.parametrize("through_admission", [False, True])
+@pytest.mark.parametrize(
+    ("through_admission", "work_release"), [(False, False), (True, False), (True, True)]
+)
 async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_binding(
     journal: Journal,
     through_admission: bool,
+    work_release: bool,
 ) -> None:
     from app.core.config import Settings
     from app.modules.assistant.adapters.context_continuations import PostgreSQLUserClarifications
     from app.modules.assistant.adapters.session_continuations import continuation_service
+    from app.modules.assistant.adapters.skill_release import WORK_FORCED_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         build_candidate_artifacts,
@@ -636,11 +640,15 @@ async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_bi
             ai_provider="mock",
             orchestrator_driver="tool_loop",
             orchestrator_tool_loop_organizations=(actor.organization_id,),
+            orchestrator_investigation_organizations=(actor.organization_id,)
+            if work_release
+            else (),
         )
-        driver_pin = DriverAdmission(settings, artifacts).select(
-            actor, verified_action=False, continuation_source=None
-        )
+        driver_pin = DriverAdmission(
+            settings, artifacts, demo_release_id=WORK_FORCED_RELEASE if work_release else None
+        ).select(actor, verified_action=False, continuation_source=None)
         assert driver_pin is not None
+        assert driver_pin.contract_version == ("2.1" if work_release else "2.0")
         async with engine.begin() as connection:
             await connection.execute(
                 text(

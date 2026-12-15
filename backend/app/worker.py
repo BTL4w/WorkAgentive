@@ -43,6 +43,7 @@ from app.modules.assistant.application.execution_service import AssistantExecuti
 from app.modules.assistant.application.job_service import AssistantJobService
 from app.modules.assistant.application.projection_service import AssistantProjectionService
 from app.modules.assistant.application.title_service import ConversationTitleService
+from app.modules.assistant.domain.session import SessionError
 from app.modules.automations.adapters.repository import ScheduleTransactions
 from app.modules.automations.adapters.scheduler import Scheduler
 from app.modules.automations.application.schedule_service import ScheduleService
@@ -129,6 +130,9 @@ from app.modules.work.planning.assignment.application.requirement_service import
     TeamRequirementService,
 )
 from work_management_ai.observability.langsmith_adapter import LangSmithTraceAdapter
+from work_management_ai.runtime.activation import ActivationContext, capability_enabled
+from work_management_ai.runtime.agent_registry import AgentRegistry
+from work_management_ai.runtime.tool_registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +331,29 @@ async def worker_wakeups(
         yield WorkerWakeups(waits)
 
 
+def build_worker_registry(
+    activation: ActivationContext, *, work_skill_candidate: bool = False
+) -> tuple[AgentRegistry, ToolRegistry]:
+    from app.modules.assistant.adapters.tool_loop_runtime import register_candidate_specialists
+
+    try:
+        registry, tools = build_agent_registry(
+            activation=activation, work_skill_candidate=work_skill_candidate
+        )
+    except SessionError as exc:
+        if not work_skill_candidate or str(exc) != "DRIVER_PIN_MISMATCH":
+            raise
+        logger.warning("Work Skill release unavailable. Retaining existing Specialist versions.")
+        work_skill_candidate = False
+        registry, tools = build_agent_registry(activation=activation)
+    register_candidate_specialists(
+        registry,
+        retrieval_enabled=capability_enabled("retrieval.search_web", activation),
+        work_skill_candidate=work_skill_candidate,
+    )
+    return registry, tools
+
+
 async def _run_worker() -> None:
     async with contextlib.AsyncExitStack() as resources:
         trace_adapter = build_trace_adapter(get_settings())
@@ -426,7 +453,9 @@ async def _run_worker_with_tracing(
     from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
 
     retrieval_activation = RetrievalActivationPolicy(lambda: settings).context()
-    registry, tool_registry = build_agent_registry(activation=retrieval_activation)
+    registry, tool_registry = build_worker_registry(
+        retrieval_activation, work_skill_candidate=settings.environment == "test"
+    )
     retrieval_runtime = build_retrieval_runtime(
         redis_runtime=redis_runtime,
         settings=settings,
@@ -664,18 +693,13 @@ async def _run_worker_with_tracing(
         ToolLoopTurnExecutor,
         build_candidate_artifacts,
         build_native_gateway,
-        register_candidate_specialists,
     )
     from app.modules.identity.domain.auth import AuthenticatedActor
     from app.modules.progress.domain.blockers import BlockerError
-    from work_management_ai.runtime.activation import capability_enabled
     from work_management_ai.runtime.contracts import ContextReference
 
     candidate = build_candidate_artifacts()
     native_gateway = build_native_gateway(settings)
-    register_candidate_specialists(
-        registry, retrieval_enabled=capability_enabled("retrieval.search_web", retrieval_activation)
-    )
     from app.modules.progress.domain.daily_updates import DailyUpdateError
 
     planning_references = PlanningReferences(

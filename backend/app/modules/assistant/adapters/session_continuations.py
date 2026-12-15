@@ -805,7 +805,7 @@ class PostgreSQLContinuations:
                 if result is not None:
                     return None
                 result = ContinuationAdmission(
-                    row.wait_id, row.version, PinnedDriver.model_validate(plan["driver_pin"])
+                    row.wait_id, row.version, PinnedDriver.from_saved(plan["driver_pin"])
                 )
         return result
 

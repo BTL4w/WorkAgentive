@@ -28,6 +28,11 @@ from app.modules.assistant.adapters.session_repository import (
     PostgreSQLSessionTransactionFactory,
 )
 from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
+from app.modules.assistant.adapters.skill_release import (
+    WORK_AGENT_PIN,
+    WORK_AGENT_RESOURCE,
+    resolve_release,
+)
 from app.modules.assistant.adapters.tool_loop_recorder import (
     PostgreSQLToolLoopRecorder,
     session_lease,
@@ -98,7 +103,11 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolModelResponse,
 )
 from work_management_ai.runtime.activation import ActivationContext, capability_enabled
-from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredToolLoopAgent
+from work_management_ai.runtime.agent_registry import (
+    AgentRegistry,
+    AgentRegistryError,
+    RegisteredToolLoopAgent,
+)
 from work_management_ai.runtime.context_exploration import ExplorationProjector
 from work_management_ai.runtime.continuation import ResolvedContextBinding
 from work_management_ai.runtime.contracts import (
@@ -238,7 +247,9 @@ def build_candidate_artifacts() -> CandidateArtifacts:
     )
 
 
-def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled: bool) -> None:
+def register_candidate_specialists(
+    registry: AgentRegistry, *, retrieval_enabled: bool, work_skill_candidate: bool = False
+) -> None:
     for identifier in _SPECIALIST_IDS:
         if identifier == AgentId.RETRIEVE and not retrieval_enabled:
             continue
@@ -252,6 +263,8 @@ def register_candidate_specialists(registry: AgentRegistry, *, retrieval_enabled
     registry.register_resource(
         "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
     )
+    if work_skill_candidate:
+        registry.register_resource(*WORK_AGENT_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
         registry.register_resource("work_management_ai.agents.planning", resource)
 
@@ -271,9 +284,16 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
 
 
 class DriverAdmission:
-    def __init__(self, settings: Settings, artifacts: CandidateArtifacts) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        artifacts: CandidateArtifacts,
+        *,
+        demo_release_id: str | None = None,
+    ) -> None:
         self._settings = settings
         self._artifacts = artifacts
+        self._demo_release_id = demo_release_id
 
     def _pin(
         self,
@@ -282,6 +302,7 @@ class DriverAdmission:
         previous_specialists: frozenset[tuple[AgentId, str]] = frozenset(),
         investigation_work: bool = False,
         prompt_version: str = PROMPT_VERSION,
+        release_id: str | None = None,
     ) -> PinnedDriver:
         provider = self._settings.ai_provider
         if provider == "disabled":
@@ -301,7 +322,20 @@ class DriverAdmission:
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
-        if investigation_work:
+        release = None
+        if release_id is not None:
+            if (
+                self._settings.environment != "test"
+                or prompt_version != INVESTIGATION_PROMPT_VERSION
+                or investigation_work
+                or any(
+                    agent_id == AgentId.WORK_INTELLIGENCE for agent_id, _ in previous_specialists
+                )
+            ):
+                raise SessionError("DRIVER_PIN_MISMATCH")
+            release = resolve_release(release_id)
+            overrides[AgentId.WORK_INTELLIGENCE.value] = WORK_AGENT_PIN
+        elif investigation_work:
             manifest = load_agent_manifest_resource(
                 "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
             )
@@ -321,6 +355,7 @@ class DriverAdmission:
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
         return PinnedDriver(
+            driver="tool_loop",
             driver_version=_DRIVER_VERSION,
             agent_version=agent.manifest.agent.version,
             manifest_fingerprint=agent.fingerprint,
@@ -334,6 +369,8 @@ class DriverAdmission:
             specialist_versions=tuple(
                 overrides.get(pin.reference, pin) for pin in self._artifacts.specialist_pins
             ),
+            contract_version="2.1" if release else "2.0",
+            **({"skill_release": release} if release else {}),
         )
 
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
@@ -343,16 +380,14 @@ class DriverAdmission:
             for identifier, version in _PREVIOUS_SPECIALIST_MANIFESTS
             if saved_versions.get(identifier.value) == version
         )
-        if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or not any(
-            pin
-            == self._pin(
-                planning_version=version,
-                previous_specialists=previous_specialists,
-                investigation_work=saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
-                == INVESTIGATION_WORK_VERSION,
-                prompt_version=pin.prompt_version,
-            )
-            for version in (None, *ADAPTIVE_PLANNING_MANIFESTS)
+        planning = saved_versions.get(AgentId.PLANNING.value)
+        if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or pin != self._pin(
+            planning_version=planning if planning in ADAPTIVE_PLANNING_MANIFESTS else None,
+            previous_specialists=previous_specialists,
+            investigation_work=saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
+            == INVESTIGATION_WORK_VERSION,
+            prompt_version=pin.prompt_version,
+            release_id=pin.skill_release.release_id if pin.skill_release else None,
         ):
             raise SessionError("DRIVER_PIN_MISMATCH")
         return pin
@@ -387,15 +422,13 @@ class DriverAdmission:
                 "retrieval.search_web", RetrievalActivationPolicy(lambda: settings).context()
             ):
                 planning_version = PLANNING_LIVE_VERSION
+        investigation = actor.organization_id in settings.orchestrator_investigation_organizations
+        release_id = self._demo_release_id if investigation else None
         return self._pin(
             planning_version=planning_version,
-            investigation_work=actor.organization_id
-            in settings.orchestrator_investigation_organizations,
-            prompt_version=(
-                INVESTIGATION_PROMPT_VERSION
-                if actor.organization_id in settings.orchestrator_investigation_organizations
-                else PROMPT_VERSION
-            ),
+            investigation_work=investigation and release_id is None,
+            prompt_version=INVESTIGATION_PROMPT_VERSION if investigation else PROMPT_VERSION,
+            release_id=release_id,
         )
 
 
@@ -564,7 +597,16 @@ class ToolLoopTurnExecutor:
             return
         if run.status.is_terminal:
             return
-        pin = self._admission.resolve_saved(PinnedDriver.model_validate(raw))
+        pin = self._admission.resolve_saved(PinnedDriver.from_saved(raw))
+        if pin.skill_release is not None:
+            if self._specialists is None:
+                raise SessionError("DRIVER_PIN_MISMATCH")
+            try:
+                work = self._specialists.resolve(AgentId.WORK_INTELLIGENCE, WORK_AGENT_PIN.version)
+            except AgentRegistryError:
+                raise SessionError("DRIVER_PIN_MISMATCH") from None
+            if work.fingerprint != WORK_AGENT_PIN.fingerprint:
+                raise SessionError("DRIVER_PIN_MISMATCH")
         if (run.orchestrator_version, run.orchestrator_fingerprint) != (
             pin.agent_version,
             pin.manifest_fingerprint,

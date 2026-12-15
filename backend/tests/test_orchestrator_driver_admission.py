@@ -1,25 +1,37 @@
 """The server admits a pinned candidate only within pilot configuration."""
 
+from hashlib import sha256
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.modules.assistant.adapters.skill_release import (
+    WORK_AUTO_RELEASE,
+    WORK_FORCED_RELEASE,
+    resolve_release,
+)
+from app.modules.assistant.adapters.tool_loop_runtime import (
+    DriverAdmission,
+    build_candidate_artifacts,
+)
 from app.modules.assistant.api.schemas import PostAssistantMessageRequest
+from app.modules.assistant.application.driver_admission import PinnedDriver
 from app.modules.assistant.domain.session import SessionError
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
+from app.worker import build_worker_registry
+from work_management_ai.runtime.agent_registry import AgentRegistryError
+from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.runtime.skill_registry import SkillRegistryError
 
 
 def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.modules.assistant.adapters.tool_loop_runtime import (
-        DriverAdmission,
-        build_candidate_artifacts,
-    )
-
     pilot = uuid4()
     monkeypatch.delenv("APP_ORCHESTRATOR_DRIVER", raising=False)
     monkeypatch.delenv("APP_ORCHESTRATOR_TOOL_LOOP_ORGANIZATIONS", raising=False)
@@ -200,7 +212,23 @@ def test_admission_keeps_routes_and_is_scoped_to_pilot_membership(
         rollback.resolve_saved(unexpected_skill)
 
 
-@pytest.mark.parametrize("field", ["driver_pin", "orchestrator_driver", "organization_id"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "driver_pin",
+        "orchestrator_driver",
+        "organization_id",
+        "tenant_id",
+        "arm",
+        "version",
+        "mode",
+        "agent_version",
+        "contract_version",
+        "prompt_version",
+        "skill_release",
+        "release_id",
+    ],
+)
 def test_message_contract_rejects_client_driver_and_tenant_selection(field: str) -> None:
     with pytest.raises(ValidationError) as invalid:
         PostAssistantMessageRequest.model_validate(
@@ -210,13 +238,9 @@ def test_message_contract_rejects_client_driver_and_tenant_selection(field: str)
     assert invalid.value.errors()[0]["type"] == "extra_forbidden"
 
 
-def test_investigation_prompt_is_opt_in_and_survives_rollback() -> None:
-    from app.modules.assistant.adapters.tool_loop_runtime import (
-        DriverAdmission,
-        build_candidate_artifacts,
-    )
-
-    actor = AuthenticatedActor(
+@pytest.fixture
+def actor() -> AuthenticatedActor:
+    return AuthenticatedActor(
         user_id=uuid4(),
         email="manager@example.test",
         display_name="Manager",
@@ -225,6 +249,9 @@ def test_investigation_prompt_is_opt_in_and_survives_rollback() -> None:
         organization_name="Demo",
         role=MembershipRole.MANAGER,
     )
+
+
+def test_investigation_prompt_is_opt_in_and_survives_rollback(actor: AuthenticatedActor) -> None:
     settings = Settings(
         orchestrator_driver="tool_loop",
         ai_provider="mock",
@@ -256,3 +283,222 @@ def test_investigation_prompt_is_opt_in_and_survives_rollback() -> None:
     previous = old_trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v15"})
     assert default.resolve_saved(previous) == previous
     assert pilot.select(actor, verified_action=False, continuation_source=normal) == normal
+
+
+@pytest.fixture
+def demo_settings(actor: AuthenticatedActor) -> Settings:
+    return Settings(
+        environment="test",
+        ai_provider="mock",
+        ai_model="test-model",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(actor.organization_id,),
+        orchestrator_investigation_organizations=(actor.organization_id,),
+        adaptive_planning_enabled=False,
+    )
+
+
+@pytest.fixture
+def admission(demo_settings: Settings) -> DriverAdmission:
+    return DriverAdmission(demo_settings, build_candidate_artifacts())
+
+
+@pytest.fixture
+def old_pin_json(admission: DriverAdmission, actor: AuthenticatedActor) -> dict[str, Any]:
+    old = admission.select(actor, verified_action=False, continuation_source=None)
+    assert old and old.contract_version == "2.0"
+    # Byte-for-byte v16 / Work 1.3 pin from before the Specialist release contract.
+    assert sha256(old.model_dump_json().encode()).hexdigest() == (
+        "ef7a62610256e4e8c4804640f5def67d622a705176e58da707fae76923dc2970"
+    )
+    assert "skill_release" not in old.model_dump(mode="json")
+    return old.model_dump(mode="json")
+
+
+@pytest.fixture
+def work_release_pin(demo_settings: Settings, actor: AuthenticatedActor) -> PinnedDriver:
+    demo = DriverAdmission(
+        demo_settings, build_candidate_artifacts(), demo_release_id=WORK_FORCED_RELEASE
+    )
+    pin = demo.select(actor, verified_action=False, continuation_source=None)
+    assert pin is not None
+    return pin
+
+
+def test_pin_roundtrip(
+    admission: DriverAdmission,
+    old_pin_json: dict[str, Any],
+    work_release_pin: PinnedDriver,
+    actor: AuthenticatedActor,
+) -> None:
+    old = PinnedDriver.model_validate(old_pin_json)
+    assert admission.resolve_saved(old) == old
+    assert old.model_dump(mode="json") == old_pin_json
+    pin = PinnedDriver.model_validate(work_release_pin.model_dump(mode="json"))
+    assert pin == PinnedDriver.model_validate_json(pin.model_dump_json()) == work_release_pin
+    assert admission.resolve_saved(pin) == pin
+    assert admission.select(actor, verified_action=False, continuation_source=pin) == pin
+    assert pin.contract_version == "2.1"
+    assert pin.prompt_version == old.prompt_version == "orchestrator-tool-loop.v16"
+    assert pin.skill_versions == old.skill_versions == ()
+    assert pin.skill_bundle_fingerprints == old.skill_bundle_fingerprints == ()
+    assert [
+        (p.reference, p.version)
+        for p in pin.specialist_versions
+        if p not in old.specialist_versions
+    ] == [("work_intelligence", "1.4.0")]
+    assert pin.skill_release and pin.skill_release.mode == "forced"
+    (binding,) = pin.skill_release.bindings
+    assert binding.agent_id is AgentId.WORK_INTELLIGENCE
+    assert binding.agent_version == "1.4.0" and binding.operation == "work.answer_question"
+    (skill,) = binding.pins
+    assert (skill.ref, skill.version) == ("investigate_project_risk@1", "1.0.1")
+    assert "SKILL.md" not in pin.model_dump_json()
+
+
+def test_only_demo_in_v16_scope_can_request_a_release(
+    demo_settings: Settings, actor: AuthenticatedActor, work_release_pin: PinnedDriver
+) -> None:
+    artifacts = build_candidate_artifacts()
+    auto = DriverAdmission(demo_settings, artifacts, demo_release_id=WORK_AUTO_RELEASE)
+    pin = auto.select(actor, verified_action=False, continuation_source=None)
+    assert pin and pin.skill_release and work_release_pin.skill_release
+    assert pin.skill_release.mode == "auto"
+    assert pin.skill_release.release_id != work_release_pin.skill_release.release_id
+    assert pin.skill_release.bindings == work_release_pin.skill_release.bindings
+    assert auto.resolve_saved(work_release_pin) == work_release_pin
+    assert auto.resolve_saved(pin) == pin
+    assert auto.select(actor, verified_action=True, continuation_source=None) is None
+    disabled = demo_settings.model_copy(update={"orchestrator_investigation_organizations": ()})
+    default = DriverAdmission(disabled, artifacts, demo_release_id=WORK_AUTO_RELEASE)
+    normal = default.select(actor, verified_action=False, continuation_source=None)
+    assert normal and normal.skill_release is None and normal.prompt_version.endswith(".v13")
+    assert default.resolve_saved(pin) == pin
+    production = DriverAdmission(
+        demo_settings.model_copy(update={"environment": "production"}),
+        artifacts,
+        demo_release_id=WORK_FORCED_RELEASE,
+    )
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        production.select(actor, verified_action=False, continuation_source=None)
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        production.resolve_saved(work_release_pin)
+
+
+def test_release_contract_rejects_inconsistent_versions(
+    admission: DriverAdmission, old_pin_json: dict[str, Any], work_release_pin: PinnedDriver
+) -> None:
+    raw = work_release_pin.model_dump(mode="json")
+    for invalid in (
+        {**old_pin_json, "skill_release": raw["skill_release"]},
+        {**old_pin_json, "skill_release": None},
+        {**old_pin_json, "contract_version": "2.1"},
+        {**raw, "skill_release": None},
+        {**raw, "contract_version": "3.0"},
+    ):
+        with pytest.raises(ValidationError):
+            PinnedDriver.model_validate(invalid)
+        with pytest.raises(SessionError, match=r"^DRIVER_PIN_MISMATCH$"):
+            PinnedDriver.from_saved(invalid)
+    # Neither a valid old Work pin nor a valid 1.4 pin can be used with the other contract.
+    for driver, other in ((old_pin_json, raw), (raw, old_pin_json)):
+        mixed = {**driver, "specialist_versions": other["specialist_versions"]}
+        with pytest.raises(SessionError, match=r"^DRIVER_PIN_MISMATCH$"):
+            admission.resolve_saved(PinnedDriver.from_saved(mixed))
+
+
+@pytest.mark.parametrize(
+    ("target", "key", "value"),
+    [
+        ("driver", "prompt_version", "orchestrator-tool-loop.v13"),
+        ("agent", "version", "1.3.0"),
+        ("agent", "version", "1.1.0"),
+        ("agent", "fingerprint", "0" * 64),
+        ("release", "release_id", "unknown"),
+        ("release", "mode", "auto"),
+        ("binding", "agent_id", "planning"),
+        ("binding", "agent_version", "1.3.0"),
+        ("binding", "operation", "planning.create_project_plan"),
+        ("binding", "catalog_sha256", "0" * 64),
+        ("skill", "ref", "construct_project_plan@1"),
+        ("skill", "ref", "investigate_project_risk@2"),
+        ("skill", "version", "1.0.0"),
+        ("skill", "manifest_sha256", "0" * 64),
+        ("skill", "bundle_sha256", "0" * 64),
+    ],
+)
+def test_restore_rejects_changed_release(
+    admission: DriverAdmission, work_release_pin: PinnedDriver, target: str, key: str, value: str
+) -> None:
+    raw = work_release_pin.model_dump(mode="json")
+    release = raw["skill_release"]
+    binding = release["bindings"][0]
+    agent = next(p for p in raw["specialist_versions"] if p["reference"] == "work_intelligence")
+    fields = {
+        "driver": raw,
+        "agent": agent,
+        "release": release,
+        "binding": binding,
+        "skill": binding["pins"][0],
+    }
+    fields[target][key] = value
+    with pytest.raises(SessionError, match=r"^DRIVER_PIN_MISMATCH$"):
+        admission.resolve_saved(PinnedDriver.from_saved(raw))
+
+
+def test_worker_retains_old_versions_and_keeps_work_skills_out_of_orchestrator(
+    demo_settings: Settings, work_release_pin: PinnedDriver
+) -> None:
+    activation = RetrievalActivationPolicy(lambda: demo_settings).context()
+    old, _ = build_worker_registry(activation)
+    with pytest.raises(AgentRegistryError):
+        old.resolve(AgentId.WORK_INTELLIGENCE, "1.4.0")
+    worker, _ = build_worker_registry(activation, work_skill_candidate=True)
+    for version in ("1.1.0", "1.2.0", "1.3.0"):
+        assert worker.resolve(AgentId.WORK_INTELLIGENCE, version) == old.resolve(
+            AgentId.WORK_INTELLIGENCE, version
+        )
+    work = worker.resolve(AgentId.WORK_INTELLIGENCE, "1.4.0")
+    assert work.fingerprint == next(
+        p.fingerprint
+        for p in work_release_pin.specialist_versions
+        if p.reference == "work_intelligence"
+    )
+    with pytest.raises(SkillRegistryError):
+        build_candidate_artifacts().skills.resolve("investigate_project_risk@1")
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "same-version-replacement"])
+def test_damaged_package_is_isolated_and_saved_release_fails_closed(
+    missing: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_settings: Settings,
+    admission: DriverAdmission,
+    old_pin_json: dict[str, Any],
+    work_release_pin: PinnedDriver,
+) -> None:
+    from work_management_ai.runtime import skill_registry
+    from work_management_ai.runtime.manifests import AnySkillManifest
+
+    original = skill_registry.load_skill_manifest_resource
+
+    def damaged(package: str, resource: str) -> AnySkillManifest:
+        if package != "work_management_ai.skills.investigate_project_risk":
+            return original(package, resource)
+        if missing:
+            raise FileNotFoundError(resource)
+        return original(package, resource).model_copy(update={"owner": "unapproved"})
+
+    monkeypatch.setattr(skill_registry, "load_skill_manifest_resource", damaged)
+    with pytest.raises(SessionError, match=r"^DRIVER_PIN_MISMATCH$"):
+        resolve_release(WORK_AUTO_RELEASE)
+    with pytest.raises(SessionError, match=r"^DRIVER_PIN_MISMATCH$"):
+        admission.resolve_saved(work_release_pin)
+    old = PinnedDriver.from_saved(old_pin_json)
+    assert admission.resolve_saved(old) == old
+    registry, _ = build_worker_registry(
+        RetrievalActivationPolicy(lambda: demo_settings).context(), work_skill_candidate=True
+    )
+    assert registry.resolve(AgentId.WORK_INTELLIGENCE, "1.3.0")
+    with pytest.raises(AgentRegistryError):
+        registry.resolve(AgentId.WORK_INTELLIGENCE, "1.4.0")

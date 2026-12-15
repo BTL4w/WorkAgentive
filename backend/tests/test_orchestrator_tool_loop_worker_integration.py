@@ -89,12 +89,18 @@ async def _seed_manager(
     )
 
 
-async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads() -> None:
+@pytest.mark.parametrize("work_release", [False, True])
+async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads(
+    work_release: bool,
+) -> None:
+    from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         ToolLoopTurnExecutor,
         build_candidate_artifacts,
     )
+    from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
+    from app.worker import build_worker_registry
 
     organization_id, membership_id = uuid4(), uuid4()
     settings = Settings(
@@ -102,6 +108,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
         ai_provider="mock",
         orchestrator_driver="tool_loop",
         orchestrator_tool_loop_organizations=(organization_id,),
+        orchestrator_investigation_organizations=(organization_id,) if work_release else (),
     )
     engine = create_database_engine(settings)
     try:
@@ -110,7 +117,14 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        admission = DriverAdmission(settings, artifacts)
+        admission = DriverAdmission(
+            settings, artifacts, demo_release_id=WORK_AUTO_RELEASE if work_release else None
+        )
+        worker_settings = settings.model_copy(update={"orchestrator_driver": "legacy"})
+        specialists, _ = build_worker_registry(
+            RetrievalActivationPolicy(lambda: worker_settings).context(),
+            work_skill_candidate=work_release,
+        )
         service = AssistantService(
             transaction_factory=transactions,
             planning_snapshot=PlanningSnapshot(),
@@ -143,6 +157,9 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                 request_id=question,
                 idempotency_key=question,
             )
+            pin = submitted.run.execution_plan["driver_pin"]
+            assert isinstance(pin, dict)
+            assert pin["contract_version"] == ("2.1" if work_release else "2.0")
             key = f"orchestrator.tool_loop:{submitted.run.id}"
             final: dict[str, JsonValue] = {
                 "outcome": "ANSWER",
@@ -184,7 +201,8 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                 sessions=sessions,
                 transactions=transactions,
                 actors=actors,
-                admission=admission,
+                admission=DriverAdmission(worker_settings, artifacts),
+                specialist_registry=specialists,
                 artifacts=artifacts,
                 gateway=gateway,
             )
@@ -212,6 +230,9 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                     ("tool_result", "project-read"),
                 ]
             request = gateway.step_requests[0]
+            if work_release:
+                # The restored v16 driver permits only one tool per request.
+                assert not request.parallel_tool_calls
             return [(item.role, item.content) for item in request.items if item.role != "system"]
 
         conversation, separate = conversations
@@ -232,7 +253,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
             conversation,
             "How does revision work?",
             "Start with the current draft.",
-            parallel_reads=True,
+            parallel_reads=not work_release,
         )
         assert await run_turn(
             conversation, "Give me an example.", "Update the launch timeline."
