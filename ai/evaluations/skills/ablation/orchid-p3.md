@@ -111,6 +111,8 @@ ngôn ngữ, mỗi ngôn ngữ chạy ba lần cho mỗi nhóm.
   hành, nên kiểm chứng trên đồ thị khác có điểm hội tụ, việc đã xong
   và việc quá hạn ngoài đường phụ thuộc.
 
+[P4](p4.md) kiểm tra các tình huống này trên Sao Mai Checkout và Kho Bình Minh.
+
 Lời dẫn hệ thống dùng cho phép thử trả lời trực tiếp
 
 > Answer concisely in the user’s language with evidence references. The project is uniquely identified and authorized. No further reads are available.

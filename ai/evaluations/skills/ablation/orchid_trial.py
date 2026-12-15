@@ -22,7 +22,7 @@ from work_management_ai.agents.work_intelligence.tests.test_skill_replay import 
 from work_management_ai.model_gateway.errors import ModelGatewayError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
-from work_management_ai.runtime.contracts import AgentHandoffV2, DelegationBrief
+from work_management_ai.runtime.contracts import AgentHandoffV2, AgentResult, DelegationBrief
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
 from work_management_ai.runtime.specialist_skills import SkillBlock, bind_skills
 
@@ -137,14 +137,13 @@ def score(
     )
 
 
-async def run_trial(
+async def collect_work(
     work: NativeToolGateway,
-    synthesis: NativeToolGateway,
+    reads: OrchidReads,
+    question: str,
     arm: str,
     locale: Literal["vi", "en"],
-    *,
-    model_wording: bool = False,
-) -> tuple[Trial, Answer | None]:
+) -> AgentResult:
     # Only the historical text variants substitute a block. The release arm uses
     # the same authorization and verified package loader as Work 1.4.
     body = (
@@ -157,9 +156,7 @@ async def run_trial(
         investigation_skill.SKILL_WORK_MANIFEST,
         GoalDirectedAgentManifest,
     )
-    actor = _actor()
-    reads = OrchidReads(actor)
-    legacy = _handoff(actor, question=QUESTIONS[locale], locale=locale)
+    legacy = _handoff(reads.actor, question=question, locale=locale)
     goal = AgentHandoffV2.model_validate(
         {
             **legacy.model_dump(
@@ -207,9 +204,20 @@ async def run_trial(
     if body:
         block = SkillBlock(ref=refs[0], text=body, digest=sha256(body.encode()).hexdigest())
         with patch.object(investigation_skill, "load_verified", return_value=(block,)):
-            result = await harness.run(goal)
-    else:
-        result = await harness.run(goal)
+            return await harness.run(goal)
+    return await harness.run(goal)
+
+
+async def run_trial(
+    work: NativeToolGateway,
+    synthesis: NativeToolGateway,
+    arm: str,
+    locale: Literal["vi", "en"],
+    *,
+    model_wording: bool = False,
+) -> tuple[Trial, Answer | None]:
+    reads = OrchidReads(_actor())
+    result = await collect_work(work, reads, QUESTIONS[locale], arm, locale)
     output = None
     answer = None
     if result.status == "COMPLETED":

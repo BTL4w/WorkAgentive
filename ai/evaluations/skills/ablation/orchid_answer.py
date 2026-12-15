@@ -103,9 +103,9 @@ class AnswerSources:
     limitations: tuple[str, ...]
 
 
-def answer_request(
-    locale: str, result: AgentResult, reads: OrchidReads, *, model_wording: bool = False
-) -> tuple[ToolModelRequest[AnswerDraft], AnswerSources]:
+def verified_work(
+    result: AgentResult, reads: OrchidReads
+) -> tuple[WorkIntelligenceOutput, list[JsonValue]]:
     # Use the same turn-local, scoped endpoint join as the v16 Orchestrator.
     # A projection can return the original envelope when references do not match.
     raw = result.model_dump(mode="json")
@@ -120,6 +120,24 @@ def answer_request(
     items = output.evidence
     data = view["typed_output"]
     assert isinstance(data, dict) and isinstance(data["evidence"], list)
+    for item in items:
+        if (
+            item.resource_type in ("TASK", "DEPENDENCY", "BLOCKER")
+            and reads.delivered.get(item.evidence_id) != item
+        ):
+            raise CitationError("UNVERIFIED_EVIDENCE")
+        if item.resource_type == "TASK" and item.fields.get("project_id") != str(
+            reads.project_ref.resource_id
+        ):
+            raise CitationError("UNVERIFIED_EVIDENCE")
+    return output, data["evidence"]
+
+
+def answer_request(
+    locale: str, result: AgentResult, reads: OrchidReads, *, model_wording: bool = False
+) -> tuple[ToolModelRequest[AnswerDraft], AnswerSources]:
+    output, rows = verified_work(result, reads)
+    items = output.evidence
     # Keep task identity distinct from citation labels even for identical titles.
     task_refs = {
         str(item.resource_id): f"T{i}"
@@ -130,13 +148,9 @@ def answer_request(
     records: list[dict[str, JsonValue]] = []
     edges: dict[str, tuple[str, str]] = {}
     tasks: dict[str, EvidenceItem] = {}
-    for i, (item, row) in enumerate(zip(items, data["evidence"], strict=True), 1):
+    for i, (item, row) in enumerate(zip(items, rows, strict=True), 1):
         assert isinstance(row, dict)
         kind = item.resource_type
-        if kind in ("TASK", "DEPENDENCY") and reads.delivered.get(item.evidence_id) != item:
-            raise CitationError("UNVERIFIED_EVIDENCE")
-        if kind == "TASK" and item.fields.get("project_id") != str(reads.project_ref.resource_id):
-            raise CitationError("UNVERIFIED_EVIDENCE")
         edge = row.get("observed_direct_edge")
         if isinstance(edge, dict):
             label = f"S{i}"
@@ -161,7 +175,7 @@ def answer_request(
         question=QUESTIONS[locale],
         dependencies=dependencies,
         records=records,
-        limitations=data["limitations"],
+        limitations=output.limitations,
     )
     request = ToolModelRequest[AnswerDraft](
         invocation_key=f"orchid.{locale}.narrative" if model_wording else f"orchid.{locale}.answer",

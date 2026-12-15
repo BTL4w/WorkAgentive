@@ -1,6 +1,7 @@
 """Isolated Orchid reads. No production registration, storage or network."""
 
 import json
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
@@ -57,11 +58,14 @@ EDGES = tuple(
     )
     for key, (a, b) in zip(_IDS[8:], LINKS, strict=True)
 )
-_TASK = {t.resource_id: t for t in TASKS}
-_ENDPOINTS = {
-    e.resource_id: (TASKS[a].resource_id, TASKS[b].resource_id)
-    for e, (a, b) in zip(EDGES, LINKS, strict=True)
-}
+
+
+@dataclass(frozen=True)
+class ProjectRecords:
+    project: EvidenceItem
+    tasks: tuple[EvidenceItem, ...]
+    edges: tuple[EvidenceItem, ...]
+    blockers: tuple[EvidenceItem, ...] = ()
 
 
 def _ok(output: ReadToolEnvelope | RiskToolOutput) -> ToolExecutionResult:
@@ -72,7 +76,18 @@ def _reject(code: str) -> ToolExecutionResult:
     return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code=code)
 
 
-def _graph(query: ReadDependencyGraphInput) -> ReadToolEnvelope:
+def _graph(
+    query: ReadDependencyGraphInput,
+    edges: tuple[EvidenceItem, ...],
+    tasks: dict[UUID, EvidenceItem],
+) -> ReadToolEnvelope:
+    endpoints = {
+        e.resource_id: (
+            UUID(str(e.fields["predecessor_task_id"])),
+            UUID(str(e.fields["successor_task_id"])),
+        )
+        for e in edges
+    }
     # Mirror ManualPlanningService.dependency_graph and repository order by edge UUID.
     stop = query.page * query.limit
     frontier = {query.task_id}
@@ -81,10 +96,10 @@ def _graph(query: ReadDependencyGraphInput) -> ReadToolEnvelope:
     limited = False
     for depth in range(query.max_depth + 1):
         layer: list[EvidenceItem] = []
-        for edge in sorted(EDGES, key=lambda e: e.resource_id):
+        for edge in sorted(edges, key=lambda e: e.resource_id):
             if edge.resource_id in found:
                 continue
-            pred, succ = _ENDPOINTS[edge.resource_id]
+            pred, succ = endpoints[edge.resource_id]
             if (query.direction != "DOWNSTREAM" and succ in frontier) or (
                 query.direction != "UPSTREAM" and pred in frontier
             ):
@@ -97,13 +112,13 @@ def _graph(query: ReadDependencyGraphInput) -> ReadToolEnvelope:
         found.update((e.resource_id, e) for e in layer)
         if len(found) > stop:
             break
-        frontier = {v for e in layer for v in _ENDPOINTS[e.resource_id]} - visited
+        frontier = {v for e in layer for v in endpoints[e.resource_id]} - visited
         visited.update(frontier)
     page = list(found.values())[stop - query.limit : stop]
-    nodes = {query.task_id: _TASK[query.task_id]}
+    nodes = {query.task_id: tasks[query.task_id]}
     for edge in page:
-        for key in _ENDPOINTS[edge.resource_id]:
-            nodes[key] = _TASK[key]
+        for key in endpoints[edge.resource_id]:
+            nodes[key] = tasks[key]
     more = len(found) > stop
     return ReadToolEnvelope(
         resolution="UNIQUE",
@@ -114,10 +129,15 @@ def _graph(query: ReadDependencyGraphInput) -> ReadToolEnvelope:
     )
 
 
+_ORCHID = ProjectRecords(PROJECT, TASKS, EDGES)
+
+
 class OrchidReads:
-    def __init__(self, actor: ActorReference):
+    def __init__(self, actor: ActorReference, records: ProjectRecords = _ORCHID):
+        self.records = records
+        self.tasks = {t.resource_id: t for t in records.tasks}
         self.actor = actor
-        self.project_ref = context_reference(PROJECT, actor)
+        self.project_ref = context_reference(records.project, actor)
         self.requests: list[ToolExecutionRequest] = []
         self.delivered: dict[str, EvidenceItem] = {}
         self.scope_ok = True
@@ -152,7 +172,9 @@ class OrchidReads:
         tool = request.tool_id
         if tool == "risk.read":
             risk = RiskToolInput.model_validate(args)
-            task = next((t for t in TASKS if str(t.resource_id) == risk.task_reference), None)
+            task = next(
+                (t for t in self.records.tasks if str(t.resource_id) == risk.task_reference), None
+            )
             if task is None:
                 self.scope_ok = False
                 return _reject("RISK_CONTEXT_CHANGED")
@@ -180,7 +202,7 @@ class OrchidReads:
             )
         if tool == "work.read_resource":
             ref = ReadResourceInput.model_validate(args).root
-            for item in (PROJECT, *TASKS, *EDGES):
+            for item in (self.records.project, *self.records.tasks, *self.records.edges):
                 if ref.resource_type == item.resource_type and (
                     ref.reference == str(item.resource_id)
                     or (item.resource_type == "TASK" and ref.reference == item.fields["title"])
@@ -189,19 +211,19 @@ class OrchidReads:
             return self._outside()
         if tool == "work.read_dependency_graph":
             graph = ReadDependencyGraphInput.model_validate(args)
-            if graph.task_id not in _TASK:
+            if graph.task_id not in self.tasks:
                 return self._outside()
             self.graph_queries.append(graph)
-            return _ok(_graph(graph))
+            return _ok(_graph(graph, self.records.edges, self.tasks))
         if tool in {"work.read_project_tasks", "work.search_tasks"}:
             query = (
                 SearchTasksInput.model_validate(args)
                 if tool == "work.search_tasks"
                 else ReadProjectTasksInput.model_validate(args)
             )
-            if query.project_id != PROJECT.resource_id:
+            if query.project_id != self.records.project.resource_id:
                 return self._outside()
-            tasks = () if query.assigned_to_me else TASKS
+            tasks = () if query.assigned_to_me else self.records.tasks
             if isinstance(query, SearchTasksInput):
                 title = query.title.casefold()
                 tasks = tuple(t for t in tasks if title in str(t.fields["title"]).casefold())
@@ -223,8 +245,24 @@ class OrchidReads:
                 )
             return _ok(envelope)
         if tool == "work.read_blockers":
-            if ReadBlockersInput.model_validate(args).task_id not in _TASK:
+            filters = ReadBlockersInput.model_validate(args)
+            if filters.task_id not in self.tasks:
                 return self._outside()
+            matches = tuple(
+                item
+                for item in self.records.blockers
+                if item.fields.get("task_id") == str(filters.task_id)
+                and not item.fields.get("archived")
+                and filters.status in ("ALL", item.fields.get("status"))
+            )
+            end = filters.page * 3
+            return _ok(
+                ReadToolEnvelope(
+                    resolution="UNIQUE",
+                    evidence=matches[end - 3 : end],
+                    next_page=filters.page + 1 if end < len(matches) else None,
+                )
+            )
         elif tool == "work.read_my_tasks":
             ReadMyTasksInput.model_validate(args)
         else:
