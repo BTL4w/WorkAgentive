@@ -24,6 +24,9 @@ from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIF
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.contracts import AgentHandoff, AgentHandoffV2, JsonValue
 
+# Checkpoint recovery and the durable receipt must authorize the same retries.
+RETRYABLE_MODEL_CODES = frozenset({"MODEL_TIMEOUT", "MODEL_RATE_LIMITED", "MODEL_EMPTY_RESPONSE"})
+
 
 class RetrievalBudgetError(ValueError):
     def __init__(self, safe_code: str):

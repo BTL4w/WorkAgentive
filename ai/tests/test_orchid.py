@@ -14,6 +14,8 @@ from work_management_ai.agents.work_intelligence.contracts import (
     WorkQuestionKind,
 )
 from work_management_ai.agents.work_intelligence.evidence import read_envelope
+from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.errors import ModelEmptyResponseError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -265,3 +267,22 @@ def test_scorecard_keeps_failures_and_rejects_incomplete_batches(reads: OrchidRe
     )
     with pytest.raises(ValueError, match="Review all"):
         summarize(rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", ["A", "F"])
+async def test_two_empty_completions_before_first_read(arm: str) -> None:
+    key = "work_intelligence.vi.step:1"
+    gateway = MockModelGateway(
+        fixtures={},
+        tool_sequence_fixtures={
+            key: tuple(ModelEmptyResponseError("empty", usage=ModelUsage(10, 0)) for _ in range(2)),
+        },
+    )
+    trial, answer = await run_trial(gateway, gateway, arm, "vi")
+    gateway.assert_complete()
+    assert trial.status == "FAILED" and trial.stop == "MODEL_UNAVAILABLE"
+    assert answer is None and not trial.tools and not trial.evidence_ok
+    first, retry = gateway.step_requests
+    assert first.invocation_key == retry.invocation_key == key
+    assert first.items == retry.items

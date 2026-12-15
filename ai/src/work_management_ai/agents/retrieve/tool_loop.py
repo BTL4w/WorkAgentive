@@ -11,6 +11,7 @@ from typing import Literal, Never, cast
 from pydantic import TypeAdapter
 
 from work_management_ai.agents.retrieve.budget import (
+    RETRYABLE_MODEL_CODES,
     ModelReservation,
     RetrievalBudget,
     SavedToolCall,
@@ -443,10 +444,7 @@ class RetrieveToolRun(RetrieveRun):
         except ValueError as error:
             self._raise_model_budget_error(error)
         if safe_code:
-            retryable = receipt.attempt_no == 1 and safe_code in {
-                "MODEL_TIMEOUT",
-                "MODEL_RATE_LIMITED",
-            }
+            retryable = receipt.attempt_no == 1 and safe_code in RETRYABLE_MODEL_CODES
             await self.budget.save(model_state="RETRYABLE" if retryable else "FAILED")
 
     @staticmethod

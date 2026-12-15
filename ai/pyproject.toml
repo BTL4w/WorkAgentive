@@ -26,6 +26,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests", "src/work_management_ai/agents"]
 markers = [

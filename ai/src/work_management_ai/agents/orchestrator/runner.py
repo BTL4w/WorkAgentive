@@ -1296,8 +1296,9 @@ class _GraphHandlers:
             }
         except (ModelTimeoutError, ModelUnavailableError, ModelRateLimitError) as exc:
             await self._run.abort_preview()
+            reported_usage = exc.usage if isinstance(exc, ModelUnavailableError) else None
             if manual_receipt is not None:
-                await self._orch.budget.settle(self._run.scope, manual_receipt, None)
+                await self._orch.budget.settle(self._run.scope, manual_receipt, reported_usage)
             limited = isinstance(exc, ModelRateLimitError)
             if (
                 state["transient_retries"] < self._orch.limits.retry_per_invocation

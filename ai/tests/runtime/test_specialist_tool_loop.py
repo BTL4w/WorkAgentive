@@ -5,7 +5,12 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 from work_management_ai.model_gateway.contracts import ModelUsage
-from work_management_ai.model_gateway.errors import ModelGatewayError, ModelRateLimitError
+from work_management_ai.model_gateway.errors import (
+    ModelEmptyResponseError,
+    ModelGatewayError,
+    ModelRateLimitError,
+    ModelUnavailableError,
+)
 from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
     ToolItem,
@@ -401,3 +406,36 @@ async def test_investigation_cutoff_leaves_time_for_root(remaining: float) -> No
     assert result == "fallback:BUDGET_EXHAUSTED"
     assert hooks.cancelled == ({"wait"} if remaining > 0 else set())
     assert len(gateway.items) == int(remaining > 0)
+
+
+@pytest.mark.asyncio
+async def test_empty_completion_retries_same_step_without_replaying_reads_or_spending_repair():
+    empty = ModelEmptyResponseError("empty", usage=ModelUsage(40, 0))
+    gateway = Gateway(calls(lookup("one", "public")), empty, final("unsupported"), final())
+    hooks = Hooks()
+    result = await SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1).run(
+        timeout_seconds=3
+    )
+    assert result == "grounded"
+    assert hooks.executed == ["one"]
+    assert gateway.items[1] == gateway.items[2]
+    assert hooks.hints == [None, None, None, "CLAIM_UNSUPPORTED"]
+    assert hooks.recorded[1:3] == [
+        ((2, 1), ModelUsage(40, 0), "MODEL_EMPTY_RESPONSE"),
+        ((2, 2), ModelUsage(10, 5), None),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [True, False])
+async def test_provider_failure_never_repaired_as_output(empty: bool):
+    failure = ModelEmptyResponseError if empty else ModelUnavailableError
+    gateway = Gateway(failure("private", usage=ModelUsage(12, 0)), failure("private"), final())
+    hooks = Hooks()
+    result = await SpecialistToolLoop(gateway, hooks, max_steps=5, max_tool_calls=1).run(
+        timeout_seconds=3
+    )
+    assert result == "fallback:MODEL_UNAVAILABLE"
+    assert hooks.hints == ([None, None] if empty else [None])
+    assert hooks.recorded[0][1] == ModelUsage(12, 0)
+    assert not hooks.staged

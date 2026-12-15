@@ -10,10 +10,12 @@ from pydantic import BaseModel
 
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
+    ModelEmptyResponseError,
     ModelGatewayError,
     ModelInvalidOutputError,
     ModelRateLimitError,
     ModelTimeoutError,
+    ModelUnavailableError,
 )
 from work_management_ai.model_gateway.tool_contracts import (
     MAX_TOOL_CALLS_PER_STEP,
@@ -201,6 +203,14 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                     receipt, error.usage, safe_code=self._invalid_output_code(error)
                 )
                 raise
+            except ModelEmptyResponseError as error:
+                # No decision to repair. Reserve the next physical attempt on this step.
+                await self.hooks.record_model_step(
+                    receipt, error.usage, safe_code="MODEL_EMPTY_RESPONSE"
+                )
+                if attempt == 2:
+                    raise SpecialistLoopStop("MODEL_UNAVAILABLE") from error
+                await asyncio.sleep(0.5)
             except (ModelRateLimitError, ModelTimeoutError) as error:
                 code = (
                     "MODEL_RATE_LIMITED"
@@ -212,7 +222,8 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                     raise SpecialistLoopStop(code) from error
             except (ModelGatewayError, BudgetError) as error:
                 code = "BUDGET_EXHAUSTED" if isinstance(error, BudgetError) else "MODEL_UNAVAILABLE"
-                await self.hooks.record_model_step(receipt, None, safe_code=code)
+                usage = error.usage if isinstance(error, ModelUnavailableError) else None
+                await self.hooks.record_model_step(receipt, usage, safe_code=code)
                 raise SpecialistLoopStop(code) from error
             else:
                 await self.hooks.record_model_step(receipt, response.usage)

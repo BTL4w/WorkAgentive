@@ -2,11 +2,12 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
 from functools import partial
-from typing import Literal, Protocol, TypedDict, cast
+from typing import Literal, LiteralString, Protocol, TypedDict, cast
 
 from langchain_core.messages import (
     AIMessage,
@@ -30,6 +31,7 @@ from work_management_ai.model_gateway.answer_preview import (
 )
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
 from work_management_ai.model_gateway.errors import (
+    ModelEmptyResponseError,
     ModelInvalidInputError,
     ModelInvalidOutputError,
     ModelUnavailableError,
@@ -48,6 +50,8 @@ from work_management_ai.model_gateway.tool_contracts import (
     validate_response_call_ids,
     validate_response_calls,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _Runnable(Protocol):
@@ -219,6 +223,24 @@ def _usage(raw: AIMessage) -> ModelUsage | None:
     if metadata is None:
         return None
     return ModelUsage(metadata["input_tokens"], metadata["output_tokens"])
+
+
+def _confirmed_empty_completion(raw: AIMessage, usage: ModelUsage | None) -> bool:
+    # The SDK fills missing counts with zero. Only trust an explicit wire count.
+    counts = raw.response_metadata.get("token_usage")
+    if not isinstance(counts, dict):
+        return False
+    output = cast(dict[str, object], counts).get("completion_tokens")
+    return (
+        raw.response_metadata.get("finish_reason") == "stop"
+        and raw.content == ""
+        and not raw.additional_kwargs.get("tool_calls")
+        and not raw.additional_kwargs.get("function_call")
+        and usage is not None
+        and usage.output_tokens == 0
+        and type(output) is int
+        and output == 0
+    )
 
 
 def _visible_text(raw: AIMessage) -> str:
@@ -440,6 +462,17 @@ class ChatCompletionsToolGateway:
                 payload["response_format"] = fmt
         return payload
 
+    def _log_failure(self, reason: LiteralString, usage: ModelUsage | None = None) -> None:
+        # SDK errors, finish strings, prompts and tool arguments can all contain private data.
+        logger.warning(
+            "Native model step failed provider=%s reason=%s input_tokens=%s output_tokens=%s",
+            self._provider,
+            reason,
+            usage.input_tokens if usage else None,
+            usage.output_tokens if usage else None,
+            extra={"failure_reason": reason},
+        )
+
     async def generate_step[OutputT: BaseModel](
         self,
         request: ToolModelRequest[OutputT],
@@ -497,39 +530,57 @@ class ChatCompletionsToolGateway:
                     )
         except LengthFinishReasonError as error:
             reported = error.completion.usage
+            usage = (
+                ModelUsage(reported.prompt_tokens, reported.completion_tokens) if reported else None
+            )
+            self._log_failure("output_limit", usage)
             raise ModelInvalidOutputError(
-                "model output reached the output token limit",
-                usage=ModelUsage(reported.prompt_tokens, reported.completion_tokens)
-                if reported is not None
-                else None,
+                "model output reached the output token limit", usage=usage
             ) from None
         except ValidationError:
+            self._log_failure("sdk_validation")
             raise ModelInvalidOutputError("model output failed schema validation") from None
         except Exception as error:
             normalized = normalize_model_error(error)
+            self._log_failure("provider_request")
             raise type(normalized)("model provider request failed") from None
 
         usage: ModelUsage | None = None
+        reason: LiteralString = "response_shape"
         try:
             if not isinstance(raw, AIMessage):
                 raise ValueError("invalid native response")
             usage = _usage(raw)
             model_ref = f"{self._provider}:{self._model_name}"
             finish = raw.response_metadata.get("finish_reason")
-            if (
-                finish not in (None, "stop", "tool_calls")
-                or raw.invalid_tool_calls
-                or raw.additional_kwargs.get("refusal")
-            ):
-                raise ValueError("incomplete or unusable native response")
+            if finish == "error":
+                self._log_failure("provider_error", usage)
+                raise ModelUnavailableError("model provider reported an error", usage=usage)
+            if finish not in (None, "stop", "tool_calls"):
+                reason = "unexpected_finish"
+                if finish == "length":
+                    reason = "output_limit"
+                elif finish == "content_filter":
+                    reason = "content_filter"
+                raise ValueError("incomplete native response")
+            if raw.additional_kwargs.get("refusal"):
+                reason = "refusal"
+                raise ValueError("provider refusal")
+            if raw.invalid_tool_calls:
+                reason = "malformed_tool_call"
+                raise ValueError("invalid native tool call")
             if finish is not None and (finish == "tool_calls") != bool(raw.tool_calls):
+                reason = "finish_mismatch"
                 raise ValueError("native finish state contradicts response")
+            reason = "content_shape"
             text = _visible_text(raw)
             if text_to_final is not None and _DSML_MARKER in text:
                 raise ValueError("unexpected tool markup")
             if raw.tool_calls:
                 if len(raw.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
+                    reason = "tool_batch"
                     raise ValueError("native tool batch exceeds the call limit")
+                reason = "tool_call_schema"
                 calls = tuple(
                     ToolCall.model_validate(
                         {
@@ -546,10 +597,13 @@ class ChatCompletionsToolGateway:
                     except (ValidationError, ValueError):
                         pass
                     else:
+                        reason = "mixed_final"
                         raise ValueError("call and final are mutually exclusive")
                 if use_final_tool and any(call.name == _FINAL_TOOL_NAME for call in calls):
                     if len(calls) != 1:
+                        reason = "mixed_final"
                         raise ValueError("native final function must be called alone")
+                    reason = "final_arguments"
                     validate_response_call_ids(request.items, calls, usage=usage)
                     call = calls[0]
                     try:
@@ -562,7 +616,9 @@ class ChatCompletionsToolGateway:
                             calls, {call.call_id: ("TOOL_ARGUMENTS_INVALID", issues)}, usage=usage
                         ) from None
                     return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
+                reason = "tool_arguments"
                 validate_response_calls(request, calls, usage=usage)
+                reason = "response_schema"
                 return ToolModelResponse[OutputT](
                     tool_calls=calls,
                     commentary=(text or None) if text_to_final is None else None,
@@ -570,14 +626,35 @@ class ChatCompletionsToolGateway:
                     usage=usage,
                 )
             if use_final_tool:
+                if _confirmed_empty_completion(raw, usage):
+                    self._log_failure("empty_completion", usage)
+                    raise ModelEmptyResponseError("model returned no decision", usage=usage)
+                reason = "missing_final_call"
                 raise ValueError("native final function call is required")
+            reason = "final_schema"
             final = (
                 request.response_schema.model_validate_json(text)
                 if text_to_final is None
                 else text_to_final(text)
             )
             return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
-        except (TypeError, ValueError, KeyError):
+        except ModelInvalidToolCallsError as error:
+            self._log_failure("unknown_tool" if error.code == "UNKNOWN_TOOL" else reason, usage)
+            raise
+        except ModelInvalidOutputError:
+            if reason in ("tool_arguments", "final_arguments"):
+                reason = "duplicate_call_id"
+            self._log_failure(reason, usage)
+            raise
+        except (TypeError, ValueError, KeyError) as error:
+            issues = (
+                output_schema_issues(error, request.response_schema)
+                if reason == "final_schema"
+                else ()
+            )
+            if any(rule == "json_invalid" for _, rule in issues):
+                reason = "invalid_json"
+            self._log_failure(reason, usage)
             raise ModelInvalidOutputError(
-                "model output failed schema validation", usage=usage
+                "model output failed schema validation", usage=usage, schema_issues=issues
             ) from None

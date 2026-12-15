@@ -18,7 +18,11 @@ from app.modules.retrieval.application.budget_service import RetrievalBudgetServ
 from app.modules.retrieval.application.service import RetrievalService
 from app.modules.retrieval.domain.models import RetrievalPolicyError, RetrievalReservation
 from app.modules.retrieval.domain.state import RetrievalLease
-from work_management_ai.agents.retrieve.budget import ModelReservation, RetrievalCheckpoint
+from work_management_ai.agents.retrieve.budget import (
+    RETRYABLE_MODEL_CODES,
+    ModelReservation,
+    RetrievalCheckpoint,
+)
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.contracts import (
     ActivityResponseBlock,
@@ -106,7 +110,7 @@ class RetrievalUsageAdapter:
         receipt = self.receipts[reservation.reservation_id]
         metadata: dict[str, Any] = dict(
             safe_code=safe_code,
-            retryable=safe_code in {"MODEL_TIMEOUT", "MODEL_RATE_LIMITED"},
+            retryable=safe_code in RETRYABLE_MODEL_CODES,
             input_tokens=usage.input_tokens if usage else None,
             output_tokens=usage.output_tokens if usage else None,
         )

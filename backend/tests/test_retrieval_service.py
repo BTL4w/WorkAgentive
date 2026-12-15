@@ -259,3 +259,42 @@ async def test_cancellation_during_dns_stops_before_provider_io() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "retryable"),
+    [("MODEL_EMPTY_RESPONSE", True), ("MODEL_UNAVAILABLE", False), ("MODEL_INVALID_OUTPUT", False)],
+)
+async def test_retrieval_receipt_retry_requires_a_transient_failure(code: str, retryable: bool):
+    from unittest.mock import AsyncMock
+
+    from app.modules.assistant.adapters.retrieval_runtime import RetrievalUsageAdapter
+    from app.modules.retrieval.application.budget_service import RetrievalBudgetService
+    from app.modules.retrieval.domain.state import RetrievalLease
+    from work_management_ai.agents.retrieve.budget import ModelReservation
+    from work_management_ai.model_gateway.contracts import ModelUsage
+
+    actor = _actor()
+    receipt = replace(_receipt(actor, "MODEL"), operation_key="step:1")
+    budgets = AsyncMock(spec=RetrievalBudgetService)
+    adapter = RetrievalUsageAdapter(
+        budgets=budgets,
+        actor=actor,
+        run_id=receipt.agent_run_id,
+        lease=RetrievalLease(job_id=uuid4(), worker_id="worker", attempt_no=1),
+    )
+    reservation = ModelReservation(reservation_id=str(receipt.id), attempt_no=1)
+    adapter.receipts[reservation.reservation_id] = receipt
+    await adapter.record_model_usage(reservation, ModelUsage(42, 0), safe_code=code)
+    budgets.record_attempt_result.assert_awaited_once_with(
+        actor,
+        receipt,
+        lease=adapter.lease,
+        metadata={
+            "safe_code": code,
+            "retryable": retryable,
+            "input_tokens": 42,
+            "output_tokens": 0,
+        },
+    )

@@ -56,7 +56,14 @@ class Citation(BaseModel):
 class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
     summary: str = Field(min_length=1, max_length=3000)
-    links: tuple[Citation, ...] = Field(max_length=32)
+    links: tuple[Citation, ...] = Field(
+        max_length=32,
+        description=(
+            "One object per verified dependency. Set source to its record label, "
+            "predecessor to the exact task title for predecessor_task_id, and "
+            "successor to the exact task title for successor_task_id."
+        ),
+    )
 
     def render(self) -> str:
         return "\n".join(

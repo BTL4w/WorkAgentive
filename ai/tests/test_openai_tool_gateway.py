@@ -16,6 +16,7 @@ from work_management_ai.agents.retrieve.contracts import RetrieveFinalResponse
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
+    ModelEmptyResponseError,
     ModelInvalidOutputError,
     ModelTimeoutError,
     ModelUnavailableError,
@@ -1355,3 +1356,118 @@ async def test_dsml_tool_markup_is_never_published_as_markdown(stream: bool) -> 
     if stream:
         assert preview.aborted
         assert "".join(text for _, text in preview.parts) == "Status\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("finish", "tokens", "expected", "reason"),
+    [
+        ("stop", 0, ModelEmptyResponseError, "empty_completion"),
+        ("error", 0, ModelUnavailableError, "provider_error"),
+        ("length", 0, ModelInvalidOutputError, "output_limit"),
+        ("stop", 10, ModelInvalidOutputError, "missing_final_call"),
+        ("content_filter", 0, ModelInvalidOutputError, "content_filter"),
+    ],
+)
+async def test_openrouter_no_decision_through_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    finish: str,
+    tokens: int,
+    expected: type[Exception],
+    reason: str,
+) -> None:
+    async def send(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": finish,
+                        "message": {"role": "assistant", "content": None},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": tokens,
+                    "total_tokens": 10 + tokens,
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    adapter = ChatCompletionsToolGateway(
+        model_name="test", api_key=SecretStr("fixture"), provider="openrouter"
+    )
+    with pytest.raises(expected) as caught:
+        await adapter.generate_step(request())
+    assert type(caught.value) is expected
+    assert getattr(caught.value, "usage", None) == ModelUsage(10, tokens)
+    assert reason in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        (AIMessage(content="private-body"), "invalid_json"),
+        (AIMessage(content='{"private-key":"private-value"}'), "final_schema"),
+        (
+            AIMessage(content="", response_metadata={"finish_reason": "private-code"}),
+            "unexpected_finish",
+        ),
+        (
+            AIMessage(
+                content="",
+                invalid_tool_calls=[
+                    {"name": "private-name", "args": "private-args", "error": "private-report"}
+                ],
+            ),
+            "malformed_tool_call",
+        ),
+        (
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "private-id",
+                        "name": "automation__preview",
+                        "args": {"project_reference": 123},
+                    }
+                ],
+            ),
+            "tool_arguments",
+        ),
+    ],
+)
+async def test_diagnostics_exclude_model_values(
+    caplog: pytest.LogCaptureFixture, message: AIMessage, reason: str
+) -> None:
+    adapter, _, _ = gateway(message)
+    with pytest.raises(ModelInvalidOutputError) as caught:
+        await adapter.generate_step(request())
+    assert f"reason={reason}" in caplog.text
+    assert "private-" not in caplog.text + str(caught.value.schema_issues)
+    assert "đào tạo" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_zero_filled_by_sdk_is_not_confirmation_of_empty_completion() -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="",
+            response_metadata={"finish_reason": "stop", "token_usage": {"prompt_tokens": 10}},
+            usage_metadata={"input_tokens": 10, "output_tokens": 0, "total_tokens": 10},
+        ),
+        provider="openrouter",
+    )
+    with pytest.raises(ModelInvalidOutputError):
+        await adapter.generate_step(request())

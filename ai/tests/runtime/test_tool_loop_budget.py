@@ -13,7 +13,7 @@ from work_management_ai.model_gateway.contracts import (
     StructuredModelRequest,
     StructuredModelResponse,
 )
-from work_management_ai.model_gateway.errors import ModelInvalidInputError
+from work_management_ai.model_gateway.errors import ModelEmptyResponseError, ModelInvalidInputError
 from work_management_ai.model_gateway.tool_contracts import (
     ToolItem,
     ToolModelRequest,
@@ -384,3 +384,23 @@ async def test_cancelled_native_request_settles_once_without_inventing_usage(
             await task
     assert len(store.reservations) == 1
     assert store.settlements == [None]
+
+
+@pytest.mark.asyncio
+async def test_empty_completion_settles_actual_usage(binding: tuple[CandidateBudget, Budget]):
+    context, store = binding
+
+    class EmptyProvider(Provider):
+        async def generate_step[T: BaseModel](
+            self, request: ToolModelRequest[T]
+        ) -> ToolModelResponse[T]:
+            raise ModelEmptyResponseError("no decision", usage=ModelUsage(42, 0))
+
+    provider = EmptyProvider()
+    gateway = BudgetedToolLoopGateway(provider, native=provider)
+    with candidate_budget(context), pytest.raises(ModelEmptyResponseError):
+        await gateway.generate_step(
+            ToolModelRequest(invocation_key="empty", items=(), tools=(), response_schema=Answer)
+        )
+    assert len(store.reservations) == 1
+    assert store.settlements == [ModelUsage(42, 0)]

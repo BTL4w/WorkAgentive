@@ -25,7 +25,11 @@ from work_management_ai.model_gateway.contracts import (
     StructuredModelResponse,
     validate_request,
 )
-from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelTimeoutError
+from work_management_ai.model_gateway.errors import (
+    ModelInvalidOutputError,
+    ModelTimeoutError,
+    ModelUnavailableError,
+)
 from work_management_ai.model_gateway.tool_contracts import (
     NativeToolGateway,
     ToolModelRequest,
@@ -366,7 +370,7 @@ class BudgetedToolLoopGateway:
         try:
             async with asyncio.timeout(seconds):
                 result = await self.native.generate_step(bounded)
-        except ModelInvalidOutputError as exc:
+        except (ModelInvalidOutputError, ModelUnavailableError) as exc:
             await self._settle(context, receipt, exc.usage)
             raise
         except TimeoutError:

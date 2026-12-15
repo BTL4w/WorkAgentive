@@ -22,6 +22,14 @@ class ModelTimeoutError(ModelGatewayError):
 class ModelUnavailableError(ModelGatewayError):
     """The selected provider or deterministic fixture is unavailable."""
 
+    def __init__(self, message: str, *, usage: ModelUsage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+class ModelEmptyResponseError(ModelUnavailableError):
+    """The provider stopped without generating a decision or spending output tokens."""
+
 
 class ModelRateLimitError(ModelGatewayError):
     """The provider rejected the request because of a rate limit."""

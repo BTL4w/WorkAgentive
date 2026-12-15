@@ -3758,6 +3758,23 @@ async def test_rate_limit_after_work_stays_in_the_same_segment(recovers: bool) -
 
 
 @pytest.mark.asyncio
+async def test_provider_error_settles_reported_tokens_at_last_request() -> None:
+    from work_management_ai.model_gateway.errors import ModelUnavailableError
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(ModelUnavailableError("provider error", usage=ModelUsage(42, 2)),),
+        limits=ToolLoopLimits(root_model_requests=1),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "MODEL_UNAVAILABLE"
+    assert len(gateway.step_requests) == 1
+    usage = (await orch.budget.remaining(scope)).usage
+    assert (usage.input_tokens, usage.output_tokens) == (42, 2)
+
+
+@pytest.mark.asyncio
 async def test_rate_limit_at_last_request_does_not_start_another_attempt() -> None:
     from work_management_ai.model_gateway.errors import ModelRateLimitError
 
