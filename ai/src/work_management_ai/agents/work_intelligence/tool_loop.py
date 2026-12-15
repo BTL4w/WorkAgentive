@@ -24,7 +24,11 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
     GroundingError,
     verify_grounded_answer,
 )
-from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
+from work_management_ai.agents.work_intelligence.evidence import (
+    context_reference,
+    read_envelope,
+    related_tasks,
+)
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     SKILL_WORK_VERSION,
     WorkSkillContext,
@@ -134,10 +138,10 @@ Use a verified Project ID. If missing, clarify the Project before a scoped searc
 For a named Task prefer work__search_tasks in that Project. Clarify ambiguous matches.
 For converging chains use work__read_dependency_graph UPSTREAM from the common
 destination with max_depth=6 and limit=5 unless a narrower scope is requested.
-Cite edges and endpoints.
-A depth_limited result leaves connections unchecked. Continue if needed.
-Use work__read_blockers for current and resolved blockers, risk__read for risk scores.
-DONE or absent risk is insufficient to prove resolution.
+Cite edges and endpoints. A depth_limited result leaves connections unchecked.
+For cause and impact, trace the graph early. Reserve reads for next_page and check
+work__read_blockers on relevant upstream tasks even when DONE. A finished task
+can have an OPEN blocker. Report the states separately. Use risk__read for scores.
 Follow next_page only as needed with identical filters and limit. A page, a filtered set,
 or omitted evidence cannot establish project totals or absence. Report gaps.
 """
@@ -154,29 +158,35 @@ _SYSTEM = agent_system_prompt(_LEGACY_READS + _ANSWER)
 _INVESTIGATION_SYSTEM = agent_system_prompt(_INVESTIGATION_READS + _ANSWER)
 
 
-def select_fallback_records(recent: tuple[EvidenceItem, ...]) -> tuple[EvidenceItem, ...]:
-    """Preserve observed relationships and their task records when the bundle fits."""
+def select_fallback_records(
+    recent: tuple[EvidenceItem, ...], projects: set[str] | None = None
+) -> tuple[EvidenceItem, ...]:
+    """Keep a relationship with its observed tasks or omit the whole relationship."""
     if len(recent) <= _RECORD_LIMIT:
         return recent
-    linked = {
-        value
-        for item in recent
-        if item.resource_type in {"BLOCKER", "DEPENDENCY"}
-        for key in ("task_id", "predecessor_task_id", "successor_task_id")
-        if isinstance(value := item.fields.get(key), str)
+    groups = related_tasks(recent, projects or set())
+    graph_tasks = {
+        task.evidence_id for group in groups.values() if len(group) == 2 for task in group
     }
-    keep = {
-        item.evidence_id
-        for item in recent
-        if item.resource_type in {"BLOCKER", "DEPENDENCY"}
-        or (item.resource_type == "TASK" and str(item.resource_id) in linked)
-    }
-    if not keep or len(keep) > _RECORD_LIMIT:
-        return recent[:_RECORD_LIMIT]
+
+    def priority(key: str) -> int:
+        # Preserve blockers on the traced paths, then edges, then standalone blockers.
+        # Ties retain read recency. Neither task nor blocker status determines relevance.
+        tasks = groups[key]
+        if len(tasks) == 2:
+            return 1
+        return 0 if tasks[0].evidence_id in graph_tasks else 2
+
+    keep: set[str] = set()
+    for key in sorted(groups, key=priority):
+        bundle = {key, *(task.evidence_id for task in groups[key])}
+        if len(keep | bundle) <= _RECORD_LIMIT:
+            keep.update(bundle)
     for item in recent:
         if len(keep) == _RECORD_LIMIT:
             break
-        keep.add(item.evidence_id)
+        if item.evidence_id not in groups:
+            keep.add(item.evidence_id)
     return tuple(item for item in recent if item.evidence_id in keep)
 
 
@@ -368,6 +378,27 @@ class WorkInvestigation:
         self._prepared_refs = context.refs
         return enriched
 
+    def _unchecked_predecessors(self) -> list[str]:
+        """Possible starting points in the observed subgraph, never inferred causes."""
+        checked = {
+            task_id
+            for page, _ in self.pages
+            if page.tool == "work.read_blockers"
+            and page.resolution == "UNIQUE"
+            and isinstance(task_id := page.filters.get("task_id"), str)
+        }
+        before: set[str] = set()
+        after: set[str] = set()
+        for endpoints in related_tasks(self.evidence.values(), self.project_scope).values():
+            if len(endpoints) == 2:
+                before.add(str(endpoints[0].resource_id))
+                after.add(str(endpoints[1].resource_id))
+        return [
+            key
+            for key in sorted(before - after - checked)
+            if self.target_in_scope("work.read_blockers", {"task_id": key})
+        ]
+
     async def prepare_step(
         self,
         step: int,
@@ -377,15 +408,22 @@ class WorkInvestigation:
     ) -> ToolModelRequest[WorkLoopFinal]:
         await self.authorize()
         remaining = self.remaining_read_slots()
-        tools = (
-            tuple(
+        graph = pending_graph_pages([page for page, _ in self.pages]) if remaining else []
+        tools: tuple[ToolSchema, ...] = ()
+        if remaining and self.attempts + 1 < self.max_steps:
+            tools = tuple(
                 schema
                 for schema in self.declarations.values()
                 if schema.reference != "risk.read@1" or remaining >= 2
             )
-            if remaining and self.attempts + 1 < self.max_steps
-            else ()
-        )
+        elif graph and self.attempts + 1 == self.max_steps and not repair_hint:
+            # The parent can synthesize verified records after the last read. Offer only
+            # graph and blocker checks here, without spending a slot on risk verification.
+            tools = tuple(
+                schema
+                for schema in self.declarations.values()
+                if schema.reference in {"work.read_dependency_graph@1", "work.read_blockers@1"}
+            )
         output = min(1600, self.handoff.budget.max_output_tokens - self.output_used)
         if output <= 0:
             raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
@@ -400,12 +438,11 @@ class WorkInvestigation:
             if repair_hint
             else ()
         )
-        graph = pending_graph_pages([page for page, _ in self.pages]) if tools else []
         continuation = (
-            " For a dependency chain, prioritize unread graph pages before concluding. "
-            "Use the exact arguments for each relevant work__read_dependency_graph call. "
+            " Continue relevant paths now with work__read_dependency_graph, using these exact "
+            "next-page arguments. Batch independent blocker checks if needed. "
             "graph_continuations=" + json.dumps(graph, separators=(",", ":"))
-            if graph
+            if graph and tools
             else ""
         )
         budget = ToolItem(
@@ -427,6 +464,23 @@ class WorkInvestigation:
             model_policy=self.manifest.runtime.model_policy,
         )
         remaining_input = self.handoff.budget.max_input_tokens - self.input_used
+        if (
+            any(t.reference == "work.read_blockers@1" for t in tools)
+            and any(page.tool == "work.read_dependency_graph" for page, _ in self.pages)
+            and (candidates := self._unchecked_predecessors())
+        ):
+            hint = (
+                f"{budget.content} For causes, prioritize work__read_blockers (ALL, page 1) "
+                "on relevant predecessors without blocker reads, including DONE. "
+                "These start observed paths only. unchecked_predecessors="
+                + json.dumps(candidates[:remaining])
+            )
+            guided = budget.model_copy(update={"content": hint})
+            enriched = request.model_copy(
+                update={"items": (*self.prompt, *history, *tool_repair_items, guided, *repair)}
+            )
+            if _input_bound(enriched) <= remaining_input:
+                request = enriched
         if tools and _input_bound(request) > remaining_input:
             # Large graph pages repeat endpoint rows. Keep a bounded choice of
             # continuing the traversal before reverting to the final-only path.
@@ -918,6 +972,16 @@ class WorkInvestigation:
                 tasks = {str(item.resource_id) for item in evidence if item.resource_type == "TASK"}
                 if not tasks or not tasks.issubset(self.next_task_ids):
                     raise GroundingError("WORK_NEXT_TASK_INVALID")
+            elif evidence and is_investigation_version(self.manifest.agent.version):
+                # Keep claim citations unchanged. The parent also needs the observed
+                # owner or both endpoints to resolve a cited relationship by ID.
+                linked = related_tasks(self.evidence.values(), self.project_scope)
+                for item in evidence:
+                    for task in linked.get(item.evidence_id, ()):
+                        evidence_ids[task.evidence_id] = None
+                if len(evidence_ids) > 64:
+                    raise GroundingError("WORK_EVIDENCE_LIMIT")
+                evidence = tuple(self.evidence[ref] for ref in evidence_ids)
             output = WorkIntelligenceOutput(
                 question_kind=candidate.question_kind,
                 claims=tuple(
@@ -992,7 +1056,7 @@ class WorkInvestigation:
                 await self.authorize()
                 recent = tuple(reversed(tuple(self.evidence.values())))
                 evidence = (
-                    select_fallback_records(recent)
+                    select_fallback_records(recent, self.project_scope)
                     if is_investigation_version(self.manifest.agent.version)
                     else recent[:_RECORD_LIMIT]
                 )

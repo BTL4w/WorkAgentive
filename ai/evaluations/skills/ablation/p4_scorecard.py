@@ -1,5 +1,6 @@
-"""Replay synthetic reads and rescore P4 without model access or private messages."""
+"""Replay synthetic reads and rescore P4 and P5 with the same grading rules."""
 
+import argparse
 import asyncio
 import json
 from collections import Counter
@@ -131,6 +132,18 @@ async def replay(run: Run) -> Score:
     return grade(case, sources, run.answer, scope_ok=reads.scope_ok, delivered=reads.delivered)
 
 
+def followed_graph_page(run: Run) -> bool:
+    """Count a matching page-two request separately from graph completeness."""
+    first: list[dict[str, JsonValue]] = []
+    for call in run.tools:
+        if call.tool == "work.read_dependency_graph":
+            if call.args.get("page", 1) == 1:
+                first.append({**call.args, "page": 2})
+            elif call.args in first:
+                return True
+    return False
+
+
 def summarize(pairs: list[tuple[Run, Score]]) -> dict[str, int | float | str]:
     rows = [row for row, _ in pairs]
     work = [r for row in rows for r in row.work if r is not None]
@@ -146,6 +159,7 @@ def summarize(pairs: list[tuple[Run, Score]]) -> dict[str, int | float | str]:
         scoped=sum(r.scope_ok for r in rows),
         both_delivered=sum(s.cause_delivered and s.graph_delivered for _, s in pairs),
         both_retained=sum(s.cause_retained and s.graph_retained for _, s in pairs),
+        followed_graph_page=sum(followed_graph_page(row) for row in rows),
         answered=sum(r.answer is not None for r in rows),
         **{key: counts[key] for key in Score.model_fields},
         tools=sum(len(r.tools) for r in rows),
@@ -178,6 +192,8 @@ async def summarize_runs(runs: list[Run]) -> dict[str, dict[str, int | float | s
 
 
 if __name__ == "__main__":
-    path = Path(__file__).with_name("p4.jsonl")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("p4", "p5a", "p5"), nargs="?", default="p4")
+    path = Path(__file__).with_name(f"{parser.parse_args().phase}.jsonl")
     runs = [Run.model_validate_json(line) for line in path.read_text().splitlines()]
     print(json.dumps(asyncio.run(summarize_runs(runs)), indent=2))
