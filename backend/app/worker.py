@@ -688,6 +688,7 @@ async def _run_worker_with_tracing(
     from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
     from app.modules.assistant.adapters.candidate_specialists import CandidateSpecialists
     from app.modules.assistant.adapters.planning_card_actions import PlanningCardActionHandler
+    from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         ToolLoopTurnExecutor,
@@ -773,6 +774,7 @@ async def _run_worker_with_tracing(
         transactions=assistant_transaction_factory,
         actors=current_actor,
         admission=DriverAdmission(settings, candidate),
+        skill_policy=PostgreSQLSkillPolicy(assistant_transaction_factory),
         artifacts=candidate,
         gateway=native_gateway,
         legacy=AssistantAgentRuntime(turn_executor),

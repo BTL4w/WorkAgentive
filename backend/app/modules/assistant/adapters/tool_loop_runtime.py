@@ -28,9 +28,11 @@ from app.modules.assistant.adapters.session_repository import (
     PostgreSQLSessionTransactionFactory,
 )
 from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
+from app.modules.assistant.adapters.skill_policy import read_snapshot
 from app.modules.assistant.adapters.skill_release import (
     WORK_AGENT_PIN,
     WORK_AGENT_RESOURCE,
+    approved_release,
     resolve_release,
 )
 from app.modules.assistant.adapters.tool_loop_recorder import (
@@ -48,6 +50,7 @@ from app.modules.assistant.application.driver_admission import PinnedDriver
 from app.modules.assistant.application.execution_service import AssistantExecutionPort
 from app.modules.assistant.application.session_ports import SessionCache
 from app.modules.assistant.application.session_service import SessionService
+from app.modules.assistant.application.skill_policy import SkillPolicyPort, SkillPolicySnapshot
 from app.modules.assistant.domain.continuation import WaitDraft, WakeReceipt
 from app.modules.assistant.domain.models import AssistantJob, AssistantTurn
 from app.modules.assistant.domain.session import SessionError
@@ -398,10 +401,15 @@ class DriverAdmission:
         *,
         verified_action: bool,
         continuation_source: PinnedDriver | Literal["legacy"] | None,
+        policy: SkillPolicySnapshot | None = None,
     ) -> PinnedDriver | None:
         if verified_action or continuation_source == "legacy":
             return None
         if isinstance(continuation_source, PinnedDriver):
+            if continuation_source.skill_release is not None:
+                approved_release(continuation_source.skill_release.release_id).check_policy(
+                    actor, policy
+                )
             return self.resolve_saved(continuation_source)
         settings = self._settings
         if (
@@ -424,11 +432,28 @@ class DriverAdmission:
                 planning_version = PLANNING_LIVE_VERSION
         investigation = actor.organization_id in settings.orchestrator_investigation_organizations
         release_id = self._demo_release_id if investigation else None
+        if release_id is not None and settings.environment != "test":
+            raise SessionError("DRIVER_PIN_MISMATCH")
+        if (
+            release_id is not None
+            and policy is not None
+            and policy.admit_new
+            and policy.release_id == release_id
+        ):
+            try:
+                approved_release(release_id).check_policy(actor, policy)
+                return self._pin(
+                    planning_version=planning_version,
+                    prompt_version=INVESTIGATION_PROMPT_VERSION,
+                    release_id=release_id,
+                )
+            except SessionError:
+                # Unavailable package or incomplete policy only excludes the new trial.
+                pass
         return self._pin(
             planning_version=planning_version,
-            investigation_work=investigation and release_id is None,
+            investigation_work=investigation,
             prompt_version=INVESTIGATION_PROMPT_VERSION if investigation else PROMPT_VERSION,
-            release_id=release_id,
         )
 
 
@@ -452,6 +477,22 @@ class _AuthorizedGateway:
     ) -> ToolModelResponse[OutputT]:
         await self.access.ensure_authorized(self.scope)
         return await self.gateway.generate_step(request)
+
+
+class _CandidateGateway(BudgetedToolLoopGateway):
+    """Check before dispatch, then settle actual usage before discarding a revoked reply."""
+
+    def __init__(self, native: _AuthorizedGateway) -> None:
+        super().__init__(MockModelGateway(fixtures={}), native=native)
+        self._access, self._scope = native.access, native.scope
+
+    async def generate_step[OutputT: BaseModel](
+        self, request: ToolModelRequest[OutputT]
+    ) -> ToolModelResponse[OutputT]:
+        response = await super().generate_step(request)
+        if self._access.skill_release is not None:
+            await self._access.ensure_authorized(self._scope)
+        return response
 
 
 @dataclass(frozen=True, slots=True)
@@ -534,6 +575,7 @@ class ToolLoopTurnExecutor:
         admission: DriverAdmission,
         artifacts: CandidateArtifacts,
         gateway: NativeToolGateway,
+        skill_policy: SkillPolicyPort | None = None,
         legacy: AssistantExecutionPort | None = None,
         specialist_registry: AgentRegistry | None = None,
         backend_factory: BackendFactory | None = None,
@@ -550,6 +592,7 @@ class ToolLoopTurnExecutor:
     ) -> None:
         self._sessions, self._transactions, self._actors = sessions, transactions, actors
         self._admission, self._artifacts, self._gateway = admission, artifacts, gateway
+        self._skill_policy = skill_policy
         self._legacy, self._specialists, self._backend_factory = (
             legacy,
             specialist_registry,
@@ -597,7 +640,12 @@ class ToolLoopTurnExecutor:
             return
         if run.status.is_terminal:
             return
-        pin = self._admission.resolve_saved(PinnedDriver.from_saved(raw))
+        saved = PinnedDriver.from_saved(raw)
+        if saved.skill_release is not None:
+            await approved_release(saved.skill_release.release_id).require_current(
+                actor, self._skill_policy
+            )
+        pin = self._admission.resolve_saved(saved)
         if pin.skill_release is not None:
             if self._specialists is None:
                 raise SessionError("DRIVER_PIN_MISMATCH")
@@ -704,6 +752,8 @@ class ToolLoopTurnExecutor:
             model_ref=pin.model_ref,
             reference_check=verify_reference,
             specialist_pins=pin.specialist_versions,
+            skill_release=pin.skill_release,
+            skill_policy=self._skill_policy,
         )
         catalog = ToolCatalog(
             agent=self._artifacts.agent,
@@ -753,6 +803,9 @@ class ToolLoopTurnExecutor:
         ):
             async with self._transactions(actor) as transaction:
                 await transaction.repository.assert_job_claim(job=job)
+                if pin.skill_release is not None:
+                    policy = await read_snapshot(transaction.session, actor, lock=True)
+                    pin.skill_release.check_policy(actor, policy)
                 await PostgreSQLContinuations(transaction.session).open_wait(
                     actor, WaitDraft(reference=checkpoint.pending_wait, lease=lease)
                 )
@@ -779,14 +832,12 @@ class ToolLoopTurnExecutor:
             await self._import_wake(scope, log, lease, wake)
         preview_port = self._answer_preview if job.job_type == "assistant.turn.execute" else None
         preview_factory: Callable[[], AnswerPreviewSink] | None = None
-        if preview_port is not None:
+        # Trial answers must pass the publication check before any text leaves the worker.
+        if preview_port is not None and pin.skill_release is None:
             preview_factory = partial(BufferedAnswerPreview, preview_port, lease)
 
         orchestrator = OrchestratorRunner(
-            gateway=BudgetedToolLoopGateway(
-                MockModelGateway(fixtures={}),
-                native=_AuthorizedGateway(self._gateway, access, scope),
-            ),
+            gateway=_CandidateGateway(_AuthorizedGateway(self._gateway, access, scope)),
             catalog=catalog,
             pipeline=ToolPipeline(
                 store=log,
@@ -913,16 +964,20 @@ class ToolLoopTurnExecutor:
                         )
                     finally:
                         heartbeat.cancel()
+        workflow_result = proposal is not None or planning_block is not None
+        record_with_message = workflow_result or pin.skill_release is not None
         if isinstance(result, PublishedResponse):
             message_kind = "result"
             blocks = await self._public_blocks(actor, result)
-            if proposal is None and planning_block is None:
+            if not record_with_message:
                 await recorder.finish_orchestrator_run(root_id, result.output)
         else:
             message_kind = "progress"
             blocks = (result.progress_note.model_dump(mode="json"),) if result.progress_note else ()
+        if pin.skill_release is not None:
+            await access.ensure_authorized(scope)
         async with self._transactions(actor) as transaction:
-            if wake is not None and (proposal is not None or planning_block is not None):
+            if wake is not None and workflow_result:
                 workflow_id = proposal.workflow_id if proposal else wake.wait.reference.resource_id
                 if workflow_id is None:
                     raise SessionError("CONTINUATION_OUTCOME_STALE")
@@ -930,12 +985,14 @@ class ToolLoopTurnExecutor:
                     transaction.session, actor.organization_id, workflow_id
                 )
             await transaction.repository.assert_job_claim(job=job)
-            if (proposal is not None or planning_block is not None) and isinstance(
-                result, PublishedResponse
-            ):
+            if pin.skill_release is not None:
+                policy = await read_snapshot(transaction.session, actor, lock=True)
+                pin.skill_release.check_policy(actor, policy)
+            if workflow_result and isinstance(result, PublishedResponse):
                 current = await PostgreSQLContinuations(transaction.session).load_wake(actor, job)
                 if current != wake:
                     raise SessionError("CONTINUATION_OUTCOME_STALE")
+            if record_with_message and isinstance(result, PublishedResponse):
                 await recorder.record_orchestrator_output(
                     transaction.repository,
                     root_id,

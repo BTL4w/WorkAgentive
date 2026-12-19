@@ -20,7 +20,7 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
 )
 from work_management_ai.runtime.skill_registry import SkillRegistry
-from work_management_ai.runtime.specialist_skills import SkillPin, bind_skills
+from work_management_ai.runtime.specialist_skills import SkillBinding, SkillPin, bind_skills
 from work_management_ai.runtime.tool_loop_contracts import VersionPin
 
 WORK_FORCED_RELEASE = "work-forced-v1"
@@ -52,8 +52,8 @@ _CATALOG_SHA256 = sha256(
 ).hexdigest()
 
 
-def resolve_release(release_id: str) -> SkillRelease:
-    """Verify installed bytes against the release, never paths or hashes from a job."""
+def approved_release(release_id: str) -> SkillRelease:
+    """Return only trusted metadata so policy can be checked before reading package bytes."""
     mode: Literal["forced", "auto"]
     if release_id == WORK_FORCED_RELEASE:
         mode = "forced"
@@ -61,7 +61,19 @@ def resolve_release(release_id: str) -> SkillRelease:
         mode = "auto"
     else:
         raise SessionError("DRIVER_PIN_MISMATCH")
+    binding = SkillBinding(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        agent_version=SKILL_WORK_VERSION,
+        operation=_WORK_OPERATION,
+        catalog_sha256=_CATALOG_SHA256,
+        pins=(_WORK_SKILL,),
+    )
+    return SkillRelease(release_id=release_id, mode=mode, bindings=(binding,))
 
+
+def resolve_release(release_id: str) -> SkillRelease:
+    """Verify installed bytes against the release, never paths or hashes from a job."""
+    release = approved_release(release_id)
     try:
         manifest = load_yaml_resource(*WORK_AGENT_RESOURCE, GoalDirectedAgentManifest)
         binding = bind_skills(
@@ -74,10 +86,8 @@ def resolve_release(release_id: str) -> SkillRelease:
     except (ImportError, OSError, ValueError, YAMLError):
         raise SessionError("DRIVER_PIN_MISMATCH") from None
     if (
-        binding.agent_id.value != WORK_AGENT_PIN.reference
-        or binding.agent_version != WORK_AGENT_PIN.version
-        or canonical_manifest_fingerprint(manifest) != WORK_AGENT_PIN.fingerprint
-        or binding.pins != (_WORK_SKILL,)
+        canonical_manifest_fingerprint(manifest) != WORK_AGENT_PIN.fingerprint
+        or (binding,) != release.bindings
     ):
         raise SessionError("DRIVER_PIN_MISMATCH")
-    return SkillRelease(release_id=release_id, mode=mode, bindings=(binding,))
+    return release

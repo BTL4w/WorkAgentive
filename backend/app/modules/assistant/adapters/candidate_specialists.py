@@ -122,7 +122,9 @@ class CandidateReferences:
             blocked = self.projector.unresolved_resources(report)
             if any((ref.resource_type.casefold(), ref.resource_id) in blocked for ref in refs):
                 raise DelegationError("DELEGATION_CLARIFICATION_REQUIRED")
-        await self.policy.assert_refs(scope, refs)
+        # A write may advance its own input version. Check handoffs on each use,
+        # and let the pipeline guard retain the evidence actually returned.
+        await self.policy.assert_refs(scope, refs, retain=False)
 
     def observe(self, refs: tuple[ContextReference, ...]) -> None:
         for ref in refs:

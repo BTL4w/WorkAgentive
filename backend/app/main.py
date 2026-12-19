@@ -305,6 +305,7 @@ def create_app(
             from app.modules.assistant.adapters.context_continuations import (
                 ApplicationClarificationAccess,
             )
+            from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
             from app.modules.assistant.adapters.tool_loop_runtime import (
                 DriverAdmission,
                 build_candidate_artifacts,
@@ -319,7 +320,14 @@ def create_app(
             )
             resolved_assistant_service = AssistantService(
                 admission=ai_admission,
-                driver_admission=DriverAdmission(resolved_settings, build_candidate_artifacts()),
+                driver_admission=DriverAdmission(
+                    resolved_settings,
+                    build_candidate_artifacts(),
+                    demo_release_id=resolved_settings.orchestrator_skill_demo_release,
+                ),
+                skill_policy=PostgreSQLSkillPolicy(assistant_transaction_factory)
+                if resolved_settings.environment == "test"
+                else None,
                 continuation_access=ApplicationClarificationAccess(contexts, actor_service),
                 transaction_factory=assistant_transaction_factory,
                 planning_drafts=resolved_planning_draft_service,

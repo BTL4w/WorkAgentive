@@ -372,6 +372,32 @@ When live preview is enabled, the assistant keeps the streamed introduction in
 the conversation when Planning accepts a workflow. The question or proposal
 appears separately when Planning returns it.
 
+### Work Skill trial policy
+
+Work 1.4 trials are off by default. Only the test environment accepts
+`APP_ORCHESTRATOR_SKILL_DEMO_RELEASE` (`work-forced-v1` or `work-auto-v1`).
+The server setting, existing v16 organization and role checks, and tenant
+policy must all allow the same release. Missing or inconsistent policy keeps
+new turns on the existing driver. This setting controls release pinning.
+It does not enable automatic Skill selection.
+
+After migrating to `0061_specialist_skill_policy`, use the internal
+`PostgreSQLSkillPolicy.configure` operation with an active organization
+administrator. Set `expected_revision=0` to create a row or use the current
+revision of that exact organization and ref for changes. Each successful
+change records the operator, reason code and new state in the audit table.
+On conflict, inspect the latest state before deciding whether to change it.
+
+* Set `admit_new=False` to pause admission. Existing turns keep their pins.
+* Set `blocked=True` to revoke a ref or supply `blocked_digests` to replace
+  the set of revoked SHA-256 fingerprints. Omitted blocks stay in force.
+  Restore permission explicitly after review.
+* The worker rechecks permission when it resumes and before it publishes.
+  Work checks access to newly read records before the next model request,
+  tool call or answer. If access cannot be verified, the worker withholds
+  the answer. Trial turns have no streaming preview. Revocation cannot
+  undo an action that already committed.
+
 ## Local authentication API
 
 After `make` has started the application, log in and store the HttpOnly session
@@ -556,8 +582,9 @@ local database nor stops/reuses a development server on ports `3000`/`8000`.
 
 The backend owns authentication, authorization, business invariants, transaction
 boundaries, tenant-scoped APIs, audit/outbox records, reporting and feedback.
-SQLAlchemy/Alembic manage PostgreSQL persistence and RLS. The latest implemented
-migration is `0037` (optional summary narrative and report provenance).
+SQLAlchemy and Alembic manage PostgreSQL persistence and row-level security.
+Migration `0061_specialist_skill_policy` adds the tenant policy and its audit
+history. Run `uv run alembic heads` from `backend/` to see the current head.
 
 Prerequisite: install [uv](https://docs.astral.sh/uv/).
 

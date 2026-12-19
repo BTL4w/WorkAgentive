@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from work_management_ai.agents.work_intelligence.contracts import EvidenceItem, ReadToolEnvelope
-from work_management_ai.agents.work_intelligence.evidence import context_reference
+from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
 from work_management_ai.agents.work_intelligence.tests.test_harness import (
     _evidence,  # pyright: ignore[reportPrivateUsage]
 )
@@ -138,14 +138,19 @@ class OrchidReads:
         self.tasks = {t.resource_id: t for t in records.tasks}
         self.actor = actor
         self.project_ref = context_reference(records.project, actor)
+        self._observed = {self.project_ref.reference_id: self.project_ref}
         self.requests: list[ToolExecutionRequest] = []
         self.delivered: dict[str, EvidenceItem] = {}
         self.scope_ok = True
         self.graph_queries: list[ReadDependencyGraphInput] = []
 
     async def verify(self, handoff: AgentHandoffV2) -> None:
-        if handoff.actor != self.actor or handoff.context_references != (self.project_ref,):
+        if handoff.actor != self.actor or not handoff.context_references:
             raise ValueError("WORK_CONTEXT_CHANGED")
+        for ref in handoff.context_references:
+            observed = self._observed.get(ref.reference_id)
+            if observed is None or not observed.same_observation(ref):
+                raise ValueError("WORK_CONTEXT_CHANGED")
 
     def _outside(self) -> ToolExecutionResult:
         self.scope_ok = False
@@ -160,11 +165,15 @@ class OrchidReads:
             result = self._read(request)
         except ValidationError:
             return _reject("TOOL_INPUT_INVALID")
-        if request.tool_id != "risk.read" and result.status == "SUCCEEDED":
-            self.delivered.update(
-                (e.evidence_id, e)
-                for e in ReadToolEnvelope.model_validate(result.typed_output).evidence
-            )
+        if result.status == "SUCCEEDED":
+            for item in read_envelope(request.tool_id, result.typed_output).evidence:
+                fingerprint = None
+                if request.tool_id == "risk.read":
+                    fingerprint = RiskToolOutput.model_validate(result.typed_output).fingerprint
+                else:
+                    self.delivered[item.evidence_id] = item
+                ref = context_reference(item, self.actor, fingerprint=fingerprint)
+                self._observed[ref.reference_id] = ref
         return result
 
     def _read(self, request: ToolExecutionRequest) -> ToolExecutionResult:

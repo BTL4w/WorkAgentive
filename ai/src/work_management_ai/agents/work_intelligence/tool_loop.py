@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from itertools import batched
 from typing import Literal, cast
 from uuid import NAMESPACE_URL, uuid5
 
@@ -231,7 +232,8 @@ async def authorize_work_action(
         requested_tool_ids=tools,
         action_risk=RiskLevel.READ_ONLY,
     )
-    if handoff.context_references:
+    # A trial can lose its Skill permission even with no inherited evidence.
+    if handoff.context_references or manifest.agent.version == SKILL_WORK_VERSION:
         if goal_access is None:
             raise ValueError("WORK_CONTEXT_UNAVAILABLE")
         await goal_access.verify(handoff)
@@ -357,6 +359,12 @@ class WorkInvestigation:
                 skills=self.skill_context.refs if self.skill_context else (),
                 tools=(tool,) if tool else (),
             )
+            if self.manifest.agent.version == SKILL_WORK_VERSION and self.goal_access is not None:
+                # Verify observations in handoff-sized batches without widening the delegation.
+                for refs in batched(tuple(self.references.values()), 16, strict=False):
+                    await self.goal_access.verify(
+                        self.handoff.model_copy(update={"context_references": refs})
+                    )
         except ValueError:
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED") from None
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from app.modules.assistant.application.ports import (
     AssistantConversationSnapshot,
     AssistantTurnMutationResult,
 )
+from app.modules.assistant.application.skill_policy import SkillPolicyError, SkillPolicyPort
 from app.modules.assistant.domain.models import (
     AssistantConversation,
     AssistantEvent,
@@ -161,10 +163,12 @@ class AssistantService:
         retrieval_enabled: bool = False,
         admission: AIAdmissionService | None = None,
         driver_admission: DriverAdmissionPort | None = None,
+        skill_policy: SkillPolicyPort | None = None,
         continuation_access: ContextUseAccessPort | None = None,
     ) -> None:
         self._admission = admission
         self._driver_admission = driver_admission
+        self._skill_policy = skill_policy
         self._continuation_access = continuation_access
         self._retrieval_enabled = retrieval_enabled
         self._transactions = transaction_factory
@@ -589,6 +593,16 @@ class AssistantService:
                 await self._admission.require_new_work(actor)
 
         async def submit() -> AssistantTurnMutationResult:
+            # Do not hold a conversation transaction while acquiring a policy connection.
+            policy = None
+            if (
+                card_kind is None
+                and self._skill_policy is not None
+                and self._driver_admission is not None
+            ):
+                # Only a new turn may fall back. Pinned continuations require a snapshot.
+                with suppress(SkillPolicyError):
+                    policy = await self._skill_policy.read(actor)
             async with self._transactions(actor) as txn:
                 selected_run = run
                 continuation = None
@@ -613,6 +627,7 @@ class AssistantService:
                     driver = self._driver_admission.select(
                         actor,
                         verified_action=False,
+                        policy=policy,
                         continuation_source=continuation.pin
                         if continuation is not None
                         else "legacy"

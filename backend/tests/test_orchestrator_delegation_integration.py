@@ -68,6 +68,7 @@ from work_management_ai.runtime.contracts import (
     AgentRunStatus,
     ContextReference,
     DelegationBrief,
+    GoalActionAccessPort,
     GoalDirectedAgentResult,
     InteractionOutcome,
     JsonValue,
@@ -1451,12 +1452,14 @@ async def test_planning_job_reclaim_rejects_an_old_attempt_from_the_same_worker(
         "REVISE_TEAM",
         "ASSIGN_TASK_EXPLICITLY",
         "ASSIGN_FROM_SOURCE",
+        "ASSIGN_FROM_SOURCE_TRIAL",
     ],
 )
 async def test_goal_assignment_replays_verified_reads_and_effects(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
-    lazy = operation == "ASSIGN_FROM_SOURCE"
+    trial = operation == "ASSIGN_FROM_SOURCE_TRIAL"
+    lazy = trial or operation == "ASSIGN_FROM_SOURCE"
     if lazy:
         operation = "ASSIGN_TASK_EXPLICITLY"
     from app.modules.assistant.adapters.agent_runtime import build_agent_registry
@@ -1758,6 +1761,68 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             include_delegation_brief=False,
         ),
     )
+    goal_access: GoalActionAccessPort = GoalAccess()
+    trial_access = None
+    if trial:
+        from unittest.mock import Mock
+
+        from app.modules.assistant.adapters.candidate_access import CandidateAccess
+        from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
+        from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
+        from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE, resolve_release
+        from app.modules.assistant.application.context_service import ContextReadService
+        from tests.test_skill_policy_integration import SKILL, seed_operator
+        from work_management_ai.runtime.tool_catalog import CatalogAccess
+
+        policy = PostgreSQLSkillPolicy(transactions)
+        await policy.configure(
+            await seed_operator(sessions, actor),
+            ref=SKILL.ref,
+            expected_revision=0,
+            release_id=WORK_AUTO_RELEASE,
+            admit_new=True,
+            reason_code="ENABLE",
+        )
+        async with transactions(scope.organization_id) as tx:
+            now = datetime.now(UTC)
+            job = await tx.repository.claim_job(
+                organization_id=scope.organization_id,
+                worker_id="worker-a",
+                now=now,
+                lease_until=now + timedelta(minutes=2),
+            )
+            assert job is not None and job.id == lease.job_id
+            await tx.commit()
+
+        async def verify(current: AuthenticatedActor, ref: ContextReference) -> bool:
+            if ref.resource_type == "MEMBERSHIP":
+                return current.membership_id == ref.resource_id
+            assert ref.resource_type == "TASK"
+            visible = await tasks.get_task(actor=current, task_id=ref.resource_id)
+            return visible.version == ref.version
+
+        trial_access = CandidateAccess(
+            facts=CatalogAccess(
+                scope=scope,
+                role="MANAGER",
+                enabled=True,
+                permission_revision="test",
+                activation_revision="test",
+                allowed_tools=frozenset({"delegate_agent@2"}),
+                active_tools=frozenset({"delegate_agent@2"}),
+                allowed_skills=frozenset(),
+            ),
+            actor=actor,
+            job=job,
+            transactions=transactions,
+            contexts=ContextReadService(actors=actors, projects=projects, cursor_key=b"a" * 32),
+            model_ref="mock",
+            reference_check=verify,
+            skill_release=resolve_release(WORK_AUTO_RELEASE),
+            skill_policy=policy,
+        )
+        goal_access = CandidateReferences(trial_access, Mock(scope=scope, current=None))
+
     harness = AssignmentAgentHarness(
         model_gateway=BudgetedToolLoopGateway(
             MockModelGateway(
@@ -1782,7 +1847,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             )
         ),
         actor_resolver=CurrentAgentActorResolver(actors),
-        goal_access=GoalAccess(),
+        goal_access=goal_access,
         explicit_command=command_adapter,
     )
     assignment_receipts = PostgreSQLAssignmentReceiptReader(session_factory=sessions, actor=actor)
@@ -1841,7 +1906,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
     )
     pipeline = ToolPipeline(
         store=log,
-        policy=Policy(),
+        policy=trial_access or Policy(),
         backends={"delegate_agent@2": BackendDelegationTool(actor=actor, adapter=adapter)},
     )
     budget = PostgreSQLRunBudget(sessions, actor)
@@ -1864,7 +1929,7 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
         raise RuntimeError("before child result publication")
 
     with candidate_budget(CandidateBudget(scope, lease, budget, interval.reservation.operation_id)):
-        if operation != "ANALYZE_WORKLOAD":
+        if operation != "ANALYZE_WORKLOAD" and not trial:
             with monkeypatch.context() as patch:
                 patch.setattr(recorder, "finish_goal_agent_run", interrupt)
                 failed = await pipeline.execute(scope, call, admitted=admitted, lease=lease)
@@ -1901,6 +1966,15 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
             assigned = await tasks.get_task(actor=actor, task_id=task_id)
             assert assigned.assignee_membership_id == actor.membership_id
             assert assigned.version == task.version + 1
+            if trial_access is not None:
+                # Only the committed version remains a dependency for the next model call.
+                await trial_access.ensure_authorized(scope)
+                async with engine.begin() as update:
+                    await update.execute(
+                        text("UPDATE tasks SET version=version+1 WHERE id=:task"), parameters
+                    )
+                with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
+                    await trial_access.ensure_authorized(scope)
             replacement_id = uuid4()
             async with engine.begin() as setup:
                 await setup.execute(

@@ -166,6 +166,8 @@ def test_active_phase_tables_are_registered() -> None:
         "agent_handoffs",
         "agent_checkpoints",
         "agent_context_references",
+        "specialist_skill_policies",
+        "specialist_skill_policy_audit",
         "skill_invocations",
         "tool_invocations",
         "agent_model_invocations",
@@ -217,6 +219,26 @@ def test_membership_has_tenant_scoped_uniqueness() -> None:
 
     assert ("organization_id", "id") in unique_columns
     assert ("organization_id", "user_id") in unique_columns
+
+
+def test_specialist_policy_history_is_scoped_to_tenant_ref_and_actor() -> None:
+    policy = Base.metadata.tables["specialist_skill_policies"]
+    audit = Base.metadata.tables["specialist_skill_policy_audit"]
+    assert tuple(policy.primary_key.columns.keys()) == ("organization_id", "ref")
+    assert tuple(audit.primary_key.columns.keys()) == ("organization_id", "ref", "new_revision")
+    assert {
+        tuple(fk.column_keys): tuple(element.target_fullname for element in fk.elements)
+        for fk in audit.foreign_key_constraints
+    } == {
+        ("organization_id", "ref"): (
+            "specialist_skill_policies.organization_id",
+            "specialist_skill_policies.ref",
+        ),
+        ("organization_id", "actor_membership_id"): (
+            "memberships.organization_id",
+            "memberships.id",
+        ),
+    }
 
 
 def test_auth_session_uses_composite_tenant_foreign_key() -> None:

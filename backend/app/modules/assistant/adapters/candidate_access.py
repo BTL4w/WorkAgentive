@@ -6,7 +6,9 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.modules.assistant.application.context_service import ContextReadError, ContextReadService
+from app.modules.assistant.application.driver_admission import SkillRelease
 from app.modules.assistant.application.ports import AssistantTransactionFactory
+from app.modules.assistant.application.skill_policy import SkillPolicyPort
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.runtime.contracts import ContextReference
@@ -36,11 +38,16 @@ class CandidateAccess:
         reference_check: Callable[[AuthenticatedActor, ContextReference], Awaitable[bool]]
         | None = None,
         specialist_pins: tuple[VersionPin, ...] = (),
+        skill_release: SkillRelease | None = None,
+        skill_policy: SkillPolicyPort | None = None,
     ) -> None:
         self._facts, self.actor, self.job = facts, actor, job
         self._transactions, self.contexts, self._model_ref = transactions, contexts, model_ref
         self._reference_check = reference_check
         self.specialist_pins = specialist_pins
+        self.skill_release = skill_release
+        self._skill_policy = skill_policy
+        self._sources: dict[ContextReference, None] = {}
 
     def current(self, scope: RunScope) -> CatalogAccess:
         if scope != self._facts.scope:
@@ -55,6 +62,11 @@ class CandidateAccess:
         )
 
     async def ensure_authorized(self, scope: RunScope) -> None:
+        await self.assert_refs(scope, ())
+
+    async def assert_refs(
+        self, scope: RunScope, refs: tuple[ContextReference, ...], *, retain: bool = True
+    ) -> None:
         self.current(scope)
         async with self._transactions(self.actor) as transaction:
             if not await transaction.repository.is_current_actor(self.actor):
@@ -62,8 +74,10 @@ class CandidateAccess:
             await transaction.repository.assert_job_claim(job=self.job)
             await transaction.commit()
 
-    async def assert_refs(self, scope: RunScope, refs: tuple[ContextReference, ...]) -> None:
-        await self.ensure_authorized(scope)
+        if self.skill_release is not None:
+            await self.skill_release.require_current(self.actor, self._skill_policy)
+            # Recheck previously used evidence even when the next action cites no sources.
+            refs = tuple(dict.fromkeys((*self._sources, *refs)))
         for ref in refs:
             if ref.organization_id != scope.organization_id:
                 raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
@@ -84,6 +98,8 @@ class CandidateAccess:
                     raise ToolPolicyError("CONTEXT_STALE", stop_segment=True)
             elif self._reference_check is None or not await self._reference_check(self.actor, ref):
                 raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
+        if self.skill_release is not None and retain:
+            self._sources.update(dict.fromkeys(refs))
 
     async def revalidate(
         self, scope: RunScope, refs: tuple[HistoryReference, ...]

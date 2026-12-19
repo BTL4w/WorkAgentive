@@ -15,6 +15,11 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.assistant.application.skill_policy import (
+    SkillPolicyError,
+    SkillPolicyPort,
+    SkillPolicySnapshot,
+)
 from app.modules.assistant.domain.session import SessionError
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.runtime.specialist_skills import SkillBinding
@@ -44,6 +49,20 @@ class SkillRelease(BaseModel):
         if len(keys) != len(self.bindings) or any(not item.pins for item in self.bindings):
             raise ValueError("DRIVER_PIN_MISMATCH")
         return self
+
+    def check_policy(self, actor: AuthenticatedActor, policy: SkillPolicySnapshot | None) -> None:
+        if policy is None:
+            raise SkillPolicyError("SKILL_POLICY_UNAVAILABLE")
+        for binding in self.bindings:
+            policy.require_current(actor, binding, tuple(pin.ref for pin in binding.pins))
+
+    async def require_current(
+        self, actor: AuthenticatedActor, policy: SkillPolicyPort | None
+    ) -> None:
+        if policy is None:
+            raise SkillPolicyError("SKILL_POLICY_UNAVAILABLE")
+        for binding in self.bindings:
+            await policy.require_current(actor, binding, tuple(pin.ref for pin in binding.pins))
 
 
 class PinnedDriver(BaseModel):
@@ -95,4 +114,5 @@ class DriverAdmissionPort(Protocol):
         *,
         verified_action: bool,
         continuation_source: PinnedDriver | Literal["legacy"] | None,
+        policy: SkillPolicySnapshot | None = None,
     ) -> PinnedDriver | None: ...

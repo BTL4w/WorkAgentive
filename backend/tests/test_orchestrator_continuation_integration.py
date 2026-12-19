@@ -509,14 +509,16 @@ async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_bi
     from app.core.config import Settings
     from app.modules.assistant.adapters.context_continuations import PostgreSQLUserClarifications
     from app.modules.assistant.adapters.session_continuations import continuation_service
+    from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
     from app.modules.assistant.adapters.skill_release import WORK_FORCED_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         build_candidate_artifacts,
     )
-    from app.modules.assistant.application.service import AssistantService
+    from app.modules.assistant.application.service import AssistantService, AssistantServiceError
     from app.modules.assistant.domain.continuation import WaitDraft
     from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot
+    from tests.test_skill_policy_integration import SKILL, seed_operator
 
     engine, sessions, actor, recorder, scope, lease, _, _ = journal
     current_outcome: UseOutcome = "REFRESH_REQUIRED"
@@ -644,9 +646,27 @@ async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_bi
             if work_release
             else (),
         )
+        policy = PostgreSQLSkillPolicy(PostgreSQLAssistantTransactionFactory(sessions))
+        operator = await seed_operator(sessions, actor)
+
+        async def configure(revision: int, *, blocked: bool = False) -> None:
+            await policy.configure(
+                operator,
+                ref=SKILL.ref,
+                expected_revision=revision,
+                release_id=WORK_FORCED_RELEASE,
+                admit_new=revision == 0,
+                blocked=blocked,
+                reason_code="CHANGE",
+            )
+
+        if work_release:
+            await configure(0)
         driver_pin = DriverAdmission(
             settings, artifacts, demo_release_id=WORK_FORCED_RELEASE if work_release else None
-        ).select(actor, verified_action=False, continuation_source=None)
+        ).select(
+            actor, verified_action=False, continuation_source=None, policy=await policy.read(actor)
+        )
         assert driver_pin is not None
         assert driver_pin.contract_version == ("2.1" if work_release else "2.0")
         async with engine.begin() as connection:
@@ -665,6 +685,7 @@ async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_bi
             driver_admission=DriverAdmission(
                 settings.model_copy(update={"orchestrator_driver": "legacy"}), artifacts
             ),
+            skill_policy=policy,
             continuation_access=access,
         )
 
@@ -680,6 +701,12 @@ async def test_only_an_authorized_candidate_chosen_in_the_user_turn_creates_a_bi
                 idempotency_key="select",
             )
 
+        if work_release:
+            await configure(1, blocked=True)
+            with pytest.raises(AssistantServiceError, match="SKILL_REVOKED"):
+                await submit_choice()
+            # Restoring permission while paused must permit this exact waiting release.
+            await configure(2)
         submitted = await submit_choice()
         assert submitted.run.orchestrator_version == "2.0.0"
         assert submitted.run.execution_plan["driver_pin"] == driver_pin.model_dump(mode="json")

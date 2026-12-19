@@ -2481,7 +2481,8 @@ class PostgreSQLAssistantRepository:
         )
         if model is None:
             raise AssistantDomainLookupError("ASSISTANT_JOB_LEASE_INVALID")
-        terminal = model.attempt_count >= model.max_attempts
+        revoked = error_code == "SKILL_REVOKED"
+        terminal = revoked or model.attempt_count >= model.max_attempts
         model.status = (
             AssistantJobStatus.FAILED.value if terminal else AssistantJobStatus.QUEUED.value
         )
@@ -2540,7 +2541,7 @@ class PostgreSQLAssistantRepository:
                 )
                 .values(
                     status=OrchestrationRunStatus.FAILED.value,
-                    stop_reason="JOB_ATTEMPTS_EXHAUSTED",
+                    stop_reason="SKILL_REVOKED" if revoked else "JOB_ATTEMPTS_EXHAUSTED",
                     safe_error_code=error_code,
                     completed_at=now,
                     updated_at=now,
@@ -2555,7 +2556,7 @@ class PostgreSQLAssistantRepository:
                 )
                 .values(
                     status=AgentRunStatus.FAILED.value,
-                    stop_reason="JOB_ATTEMPTS_EXHAUSTED",
+                    stop_reason="SKILL_REVOKED" if revoked else "JOB_ATTEMPTS_EXHAUSTED",
                     safe_error_code=error_code,
                     completed_at=now,
                     updated_at=now,

@@ -16,7 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -437,6 +437,54 @@ class AgentContextReferenceModel(Base):
     freshness_required: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SpecialistSkillPolicyModel(Base):
+    __tablename__ = "specialist_skill_policies"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="RESTRICT"),
+        CheckConstraint("ref ~ '^[a-z][a-z0-9_.-]*@(0|[1-9][0-9]*)$'", name="ref"),
+        CheckConstraint("reason_code ~ '^[A-Z][A-Z0-9_]{0,99}$'", name="reason_code"),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    ref: Mapped[str] = mapped_column(Text, primary_key=True)
+    revision: Mapped[int]
+    release_id: Mapped[str | None] = mapped_column(Text)
+    admit_new: Mapped[bool]
+    blocked: Mapped[bool]
+    blocked_digests: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    reason_code: Mapped[str] = mapped_column(String(100))
+
+
+class SpecialistSkillPolicyAuditModel(Base):
+    __tablename__ = "specialist_skill_policy_audit"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "ref"],
+            ["specialist_skill_policies.organization_id", "specialist_skill_policies.ref"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "actor_membership_id"],
+            ["memberships.organization_id", "memberships.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    ref: Mapped[str] = mapped_column(Text, primary_key=True)
+    new_revision: Mapped[int] = mapped_column(primary_key=True)
+    old_revision: Mapped[int]
+    actor_membership_id: Mapped[UUID]
+    release_id: Mapped[str | None] = mapped_column(Text)
+    admit_new: Mapped[bool]
+    blocked: Mapped[bool]
+    blocked_digests: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    reason_code: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
 
 
 class SkillInvocationModel(Base):

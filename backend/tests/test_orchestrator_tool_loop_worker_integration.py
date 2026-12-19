@@ -69,7 +69,7 @@ class PlanningSnapshot:
         return None
 
 
-async def _seed_manager(
+async def seed_manager(
     engine: AsyncEngine, organization_id: UUID, membership_id: UUID
 ) -> AuthenticatedActor:
     async with engine.begin() as connection:
@@ -93,6 +93,7 @@ async def _seed_manager(
 async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads(
     work_release: bool,
 ) -> None:
+    from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
     from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
@@ -101,6 +102,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
     )
     from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
     from app.worker import build_worker_registry
+    from tests.test_skill_policy_integration import SKILL, seed_operator
 
     organization_id, membership_id = uuid4(), uuid4()
     settings = Settings(
@@ -112,7 +114,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
     )
     engine = create_database_engine(settings)
     try:
-        actor = await _seed_manager(engine, organization_id, membership_id)
+        actor = await seed_manager(engine, organization_id, membership_id)
         sessions = create_session_factory(engine)
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
@@ -125,7 +127,18 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
             RetrievalActivationPolicy(lambda: worker_settings).context(),
             work_skill_candidate=work_release,
         )
+        policy = PostgreSQLSkillPolicy(transactions)
+        if work_release:
+            await policy.configure(
+                await seed_operator(sessions, actor),
+                ref=SKILL.ref,
+                expected_revision=0,
+                release_id=WORK_AUTO_RELEASE,
+                admit_new=True,
+                reason_code="ENABLE",
+            )
         service = AssistantService(
+            skill_policy=policy,
             transaction_factory=transactions,
             planning_snapshot=PlanningSnapshot(),
             orchestrator_version="1.0.0",
@@ -202,6 +215,7 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                 transactions=transactions,
                 actors=actors,
                 admission=DriverAdmission(worker_settings, artifacts),
+                skill_policy=PostgreSQLSkillPolicy(transactions),
                 specialist_registry=specialists,
                 artifacts=artifacts,
                 gateway=gateway,
@@ -312,6 +326,14 @@ async def test_v16_rechecks_work_after_interruption(
     await _run_work_result(False, monkeypatch, record_property, restart=case, investigation=True)
 
 
+async def test_pinned_work_rechecks_source_on_recovery(
+    monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None]
+) -> None:
+    await _run_work_result(
+        False, monkeypatch, record_property, restart="revoked", investigation=True, trial=True
+    )
+
+
 async def _interrupt_work(
     worker: AssistantJobService,
     engine: AsyncEngine,
@@ -419,9 +441,12 @@ async def _run_work_result(
     *,
     restart: RecoveryCase | None = None,
     investigation: bool = False,
+    trial: bool = False,
 ) -> None:
     """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
     from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
+    from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
+    from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         CandidateBackends,
         DriverAdmission,
@@ -429,6 +454,7 @@ async def _run_work_result(
         build_candidate_artifacts,
         register_candidate_specialists,
     )
+    from tests.test_skill_policy_integration import SKILL, seed_operator
     from work_management_ai.evaluation.work_observation import work_observation
     from work_management_ai.runtime import delegation
     from work_management_ai.runtime.contracts import (
@@ -450,13 +476,26 @@ async def _run_work_result(
     )
     engine = create_database_engine(settings)
     try:
-        actor = await _seed_manager(engine, organization_id, membership_id)
+        actor = await seed_manager(engine, organization_id, membership_id)
         sessions = create_session_factory(engine)
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        admission = DriverAdmission(settings, artifacts)
+        admission = DriverAdmission(
+            settings, artifacts, demo_release_id=WORK_AUTO_RELEASE if trial else None
+        )
+        policy = PostgreSQLSkillPolicy(transactions)
+        if trial:
+            await policy.configure(
+                await seed_operator(sessions, actor),
+                ref=SKILL.ref,
+                expected_revision=0,
+                release_id=WORK_AUTO_RELEASE,
+                admit_new=True,
+                reason_code="ENABLE",
+            )
         service = AssistantService(
+            skill_policy=policy if trial else None,
             transaction_factory=transactions,
             planning_snapshot=PlanningSnapshot(),
             orchestrator_version="1.0.0",
@@ -508,10 +547,18 @@ async def _run_work_result(
             },
         )
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
-        registry, _ = build_agent_registry()
-        register_candidate_specialists(registry, retrieval_enabled=False)
-        driver = admission.select(actor, verified_action=False, continuation_source=None)
+        registry, _ = build_agent_registry(work_skill_candidate=trial)
+        register_candidate_specialists(
+            registry, retrieval_enabled=False, work_skill_candidate=trial
+        )
+        driver = admission.select(
+            actor,
+            verified_action=False,
+            continuation_source=None,
+            policy=await policy.read(actor) if trial else None,
+        )
         assert driver is not None
+        assert driver.contract_version == ("2.1" if trial else "2.0")
         pin = next(p for p in driver.specialist_versions if p.reference == "work_intelligence")
         coverage: list[JsonValue] = [
             {
@@ -612,6 +659,7 @@ async def _run_work_result(
             transactions=transactions,
             actors=actors,
             admission=admission,
+            skill_policy=policy if trial else None,
             artifacts=artifacts,
             gateway=gateway,
             backend_factory=backends,
@@ -1723,15 +1771,19 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
         BoundPlanningCardAction,
         PlanningCardActionHandler,
     )
+    from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
+    from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         DriverAdmission,
         ToolLoopTurnExecutor,
         build_candidate_artifacts,
     )
+    from app.modules.assistant.application.driver_admission import PinnedDriver
     from app.modules.assistant.domain.models import AgentRun, AssistantTurn
     from app.modules.planning_runs.adapters.draft_repository import build_draft_transaction_factory
     from app.modules.planning_runs.application.draft_service import PlanningDraftService
     from tests.test_planning_draft_api_integration import seed
+    from tests.test_skill_policy_integration import SKILL, seed_operator
     from work_management_ai.schemas.adaptive_planning import PlanningDraftCandidate
 
     base = Settings(environment="test", ai_provider="mock", adaptive_planning_enabled=True)
@@ -1744,6 +1796,7 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
             adaptive_planning_enabled=True,
             orchestrator_driver=driver,
             orchestrator_tool_loop_organizations=(actor.organization_id,),
+            orchestrator_investigation_organizations=(actor.organization_id,),
         )
         sessions = create_session_factory(engine)
         assistant = PostgreSQLAssistantTransactionFactory(sessions)
@@ -1804,8 +1857,18 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
             idempotency_key="fixture",
         )
         artifacts = build_candidate_artifacts()
-        admission = DriverAdmission(settings, artifacts)
+        admission = DriverAdmission(settings, artifacts, demo_release_id=WORK_AUTO_RELEASE)
+        policy = PostgreSQLSkillPolicy(assistant)
+        await policy.configure(
+            await seed_operator(sessions, actor),
+            ref=SKILL.ref,
+            expected_revision=0,
+            release_id=WORK_AUTO_RELEASE,
+            admit_new=True,
+            reason_code="ENABLE",
+        )
         service = AssistantService(
+            skill_policy=policy,
             transaction_factory=assistant,
             planning_snapshot=PlanningSnapshot(),
             planning_drafts=drafts,
@@ -1893,6 +1956,15 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
             idempotency_key="prepare",
         )
         assert ("driver_pin" in submitted.run.execution_plan) == (driver == "tool_loop")
+        if driver == "tool_loop":
+            assert (
+                PinnedDriver.from_saved(origin.run.execution_plan["driver_pin"]).contract_version
+                == "2.1"
+            )
+            assert (
+                PinnedDriver.from_saved(submitted.run.execution_plan["driver_pin"]).contract_version
+                == "2.0"
+            )
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
 
         class NoModel:

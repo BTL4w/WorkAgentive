@@ -12,6 +12,8 @@ from work_management_ai.agents.work_intelligence.contracts import EvidenceItem
 from work_management_ai.agents.work_intelligence.evidence import context_reference
 from work_management_ai.agents.work_intelligence.tests.test_harness import (
     RecordingToolExecutor,
+    _evidence,  # pyright: ignore[reportPrivateUsage]
+    _tool_result,  # pyright: ignore[reportPrivateUsage]
 )
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import ToolItem
@@ -40,6 +42,17 @@ class Actors:
         self.count += 1
         return ResolvedActorContext(
             **reference.model_dump(), role="MANAGER", is_active=self.count < self.revoke_at
+        )
+
+
+class OfflineAccess:
+    def __init__(self, actor: ActorReference) -> None:
+        self.actor = actor
+
+    async def verify(self, handoff: AgentHandoffV2) -> None:
+        assert handoff.actor == self.actor
+        assert all(
+            ref.organization_id == self.actor.organization_id for ref in handoff.context_references
         )
 
 
@@ -79,7 +92,7 @@ def investigation(revoke_at: int = 99) -> work.WorkInvestigation:
         manifest,
         RecordingToolExecutor({}),
         Actors(revoke_at),
-        None,
+        OfflineAccess(goal.actor),
         skill_context=skills.WorkSkillContext(binding=binding, refs=(REF,)),
     )
 
@@ -100,11 +113,13 @@ def gateway() -> MockModelGateway:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["before_load", "before_model", "before_result", "before_tool"])
+@pytest.mark.parametrize(
+    "stage", ["before_load", "before_model", "before_result", "before_tool", "empty_handoff"]
+)
 async def test_revoke(stage: str) -> None:
-    loop = investigation({"before_load": 1, "before_model": 2}.get(stage, 3))
+    loop = investigation({"before_load": 1, "before_model": 2, "empty_handoff": 99}.get(stage, 3))
     model = gateway()
-    if stage == "before_tool":
+    if stage in {"before_tool", "empty_handoff"}:
         model = MockModelGateway(
             fixtures={
                 "work_intelligence.en.step:1": {
@@ -121,6 +136,15 @@ async def test_revoke(stage: str) -> None:
                 }
             }
         )
+    if stage == "empty_handoff":
+
+        class Access:
+            async def verify(self, handoff: AgentHandoffV2) -> None:
+                assert not handoff.context_references
+                if model.step_requests:
+                    raise ValueError("SKILL_REVOKED")
+
+        loop.goal_access = Access()
     with (
         patch.object(skills, "load_verified", wraps=skills.load_verified) as read,
         patch.object(work, "authorize_work_action", wraps=work.authorize_work_action) as check,
@@ -129,9 +153,61 @@ async def test_revoke(stage: str) -> None:
     assert result.status == AgentRunStatus.FAILED
     assert result.stop_reason == "WORK_CONTEXT_CHANGED"
     assert read.call_count == int(stage != "before_load")
-    assert len(model.step_requests) == int(stage in {"before_result", "before_tool"})
+    assert len(model.step_requests) == int(
+        stage in {"before_result", "before_tool", "empty_handoff"}
+    )
     assert all(call.kwargs["skills"] == (REF,) for call in check.await_args_list)
     assert not result.evidence and not result.tool_calls_used
+
+
+@pytest.mark.asyncio
+async def test_missing_access_stops_empty_handoff_before_skill_load() -> None:
+    loop = investigation()
+    loop.goal_access = None
+    model = gateway()
+    with patch.object(skills, "load_verified", wraps=skills.load_verified) as read:
+        result = await loop.run(model)
+    assert result.status == AgentRunStatus.FAILED
+    assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+    assert not model.step_requests and not result.tool_calls_used
+    read.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_revoked_task_from_read_stops_before_next_model_request() -> None:
+    loop = investigation()
+    original = loop.handoff
+    tasks = [_evidence("TASK", fields={"title": "Review rollout"}) for _ in range(17)]
+    tools = RecordingToolExecutor({"work.read_my_tasks": _tool_result(*tasks)})
+    loop.tools = tools
+
+    class Access:
+        async def verify(self, handoff: AgentHandoffV2) -> None:
+            assert len(handoff.context_references) <= 16
+            if tools.requests and any(
+                ref.resource_id == tasks[-1].resource_id for ref in handoff.context_references
+            ):
+                raise ValueError("CONTEXT_DENIED")
+
+    loop.goal_access = Access()
+    model = MockModelGateway(
+        fixtures={
+            "work_intelligence.en.step:1": {
+                "tool_call": {
+                    "call_id": "read",
+                    "name": "work__read_my_tasks",
+                    "arguments": {"status": None, "due_from": None, "due_to": None, "limit": 20},
+                }
+            }
+        }
+    )
+    result = await loop.run(model)
+    assert len(model.step_requests) == 1
+    assert [request.tool_id for request in tools.requests] == ["work.read_my_tasks"]
+    assert loop.handoff is original and not original.context_references
+    assert result.status == AgentRunStatus.FAILED
+    assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+    assert not result.evidence and not result.typed_output["evidence"]
 
 
 @pytest.mark.asyncio
@@ -184,6 +260,7 @@ async def test_omit_before_losing_tools_or_evidence() -> None:
     # Size the same step without the optional block using the normal reservation.
     plain = investigation()
     plain.handoff = loop.handoff
+    plain.goal_access = loop.goal_access
     plain.skill_context = ctx.model_copy(update={"refs": (), "blocks": ()})
     with patch.object(skills, "load_verified") as loader:
         await plain.run(gateway())

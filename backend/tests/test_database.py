@@ -49,12 +49,14 @@ def test_metadata_has_stable_constraint_naming_convention() -> None:
     assert NAMING_CONVENTION["fk"].startswith("fk_%(table_name)s")
 
 
-def test_alembic_environment_has_one_retrieve_live_deadline_head() -> None:
+def test_alembic_environment_has_one_specialist_skill_policy_head() -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0060_retrieve_live_deadline"]
+    assert scripts.get_heads() == ["0061_specialist_skill_policy"]
+    policy = scripts.get_revision("0061_specialist_skill_policy")
+    assert policy is not None and policy.down_revision == "0060_retrieve_live_deadline"
     deadline = scripts.get_revision("0060_retrieve_live_deadline")
     assert deadline is not None and deadline.down_revision == "0059_retrieve_interval_recovery"
     profile = scripts.get_revision("0057c_organization_profile")

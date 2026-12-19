@@ -29,6 +29,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     WorkQuestionKind,
 )
 from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
+from work_management_ai.agents.work_intelligence.tests.test_skill_access import investigation
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import ModelEmptyResponseError
 from work_management_ai.model_gateway.mock import MockModelGateway
@@ -79,6 +80,34 @@ async def test_risk_contract_and_recheck(reads: OrchidReads) -> None:
     for ref in (task, str(uuid4())):
         denied = await call(reads, "risk.read", task_reference=ref, expected_fingerprint="x" * 64)
         assert denied.status == "REJECTED" and not denied.typed_output
+
+
+@pytest.mark.asyncio
+async def test_recheck_requires_observed_sources_and_same_actor(reads: OrchidReads) -> None:
+    task = context_reference(TASKS[0], reads.actor)
+    goal = investigation().handoff.model_copy(
+        update={"actor": reads.actor, "context_references": (task,)}
+    )
+    with pytest.raises(ValueError, match="WORK_CONTEXT_CHANGED"):
+        await reads.verify(goal)
+    await call(reads, "work.read_resource", resource_type="TASK", reference=str(task.resource_id))
+    await reads.verify(goal)
+    result = await call(reads, "risk.read", task_reference=str(task.resource_id))
+    risk = context_reference(
+        read_envelope("risk.read", result.typed_output).evidence[0],
+        reads.actor,
+        fingerprint=RiskToolOutput.model_validate(result.typed_output).fingerprint,
+    )
+    await reads.verify(goal.model_copy(update={"context_references": (task, risk)}))
+    for invalid in (
+        {"context_references": ()},
+        {"context_references": (task, context_reference(TASKS[1], reads.actor))},
+        {"context_references": (task.model_copy(update={"version": 2}),)},
+        {"context_references": (risk.model_copy(update={"fingerprint": "0" * 64}),)},
+        {"actor": reads.actor.model_copy(update={"membership_id": uuid4()})},
+    ):
+        with pytest.raises(ValueError, match="WORK_CONTEXT_CHANGED"):
+            await reads.verify(goal.model_copy(update=invalid))
 
 
 @pytest.mark.asyncio

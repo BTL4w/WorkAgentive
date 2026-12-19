@@ -1,5 +1,6 @@
 """The server admits a pinned candidate only within pilot configuration."""
 
+from dataclasses import replace
 from hashlib import sha256
 from typing import Any
 from uuid import uuid4
@@ -19,6 +20,7 @@ from app.modules.assistant.adapters.tool_loop_runtime import (
 )
 from app.modules.assistant.api.schemas import PostAssistantMessageRequest
 from app.modules.assistant.application.driver_admission import PinnedDriver
+from app.modules.assistant.application.skill_policy import SkillPolicySnapshot
 from app.modules.assistant.domain.session import SessionError
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
@@ -315,12 +317,67 @@ def old_pin_json(admission: DriverAdmission, actor: AuthenticatedActor) -> dict[
     return old.model_dump(mode="json")
 
 
+def _policy(actor: AuthenticatedActor, release_id: str) -> SkillPolicySnapshot:
+    return SkillPolicySnapshot(
+        revision=1,
+        release_id=release_id,
+        admit_new=True,
+        blocked_refs=frozenset(),
+        blocked_digests=frozenset(),
+        covered_refs=frozenset({"investigate_project_risk@1"}),
+        organization_id=actor.organization_id,
+        membership_id=actor.membership_id,
+    )
+
+
+def test_admission_requires_complete_current_tenant_policy(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    demo = DriverAdmission(
+        demo_settings, build_candidate_artifacts(), demo_release_id=WORK_AUTO_RELEASE
+    )
+    policy = _policy(actor, WORK_AUTO_RELEASE)
+    for unavailable in (
+        None,
+        replace(policy, organization_id=uuid4()),
+        replace(policy, membership_id=uuid4()),
+        replace(policy, covered_refs=frozenset()),
+        replace(policy, admit_new=False),
+        replace(policy, release_id=WORK_FORCED_RELEASE),
+        replace(policy, blocked_refs=policy.covered_refs),
+        replace(
+            policy,
+            blocked_digests=frozenset(
+                {resolve_release(WORK_AUTO_RELEASE).bindings[0].pins[0].manifest_sha256}
+            ),
+        ),
+    ):
+        pin = demo.select(
+            actor, verified_action=False, continuation_source=None, policy=unavailable
+        )
+        assert pin and pin.contract_version == "2.0" and pin.prompt_version.endswith(".v16")
+    for environment in ("local", "production"):
+        with pytest.raises(ValidationError, match="SKILL_DEMO_REQUIRES_TEST"):
+            Settings.model_validate(
+                {
+                    "environment": environment,
+                    "session_secure_cookie": True,
+                    "orchestrator_skill_demo_release": WORK_FORCED_RELEASE,
+                }
+            )
+
+
 @pytest.fixture
 def work_release_pin(demo_settings: Settings, actor: AuthenticatedActor) -> PinnedDriver:
     demo = DriverAdmission(
         demo_settings, build_candidate_artifacts(), demo_release_id=WORK_FORCED_RELEASE
     )
-    pin = demo.select(actor, verified_action=False, continuation_source=None)
+    pin = demo.select(
+        actor,
+        verified_action=False,
+        continuation_source=None,
+        policy=_policy(actor, WORK_FORCED_RELEASE),
+    )
     assert pin is not None
     return pin
 
@@ -337,7 +394,13 @@ def test_pin_roundtrip(
     pin = PinnedDriver.model_validate(work_release_pin.model_dump(mode="json"))
     assert pin == PinnedDriver.model_validate_json(pin.model_dump_json()) == work_release_pin
     assert admission.resolve_saved(pin) == pin
-    assert admission.select(actor, verified_action=False, continuation_source=pin) == pin
+    with pytest.raises(SessionError, match="SKILL_POLICY_UNAVAILABLE"):
+        admission.select(actor, verified_action=False, continuation_source=pin)
+    paused = replace(_policy(actor, WORK_FORCED_RELEASE), admit_new=False)
+    assert (
+        admission.select(actor, verified_action=False, continuation_source=pin, policy=paused)
+        == pin
+    )
     assert pin.contract_version == "2.1"
     assert pin.prompt_version == old.prompt_version == "orchestrator-tool-loop.v16"
     assert pin.skill_versions == old.skill_versions == ()
@@ -361,7 +424,12 @@ def test_only_demo_in_v16_scope_can_request_a_release(
 ) -> None:
     artifacts = build_candidate_artifacts()
     auto = DriverAdmission(demo_settings, artifacts, demo_release_id=WORK_AUTO_RELEASE)
-    pin = auto.select(actor, verified_action=False, continuation_source=None)
+    pin = auto.select(
+        actor,
+        verified_action=False,
+        continuation_source=None,
+        policy=_policy(actor, WORK_AUTO_RELEASE),
+    )
     assert pin and pin.skill_release and work_release_pin.skill_release
     assert pin.skill_release.mode == "auto"
     assert pin.skill_release.release_id != work_release_pin.skill_release.release_id
@@ -383,6 +451,32 @@ def test_only_demo_in_v16_scope_can_request_a_release(
         production.select(actor, verified_action=False, continuation_source=None)
     with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
         production.resolve_saved(work_release_pin)
+
+
+def test_revocation_precedes_bundle_read(
+    actor: AuthenticatedActor,
+    demo_settings: Settings,
+    work_release_pin: PinnedDriver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.assistant.adapters import tool_loop_runtime
+
+    demo = DriverAdmission(
+        demo_settings, build_candidate_artifacts(), demo_release_id=WORK_FORCED_RELEASE
+    )
+    snapshot = _policy(actor, WORK_FORCED_RELEASE)
+    blocked = replace(snapshot, blocked_refs=snapshot.covered_refs)
+
+    def unexpected_read(release_id: str) -> None:
+        pytest.fail(f"Read revoked release {release_id}")
+
+    monkeypatch.setattr(tool_loop_runtime, "resolve_release", unexpected_read)
+    pin = demo.select(actor, verified_action=False, continuation_source=None, policy=blocked)
+    assert pin and pin.contract_version == "2.0"
+    with pytest.raises(SessionError, match="SKILL_REVOKED"):
+        demo.select(
+            actor, verified_action=False, continuation_source=work_release_pin, policy=blocked
+        )
 
 
 def test_release_contract_rejects_inconsistent_versions(

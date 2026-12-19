@@ -38,6 +38,7 @@ from .test_harness import (
     _output,  # pyright: ignore[reportPrivateUsage]
     _tool_result,  # pyright: ignore[reportPrivateUsage]
 )
+from .test_skill_access import OfflineAccess
 
 _PACKAGE = "work_management_ai.agents.work_intelligence"
 _REFS = ("investigate_project_risk@1",)
@@ -237,6 +238,7 @@ async def test_skill_replay(case: str) -> None:
             native_gateway=gateway,
             tool_executor=executor,
             actor_resolver=_Actors(),
+            goal_access=OfflineAccess(goal.actor),
             skill_context=None if arm == "A" else context,
         )
         verified = Mock(wraps=load_verified)

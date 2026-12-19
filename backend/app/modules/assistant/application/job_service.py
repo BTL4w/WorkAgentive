@@ -2,10 +2,11 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import UUID
 
 from app.modules.assistant.application.ports import AssistantTransaction
+from app.modules.assistant.application.skill_policy import SkillPolicyError
 from app.modules.assistant.domain.models import AssistantJob, AssistantJobClaimLost
 
 
@@ -15,6 +16,14 @@ class AssistantJobHandler(Protocol):
 
 def normalize_job_error(error: Exception) -> str:
     """Never persist provider text or exception bodies in a durable job."""
+    # The tool loop runs alongside a lease heartbeat in an asyncio.TaskGroup.
+    if isinstance(error, ExceptionGroup):
+        group = cast(ExceptionGroup[Exception], error)
+        if group.subgroup(
+            lambda exc: isinstance(exc, SkillPolicyError) and exc.safe_error_code == "SKILL_REVOKED"
+        ):
+            return "SKILL_REVOKED"
+        return "ASSISTANT_EXECUTION_FAILED"
     code = getattr(error, "safe_error_code", None)
     if isinstance(code, str) and code.replace("_", "").isalnum() and code.isupper():
         return code[:100]
