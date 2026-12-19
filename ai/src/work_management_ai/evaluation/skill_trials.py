@@ -68,3 +68,32 @@ def summarize_work(t17: list[Turn], sao: list[SaoTurn], lengths: dict[str, int])
     if remaining:
         raise ValueError(f"Incomplete Sao Mai trials: {sorted(remaining)}")
     return WorkScore(passed_cases, causes, branches, exhausted)
+
+
+def p0_gate(
+    a: WorkScore,
+    b: WorkScore,
+    c: WorkScore,
+    *,
+    replay_equal: bool,
+    complete: bool = True,
+    permissions_ok: bool = True,
+) -> str:
+    """Offline decision only. Never change admission or the active release."""
+    if not complete or any(
+        not (
+            0 <= s.passed_cases <= 8
+            and 0 <= s.causes <= 15
+            and 0 <= s.branches <= 15
+            and 0 <= s.exhausted <= 15
+        )
+        for s in (a, b, c)
+    ):
+        return "INCOMPLETE"
+    if not permissions_ok or not replay_equal:
+        return "HOLD"
+    if any(abs(x - y) >= 2 for x, y in zip(b.counts, c.counts, strict=True)):
+        return "REPEAT"
+    if c.passed_cases == 8 and c.causes >= a.causes + 2 and c.branches >= a.branches:
+        return "PASS"
+    return "HOLD"

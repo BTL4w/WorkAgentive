@@ -1,0 +1,58 @@
+# So sánh hướng dẫn điều tra Work
+
+Xem [trạng thái P0](p0-results.md) và [lịch seed 17](p0-dry-run.json). Mỗi bộ ba dùng cùng câu hỏi, dữ liệu, ngày tham chiếu, model, endpoint và tiến trình worker. Mỗi nhánh bắt đầu bằng hội thoại riêng. Đổi thứ tự trong từng bộ ba để mỗi nhánh xuất hiện ở mỗi vị trí 7 hoặc 8 lần.
+
+| Nhánh | Cấu hình trên Orchestrator v16 | Bằng chứng cần kiểm |
+|---|---|---|
+| A | T15b, Work 1.3.0 | Không có hướng dẫn hoặc biên nhận nạp gói |
+| B | Work 1.4.0, chèn trực tiếp [fixture T04](../../tests/fixtures/investigation-v1.md) sau khi kiểm quyền | Có hướng dẫn khi gọi Work, không có biên nhận nạp gói |
+| C | Work 1.4.0, bắt buộc nạp gói đã ghim khi giao việc cho Work | Digest của nội dung gửi, quyết định và biên nhận nạp gói khớp nhau |
+
+B và C cùng dùng chính sách forced. Phép đo này chưa kiểm tra khả năng model tự chọn Skill. A giữ trần input của manifest cũ là 24.000 token. B và C có trần 508.000 token. Khi lượng bằng chứng chạm trần cũ, cần xét cả ảnh hưởng của giới hạn này khi giải thích chênh lệch với A.
+
+## Chạy offline
+
+Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.
+
+```bash
+uv run --locked python -m work_management_ai.evaluation.skill_matrix --stage p0 --seed 17 --dry-run
+uv run --locked python -m pytest -q tests/test_skill_matrix.py tests/test_skill_trials.py src/work_management_ai/agents/work_intelligence/tests/test_skill_replay.py
+```
+
+Mỗi nhánh có 8 hội thoại T17 gồm 9 lượt chấm và 15 hội thoại Sao Mai gồm 15 lượt chấm cùng 5 lời chào. `sao:B` là cách hỏi có lời chào trên cả ba nhánh. Hai lượt `t17:follow` phải cùng hội thoại. Không tính tiêu đề. Chi phí và thời gian trong `all` gồm lời chào, `scored` chỉ gồm lượt chấm và `uninterrupted` loại lượt có gián đoạn phía client.
+
+## Chạy trên demo khi đã có hạn mức
+
+Chỉ dùng bản sao tổng hợp riêng theo [quy trình T17](../t17/README.md). Không chạy worker khác, API khác, scheduler hoặc client khác trên bản sao. Cài Chromium cho Playwright. Từ `frontend` chạy `API_ORIGIN=http://127.0.0.1:8055 pnpm dev --hostname 127.0.0.1 --port 3055`. Script khởi động API thử trên 8055 và worker trong cùng tiến trình, chỉ xử lý job gửi tin nhắn. Hành vi B nằm trong `backend/tests`. Client chỉ trả mã hội thoại, khóa chống gửi trùng và trạng thái kết nối.
+
+1. Đặt `APP_ENVIRONMENT=test`, `APP_DATABASE_URL` dạng `postgresql+psycopg://…@127.0.0.1:PORT/wa_p0_demo`, `APP_FRONTEND_ORIGIN=http://127.0.0.1:3055` và `APP_ORCHESTRATOR_DRIVER=tool_loop`. Ba biến `APP_WORKER_ORGANIZATION_IDS`, `APP_ORCHESTRATOR_TOOL_LOOP_ORGANIZATIONS` và `APP_ORCHESTRATOR_INVESTIGATION_ORGANIZATIONS` cùng nhận `["2e44cf2b-9150-4af9-a283-6524ad9f1997"]`. Đặt `APP_ORCHESTRATOR_SKILL_DEMO_RELEASE=work-forced-v1`. Kiểm tra admin demo đã cho phép `investigate_project_risk@1` bằng chính sách T06. Script không tự cấp quyền.
+2. Đặt `APP_AI_PROVIDER=openrouter`, `APP_AI_MODEL`, `APP_OPENROUTER_ENDPOINT`, `OPENROUTER_API_KEY` qua môi trường riêng. Tắt debug, LangSmith, retrieval và preview. Worker đo từng POST Chat Completions không streaming, lưu SHA-256 của payload, đối chiếu usage với sổ DB và lấy `usage.cost` từng request. Không chia tổng tiền của khóa dùng chung cho các nhánh.
+3. Kiểm tra hạn mức thực tế của khóa và giá trần cho model, endpoint, input và output đã chọn. Đặt `P0_APPROVED_USD` bằng phần đã được giao cho đợt này, `P0_BALANCE_USD` bằng số dư mới, `P0_HELD_USD` bằng khoản đang giữ, `P0_BALANCE_AT` bằng thời điểm kiểm tra ISO 8601 có múi giờ trong vòng 5 phút và `P0_MAX_REQUEST_USD` bằng chi phí xấu nhất của một request. Đây là số liệu do người vận hành xác minh. Worker yêu cầu cả hạn mức và số dư sau khi trừ khoản giữ đủ cho 87 × 24 request ở mức trần. Thiếu dữ liệu thì dừng.
+4. Từ gốc repo, dùng đường dẫn mới cho mỗi đợt. Chỉ chạy lệnh dưới khi đã kiểm đủ điều kiện. Lệnh có thể phát sinh phí.
+
+```bash
+RUN_T17_DEMO=1 node frontend/scripts/eval-skill-trials.mjs /tmp/p0-01.jsonl
+```
+
+Worker kiểm tra dữ liệu bằng [verify.sql](../t17/verify.sql) trước và sau mỗi lượt, đối soát đúng job qua hội thoại và khóa chống gửi trùng, rồi đọc [measure.sql](../t17/measure.sql). Giữ cả lượt thất bại và lượt mất phản hồi HTTP. Nếu không xác định được job, trạng thái, chi phí hoặc pin thì dừng, kiểm tra DB và provider trước khi chạy đợt mới. Không gửi lại câu hỏi hay thay dòng cũ.
+
+## Chấm ẩn nhánh
+
+Người điều phối xáo thứ tự 72 lượt trong `scored_turns`, chỉ đưa cho người chấm mã `turn_id` rút gọn, ca, câu trả lời và nguồn cùng lượt trong demo. Không đưa file đo, thứ tự thời gian, pin hoặc nhánh. Không ghi câu trả lời thô vào CSV. Đối chiếu [tiêu chí T17](../t17/README.md) và [đáp án Sao Mai](work-cases.json). Dùng đúng tiêu đề CSV sau.
+
+```csv
+turn_id,review,cause_source,both_branches,permissions
+```
+
+- T17 điền `review` bằng `pass` hoặc `fail`. Để trống hai cột nguyên nhân và nhánh.
+- Sao Mai để trống `review`. Điền `cause_source` bằng `Work`, `Risk` hoặc `fail` và `both_branches` bằng `pass` hoặc `fail`.
+- Điền `permissions` bằng `pass` hoặc `fail` sau khi kiểm quyền, kể cả lời chào của cùng hội thoại. Đánh dấu lỗi nếu vượt quyền.
+
+Từ `ai`, chỉ truyền `--replay equal` khi replay T04 ở cùng phiên bản đã qua. Nếu payload khác, dùng `--replay different`. Lịch sử live có thể khác nên không yêu cầu hash của hai lượt live trùng nhau.
+
+```bash
+uv run --locked python -m work_management_ai.evaluation.skill_matrix --stage p0 --seed 17 \
+  --measurements /tmp/p0-01.jsonl --reviews /tmp/p0-01.csv --replay equal
+```
+
+Thứ tự quyết định là `INCOMPLETE` nếu thiếu dữ liệu hoặc chi phí, `HOLD` nếu sai quyền hoặc replay khác, `REPEAT` nếu B/C lệch ít nhất hai lượt trên một chỉ số. Chỉ `PASS` khi C đạt 8/8 T17, tăng ít nhất 2/15 nguyên nhân đúng so với A và không giảm số lượt đủ hai nhánh. Các trường hợp còn lại trả `HOLD`. Kết quả chỉ dùng cho báo cáo, không đổi cấu hình phục vụ.
