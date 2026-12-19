@@ -7,7 +7,7 @@ scope retain their existing behavior and v1 budgets.
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -198,6 +198,8 @@ class CandidateBudget:
     reserve_final_request: bool = False
     # Local monotonic cutoff, rebuilt from the durable root interval on resume.
     investigation_deadline: float | None = None
+    # Called after a fresh native reservation, immediately before dispatch.
+    before_dispatch: Callable[[UUID], Awaitable[None]] | None = None
 
 
 _CANDIDATE: ContextVar[CandidateBudget | None] = ContextVar(
@@ -369,6 +371,8 @@ class BudgetedToolLoopGateway:
         bounded = request.model_copy(update={"timeout_seconds": seconds})
         try:
             async with asyncio.timeout(seconds):
+                if context.before_dispatch is not None:
+                    await context.before_dispatch(receipt.reservation.operation_id)
                 result = await self.native.generate_step(bounded)
         except (ModelInvalidOutputError, ModelUnavailableError) as exc:
             await self._settle(context, receipt, exc.usage)

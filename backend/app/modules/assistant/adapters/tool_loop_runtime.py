@@ -703,6 +703,7 @@ class ToolLoopTurnExecutor:
             candidate=self._artifacts.agent,
             block_projector=self._block_projector,
             retrieval_replay_validator=self._retrieval_runtime,
+            skill_release=pin.skill_release,
         )
         root_id = await recorder.ensure_orchestrator_run()
         observed = _CanonicalExploration(scope)

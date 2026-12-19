@@ -1,14 +1,16 @@
 """Bind approved Specialist metadata and load selected content after caller authorization.
 
-Only persist SkillBinding. The caller owns current actor, tenant, operation and
+Persist only pins and decision metadata. The caller owns current actor, tenant, operation and
 catalog checks, and must recheck the combined render before each model request.
 """
 
 from hashlib import sha256
-from typing import Annotated, Self
+from typing import Annotated, Literal, Protocol, Self
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.agent_registry import DEFAULT_AGENT_EVALUATOR_IDS
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.runtime.manifests import (
@@ -166,3 +168,47 @@ def load_reference(pin: SkillPin, resource_id: str, registry: SkillRegistry) -> 
     block = _block(pin.ref, read_skill_reference(bundle, resource_id))
     render_skill_blocks((block,))
     return block
+
+
+class SkillDecision(_Contract):
+    """Selection metadata only. Neither instructions nor the brief belong here."""
+
+    operation: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,99}$")
+    catalog_sha256: _Digest
+    revision: int = Field(ge=1)
+    visible_refs: tuple[_Ref, ...] = Field(max_length=8)
+    proposed_refs: tuple[_Ref, ...] = Field(max_length=3)
+    accepted_refs: tuple[_Ref, ...] = Field(max_length=3)
+    reason: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")
+
+    @model_validator(mode="after")
+    def unique(self) -> Self:
+        for refs in (self.visible_refs, self.proposed_refs, self.accepted_refs):
+            if len(refs) != len(set(refs)):
+                raise ValueError("SKILL_DECISION_INVALID")
+        if not set(self.proposed_refs) <= set(self.visible_refs):
+            raise ValueError("SKILL_DECISION_INVALID")
+        return self
+
+
+class DecisionClaim(_Contract):
+    status: Literal["OWNED", "BUSY", "SETTLED", "FAILED"]
+    reservation_id: UUID
+    revision: int = Field(ge=1)
+    decision: SkillDecision | None = None
+
+
+class SkillDecisionPort(Protocol):
+    """Bound by the runtime to one child, operation and fenced allocation."""
+
+    async def claim(self, step: str, binding: SkillBinding) -> DecisionClaim: ...
+    async def settle(self, claim: DecisionClaim, decision: SkillDecision) -> None: ...
+    async def require_current(self, refs: tuple[str, ...]) -> None: ...
+    async def begin_load(self, ref: str, resource_id: str) -> UUID: ...
+    async def finish_load(
+        self, receipt: UUID, status: Literal["SUCCEEDED", "REJECTED", "FAILED"], digest: str | None
+    ) -> None: ...
+    async def dispatch(self, operation_id: UUID, refs: tuple[str, ...]) -> None: ...
+    async def finish_request(
+        self, operation_id: UUID, usage: ModelUsage | None, safe_code: str | None
+    ) -> None: ...

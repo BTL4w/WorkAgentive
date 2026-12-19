@@ -168,6 +168,7 @@ def test_active_phase_tables_are_registered() -> None:
         "agent_context_references",
         "specialist_skill_policies",
         "specialist_skill_policy_audit",
+        "skill_decisions",
         "skill_invocations",
         "tool_invocations",
         "agent_model_invocations",

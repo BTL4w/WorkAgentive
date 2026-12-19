@@ -707,3 +707,58 @@ class AssistantJobModel(Base):
     safe_error_code: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SkillDecisionModel(Base):
+    __tablename__ = "skill_decisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "agent_run_id"],
+            ["agent_runs.organization_id", "agent_runs.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "job_id", "orchestration_run_id"],
+            [
+                "assistant_jobs.organization_id",
+                "assistant_jobs.id",
+                "assistant_jobs.orchestration_run_id",
+            ],
+            name="fk_skill_decision_job",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "orchestration_run_id",
+            "reservation_id",
+            name="uq_skill_decision_reservation",
+        ),
+        CheckConstraint(
+            "fence>0 AND revision>0 AND status IN ('CLAIMED','SETTLED','FAILED') "
+            "AND (status='SETTLED')=(decision IS NOT NULL)",
+            name="state",
+        ),
+    )
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    agent_run_id: Mapped[UUID] = mapped_column(primary_key=True)
+    step: Mapped[str] = mapped_column(String(100), primary_key=True)
+    catalog_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    orchestration_run_id: Mapped[UUID]
+    job_id: Mapped[UUID]
+    allocation_id: Mapped[UUID]
+    interval_id: Mapped[UUID]
+    lease_id: Mapped[UUID]
+    fence: Mapped[int] = mapped_column(Integer())
+    revision: Mapped[int] = mapped_column(Integer())
+    release_id: Mapped[str] = mapped_column(String(100))
+    reservation_id: Mapped[UUID]
+    status: Mapped[str] = mapped_column(String(16))
+    decision: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    safe_error_code: Mapped[str | None] = mapped_column(String(64))
+    requests: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

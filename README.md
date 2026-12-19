@@ -381,7 +381,7 @@ policy must all allow the same release. Missing or inconsistent policy keeps
 new turns on the existing driver. This setting controls release pinning.
 It does not enable automatic Skill selection.
 
-After migrating to `0061_specialist_skill_policy`, use the internal
+After migrating to `0062_skill_decisions`, use the internal
 `PostgreSQLSkillPolicy.configure` operation with an active organization
 administrator. Set `expected_revision=0` to create a row or use the current
 revision of that exact organization and ref for changes. Each successful
@@ -397,6 +397,29 @@ On conflict, inspect the latest state before deciding whether to change it.
   tool call or answer. If access cannot be verified, the worker withholds
   the answer. Trial turns have no streaming preview. Revocation cannot
   undo an action that already committed.
+
+### Work Skill recovery and diagnostics
+
+For Work 1.4, the worker records one decision per organization, child run,
+operation and catalog fingerprint in `skill_decisions`. The forced release
+selects the pinned investigation Skill. The auto release records an empty
+selection with `SELECTION_DISABLED` until the selector is enabled. Neither
+release makes a model call for selection.
+
+* A new worker can reclaim a selection before a model attempt or reuse a
+  settled decision. It rechecks permissions and reloads verified package
+  bytes under the original child budget. A load has one `skill_invocations`
+  receipt across retries.
+* Inspect `skill_decisions.requests` to see which Skill digests fit in each
+  model request. An empty map means the request omitted guidance. Match
+  `operation_id` with the run's `orchestration_usage` entry. A
+  `DISPATCHING` entry alone cannot establish provider delivery. Token and
+  cost fields reflect reported usage when available. The trace excludes
+  the prompt, Skill text and model output.
+* Work keeps intermediate observations in memory. If a worker loses them
+  after reserving a model or tool call and there is no committed child
+  result, recovery stops with `SKILL_ATTEMPT_UNCERTAIN`. The reservation
+  stays charged. A committed child result still requires current access.
 
 ## Local authentication API
 
@@ -583,8 +606,9 @@ local database nor stops/reuses a development server on ports `3000`/`8000`.
 The backend owns authentication, authorization, business invariants, transaction
 boundaries, tenant-scoped APIs, audit/outbox records, reporting and feedback.
 SQLAlchemy and Alembic manage PostgreSQL persistence and row-level security.
-Migration `0061_specialist_skill_policy` adds the tenant policy and its audit
-history. Run `uv run alembic heads` from `backend/` to see the current head.
+Migration `0061_specialist_skill_policy` adds tenant policy and audit history.
+`0062_skill_decisions` adds trial decisions and worker recovery. Run
+`uv run alembic heads` from `backend/` to see the current head.
 
 Prerequisite: install [uv](https://docs.astral.sh/uv/).
 

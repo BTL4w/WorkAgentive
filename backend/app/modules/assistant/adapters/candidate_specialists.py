@@ -35,6 +35,8 @@ from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutio
 from app.modules.assistant.adapters.orchestration_tools import ApplicationToolBackend
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime
 from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
+from app.modules.assistant.adapters.skill_decisions import PostgreSQLSkillDecisions
+from app.modules.assistant.adapters.skill_release import WORK_AGENT_PIN
 from app.modules.assistant.adapters.specialist_retrieval import PlanningSpecialistRetrieval
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
@@ -51,6 +53,7 @@ from work_management_ai.agents.retrieve.harness import RetrieveHarness
 from work_management_ai.agents.risk.harness import RiskHarness
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_VERSION
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
+from work_management_ai.agents.work_intelligence.investigation_skill import WorkSkillTrial
 from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_VERSION
 from work_management_ai.model_gateway.contracts import ModelGateway
 from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
@@ -69,7 +72,11 @@ from work_management_ai.runtime.contracts import (
     ToolExecutorPort,
 )
 from work_management_ai.runtime.delegation import DelegationAdapterV2, DelegationError
-from work_management_ai.runtime.run_budget import BudgetedSpecialistTools, BudgetedToolLoopGateway
+from work_management_ai.runtime.run_budget import (
+    BudgetedSpecialistTools,
+    BudgetedToolLoopGateway,
+    current_candidate_budget,
+)
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     RunScope,
@@ -114,7 +121,9 @@ class CandidateReferences:
         except KeyError:
             raise DelegationError("DELEGATION_CONTEXT_DENIED") from None
 
-    async def revalidate(self, scope: RunScope, refs: tuple[ContextReference, ...]) -> None:
+    async def revalidate(
+        self, scope: RunScope, refs: tuple[ContextReference, ...], *, retain: bool = False
+    ) -> None:
         if scope != self.projector.scope:
             raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
         report = self.projector.current
@@ -124,7 +133,7 @@ class CandidateReferences:
                 raise DelegationError("DELEGATION_CLARIFICATION_REQUIRED")
         # A write may advance its own input version. Check handoffs on each use,
         # and let the pipeline guard retain the evidence actually returned.
-        await self.policy.assert_refs(scope, refs, retain=False)
+        await self.policy.assert_refs(scope, refs, retain=retain)
 
     def observe(self, refs: tuple[ContextReference, ...]) -> None:
         for ref in refs:
@@ -143,7 +152,12 @@ class CandidateReferences:
             or handoff.source_turn_ref != scope.turn_id
         ):
             raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
-        await self.revalidate(scope, handoff.context_references)
+        # Work is read-only. Keep all observations used for synthesis through publication.
+        await self.revalidate(
+            scope,
+            handoff.context_references,
+            retain=handoff.target_agent_id is AgentId.WORK_INTELLIGENCE,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,8 +315,28 @@ class CandidateSpecialists:
             resolver=self.assignment_contexts,
             command_gateway=BudgetedToolLoopGateway(self.gateway, include_delegation_brief=False),
         )
+
+        def work_trial(run_id: UUID) -> WorkSkillTrial:
+            budget = current_candidate_budget()
+            release = access.skill_release
+            if (
+                budget is None
+                or budget.scope != scope
+                or budget.lease.job_id != job.id
+                or budget.lease.job_attempt != job.attempt_count
+                or release is None
+                or WORK_AGENT_PIN not in pins
+            ):
+                raise ToolPolicyError("SKILL_SCOPE_MISMATCH", stop_segment=True)
+            return WorkSkillTrial(
+                release.bindings[0],
+                release.mode == "forced",
+                PostgreSQLSkillDecisions(self.sessions, actor, budget, run_id, release),
+            )
+
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
+                trial_factory=work_trial if access.skill_release is not None else None,
                 model_gateway=gateway,
                 tool_executor=BudgetedSpecialistTools(_ReadTools(self.work, self.recorded_risk)),
                 actor_resolver=actors,

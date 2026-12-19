@@ -1,6 +1,9 @@
 """Run-local, read-only investigation guidance for the opt-in Work release."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cache
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -9,9 +12,12 @@ from work_management_ai.runtime.skill_registry import SkillRegistry
 from work_management_ai.runtime.specialist_skills import (
     SkillBinding,
     SkillBlock,
+    SkillDecision,
+    SkillDecisionPort,
     bind_skills,
     load_verified,
 )
+from work_management_ai.runtime.specialist_tool_loop import SpecialistLoopStop
 
 SKILL_WORK_VERSION = "1.4.0"
 SKILL_WORK_MANIFEST = "agent.v1_4.yaml"
@@ -50,3 +56,56 @@ class WorkSkillContext(BaseModel):
             return self
         blocks = load_verified(self.binding, self.refs, registry)
         return self.model_copy(update={"blocks": blocks})
+
+
+@dataclass(frozen=True, slots=True)
+class WorkSkillTrial:
+    binding: SkillBinding
+    forced: bool
+    port: SkillDecisionPort
+
+    async def select(self) -> WorkSkillContext:
+        """P0 has no model selector. An auto pin stays empty until selection is enabled."""
+        binding = self.binding
+        claim = await self.port.claim(binding.operation, binding)
+        if claim.status == "OWNED":
+            decision = SkillDecision(
+                operation=binding.operation,
+                catalog_sha256=binding.catalog_sha256,
+                revision=claim.revision,
+                visible_refs=(),
+                proposed_refs=(),
+                accepted_refs=tuple(pin.ref for pin in binding.pins) if self.forced else (),
+                reason="FORCED" if self.forced else "SELECTION_DISABLED",
+            )
+            await self.port.settle(claim, decision)
+        elif claim.status == "SETTLED" and claim.decision is not None:
+            decision = claim.decision
+        elif claim.status == "FAILED":
+            raise SpecialistLoopStop("SKILL_ATTEMPT_UNCERTAIN")
+        else:
+            raise ValueError("SKILL_DECISION_UNAVAILABLE")
+        await self.port.require_current(decision.accepted_refs)
+        return WorkSkillContext(binding=binding, refs=decision.accepted_refs)
+
+    async def load(
+        self, context: WorkSkillContext, manifest: GoalDirectedAgentManifest
+    ) -> WorkSkillContext:
+        if not context.refs:
+            return context.load(manifest)
+        # Work 1.4 has exactly one Universal resource. Re-read verified bytes on replay.
+        (ref,) = context.refs
+        receipt = await self.port.begin_load(ref, "SKILL.md")
+        try:
+            loaded = context.load(manifest)
+        except ValueError:
+            await self.port.finish_load(receipt, "REJECTED", None)
+            raise SpecialistLoopStop("WORK_SKILL_UNAVAILABLE") from None
+        except Exception:
+            await self.port.finish_load(receipt, "FAILED", None)
+            raise SpecialistLoopStop("WORK_SKILL_UNAVAILABLE") from None
+        await self.port.finish_load(receipt, "SUCCEEDED", loaded.blocks[0].digest)
+        return loaded
+
+
+type WorkTrialFactory = Callable[[UUID], WorkSkillTrial]

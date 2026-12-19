@@ -282,7 +282,7 @@ async def test_operator_cas_audit_and_tenant_isolation(pilot: Pilot) -> None:
     assert (await policy.read(actor)).revision == 2
 
 
-async def _submit(
+async def submit_trial(
     transactions: PostgreSQLAssistantTransactionFactory,
     actor: AuthenticatedActor,
     admission: DriverAdmission,
@@ -325,7 +325,7 @@ async def test_database_failure_excludes_new_and_blocks_pinned(pilot: Pilot) -> 
         policy = PostgreSQLSkillPolicy(
             PostgreSQLAssistantTransactionFactory(create_session_factory(failure))
         )
-        _, contract = await _submit(
+        _, contract = await submit_trial(
             PostgreSQLAssistantTransactionFactory(create_session_factory(pilot.engine)),
             pilot.actor,
             pilot.admission,
@@ -379,7 +379,7 @@ def _api_process(
             )
             jobs: list[UUID] = []
             for _ in range(2):
-                run_id, contract = await _submit(transactions, actor, admission, policy)
+                run_id, contract = await submit_trial(transactions, actor, admission, policy)
                 assert contract == "2.1"
                 jobs.append(run_id)
             await policy.configure(
@@ -390,7 +390,7 @@ def _api_process(
                 admit_new=False,
                 reason_code="PAUSE",
             )
-            _, paused = await _submit(transactions, actor, admission, policy)
+            _, paused = await submit_trial(transactions, actor, admission, policy)
             assert paused == "2.0"
             return tuple(jobs)
         finally:

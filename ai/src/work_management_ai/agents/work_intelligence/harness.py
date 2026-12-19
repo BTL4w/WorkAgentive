@@ -22,6 +22,7 @@ from work_management_ai.agents.work_intelligence.investigation_skill import (
     SKILL_WORK_MANIFEST,
     SKILL_WORK_VERSION,
     WorkSkillContext,
+    WorkTrialFactory,
 )
 from work_management_ai.agents.work_intelligence.prompts import (
     build_answer_messages,
@@ -89,6 +90,7 @@ class WorkIntelligenceHarness:
         goal_access: GoalActionAccessPort | None = None,
         native_gateway: NativeToolGateway | None = None,
         skill_context: WorkSkillContext | None = None,
+        trial_factory: WorkTrialFactory | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -100,6 +102,7 @@ class WorkIntelligenceHarness:
         self._goal_access = goal_access
         self._native_gateway = native_gateway
         self._skill_context = skill_context
+        self._trial_factory = trial_factory
         self._skill_loader = AnswerWorkQuestionSkillLoader()
         self._graph = WorkIntelligenceGraph(self)
 
@@ -115,6 +118,9 @@ class WorkIntelligenceHarness:
                 self._tool_executor,
                 self._actor_resolver,
                 self._goal_access,
+                trial_factory=self._trial_factory
+                if handoff.target_agent_version == SKILL_WORK_VERSION
+                else None,
                 skill_context=self._skill_context
                 if handoff.target_agent_version == SKILL_WORK_VERSION
                 else None,

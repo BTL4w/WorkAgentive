@@ -5,7 +5,13 @@ from typing import Any, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.modules.assistant.adapters.retrieval_tools import reject_retrieval_result
-from app.modules.assistant.application.ports import AssistantRepository, AssistantTransactionFactory
+from app.modules.assistant.adapters.skill_policy import read_snapshot
+from app.modules.assistant.application.driver_admission import SkillRelease
+from app.modules.assistant.application.ports import (
+    AssistantRepository,
+    AssistantTransaction,
+    AssistantTransactionFactory,
+)
 from app.modules.assistant.domain.models import (
     AgentCheckpoint,
     AgentHandoffRecord,
@@ -73,7 +79,9 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         retrieval_replay_validator: RetrievalResultRevalidator | None = None,
         activation: ActivationContext | None = None,
         candidate: RegisteredToolLoopAgent | None = None,
+        skill_release: SkillRelease | None = None,
     ) -> None:
+        self._skill_release = skill_release
         self._activation = activation
         self._candidate = candidate
         self._transactions = transaction_factory
@@ -93,7 +101,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             )
         elif job is not None:
             raise ValueError("EXECUTION_SCOPE_EXCLUSIVE")
-        if not isinstance(scope.trigger, ChatTurnTrigger) and (
+        if (skill_release is not None or not isinstance(scope.trigger, ChatTurnTrigger)) and (
             actor is None
             or actor.organization_id != scope.organization_id
             or actor.membership_id != scope.actor_membership_id
@@ -103,7 +111,8 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         self._identity = scope.identity
         self._context: AuthenticatedActor | UUID = (
             actor
-            if actor is not None and not isinstance(scope.trigger, ChatTurnTrigger)
+            if actor is not None
+            and (skill_release is not None or not isinstance(scope.trigger, ChatTurnTrigger))
             else scope.organization_id
         )
         self._block_projector = block_projector
@@ -123,6 +132,13 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             ):
                 raise ValueError("RETRIEVAL_JOB_CLAIM_REQUIRED")
             await repository.assert_job_claim(job=self._job)
+
+    async def _check_trial(self, transaction: AssistantTransaction) -> None:
+        # A committed child can be replayed without entering its Specialist harness.
+        if self._skill_release is not None:
+            assert self._actor is not None
+            policy = await read_snapshot(transaction.session, self._actor, lock=True)
+            self._skill_release.check_policy(self._actor, policy)
 
     async def _revalidate_retrieval(self, run_id: UUID, result: AgentResult) -> AgentResult:
         if self._retrieval_replay_validator is not None:
@@ -234,6 +250,9 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         """Read-only lookup of a recorded child AgentRun for receipt reconciliation."""
         run_id = uuid5(NAMESPACE_URL, f"agent-run:{idempotency_key}")
         async with self._transactions(self._context) as transaction:
+            if self._skill_release is not None:
+                await self.check_claim(transaction.repository)
+                await self._check_trial(transaction)
             existing = await transaction.repository.get_agent_run(
                 organization_id=self._scope.organization_id, run_id=run_id
             )
@@ -409,6 +428,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         context = self._actor if specialist_caller is not None and self._actor else self._context
         async with self._transactions(context) as transaction:
             await self.check_claim(transaction.repository)
+            await self._check_trial(transaction)
             specialist_target = None
             if specialist_caller is not None:
                 await self._check_specialist_caller(transaction.repository, specialist_caller)
@@ -557,6 +577,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             self._report_chat_active = True
         async with self._transactions(self._context) as transaction:
             await self.check_claim(transaction.repository)
+            await self._check_trial(transaction)
             run = await transaction.repository.get_agent_run(
                 organization_id=self._scope.organization_id, run_id=run_id
             )

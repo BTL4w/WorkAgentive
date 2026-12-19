@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+from contextlib import nullcontext
+from dataclasses import replace
 from itertools import batched
 from typing import Literal, cast
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -33,6 +35,8 @@ from work_management_ai.agents.work_intelligence.evidence import (
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     SKILL_WORK_VERSION,
     WorkSkillContext,
+    WorkSkillTrial,
+    WorkTrialFactory,
 )
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
@@ -64,7 +68,11 @@ from work_management_ai.runtime.manifests import (
     load_tool_manifest_resource,
 )
 from work_management_ai.runtime.policy_guard import PolicyGuard
-from work_management_ai.runtime.run_budget import BudgetError, current_candidate_budget
+from work_management_ai.runtime.run_budget import (
+    BudgetError,
+    candidate_budget,
+    current_candidate_budget,
+)
 from work_management_ai.runtime.specialist_skills import render_skill_blocks
 from work_management_ai.runtime.specialist_tool_loop import (
     SpecialistLoopStop,
@@ -249,8 +257,12 @@ class WorkInvestigation:
         goal_access: GoalActionAccessPort | None,
         *,
         skill_context: WorkSkillContext | None = None,
+        trial_factory: WorkTrialFactory | None = None,
     ) -> None:
         self.skill_context = skill_context
+        self._trial_factory = trial_factory
+        self._trial: WorkSkillTrial | None = None
+        self._dispatch_id: UUID | None = None
         self.sent_skill_refs: list[tuple[str, ...]] = []
         self._prepared_refs: tuple[str, ...] = ()
         self.handoff, self.manifest = handoff, manifest
@@ -296,7 +308,18 @@ class WorkInvestigation:
             await self.authorize()
         except SpecialistLoopStop as error:
             return await self.fallback(error.safe_code)
-        if self.skill_context is not None:
+        budget = current_candidate_budget()
+        if self._trial_factory is not None:
+            if budget is None or self.manifest.agent.version != SKILL_WORK_VERSION:
+                raise ValueError("SKILL_SCOPE_MISMATCH")
+            self._trial = self._trial_factory(self.run_id)
+            try:
+                self.skill_context = await self._trial.select()
+                await self.authorize()
+                self.skill_context = await self._trial.load(self.skill_context, self.manifest)
+            except SpecialistLoopStop as error:
+                return self._failed(error.safe_code)
+        elif self.skill_context is not None:
             try:
                 self.skill_context = self.skill_context.load(self.manifest)
             except ValueError:
@@ -335,14 +358,20 @@ class WorkInvestigation:
                 ),
             ),
         )
+        trace = (
+            candidate_budget(replace(budget, before_dispatch=self._before_dispatch))
+            if self._trial is not None and budget is not None
+            else nullcontext()
+        )
         try:
-            async with asyncio.timeout(self.handoff.budget.timeout_seconds):
-                return await SpecialistToolLoop(
-                    gateway,
-                    self,
-                    max_steps=self.max_steps,
-                    max_tool_calls=self.max_calls,
-                ).run(timeout_seconds=self.handoff.budget.timeout_seconds)
+            with trace:
+                async with asyncio.timeout(self.handoff.budget.timeout_seconds):
+                    return await SpecialistToolLoop(
+                        gateway,
+                        self,
+                        max_steps=self.max_steps,
+                        max_tool_calls=self.max_calls,
+                    ).run(timeout_seconds=self.handoff.budget.timeout_seconds)
         except TimeoutError:
             return await self.fallback("SPECIALIST_TIMEOUT")
 
@@ -737,6 +766,12 @@ class WorkInvestigation:
                 del facts[item.evidence_id]
         return render()
 
+    async def _before_dispatch(self, operation_id: UUID) -> None:
+        assert self._trial is not None
+        await self.authorize()
+        await self._trial.port.dispatch(operation_id, self._prepared_refs)
+        self._dispatch_id = operation_id
+
     async def reserve_model_step(
         self, step: int, attempt: int, request: ToolModelRequest[WorkLoopFinal]
     ) -> tuple[int, int]:
@@ -754,6 +789,10 @@ class WorkInvestigation:
     async def record_model_step(
         self, receipt: tuple[int, int], usage: ModelUsage | None, *, safe_code: str | None = None
     ) -> None:
+        if self._trial is not None and self._dispatch_id is not None:
+            await self._trial.port.finish_request(self._dispatch_id, usage, safe_code)
+            self._dispatch_id = None
+            await self._trial.port.require_current(self._prepared_refs)
         if usage is None and safe_code == "MODEL_RATE_LIMITED":
             # A rejected request still spends an attempt, but was not admitted for generation.
             return
