@@ -211,7 +211,9 @@ is NO, including in your opening summary. A required predecessor can still delay
 completion. Dependency edges alone do not prove the sole cause of a delay.
 Use one_longest_path_by_edges only for structural length. Reserve critical path
 claims for a schedule calculation with durations and float. Positive days_overdue
-means already overdue on local_date. Separate that fact from future delivery risk.
+means already overdue on local_date. Use visible_task_counts for totals within
+this result. Unfinished includes tasks that are not yet overdue. Count all unfinished
+predecessors, including work in progress, or avoid giving an unsupported count.
 A DONE task with only a due date has unknown completion timing. Never claim it
 finished on time or use the due date as a completion date.
 Distinguish task descriptions from formal acceptance criteria. Before proposing

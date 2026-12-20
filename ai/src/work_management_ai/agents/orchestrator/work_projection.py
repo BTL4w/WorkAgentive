@@ -258,6 +258,7 @@ class WorkEvidenceProjection:
             if ref.resource_type == "RISK_CONTEXT" and ref.version is not None
         }
         edges: list[tuple[str, str]] = []
+        overdue = done = not_due = 0
         projected: list[JsonValue] = []
         repeated = 0
         for ref, row in joined:
@@ -280,6 +281,8 @@ class WorkEvidenceProjection:
                     ref.resource_id,
                     ref.version,
                 ) in risk_keys
+                if task_fields.get("status") == "DONE":
+                    done += 1
                 due = task_fields.get("due_date")
                 if (
                     today is not None
@@ -292,6 +295,10 @@ class WorkEvidenceProjection:
                         pass
                     else:
                         item["days_overdue"] = max(0, days)
+                        if days > 0:
+                            overdue += 1
+                        else:
+                            not_due += 1
             if ref.resource_type == "DEPENDENCY":
                 original = row["fields"]
                 assert isinstance(original, dict)
@@ -352,6 +359,18 @@ class WorkEvidenceProjection:
                             str(ref.resource_id) in blocker_reads
                         )
         if today is not None and any(ref.resource_type == "TASK" for ref in refs):
+            if (
+                len(counts) == done + overdue + not_due
+                and all(n == 1 for n in counts.values())
+                and len({org for org, _ in counts}) == 1
+            ):
+                summary["visible_task_counts"] = {
+                    "total": len(counts),
+                    "done": done,
+                    "unfinished": overdue + not_due,
+                    "overdue": overdue,
+                    "unfinished_not_overdue": not_due,
+                }
             if not risk_keys:
                 summary["stored_scores"] = "NOT_CHECKED_IN_THIS_CALL"
             summary["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"

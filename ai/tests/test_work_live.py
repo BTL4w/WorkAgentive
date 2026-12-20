@@ -89,6 +89,13 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
     callback = "Tích hợp callback thanh toán"
     assert (callback, bypass[2]) in edges
     summary = view["work_coverage"]
+    assert summary["visible_task_counts"] == {
+        "total": 10,
+        "done": 3,
+        "unfinished": 7,
+        "overdue": 6,
+        "unfinished_not_overdue": 1,
+    }
     assert summary["stored_scores"] == "NOT_CHECKED_IN_THIS_CALL"
     assert summary["completion_dates"] == "NOT_CHECKED_DUE_DATES_ONLY"
     assert summary["formal_acceptance_criteria"] == "NOT_VERIFIED_IN_THIS_CALL"

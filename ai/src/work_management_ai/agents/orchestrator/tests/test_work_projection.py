@@ -363,6 +363,8 @@ def test_deadline_at_local_investigation_date(
     view = cast(dict[str, Any], WorkEvidenceProjection()("read", work, (task,)))
     row = view["typed_output"]["evidence"][0]
     assert row.get("days_overdue") == expected
+    if expected is None and status != "DONE":
+        assert "visible_task_counts" not in view["work_coverage"]
     assert row["risk_context_in_call"] is False
     assert "is_assigned" not in row["fields"]
 
