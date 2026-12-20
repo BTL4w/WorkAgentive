@@ -66,3 +66,10 @@ pages but the scripted answer cites six. B5 and C5 return task evidence
 through listing and search respectively without a verified cause. Passing
 these tests means the replay can distinguish the failures. They do not
 establish improved answers, automatic selection, live latency or cost.
+
+The [T04 live pilot](live-t04.md) reports separate results for evidence
+collection, direct answers and metadata selection, with per-call costs.
+
+The [Vietnamese follow-up](live-t04-vi.md) compares both translations with English guidance and a fresh baseline.
+
+The [Work 1.4 ablation](ablation/README.md) isolates tool availability and input budget effects across six variants.
