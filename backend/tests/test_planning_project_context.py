@@ -107,7 +107,9 @@ async def test_planning_project_context_uses_only_bound_project_and_approved_tea
 
     binding = await reader.bind(
         actor,
-        PlanningProjectRequest(project_reference_id=reference_id, include_team=True),
+        PlanningProjectRequest(
+            project_reference_id=reference_id, include_team=True, week_of=week.start_date
+        ),
         references=(reference,),
         related_project=None,
         timezone="UTC",

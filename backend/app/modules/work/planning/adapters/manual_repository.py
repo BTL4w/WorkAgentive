@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
@@ -988,6 +988,23 @@ class SqlAlchemyManualPlanningRepository:
         await self._activate(actor)
         await self._validate_edge(actor, predecessor_task_id, successor_task_id)
 
+    def _visible_dependencies(
+        self, actor: AuthenticatedActor, project_id: UUID | None
+    ) -> Select[tuple[TaskDependencyModel]]:
+        visible = select(TaskModel.id).where(
+            TaskModel.organization_id == actor.organization_id, TaskModel.project_id.is_not(None)
+        )
+        if project_id is not None:
+            visible = visible.where(TaskModel.project_id == project_id)
+        if actor.role is MembershipRole.EMPLOYEE:
+            visible = visible.where(TaskModel.assignee_membership_id == actor.membership_id)
+        edge = TaskDependencyModel
+        return select(edge).where(
+            edge.organization_id == actor.organization_id,
+            edge.predecessor_task_id.in_(visible),
+            edge.successor_task_id.in_(visible),
+        )
+
     async def list_dependencies(
         self,
         *,
@@ -998,33 +1015,17 @@ class SqlAlchemyManualPlanningRepository:
         page_size: int,
     ) -> PlanningPage:
         await self._activate(actor)
-        query = select(TaskDependencyModel).join(
-            TaskModel,
-            (TaskModel.organization_id == TaskDependencyModel.organization_id)
-            & (TaskModel.id == TaskDependencyModel.predecessor_task_id),
-        )
-        predicates = [
-            TaskDependencyModel.organization_id == actor.organization_id,
-            self._visible_project(actor, TaskModel.project_id),
-        ]
-        if project_id is not None:
-            predicates.append(TaskModel.project_id == project_id)
+        query = self._visible_dependencies(actor, project_id)
         if task_id is not None:
-            predicates.append(
+            query = query.where(
                 or_(
                     TaskDependencyModel.predecessor_task_id == task_id,
                     TaskDependencyModel.successor_task_id == task_id,
                 )
             )
-        total = (
-            await self._session.scalar(
-                select(func.count()).select_from(query.where(*predicates).subquery())
-            )
-            or 0
-        )
+        total = await self._session.scalar(select(func.count()).select_from(query.subquery())) or 0
         models = await self._session.scalars(
-            query.where(*predicates)
-            .order_by(TaskDependencyModel.created_at, TaskDependencyModel.id)
+            query.order_by(TaskDependencyModel.created_at, TaskDependencyModel.id)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -1041,11 +1042,6 @@ class SqlAlchemyManualPlanningRepository:
         limit: int,
     ) -> tuple[TaskDependency, ...]:
         await self._activate(actor)
-        visible = select(TaskModel.id).where(
-            TaskModel.organization_id == actor.organization_id, TaskModel.project_id == project_id
-        )
-        if actor.role is MembershipRole.EMPLOYEE:
-            visible = visible.where(TaskModel.assignee_membership_id == actor.membership_id)
         edge = TaskDependencyModel
         upstream = edge.successor_task_id.in_(frontier)
         downstream = edge.predecessor_task_id.in_(frontier)
@@ -1057,11 +1053,8 @@ class SqlAlchemyManualPlanningRepository:
             else upstream | downstream
         )
         query = (
-            select(edge)
+            self._visible_dependencies(actor, project_id)
             .where(
-                edge.organization_id == actor.organization_id,
-                edge.predecessor_task_id.in_(visible),
-                edge.successor_task_id.in_(visible),
                 adjacent,
                 edge.id.not_in(seen),
             )
@@ -1074,18 +1067,8 @@ class SqlAlchemyManualPlanningRepository:
         self, *, actor: AuthenticatedActor, dependency_id: UUID
     ) -> TaskDependency | None:
         await self._activate(actor)
-        query = (
-            select(TaskDependencyModel)
-            .join(
-                TaskModel,
-                (TaskModel.organization_id == TaskDependencyModel.organization_id)
-                & (TaskModel.id == TaskDependencyModel.predecessor_task_id),
-            )
-            .where(
-                TaskDependencyModel.organization_id == actor.organization_id,
-                TaskDependencyModel.id == dependency_id,
-                self._visible_project(actor, TaskModel.project_id),
-            )
+        query = self._visible_dependencies(actor, None).where(
+            TaskDependencyModel.id == dependency_id
         )
         model = await self._session.scalar(query)
         return _dependency(model) if model else None

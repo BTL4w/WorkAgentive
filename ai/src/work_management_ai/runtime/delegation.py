@@ -25,7 +25,10 @@ from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
-from work_management_ai.agents.work_intelligence.investigation_skill import SKILL_WORK_VERSION
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    LIVE_WORK_VERSION,
+    SKILL_WORK_VERSION,
+)
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.agent_registry import AgentRegistry, AgentRegistryError
@@ -73,6 +76,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
 from work_management_ai.runtime.tool_pipeline import (
     TOOL_OUTPUT_MAX_BYTES,
     ToolPolicyError,
+    tool_output_limit,
     tool_output_size_bytes,
     validate_output_visibility,
 )
@@ -440,7 +444,7 @@ def work_records_fit(child_run_id: UUID, result: GoalDirectedAgentResult) -> boo
             "resolved_action": result.resolved_action,
         }
     )
-    return tool_output_size_bytes(value) <= TOOL_OUTPUT_MAX_BYTES
+    return tool_output_size_bytes(value) <= tool_output_limit(value)
 
 
 def _is_adaptive_planning(agent_id: AgentId, version: str) -> bool:
@@ -1473,6 +1477,7 @@ class DelegationAdapterV2:
             timezone=self._timezone,
             budget=AgentBudget(
                 max_model_attempts=rt.max_model_attempts,
+                max_total_tokens=rt.max_total_tokens,
                 max_input_tokens=rt.max_input_tokens,
                 max_output_tokens=rt.max_output_tokens,
                 max_iterations=rt.max_iterations,
@@ -1809,7 +1814,7 @@ class DelegationAdapterV2:
                 failure,
                 terminal=terminal,
                 stop_segment=result.agent_id is AgentId.WORK_INTELLIGENCE
-                and result.agent_version == SKILL_WORK_VERSION
+                and result.agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
                 and result.stop_reason in {"SKILL_ATTEMPT_UNCERTAIN", "WORK_SKILL_UNAVAILABLE"},
             )
         if wait is not None:
@@ -1855,7 +1860,7 @@ class DelegationAdapterV2:
                     code = "CONTEXT_STALE" if error.code == "CONTEXT_STALE" else "CONTEXT_REVOKED"
                     raise DelegationError(code, terminal=True, stop_segment=True) from None
             value = _compact_work_references(value)
-            if tool_output_size_bytes(value) > TOOL_OUTPUT_MAX_BYTES:
+            if tool_output_size_bytes(value) > tool_output_limit(value):
                 # Only a verified, completed read may close the invocation without a payload.
                 if any(
                     ref.organization_id != context.scope.organization_id for ref in value.evidence

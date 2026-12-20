@@ -278,7 +278,7 @@ def test_investigation_prompt_is_opt_in_and_survives_rollback(actor: Authenticat
         (p.reference, p.version)
         for p in trial.specialist_versions
         if p not in normal.specialist_versions
-    ] == [("work_intelligence", "1.3.1")]
+    ] == [("work_intelligence", "1.5.0")]
     assert default.select(actor, verified_action=False, continuation_source=trial) == trial
     earlier = old_trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v14"})
     assert default.resolve_saved(earlier) == earlier
@@ -599,3 +599,24 @@ def test_damaged_package_is_isolated_and_saved_release_fails_closed(
     assert registry.resolve(AgentId.WORK_INTELLIGENCE, "1.3.0")
     with pytest.raises(AgentRegistryError):
         registry.resolve(AgentId.WORK_INTELLIGENCE, "1.4.0")
+
+
+def test_live_work_skill_requires_current_policy_and_preserves_legacy_pins(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    from app.modules.assistant.adapters.skill_release import WORK_LIVE_PIN, WORK_LIVE_RELEASE
+
+    admission = DriverAdmission(demo_settings, build_candidate_artifacts())
+    policy = _policy(actor, WORK_LIVE_RELEASE)
+    live = admission.select(actor, verified_action=False, continuation_source=None, policy=policy)
+    assert live and live.skill_release and WORK_LIVE_PIN in live.specialist_versions
+    assert admission.resolve_saved(live) == live
+    blocked = admission.select(
+        actor,
+        verified_action=False,
+        continuation_source=None,
+        policy=replace(policy, blocked_refs=policy.covered_refs),
+    )
+    assert (
+        blocked and blocked.skill_release is None and WORK_LIVE_PIN in blocked.specialist_versions
+    )

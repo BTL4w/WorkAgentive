@@ -65,6 +65,8 @@ class WorkReadCoverage(_StrictFrozenModel):
         "work.recall_evidence",
         "work.search_tasks",
         "work.read_project_tasks",
+        "work.read_project_dependencies",
+        "work.read_project_blockers",
         "work.read_my_tasks",
         "work.read_dependency_graph",
         "work.read_blockers",
@@ -83,6 +85,26 @@ class WorkReadCoverage(_StrictFrozenModel):
         if self.shown + self.omitted != self.read:
             raise ValueError("inconsistent page counts")
         return self
+
+    def covered(self, reads: Sequence["WorkReadCoverage"]) -> bool:
+        """Validate the chain for this filter, independently of request order."""
+        if self.resolution != "UNIQUE" or self.depth_limited or self.page_limited:
+            return False
+        if self.unread_filters(reads) is not None:
+            return False
+        number = self.filters.get("page", 1)
+        if number == 1:
+            return True
+        if not isinstance(number, int) or number < 1:
+            return False
+        # A redundant empty probe beyond a verified last page adds no rows.
+        return any(
+            prior.tool == self.tool
+            and prior.resolution == "UNIQUE"
+            and (prior.next_page == number or (self.read == 0 and prior.next_page is None))
+            and prior.filters == {**self.filters, "page": number - 1}
+            for prior in reads
+        )
 
     def unread_filters(self, reads: Sequence["WorkReadCoverage"]) -> dict[str, JsonValue] | None:
         if self.resolution != "UNIQUE" or self.next_page is None:
@@ -212,3 +234,26 @@ class WorkLoopFinal(_StrictFrozenModel):
         ):
             raise ValueError("WORK_FINAL_OUTCOME_INVALID")
         return self
+
+
+class InvestigationFinal(_StrictFrozenModel):
+    """Scope assessment only. The parent receives authoritative rows directly."""
+
+    question_kind: WorkQuestionKind
+    exhaustive: bool = Field(description="Does the requested answer require complete coverage?")
+    sources: tuple[str, ...] = Field(
+        max_length=8,
+        description=(
+            "Names of all read tools needed for the requested findings, including any necessary "
+            "reads still missing. Use exact tool names. Exclude optional enrichment."
+        ),
+    )
+    limitations: tuple[str, ...] = Field(
+        max_length=3,
+        description=(
+            "Concise limitations of the verified data, including absent fields. "
+            "Do not invent facts or request unrelated enrichment."
+        ),
+    )
+    clarification_question: str | None = Field(min_length=1, max_length=4000)
+    requested_handoff: WorkLoopHandoff | None

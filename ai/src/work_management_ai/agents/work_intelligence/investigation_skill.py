@@ -19,6 +19,8 @@ from work_management_ai.runtime.specialist_skills import (
 )
 from work_management_ai.runtime.specialist_tool_loop import SpecialistLoopStop
 
+LIVE_WORK_VERSION = "1.5.0"
+LIVE_WORK_MANIFEST = "agent.v1_5.yaml"
 SKILL_WORK_VERSION = "1.4.0"
 SKILL_WORK_MANIFEST = "agent.v1_4.yaml"
 WORK_SKILL_RESOURCES = (("work_management_ai.skills.investigate_project_risk", "skill.yaml"),)
@@ -40,7 +42,7 @@ class WorkSkillContext(BaseModel):
 
     def load(self, manifest: GoalDirectedAgentManifest) -> "WorkSkillContext":
         """Resolve the authorized selection against this release after the actor check."""
-        if self.blocks or manifest.agent.version != SKILL_WORK_VERSION:
+        if self.blocks or manifest.agent.version not in (SKILL_WORK_VERSION, LIVE_WORK_VERSION):
             raise ValueError("SKILL_NOT_AVAILABLE")
         registry = work_skill_registry()
         expected = bind_skills(

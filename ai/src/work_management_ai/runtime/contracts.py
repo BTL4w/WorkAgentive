@@ -46,11 +46,15 @@ class RiskLevel(StrEnum):
 
 
 # Contract ceiling only. PolicyGuard enforces the lower limits in each manifest.
-MAX_AGENT_INPUT_TOKENS = 508_000
+MAX_AGENT_INPUT_TOKENS = 512_000
 
 
 class AgentBudget(_StrictFrozenModel):
     max_model_attempts: int = Field(default=3, ge=0, le=5)
+    # Pooled runs charge both directions and use max_output_tokens per request.
+    max_total_tokens: int | None = Field(
+        default=None, ge=1, le=512_000, exclude_if=lambda value: value is None
+    )
     max_input_tokens: int = Field(default=24000, ge=0, le=MAX_AGENT_INPUT_TOKENS)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     max_iterations: int = Field(ge=1, le=16)

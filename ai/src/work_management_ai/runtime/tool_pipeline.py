@@ -55,6 +55,24 @@ from work_management_ai.tools.skills.contracts import LoadedSkill
 TOOL_OUTPUT_MAX_BYTES = 16_384
 
 
+def tool_output_limit(output: BaseModel) -> int:
+    """Allow a full read-only project page plus its versioned references."""
+    from work_management_ai.agents.work_intelligence.investigation_skill import LIVE_WORK_VERSION
+    from work_management_ai.runtime.contracts import AgentId, AgentRunStatus
+    from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+
+    if (
+        isinstance(output, DelegateAgentOutputV2)
+        and output.agent_id == AgentId.WORK_INTELLIGENCE
+        and output.agent_version == LIVE_WORK_VERSION
+        and output.status == AgentRunStatus.COMPLETED
+        and not output.proposed_actions
+        and output.workflow_run_id is None
+    ):
+        return 32_768
+    return TOOL_OUTPUT_MAX_BYTES
+
+
 def tool_output_size_bytes(output: BaseModel) -> int:
     return len(output.model_dump_json().encode("utf-8"))
 
@@ -638,7 +656,7 @@ class ToolPipeline:
                     raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
             elif value.loaded_skill is not None:
                 raise ToolPolicyError("TOOL_OUTPUT_INVALID", stop_segment=True)
-            elif tool_output_size_bytes(output) > TOOL_OUTPUT_MAX_BYTES:
+            elif tool_output_size_bytes(output) > tool_output_limit(output):
                 raise ToolPolicyError("TOOL_OUTPUT_LIMIT", stop_segment=True)
             value = value.model_copy(update={"output": output})
         return value

@@ -21,7 +21,13 @@ class BlockerRepository(Protocol):
     async def apply(self, command: BlockerCommand, update_id: UUID | None = None) -> Blocker: ...
     async def list(self, task_id: UUID) -> tuple[Blocker, ...]: ...
     async def investigate(
-        self, *, task_id: UUID | None, blocker_id: UUID | None, status: str, page: int
+        self,
+        *,
+        task_id: UUID | None,
+        blocker_id: UUID | None,
+        status: str,
+        page: int,
+        project_id: UUID | None = None,
     ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]: ...
     async def lifecycle_history(self, blocker_id: UUID) -> tuple[BlockerTransition, ...]: ...
     async def replay(
@@ -92,11 +98,12 @@ class BlockerService:
         *,
         task_id: UUID | None = None,
         blocker_id: UUID | None = None,
+        project_id: UUID | None = None,
         status: str = "ALL",
         page: int = 1,
     ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]:
         if (
-            (task_id is None) == (blocker_id is None)
+            sum(value is not None for value in (task_id, blocker_id, project_id)) != 1
             or not 1 <= page <= 1000
             or status not in {"ALL", "OPEN", "ACKNOWLEDGED", "RESOLVED"}
         ):
@@ -104,7 +111,11 @@ class BlockerService:
         async with self.transactions(actor) as repo:
             await repo.authenticate()
             return await repo.investigate(
-                task_id=task_id, blocker_id=blocker_id, status=status, page=page
+                task_id=task_id,
+                blocker_id=blocker_id,
+                status=status,
+                page=page,
+                project_id=project_id,
             )
 
     async def history(

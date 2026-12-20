@@ -165,7 +165,9 @@ class PolicyGuard:
     def _validate_budget(budget: AgentBudget, manifest: AnyAgentManifest) -> None:
         maximum = manifest.runtime
         if (
-            budget.max_model_attempts > maximum.max_model_attempts
+            (budget.max_total_tokens is None) != (maximum.max_total_tokens is None)
+            or (budget.max_total_tokens or 0) > (maximum.max_total_tokens or 0)
+            or budget.max_model_attempts > maximum.max_model_attempts
             or budget.max_input_tokens > maximum.max_input_tokens
             or budget.max_output_tokens > maximum.max_output_tokens
             or budget.max_iterations > maximum.max_iterations

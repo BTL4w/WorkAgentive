@@ -36,7 +36,7 @@ from app.modules.assistant.adapters.orchestration_tools import ApplicationToolBa
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime
 from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
 from app.modules.assistant.adapters.skill_decisions import PostgreSQLSkillDecisions
-from app.modules.assistant.adapters.skill_release import WORK_AGENT_PIN
+from app.modules.assistant.adapters.skill_release import release_pin
 from app.modules.assistant.adapters.specialist_retrieval import PlanningSpecialistRetrieval
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
@@ -325,7 +325,7 @@ class CandidateSpecialists:
                 or budget.lease.job_id != job.id
                 or budget.lease.job_attempt != job.attempt_count
                 or release is None
-                or WORK_AGENT_PIN not in pins
+                or release_pin(release.release_id) not in pins
             ):
                 raise ToolPolicyError("SKILL_SCOPE_MISMATCH", stop_segment=True)
             return WorkSkillTrial(

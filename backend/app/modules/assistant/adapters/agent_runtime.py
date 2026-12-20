@@ -16,7 +16,11 @@ from app.modules.assistant.adapters.daily_update_tools import DailyUpdateContext
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
 from app.modules.assistant.adapters.report_chat_usage import report_chat_job_scope
 from app.modules.assistant.adapters.retrieval_runtime import RetrievalRuntime, retrieval_job_scope
-from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE, resolve_release
+from app.modules.assistant.adapters.skill_release import (
+    WORK_AUTO_RELEASE,
+    WORK_LIVE_RELEASE,
+    resolve_release,
+)
 from app.modules.assistant.application.ports import AssistantTransactionFactory
 from app.modules.assistant.domain.models import (
     AgentModelInvocation,
@@ -25,6 +29,7 @@ from app.modules.assistant.domain.models import (
     InvocationStatus,
     OrchestrationRunStatus,
 )
+from app.modules.assistant.domain.session import SessionError
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.application.run_service import PlanningRunService
@@ -129,6 +134,8 @@ _TOOL_RESOURCES = (
     ("work_management_ai.tools.work.search_tasks", "tool.yaml"),
     ("work_management_ai.tools.work.read_dependency_graph", "tool.yaml"),
     ("work_management_ai.tools.work.recall_evidence", "tool.yaml"),
+    ("work_management_ai.tools.work.read_project_dependencies", "tool.yaml"),
+    ("work_management_ai.tools.work.read_project_blockers", "tool.yaml"),
     ("work_management_ai.tools.work.read_blockers", "tool.yaml"),
     ("work_management_ai.tools.work.read_project_tasks", "tool.yaml"),
     ("work_management_ai.tools.specialist_retrieval", "tool.yaml"),
@@ -546,6 +553,12 @@ def build_agent_registry(
     if work_skill_candidate:
         # Both demo modes share this single catalog. Verify before adding it to the registry.
         resolve_release(WORK_AUTO_RELEASE)
+    try:
+        resolve_release(WORK_LIVE_RELEASE)
+    except SessionError:
+        if work_skill_candidate:
+            skills = (*skills, *WORK_SKILL_RESOURCES)
+    else:
         skills = (*skills, *WORK_SKILL_RESOURCES)
     skill_registry = SkillRegistry.from_resources((*skills, *ADAPTIVE_SKILL_RESOURCES))
     tool_registry = ToolRegistry(

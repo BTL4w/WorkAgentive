@@ -68,13 +68,34 @@ The worker enables Retrieve when `APP_RETRIEVAL_ENABLED` and
 is ready. New agent manifests can omit `activation_phase`. Existing manifests
 retain it as metadata so persisted version fingerprints stay valid.
 
-New Orchestrator tool-loop turns pin Work Intelligence `1.2.0`. In one
-delegation it can read an authorized Project, list the Tasks visible to the
-actor, and look up risk for relevant Tasks. Its answer cites verified
-observations and rechecks risk fingerprints before publishing. A delegation
-has up to five model attempts and eight tool calls including verification,
-within 90 seconds. Existing pins for Work Intelligence `1.1.0` keep their
-original workflow.
+New Orchestrator tool-loop turns for organizations in
+`orchestrator_investigation_organizations` use Work Intelligence `1.5.0` when
+its release verifies. A failed package check falls back to `1.3.1`. Other
+organizations retain `1.2.0`. Saved turns retain their original pins. The
+optional investigation skill requires an approved `work-investigation-v2`
+policy for the organization.
+
+Work chooses reads and their order from the delegated goal and observations.
+It can recall earlier evidence, follow individual paths or inspect visible
+dependencies and blockers across a project. Both endpoints of each dependency
+must be visible to the actor. The model declares the sources needed for its
+answer and whether coverage must be exhaustive. The runtime checks those reads,
+scope and pagination before returning verified records to the Orchestrator.
+These checks cannot detect every omission in the model's interpretation.
+A completed read-only Work 1.5 result can carry up to 32 KiB.
+
+Each Work 1.5 investigation shares 512,000 tokens across all model inputs and
+outputs. Before dispatch the runtime reserves a conservative input estimate
+based on serialized bytes and limits output to the remaining balance or 8,000
+tokens per request, whichever is smaller. Reported usage replaces the
+reservation. Missing usage consumes the reservation unless the provider
+rejected the request for rate limiting. Each investigation still has five
+model attempts, eight tool calls including verification, and 90 seconds.
+Provider context limits and parent turn limits still apply.
+
+To exercise the specialist with synthetic project records and a configured
+provider, run `python -m pytest -m live_provider tests/test_work_live_provider.py`
+from `backend` in its environment. This opt-in test makes paid model calls.
 
 New Orchestrator tool-loop turns pin Risk `1.2.0`. Risk can follow up to
 three links from a Task to its predecessors in the same delegation. It

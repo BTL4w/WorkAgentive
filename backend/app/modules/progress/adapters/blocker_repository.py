@@ -44,18 +44,23 @@ class SqlAlchemyBlockerRepository(SqlAlchemyDailyUpdateRepository):
         except DailyUpdateError as exc:
             raise BlockerError(exc.code, exc.status) from exc
 
+    async def _can_manage(self) -> bool:
+        return bool(
+            await self.session.scalar(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM memberships WHERE organization_id=:org "
+                    "AND id=:member AND role IN ('MANAGER','ADMIN'))"
+                ),
+                {"org": self.org, "member": self.actor.membership_id},
+            )
+        )
+
     async def permitted_task(self, task_id: UUID, *, lock: bool = False) -> TaskModel:
         query = select(TaskModel).where(
             TaskModel.organization_id == self.org, TaskModel.id == task_id
         )
         task = await self.session.scalar(query.with_for_update() if lock else query)
-        allowed = await self.session.scalar(
-            text(
-                "SELECT EXISTS (SELECT 1 FROM memberships WHERE organization_id=:org "
-                "AND id=:member AND role IN ('MANAGER','ADMIN'))"
-            ),
-            {"org": self.org, "member": self.actor.membership_id},
-        )
+        allowed = await self._can_manage()
         if task is None or (
             not allowed and task.assignee_membership_id != self.actor.membership_id
         ):
@@ -198,10 +203,22 @@ class SqlAlchemyBlockerRepository(SqlAlchemyDailyUpdateRepository):
         return tuple(Blocker.model_validate(row.payload) for row in rows)
 
     async def investigate(
-        self, *, task_id: UUID | None, blocker_id: UUID | None, status: str, page: int
+        self,
+        *,
+        task_id: UUID | None,
+        blocker_id: UUID | None,
+        status: str,
+        page: int,
+        project_id: UUID | None = None,
     ) -> tuple[tuple[Blocker, tuple[BlockerTransition, ...]], ...]:
         query = select(BlockerModel).where(BlockerModel.organization_id == self.org)
-        if task_id is not None:
+        if project_id is not None:
+            query = query.join(TaskModel, TaskModel.id == BlockerModel.task_id).where(
+                TaskModel.organization_id == self.org, TaskModel.project_id == project_id
+            )
+            if not await self._can_manage():
+                query = query.where(TaskModel.assignee_membership_id == self.actor.membership_id)
+        elif task_id is not None:
             await self.permitted_task(task_id)
             query = query.where(BlockerModel.task_id == task_id)
         else:

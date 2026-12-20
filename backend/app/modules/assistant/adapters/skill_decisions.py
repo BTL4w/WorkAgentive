@@ -20,7 +20,7 @@ from app.modules.assistant.adapters.database_models import (
 from app.modules.assistant.adapters.session_repository import PostgreSQLSessionTransactionFactory
 from app.modules.assistant.adapters.session_usage_models import OrchestrationUsageModel as Usage
 from app.modules.assistant.adapters.skill_policy import read_snapshot
-from app.modules.assistant.adapters.skill_release import WORK_AGENT_PIN, approved_release
+from app.modules.assistant.adapters.skill_release import approved_release, release_pin
 from app.modules.assistant.adapters.tool_loop_recorder import session_lease, session_scope
 from app.modules.assistant.application.driver_admission import SkillRelease
 from app.modules.assistant.application.session_service import SessionService
@@ -80,7 +80,8 @@ class PostgreSQLSkillDecisions:
                     AgentRunModel.id == self._run,
                     AgentRunModel.agent_id == self._binding.agent_id.value,
                     AgentRunModel.agent_version == self._binding.agent_version,
-                    AgentRunModel.manifest_fingerprint == WORK_AGENT_PIN.fingerprint,
+                    AgentRunModel.manifest_fingerprint
+                    == release_pin(self._release.release_id).fingerprint,
                     AgentRunModel.capability == "orchestration.goal",
                     AgentRunModel.status == "RUNNING",
                 )

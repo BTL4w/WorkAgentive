@@ -280,3 +280,53 @@ async def test_recall_keeps_authorized_bundles_only(kind: str) -> None:
     f.task.version -= 1
     f.history.recent_work_reads.return_value[-1][0].organization_id = uuid4()
     assert not (await f.call("recall_evidence", **args)).evidence
+
+
+@pytest.mark.asyncio
+async def test_project_links_include_disconnected_edges_and_recheck_endpoints() -> None:
+    from datetime import UTC, datetime
+
+    from app.modules.work.planning.domain.dependencies import TaskDependency
+
+    f = Fixture()
+    now = datetime.now(UTC)
+    edges = tuple(
+        TaskDependency(uuid4(), f.actor.organization_id, uuid4(), uuid4(), 1, now, now)
+        for _ in range(2)
+    )
+    f.planning.list_dependencies.return_value = SimpleNamespace(items=edges, total=13)
+
+    def endpoint(**kw: object) -> SimpleNamespace:
+        return SimpleNamespace(**{**vars(f.task), "id": kw["task_id"]})
+
+    f.tasks.get_task.side_effect = endpoint
+    result = await f.call("read_project_dependencies", project_id=str(f.project))
+    assert result.typed_output["next_page"] == 2
+    assert {r.resource_id for r in result.evidence if r.resource_type == "DEPENDENCY"} == {
+        e.id for e in edges
+    }
+    assert f.tasks.get_task.await_count == 4
+    f.task.project_id = uuid4()
+    denied = await f.call("read_project_dependencies", project_id=str(f.project))
+    assert denied.typed_output["resolution"] == "NOT_FOUND" and not denied.evidence
+
+
+@pytest.mark.asyncio
+async def test_project_blocker_page_respects_actor_scope_and_empty_results() -> None:
+    from app.modules.work.domain.projects import ProjectNotFoundError
+
+    f = Fixture()
+    f.blockers.investigate.return_value = ()
+    result = await f.call("read_project_blockers", project_id=str(f.project))
+    assert result.typed_output["resolution"] == "UNIQUE" and not result.evidence
+    f.blockers.investigate.assert_awaited_once_with(
+        f.actor, project_id=f.project, status="ALL", page=1
+    )
+    f.projects.get_project.side_effect = ProjectNotFoundError
+    denied = await f.call("read_project_blockers", project_id=str(f.project))
+    assert denied.typed_output["resolution"] == "NOT_FOUND" and not denied.evidence
+    assert f.blockers.investigate.await_count == 1
+    invalid = await f.call(
+        "read_project_blockers", project_id=str(f.project), organization_id=str(uuid4())
+    )
+    assert invalid.status == "REJECTED"

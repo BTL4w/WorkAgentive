@@ -32,6 +32,8 @@ from work_management_ai.agents.work_intelligence.skills import AnswerWorkQuestio
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
+    LIVE_WORK_MANIFEST,
+    LIVE_WORK_VERSION,
     RECALL_WORK_MANIFEST,
     RECALL_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
@@ -73,6 +75,7 @@ _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _WORK_MANIFESTS = {
     WORK_TOOL_LOOP_VERSION: WORK_TOOL_LOOP_MANIFEST,
     INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    LIVE_WORK_VERSION: LIVE_WORK_MANIFEST,
     RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
     SKILL_WORK_VERSION: SKILL_WORK_MANIFEST,
 }
@@ -122,10 +125,10 @@ class WorkIntelligenceHarness:
                 self._actor_resolver,
                 self._goal_access,
                 trial_factory=self._trial_factory
-                if handoff.target_agent_version == SKILL_WORK_VERSION
+                if handoff.target_agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
                 else None,
                 skill_context=self._skill_context
-                if handoff.target_agent_version == SKILL_WORK_VERSION
+                if handoff.target_agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
                 else None,
             ).run(self._native_gateway)
         return await self._graph.run(

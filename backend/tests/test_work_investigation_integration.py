@@ -110,6 +110,15 @@ async def test_scoped_investigation(harness: Harness) -> None:
         assert more == (page < 3) and not limited
         pairs.update((e.predecessor_task_id, e.successor_task_id) for e in edges)
     assert pairs == {(a, root), (b, root), (c, a), (c, b), (d, c)}
+    visible = await planning.list_dependencies(
+        actor=h.actor, project_id=project, task_id=None, page=1, page_size=10
+    )
+    assert visible.total == len(pairs)
+    assert (
+        await planning.list_dependencies(
+            actor=h.peer, project_id=project, task_id=None, page=1, page_size=10
+        )
+    ).total == len(pairs) + 1
     async with AsyncClient(
         transport=ASGITransport(app=blocker_app(h)), base_url="http://test"
     ) as client:
@@ -121,6 +130,8 @@ async def test_scoped_investigation(harness: Harness) -> None:
     assert not await blockers.investigate(h.actor, task_id=root, status="RESOLVED")
     ((item, history),) = await blockers.investigate(h.actor, task_id=root, status="OPEN")
     assert [event.action for event in history] == ["REOPEN", "RESOLVE", "CREATE"]
+    assert await blockers.investigate(h.actor, project_id=project) == ((item, history),)
+    assert not await blockers.investigate(h.foreign, project_id=project)
     assert await blockers.investigate(h.actor, blocker_id=item.id) == ((item, history),)
     assert not await blockers.investigate(h.foreign, blocker_id=item.id)
     await h.sql(
@@ -128,3 +139,4 @@ async def test_scoped_investigation(harness: Harness) -> None:
         {"m": h.peer.membership_id, "id": root},
     )
     assert not await blockers.investigate(h.actor, blocker_id=item.id)
+    assert not await blockers.investigate(h.actor, project_id=project)

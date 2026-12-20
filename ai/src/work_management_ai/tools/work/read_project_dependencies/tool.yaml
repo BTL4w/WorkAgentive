@@ -1,0 +1,21 @@
+schema_version: "1.0"
+name: work.read_project_dependencies
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.read_project_dependencies.contracts.ReadProjectDependenciesInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read a page of up to 12 visible dependency edges across a verified project, including disconnected
+  components. Returns endpoints and edges. Use for project-wide coverage. For a path from one
+  task use work.read_dependency_graph. Follow next_page for the same project. Read only.

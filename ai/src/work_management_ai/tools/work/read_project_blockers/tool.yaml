@@ -1,0 +1,22 @@
+schema_version: "1.0"
+name: work.read_project_blockers
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.read_project_blockers.contracts.ReadProjectBlockersInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Read up to three blocker records across all accessible tasks of a verified project, with owners,
+  current status and recent transitions. Use for project-wide checks, including completed tasks.
+  For one task use work.read_blockers. Follow next_page with identical filters. An empty page
+  applies only to the selected scope and status. Read only.

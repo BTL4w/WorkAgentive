@@ -84,6 +84,10 @@ class AgentPermissionManifest(_ManifestModel):
 
 class AgentRuntimeManifest(_ManifestModel):
     max_model_attempts: int = Field(default=3, ge=0, le=5)
+    # Pooled runs charge both directions and use max_output_tokens per request.
+    max_total_tokens: int | None = Field(
+        default=None, ge=1, le=512_000, exclude_if=lambda value: value is None
+    )
     max_input_tokens: int = Field(default=24000, ge=0, le=MAX_AGENT_INPUT_TOKENS)
     max_output_tokens: int = Field(default=4000, ge=0, le=8000)
     workflow: str = Field(min_length=1, max_length=100)
@@ -144,8 +148,13 @@ class _AgentManifestFields(_ManifestModel):
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.3.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.3.1", "work_intelligence.tool_loop.v1"),
+            (AgentId.WORK_INTELLIGENCE, "1.5.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.4.0", "work_intelligence.tool_loop.v1"),
         }
+        if self.runtime.max_total_tokens is not None and (
+            self.agent.id != AgentId.WORK_INTELLIGENCE or self.agent.version != "1.5.0"
+        ):
+            raise ValueError("unsupported pooled agent budget")
         if self.runtime.max_model_attempts > 3:
             identity = (self.agent.id, self.agent.version, self.runtime.workflow)
             # The Planning allocation includes the bounded, read-only Retrieve child.

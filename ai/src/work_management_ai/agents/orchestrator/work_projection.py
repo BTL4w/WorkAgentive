@@ -35,7 +35,18 @@ def _page_summary(pages: list[JsonValue], task_ids: set[str]) -> dict[str, JsonV
     graph: list[JsonValue] = list(pending_graph_pages(reads))
     return {
         **({"graph_continuations": graph} if graph else {}),
-        "tasks_with_blocker_reads": len(checked),
+        **(
+            {
+                "project_blocker_pages": [
+                    i
+                    for i, r in enumerate(reads, 1)
+                    if r.tool == "work.read_project_blockers" and r.resolution == "UNIQUE"
+                ],
+                "individual_tasks_with_blocker_reads": len(checked),
+            }
+            if any(r.tool == "work.read_project_blockers" for r in reads)
+            else {"tasks_with_blocker_reads": len(checked)}
+        ),
         "unread_next_pages": pending,
         "limited_reads": [i for i, r in enumerate(reads, 1) if r.page_limited or r.depth_limited],
         "reads_with_omissions": [i for i, r in enumerate(reads, 1) if r.omitted],
@@ -221,7 +232,9 @@ class WorkEvidenceProjection:
                         page = {**page, "observed_task_title": task[1]}
                 labeled.append(page)
             projected_data["read_coverage"] = labeled
-            if any(isinstance(p, dict) and p.get("tool") == "work.read_blockers" for p in pages):
+            if "project_blocker_pages" not in summary and any(
+                isinstance(p, dict) and p.get("tool") == "work.read_blockers" for p in pages
+            ):
                 for ref, item in zip(refs, projected, strict=True):
                     if ref.resource_type == "TASK" and isinstance(item, dict):
                         item["has_blocker_read_in_this_call"] = (

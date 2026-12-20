@@ -30,9 +30,10 @@ from app.modules.assistant.adapters.session_repository import (
 from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
 from app.modules.assistant.adapters.skill_policy import read_snapshot
 from app.modules.assistant.adapters.skill_release import (
-    WORK_AGENT_PIN,
     WORK_AGENT_RESOURCE,
+    WORK_LIVE_RELEASE,
     approved_release,
+    release_pin,
     resolve_release,
 )
 from app.modules.assistant.adapters.tool_loop_recorder import (
@@ -94,6 +95,8 @@ from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
+    LIVE_WORK_MANIFEST,
+    LIVE_WORK_VERSION,
     RECALL_WORK_MANIFEST,
     RECALL_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
@@ -181,6 +184,7 @@ _NATIVE_SPECIALIST_MANIFESTS = {
 }
 _INVESTIGATION_MANIFESTS = {
     INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    LIVE_WORK_VERSION: LIVE_WORK_MANIFEST,
     RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
 }
 _PREVIOUS_SPECIALIST_MANIFESTS = {
@@ -270,6 +274,11 @@ def register_candidate_specialists(
     if retrieval_enabled:
         registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
     for work_resource in _INVESTIGATION_MANIFESTS.values():
+        if work_resource == LIVE_WORK_MANIFEST:
+            try:
+                resolve_release(WORK_LIVE_RELEASE)
+            except SessionError:
+                continue
         registry.register_resource("work_management_ai.agents.work_intelligence", work_resource)
     if work_skill_candidate:
         registry.register_resource(*WORK_AGENT_RESOURCE)
@@ -333,7 +342,7 @@ class DriverAdmission:
         release = None
         if release_id is not None:
             if (
-                self._settings.environment != "test"
+                (release_id != WORK_LIVE_RELEASE and self._settings.environment != "test")
                 or prompt_version != INVESTIGATION_PROMPT_VERSION
                 or investigation_work
                 or any(
@@ -342,7 +351,7 @@ class DriverAdmission:
             ):
                 raise SessionError("DRIVER_PIN_MISMATCH")
             release = resolve_release(release_id)
-            overrides[AgentId.WORK_INTELLIGENCE.value] = WORK_AGENT_PIN
+            overrides[AgentId.WORK_INTELLIGENCE.value] = release_pin(release_id)
         elif investigation_work:
             manifest = load_agent_manifest_resource(
                 "work_management_ai.agents.work_intelligence",
@@ -394,7 +403,9 @@ class DriverAdmission:
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or pin != self._pin(
             planning_version=planning if planning in ADAPTIVE_PLANNING_MANIFESTS else None,
             previous_specialists=previous_specialists,
-            investigation_work=work if work and work in _INVESTIGATION_MANIFESTS else None,
+            investigation_work=work
+            if not pin.skill_release and work and work in _INVESTIGATION_MANIFESTS
+            else None,
             prompt_version=pin.prompt_version,
             release_id=pin.skill_release.release_id if pin.skill_release else None,
         ):
@@ -438,7 +449,20 @@ class DriverAdmission:
                 planning_version = PLANNING_LIVE_VERSION
         investigation = actor.organization_id in settings.orchestrator_investigation_organizations
         release_id = self._demo_release_id if investigation else None
-        if release_id is not None and settings.environment != "test":
+        live_version = LIVE_WORK_VERSION
+        if investigation and release_id is None:
+            try:
+                resolve_release(WORK_LIVE_RELEASE)
+            except SessionError:
+                live_version = RECALL_WORK_VERSION
+            else:
+                if (
+                    policy is not None
+                    and policy.release_id == WORK_LIVE_RELEASE
+                    and policy.admit_new
+                ):
+                    release_id = WORK_LIVE_RELEASE
+        if release_id not in (None, WORK_LIVE_RELEASE) and settings.environment != "test":
             raise SessionError("DRIVER_PIN_MISMATCH")
         if (
             release_id is not None
@@ -459,7 +483,9 @@ class DriverAdmission:
         return self._pin(
             planning_version=planning_version,
             # Keep the Skill experiment's original comparison arm reproducible.
-            investigation_work=(INVESTIGATION_WORK_VERSION if release_id else RECALL_WORK_VERSION)
+            investigation_work=(
+                INVESTIGATION_WORK_VERSION if self._demo_release_id else live_version
+            )
             if investigation
             else None,
             prompt_version=INVESTIGATION_PROMPT_VERSION if investigation else PROMPT_VERSION,
@@ -659,10 +685,11 @@ class ToolLoopTurnExecutor:
             if self._specialists is None:
                 raise SessionError("DRIVER_PIN_MISMATCH")
             try:
-                work = self._specialists.resolve(AgentId.WORK_INTELLIGENCE, WORK_AGENT_PIN.version)
+                expected = release_pin(pin.skill_release.release_id)
+                work = self._specialists.resolve(AgentId.WORK_INTELLIGENCE, expected.version)
             except AgentRegistryError:
                 raise SessionError("DRIVER_PIN_MISMATCH") from None
-            if work.fingerprint != WORK_AGENT_PIN.fingerprint:
+            if work.fingerprint != expected.fingerprint:
                 raise SessionError("DRIVER_PIN_MISMATCH")
         if (run.orchestrator_version, run.orchestrator_fingerprint) != (
             pin.agent_version,

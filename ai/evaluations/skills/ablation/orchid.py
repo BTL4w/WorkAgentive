@@ -218,6 +218,33 @@ class OrchidReads:
                 ):
                     return _ok(ReadToolEnvelope(resolution="UNIQUE", evidence=(item,)))
             return self._outside()
+        if tool in {"work.read_project_dependencies", "work.read_project_blockers"}:
+            if args.get("project_id") != str(self.records.project.resource_id):
+                return self._outside()
+            page = int(str(args.get("page", 1)))
+            if tool == "work.read_project_dependencies":
+                rows, size = self.records.edges, 12
+            else:
+                rows = tuple(
+                    row
+                    for row in self.records.blockers
+                    if args.get("status", "ALL") in ("ALL", row.fields["status"])
+                )
+                size = 3
+            selected = rows[(page - 1) * size : page * size]
+            ids = {
+                row.fields.get(field)
+                for row in selected
+                for field in ("task_id", "predecessor_task_id", "successor_task_id")
+            }
+            endpoints = tuple(t for t in self.records.tasks if str(t.resource_id) in ids)
+            return _ok(
+                ReadToolEnvelope(
+                    resolution="UNIQUE",
+                    evidence=(*endpoints, *selected),
+                    next_page=page + 1 if page * size < len(rows) else None,
+                )
+            )
         if tool == "work.read_dependency_graph":
             graph = ReadDependencyGraphInput.model_validate(args)
             if graph.task_id not in self.tasks:
