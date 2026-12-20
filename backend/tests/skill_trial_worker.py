@@ -90,7 +90,19 @@ class Allowance:
         self.pending = None
 
 
-def preflight(settings: Settings, turns: int) -> Allowance:
+def trial_cases(*, matched: bool) -> list[TrialCase]:
+    cases = build_matrix("p0", 17)
+    if not matched:
+        return cases
+    # The matched pilot cannot be pooled with the release matrix (A uses Work 1.4).
+    return [
+        case.model_copy(update={"pair_id": "matched:" + case.pair_id})
+        for case in cases
+        if case.case_id in {"sao:A", "sao:B", "sao:C"} and case.repeat == 1
+    ]
+
+
+def preflight(settings: Settings, turns: int, *, matched: bool = False) -> Allowance:
     db = urlsplit(settings.database_url)
     if (
         os.environ.get("RUN_T17_DEMO") != "1"
@@ -126,7 +138,7 @@ def preflight(settings: Settings, turns: int) -> Allowance:
     if (
         not 0 <= age.total_seconds() <= 300
         or worst <= 0
-        or turns != 87
+        or turns != (12 if matched else 87)
         or mode not in ("batch", "request")
         or worst * (turns * MAX_CALLS if mode == "batch" else 1) > available
     ):
@@ -148,7 +160,7 @@ def snapshot(db: DB) -> str:
         return digest(rows)
 
 
-async def direct_load(
+async def unguided_load(
     trial: WorkSkillTrial, context: WorkSkillContext, manifest: GoalDirectedAgentManifest
 ) -> WorkSkillContext:
     if (
@@ -161,6 +173,14 @@ async def direct_load(
     ):
         raise RuntimeError("Unexpected direct arm binding")
     await trial.port.require_current(context.refs)
+    # Keep the same authorized binding and Work budget, with no guidance or receipt.
+    return context
+
+
+async def direct_load(
+    trial: WorkSkillTrial, context: WorkSkillContext, manifest: GoalDirectedAgentManifest
+) -> WorkSkillContext:
+    await unguided_load(trial, context, manifest)
     raw = (DIRECTORY.parents[1] / "tests/fixtures/investigation-v1.md").read_bytes()
     if len(raw) != BODY_BYTES or sha256(raw).hexdigest() != BODY_HASH:
         raise RuntimeError("Frozen fixture changed")
@@ -238,7 +258,7 @@ class Meter:
 
 
 def inspect_job(
-    db: DB, posted: Posted, message: str, arm: str, settings: Settings
+    db: DB, posted: Posted, message: str, legacy: bool, settings: Settings
 ) -> tuple[UUID, UUID, PinnedDriver]:
     jobs = db.execute(
         """
@@ -266,8 +286,8 @@ def inspect_job(
         or pin.prompt_version != "orchestrator-tool-loop.v16"
         or pin.model_ref != settings.ai_model
         or pin.model_provider != settings.ai_provider
-        or work.version != ("1.3.0" if arm == "A" else "1.4.0")
-        or pin.skill_release != (None if arm == "A" else approved_release(WORK_FORCED_RELEASE))
+        or work.version != ("1.3.0" if legacy else "1.4.0")
+        or pin.skill_release != (None if legacy else approved_release(WORK_FORCED_RELEASE))
     ):
         raise RuntimeError("Wrong demo job or pin")
     return job["id"], job["turn_id"], pin
@@ -283,6 +303,8 @@ def measure(
     meter: Meter,
     before: str,
     day: str,
+    *,
+    matched: bool = False,
 ) -> Measurement:
     query = (DIRECTORY / "measure.sql").read_text().replace(":'conversation'", "{}")
     query = query.replace(
@@ -311,7 +333,7 @@ def measure(
     ).fetchall()
     requests = [request for trace in traces for request in trace["requests"]]
     valid = (
-        meter.guided == len(requests)
+        meter.guided == (0 if matched and case.arm == "A" else len(requests))
         and len(receipts) == (len(traces) if case.arm == "C" else 0)
         and all(
             r["status"] == "SUCCEEDED"
@@ -354,6 +376,7 @@ def measure(
                     settings.openrouter_reasoning_by_policy,
                     settings.reporting_timezone,
                     MAX_CALLS,
+                    *(["matched-sao"] if matched else []),
                 ]
             ),
             prompt=row["prompt_version"],
@@ -397,6 +420,8 @@ async def batch(
     cases: list[TrialCase],
     allowance: Allowance,
     output: Path,
+    *,
+    matched: bool = False,
 ) -> None:
 
     before = snapshot(db)
@@ -416,7 +441,10 @@ async def batch(
         for case in cases:
             previous = None
             with ExitStack() as stack:
-                if case.arm == "A":
+                legacy = case.arm == "A" and not matched
+                if case.arm == "A" and matched:
+                    stack.enter_context(patch.object(WorkSkillTrial, "load", unguided_load))
+                if legacy:
                     stack.enter_context(patch.object(DriverAdmission, "select", baseline))
                 if case.arm == "B":
                     stack.enter_context(patch.object(WorkSkillTrial, "load", direct_load))
@@ -434,7 +462,7 @@ async def batch(
                     previous = posted.conversation
                     if posted.interrupted:
                         await asyncio.sleep(2)
-                    job, turn_id, pin = inspect_job(db, posted, message, case.arm, settings)
+                    job, turn_id, pin = inspect_job(db, posted, message, legacy, settings)
                     meter = Meter(settings, job, allowance)
 
                     async def send(
@@ -452,7 +480,9 @@ async def batch(
                             )
                         if allowance.denied:
                             raise RuntimeError("P0 allowance exhausted")
-                        row = measure(db, posted, case, n, turn_id, pin, meter, before, day)
+                        row = measure(
+                            db, posted, case, n, turn_id, pin, meter, before, day, matched=matched
+                        )
                     except (Exception, asyncio.CancelledError):
                         # Retain the exact attempt even if its charge or terminal state is unknown.
                         print(
@@ -485,8 +515,12 @@ async def batch(
 
 def main(output: Path) -> None:
     settings = get_settings()
-    cases = build_matrix("p0", 17)
-    allowance = preflight(settings, sum(len(r.messages) for r in cases))
+    schedule = os.environ.get("P0_SCHEDULE", "p0")
+    if schedule not in ("p0", "matched-sao"):
+        raise RuntimeError("Unknown P0 schedule")
+    matched = schedule == "matched-sao"
+    cases = trial_cases(matched=matched)
+    allowance = preflight(settings, sum(len(r.messages) for r in cases), matched=matched)
     url = settings.database_url.replace("postgresql+psycopg:", "postgresql:", 1)
     with psycopg.Connection[dict[str, Any]].connect(
         url, autocommit=True, row_factory=dict_row
@@ -521,7 +555,9 @@ def main(output: Path) -> None:
                     if task.done():
                         raise RuntimeError("Local API unavailable")
                     await asyncio.sleep(0.05)
-                await batch(db, assistant_job_service, settings, cases, allowance, output)
+                await batch(
+                    db, assistant_job_service, settings, cases, allowance, output, matched=matched
+                )
             finally:
                 server.should_exit = True
                 await task

@@ -202,6 +202,9 @@ chains, pass relevant graph_continuations to Work in one brief with the observed
 task references. Skip pages already verified in other calls. Prefer continuing
 a traversal over restarting from overlapping roots. Report any remaining gaps.
 Never infer project completeness from empty gap lists.
+For cascading impact, use observed_direct_edge from predecessor to successor.
+Show where paths split, each path to the join and any verified steps beyond it.
+Check every arrow against a direct dependency. Identify missing links explicitly.
 
 Earlier answers describe past observations. For a follow-up on the same target,
 prior_read_refs gives context_ref_ids for Work (PROJECT or TASK) or Risk (TASK).

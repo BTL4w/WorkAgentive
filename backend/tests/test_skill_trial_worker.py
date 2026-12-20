@@ -226,3 +226,34 @@ async def test_new_job_cannot_send_after_previous_charge(
                 await second.send(client, request)
             assert allowance.denied and not second.hashes
     assert len(path.read_text().splitlines()) == 2 and "private" not in path.read_text()
+
+
+def test_matched_schedule_is_separate_from_release(demo: Settings) -> None:
+    cases = runner.trial_cases(matched=True)
+    assert len(cases) == 9
+    assert all(c.pair_id.startswith("matched:") and c.repeat == 1 for c in cases)
+    for variant in ("sao:A", "sao:B", "sao:C"):
+        triple = [c for c in cases if c.case_id == variant]
+        assert {c.arm for c in triple} == {"A", "B", "C"}
+        assert len({c.messages for c in triple}) == 1
+    turns = sum(len(c.messages) for c in cases)
+    assert runner.preflight(demo, turns, matched=True).worst == Decimal(".01")
+    with pytest.raises(RuntimeError):
+        runner.preflight(demo, turns)
+    with pytest.raises(RuntimeError):
+        runner.preflight(demo, 87, matched=True)
+
+
+@pytest.mark.asyncio
+async def test_matched_control_keeps_authorization_without_text() -> None:
+    port = AsyncMock()
+    trial = WorkSkillTrial(runner.BINDING, True, port)
+    context = WorkSkillContext(binding=runner.BINDING, refs=(runner.PIN.ref,))
+    manifest = load_yaml_resource(*WORK_AGENT_RESOURCE, GoalDirectedAgentManifest)
+    assert manifest.runtime.max_input_tokens == 508000
+    control = await runner.unguided_load(trial, context, manifest)
+    assert control == context and not control.blocks
+    port.require_current.assert_awaited_once_with(context.refs)
+    port.begin_load.assert_not_awaited()
+    with pytest.raises(RuntimeError):
+        await runner.unguided_load(trial, context.model_copy(update={"refs": ()}), manifest)

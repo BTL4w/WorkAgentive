@@ -1,0 +1,13 @@
+turn_id,arm,variant,turn,stop,requests,guided_requests,receipts,cost_usd,seconds,sandbox_read,sandbox_returned,read_edges,returned_edges,cause_source,both_branches,graph_reads
+d1a375890b3b,B,C,1,ANSWERED,8,5,0,0.0050471904,36.6,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Kích hoạt sandbox ngân hàng BOTH 1|Kích hoạt sandbox ngân hàng BOTH 2|Kích hoạt sandbox ngân hàng BOTH 3
+8599785e3655,C,C,1,ANSWERED,9,5,2,0.0057148677,43.1,1,1,1|2|3|4|5|6,1|2|3|4|5|6,Work,fail,Kích hoạt sandbox ngân hàng BOTH 1|Nghiệm thu thanh toán QR UPSTREAM 1
+f8c3907e5ea3,A,C,1,ANSWERED,8,0,0,0.0041929005,34.1,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Kích hoạt sandbox ngân hàng DOWNSTREAM 1|Kích hoạt sandbox ngân hàng DOWNSTREAM 2
+f91a262c2b67,A,A,1,ANSWERED,8,0,0,0.0038834784,34.6,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Chốt quy tắc ghi nhận giao dịch DOWNSTREAM 1|Chốt quy tắc ghi nhận giao dịch DOWNSTREAM 2|Chốt quy tắc ghi nhận giao dịch DOWNSTREAM 3
+195b4445fe73,C,A,1,ANSWERED,11,7,2,0.0077272791,62.8,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Kích hoạt sandbox ngân hàng BOTH 1|Kích hoạt sandbox ngân hàng BOTH 2|Kích hoạt sandbox ngân hàng BOTH 3
+2504fc772271,B,A,1,ANSWERED,7,4,0,0.0036346431,34.0,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Kích hoạt sandbox ngân hàng DOWNSTREAM 1|Kích hoạt sandbox ngân hàng DOWNSTREAM 2
+6f1203cfe874,A,B,1,ANSWERED,1,0,0,0.0000303384,2.5,0,0,,,,,
+476f83a0a8ba,A,B,2,ANSWERED,8,0,0,0.0050613606,40.9,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Kích hoạt sandbox ngân hàng BOTH 1|Kích hoạt sandbox ngân hàng BOTH 2|Kích hoạt sandbox ngân hàng BOTH 3
+fe4a70de0ead,B,B,1,ANSWERED,1,0,0,0.0000255384,2.6,0,0,,,,,
+ceaa16a0915c,B,B,2,ANSWERED,11,7,0,0.0062162952,59.5,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Tích hợp callback thanh toán BOTH 1|Tích hợp callback thanh toán BOTH 2|Tích hợp callback thanh toán BOTH 3
+79eaaf0686de,C,B,1,ANSWERED,1,0,0,0.0000399384,2.7,0,0,,,,,
+25de9b1b2a94,C,B,2,ANSWERED,9,5,2,0.0059497587,48.3,1,1,1|2|3|4|5|6|7,1|2|3|4|5|6|7,Work,pass,Tích hợp callback thanh toán DOWNSTREAM 1|Kích hoạt sandbox ngân hàng BOTH 1|Kích hoạt sandbox ngân hàng BOTH 2|Tích hợp callback thanh toán DOWNSTREAM 2

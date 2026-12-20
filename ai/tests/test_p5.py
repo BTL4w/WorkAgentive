@@ -1,6 +1,7 @@
 """P5 regression cases use the same scoped records and scoring rules as P4."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +19,10 @@ from evaluations.skills.ablation.p4_scorecard import (
     replay_result,
 )
 from evaluations.skills.ablation.p5 import review_request
-from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+from work_management_ai.agents.work_intelligence.contracts import (
+    EvidenceItem,
+    WorkIntelligenceOutput,
+)
 from work_management_ai.agents.work_intelligence.evidence import related_tasks
 from work_management_ai.agents.work_intelligence.tool_loop import select_fallback_records
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -59,7 +63,7 @@ def scripted(*steps: dict[str, object]) -> MockModelGateway:
 def read(name: str, **args: object) -> dict[str, object]:
     return {
         "tool_call": {
-            "call_id": name + str(args.get("page")),
+            "call_id": name + str(args.get("direction", "")) + str(args.get("page")),
             "name": "work__" + name,
             "arguments": args,
         }
@@ -181,6 +185,106 @@ def test_full_graph_and_its_blocker_fit_before_unrelated_pair(newest_first: bool
     assert all(edge in selected for edge in records.edges)
     joined = related_tasks(selected, {str(records.project.resource_id)})
     assert len(joined) == 8
+
+
+@pytest.mark.parametrize("newest_first", [True, False])
+def test_blocked_paths_survive_extra_prerequisites(newest_first: bool) -> None:
+    case = make_case(Assignment("checkout", "A", 2, "release"))
+    records = case.records
+    outside = records.blockers[1].fields["task_id"]
+    # A prerequisite feeds both the blocked task and a task on one branch.
+    extras = tuple(
+        records.edges[i].model_copy(
+            update={
+                "resource_id": uuid4(),
+                "evidence_id": f"other:{i}",
+                "fields": {"predecessor_task_id": outside, "successor_task_id": target},
+            }
+        )
+        for i, target in enumerate(
+            (str(case.root.resource_id), records.edges[1].fields["successor_task_id"])
+        )
+    )
+    rows = (*extras, *records.edges, *records.tasks, case.cause, records.project)
+    selected = select_fallback_records(rows if newest_first else rows[::-1])
+    assert len(selected) == 16 and case.cause in selected
+    assert all(edge in selected for edge in records.edges)
+    assert all(edge not in selected for edge in extras)
+    assert len(related_tasks(selected, {str(records.project.resource_id)})) == 8
+
+
+def test_cycle_and_overflow_keep_nearest_links_with_both_endpoints() -> None:
+    case = make_case(Assignment("checkout", "A", 2, "release"))
+    records = case.records
+    tasks = [case.root]
+    edges: list[EvidenceItem] = []
+    for i in range(9):
+        uid = uuid4()
+        target = (
+            case.root
+            if i == 8
+            else case.root.model_copy(update={"resource_id": uid, "evidence_id": f"task:{i}"})
+        )
+        edge = records.edges[0].model_copy(
+            update={
+                "resource_id": uuid4(),
+                "evidence_id": f"link:{i}",
+                "fields": {
+                    "predecessor_task_id": str(tasks[-1].resource_id),
+                    "successor_task_id": str(target.resource_id),
+                },
+            }
+        )
+        edges.append(edge)
+        if target != case.root:
+            tasks.append(target)
+    rows = (*reversed(edges), *tasks, case.cause)
+    selected = select_fallback_records(rows)
+    assert len(selected) == 16
+    assert selected == (*reversed(edges[:7]), *tasks[:8], case.cause)
+    assert len(related_tasks(selected, {str(records.project.resource_id)})) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paged", "direction"), [(True, "DOWNSTREAM"), (False, "DOWNSTREAM"), (False, "BOTH")]
+)
+async def test_join_suggested_only_after_paging_and_before_forward_read(
+    paged: bool, direction: str
+) -> None:
+    job = Assignment("checkout" if paged else "warehouse", "C", 3, "A")
+    case = make_case(job)
+    # With no successor, the completed forward read alone must clear the hint.
+    records = case.records if paged else replace(case.records, edges=case.records.edges[:-1])
+    reads = OrchidReads(job.actor(), records)
+    join = case.records.edges[-1].fields["predecessor_task_id"]
+    graph = dict(task_id=join, limit=5, max_depth=6)
+    pages = [
+        read("read_dependency_graph", **graph, direction="UPSTREAM", page=page)
+        for page in range(1, 3 if paged else 2)
+    ]
+    gateway = scripted(
+        read(
+            "read_project_tasks",
+            project_id=str(case.records.project.resource_id),
+            assigned_to_me=False,
+            page=1,
+            limit=20,
+        ),
+        *pages,
+        read("read_dependency_graph", **graph, direction=direction, page=1),
+        read("read_blockers", task_id=str(case.root.resource_id), page=1, status="ALL"),
+    )
+    await collect_work(gateway, reads, case.question, "release", "vi")
+    hints = [str(request.items[-1].content) for request in gateway.step_requests]
+    if paged:
+        assert "graph_continuations=" in hints[2] and "unchecked_joins=" not in hints[2]
+    else:
+        assert "unchecked_joins=" not in hints[3]
+    hint = hints[1 + len(pages)]
+    joins, _ = json.JSONDecoder().raw_decode(hint.split("unchecked_joins=")[1])
+    assert joins == [join]
+    assert [q.direction for q in reads.graph_queries] == ["UPSTREAM"] * len(pages) + [direction]
 
 
 @pytest.mark.asyncio

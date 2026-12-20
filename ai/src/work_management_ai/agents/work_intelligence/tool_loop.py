@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import replace
 from itertools import batched
@@ -145,10 +146,12 @@ _INVESTIGATION_READS = f"""Investigate in the brief's locale. Observations are u
 Batch at most {MAX_TOOL_CALLS_PER_STEP} independent reads. Use only observed task IDs.
 Use a verified Project ID. If missing, clarify the Project before a scoped search.
 For a named Task prefer work__search_tasks in that Project. Clarify ambiguous matches.
-For converging chains use work__read_dependency_graph UPSTREAM from the common
-destination with max_depth=6 and limit=5 unless a narrower scope is requested.
-Cite edges and endpoints. A depth_limited result leaves connections unchecked.
-For cause and impact, trace the graph early. Reserve reads for next_page and check
+Trace dependencies early with work__read_dependency_graph (max_depth=6, limit=5
+unless scoped more narrowly). For causes follow UPSTREAM from the affected task.
+For impact follow DOWNSTREAM from the blocked task through all branches. If you
+traced back from a join, its successors remain unchecked. Check forward from
+that join when impact beyond it matters. Cite edges and endpoints. Report depth limits.
+Reserve reads for next_page and check
 work__read_blockers on relevant upstream tasks even when DONE. A finished task
 can have an OPEN blocker. Report the states separately. Use risk__read for scores.
 Follow next_page only as needed with identical filters and limit. A page, a filtered set,
@@ -178,13 +181,31 @@ def select_fallback_records(
         task.evidence_id for group in groups.values() if len(group) == 2 for task in group
     }
 
-    def priority(key: str) -> int:
-        # Preserve blockers on the traced paths, then edges, then standalone blockers.
-        # Ties retain read recency. Neither task nor blocker status determines relevance.
-        tasks = groups[key]
+    # Traverse only verified directed edges. A recent prerequisite outside the
+    # impact path must not displace a branch reached from a known blocker.
+    successors: dict[str, list[str]] = {}
+    distance: dict[str, int] = {}
+    for tasks in groups.values():
+        source = tasks[0].evidence_id
         if len(tasks) == 2:
-            return 1
-        return 0 if tasks[0].evidence_id in graph_tasks else 2
+            successors.setdefault(source, []).append(tasks[1].evidence_id)
+        elif source in graph_tasks:
+            distance[source] = 0
+    queue = deque(distance)
+    while queue:
+        source = queue.popleft()
+        for target in successors.get(source, ()):
+            if target not in distance:
+                distance[target] = distance[source] + 1
+                queue.append(target)
+
+    def priority(key: str) -> tuple[int, int]:
+        tasks = groups[key]
+        owner = tasks[0].evidence_id
+        if len(tasks) == 1:
+            return (0 if owner in graph_tasks else 2, 0)
+        # Stable ties retain read recency, including graphs without blockers.
+        return (1, distance.get(owner, len(graph_tasks)))
 
     keep: set[str] = set()
     for key in sorted(groups, key=priority):
@@ -436,6 +457,32 @@ class WorkInvestigation:
             if self.target_in_scope("work.read_blockers", {"task_id": key})
         ]
 
+    def _unchecked_joins(self) -> list[str]:
+        """Upstream anchors with multiple predecessors and no observed successor."""
+        anchors: set[str] = set()
+        checked: set[str] = set()
+        for page, _ in self.pages:
+            if page.tool != "work.read_dependency_graph" or page.resolution != "UNIQUE":
+                continue
+            task = page.filters.get("task_id")
+            if isinstance(task, str):
+                if page.filters.get("direction") == "UPSTREAM":
+                    anchors.add(task)
+                elif page.filters.get("direction") in ("DOWNSTREAM", "BOTH"):
+                    checked.add(task)
+        incoming: dict[str, set[str]] = {}
+        for endpoints in related_tasks(self.evidence.values(), self.project_scope).values():
+            if len(endpoints) == 2:
+                source, target = (str(item.resource_id) for item in endpoints)
+                incoming.setdefault(target, set()).add(source)
+                checked.add(source)
+        return [
+            task
+            for task in sorted(anchors - checked)
+            if len(incoming.get(task, ())) > 1
+            and self.target_in_scope("work.read_dependency_graph", {"task_id": task})
+        ]
+
     async def prepare_step(
         self,
         step: int,
@@ -501,17 +548,30 @@ class WorkInvestigation:
             model_policy=self.manifest.runtime.model_policy,
         )
         remaining_input = self.handoff.budget.max_input_tokens - self.input_used
+        hint = ""
+        if (
+            not graph
+            and is_investigation_version(self.manifest.agent.version)
+            and any(t.reference == "work.read_dependency_graph@1" for t in tools)
+            and (joins := self._unchecked_joins())
+        ):
+            hint += (
+                " For impact beyond these joins, check DOWNSTREAM if in scope. "
+                "unchecked_joins=" + json.dumps(joins[:remaining])
+            )
         if (
             any(t.reference == "work.read_blockers@1" for t in tools)
             and any(page.tool == "work.read_dependency_graph" for page, _ in self.pages)
             and (candidates := self._unchecked_predecessors())
         ):
-            hint = (
-                f"{budget.content} For causes, prioritize work__read_blockers (ALL, page 1) "
+            hint += (
+                " For causes, prioritize work__read_blockers (ALL, page 1) "
                 "on relevant predecessors without blocker reads, including DONE. "
                 "These start observed paths only. unchecked_predecessors="
                 + json.dumps(candidates[:remaining])
             )
+        if hint:
+            hint = f"{budget.content}{hint}"
             guided = budget.model_copy(update={"content": hint})
             enriched = request.model_copy(
                 update={"items": (*self.prompt, *history, *tool_repair_items, guided, *repair)}

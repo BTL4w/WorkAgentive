@@ -38,6 +38,12 @@ RUN_T17_DEMO=1 node frontend/scripts/eval-skill-trials.mjs /tmp/p0-01.jsonl
 
 Worker kiểm tra dữ liệu bằng [verify.sql](../t17/verify.sql) trước và sau mỗi lượt, đối soát đúng job qua hội thoại và khóa chống gửi trùng, rồi đọc [measure.sql](../t17/measure.sql). Giữ cả lượt thất bại và lượt mất phản hồi HTTP. Nếu không xác định được job, trạng thái, chi phí hoặc pin thì dừng, kiểm tra DB và provider trước khi chạy đợt mới. Không gửi lại câu hỏi hay thay dòng cũ.
 
+## Đối chứng Sao Mai với cùng ngân sách
+
+Đặt thêm `P0_SCHEDULE=matched-sao` trong môi trường demo ở trên để chạy riêng lần lặp thứ nhất của ba cách hỏi Sao Mai, giữ thứ tự seed 17. Lịch có 9 hội thoại và 12 lượt, trong đó 3 lời chào chỉ tính phí. Ở chế độ dự phòng cả đợt, tính 12 × 24 yêu cầu. Bỏ biến này để giữ lịch P0 gốc.
+
+Cả ba cấu hình đều ghim Work 1.4.0, trần 508.000 token đầu vào cộng dồn cho mỗi lần giao việc và tối đa 8 lần đọc. Chính sách bắt buộc vẫn kiểm tra quyền ở cả ba. Trong worker thử nghiệm, A trả về ngữ cảnh đã kiểm quyền với phần hướng dẫn trống, B chèn nội dung đã đối chiếu mã băm, C nạp gói và ghi biên nhận. Kiểm tra A có 0 yêu cầu mang hướng dẫn và 0 biên nhận. Tiền tố `matched:` trong mã bộ ba tách các số đo này khỏi lịch phát hành. Xem [kết quả và giới hạn](matched-sao.md).
+
 ## Chấm ẩn nhánh
 
 Người điều phối xáo thứ tự 72 lượt trong `scored_turns`, chỉ đưa cho người chấm mã `turn_id` rút gọn, ca, câu trả lời và nguồn cùng lượt trong demo. Không đưa file đo, thứ tự thời gian, pin hoặc nhánh. Không ghi câu trả lời thô vào CSV. Đối chiếu [tiêu chí T17](../t17/README.md) và [đáp án Sao Mai](work-cases.json). Dùng đúng tiêu đề CSV sau.
