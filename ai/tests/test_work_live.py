@@ -114,12 +114,16 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
     assert all(pair in edges for pair in pairwise(longest))
     reach = {r["task"]: r for r in paths["unfinished_reachability"]}
     assert len(reach) == 7
-    assert reach[longest[-1]]["unfinished_ancestors"] == 6
-    assert reach[longest[1]]["unfinished_descendants"] == 6
-    assert reach[longest[1]]["unfinished_direct_successors"] == 1
-    assert reach[callback]["unfinished_direct_successors"] == 2
-    assert reach[callback]["unfinished_descendants"] == 5
-    assert reach[bypass[2]]["unfinished_ancestors"] == 2
+    assert reach[longest[-1]]["predecessors"] == {"direct": 1, "indirect_only": 5, "total": 6}
+    assert reach[longest[1]]["successors"] == {"direct": 1, "indirect_only": 5, "total": 6}
+    assert reach[callback]["successors"] == {"direct": 2, "indirect_only": 3, "total": 5}
+    assert reach[bypass[2]]["predecessors"] == {"direct": 1, "indirect_only": 1, "total": 2}
+    assert joins[bypass[3]]["on_every_root_path"] == [bypass[0]]
+    routes = {route["target"]: route for route in paths["root_paths"]}
+    for target in (bypass[3], longest[-1]):
+        assert routes[target]["total"] == 3
+        assert routes[target]["paths_via_ancestor"][callback] == 2
+    assert routes[longest[-1]]["paths_via_ancestor"][bypass[3]] == 3
 
 
 @pytest.mark.asyncio
@@ -153,7 +157,7 @@ async def test_incomplete_scope_does_not_complete(failure: str) -> None:
             "limit": 5 if failure in ("unread", "later") else 20,
         },
     }
-    report = final(name, "work__read_project_blockers") if failure == "missing" else final(name)
+    report = final("work__read_project_blockers") if failure == "missing" else final(name)
     if failure == "empty":
         report = final()
     model = gateway({"tool_call": call}, report, report)
@@ -239,7 +243,7 @@ async def test_unverified_specialist_notes_cannot_certify_absence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_terminal_page_rejects_only_same_filters_without_spending_read() -> None:
+async def test_terminal_page_and_covered_blocker_subset_do_not_spend_reads() -> None:
     loop, reads = checkout()
     project = str(reads.records.project.resource_id)
     name = "work__read_project_blockers"
@@ -259,8 +263,9 @@ async def test_terminal_page_rejects_only_same_filters_without_spending_read() -
     result = await loop.run(model)
     assert result.status == AgentRunStatus.COMPLETED
     assert "WORK_END_OF_PAGES" in str(model.step_requests[2].items)
-    assert [r.typed_input["status"] for r in reads.requests] == ["ALL", "OPEN"]
-    assert loop.calls == 2
+    assert "WORK_SCOPE_ALREADY_READ" in str(model.step_requests[3].items)
+    assert [r.typed_input["status"] for r in reads.requests] == ["ALL"]
+    assert loop.calls == 1
 
 
 @pytest.mark.asyncio
@@ -471,3 +476,103 @@ async def test_complete_project_graph_survives_rejected_extra_source(missing: st
         row.evidence_id for row in reads.records.edges
     }
     assert missing not in str(result.model_dump())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["work__read_project_tasks", "work__read_project_blockers"])
+async def test_complete_scope_survives_missing_extra_source(name: str) -> None:
+    loop, reads = checkout()
+    call = {
+        "name": name,
+        "call_id": "first",
+        "arguments": {"project_id": str(reads.records.project.resource_id)},
+    }
+    report = final(name, "work__read_project_dependencies")
+    result = await loop.run(gateway({"tool_call": call}, report, report))
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.verifier_results[0].safe_codes == ("WORK_SOURCE_UNVERIFIED",)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert output.evidence and output.limitations and not output.claims
+    assert {p.tool.replace(".", "__") for p in output.read_coverage} == {name}
+    assert not any(row.resource_type == "DEPENDENCY" for row in output.evidence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "count"), [("ALL", 1), ("OPEN", 1), ("RESOLVED", 2)])
+async def test_project_blocker_coverage_respects_task_and_status(status: str, count: int) -> None:
+    loop, reads = checkout()
+    name = "work__read_project_blockers"
+    first = {
+        "name": name,
+        "call_id": "first",
+        "arguments": {"project_id": str(reads.records.project.resource_id), "status": status},
+    }
+    task = next(
+        b.fields["task_id"] for b in reads.records.blockers if status in ("ALL", b.fields["status"])
+    )
+    second = {
+        "name": "work__read_blockers",
+        "call_id": "subset",
+        "arguments": {"task_id": task, "status": "OPEN"},
+    }
+    result = await loop.run(gateway({"tool_call": first}, {"tool_call": second}, final(name)))
+    assert result.status == AgentRunStatus.COMPLETED
+    assert loop.calls == len(reads.requests) == count
+    assert len(loop.pages) == count
+
+
+def test_coverage_checks_entire_chain_for_same_filters_only() -> None:
+    def page(number: int, more: int | None, status: str = "ALL") -> WorkReadCoverage:
+        return WorkReadCoverage(
+            tool="work.read_project_blockers",
+            resolution="UNIQUE",
+            filters={"project_id": "p", "page": number, "status": status},
+            read=1,
+            shown=1,
+            omitted=0,
+            next_page=more,
+        )
+
+    a, b, c = page(1, 2), page(2, 3), page(3, None)
+    other = page(1, None, "OPEN")
+    assert a.covered([a, b]) and not a.scope_covered([a, b])
+    assert not c.scope_covered([b, c])
+    assert other.scope_covered([other, a, b])
+    assert a.scope_covered([c, b, a])
+
+
+@pytest.mark.asyncio
+async def test_complete_and_incomplete_scopes_of_same_tool_are_distinct() -> None:
+    loop, reads = checkout()
+    name = "work__read_project_tasks"
+    project_id = str(reads.records.project.resource_id)
+    calls = [
+        {
+            "name": name,
+            "call_id": str(limit),
+            "arguments": {"project_id": project_id, "limit": limit},
+        }
+        for limit in (5, 20)
+    ]
+    report = final(name)
+    result = await loop.run(gateway({"tool_calls": calls}, report, report))
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.verifier_results[0].safe_codes == ("WORK_UNREAD_PAGE", "WORK_READ_PROJECT_TASKS")
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert len(output.evidence) == 10 and not output.claims
+    assert {p.filters["limit"]: p.next_page for p in output.read_coverage} == {5: 2, 20: None}
+
+
+@pytest.mark.asyncio
+async def test_empty_page_cannot_support_recovery_for_missing_source() -> None:
+    loop, reads = checkout()
+    name = "work__read_project_tasks"
+    call = {
+        "name": name,
+        "call_id": "empty",
+        "arguments": {"project_id": str(reads.records.project.resource_id), "assigned_to_me": True},
+    }
+    report = final(name, "work__read_project_dependencies")
+    result = await loop.run(gateway({"tool_call": call}, report, report))
+    assert result.status == AgentRunStatus.FAILED and not result.evidence
+    assert result.stop_reason == "WORK_EVIDENCE_INCOMPLETE"

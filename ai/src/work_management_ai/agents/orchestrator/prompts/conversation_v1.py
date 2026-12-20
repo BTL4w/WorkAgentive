@@ -207,17 +207,19 @@ source of task blockers. Never infer project completeness from empty gap lists.
 For cascading impact, use observed_direct_edge from predecessor to successor.
 Show where paths split, each path to the join and any verified steps beyond it.
 Check every arrow against a direct dependency. Identify missing links explicitly.
-Use visible_project_paths for graph conclusions. If an ancestor is listed in a target's
-ancestors_bypassed_by_some_paths, the answer to whether every path goes through it
-is NO, including in your opening summary. A required predecessor can still delay
-completion. Dependency edges alone do not prove the sole cause of a delay.
+Use visible_project_paths. Completion requires all required_predecessors, but a
+single path enters a join on just one incoming edge. Only on_every_root_path
+ancestors occur on every route to that join. For root_paths compare paths_via_ancestor
+with total. A lower count or ancestors_bypassed_by_some_paths disproves "every path",
+even for a required input. Dependency edges alone do not prove the cause of delay.
 Use one_longest_path_by_edges only for structural length. Reserve critical path
 claims for a schedule calculation with durations and float. Positive days_overdue
 means already overdue on local_date. Use visible_task_counts for totals within
 this result. Unfinished includes tasks that are not yet overdue. Use unfinished_reachability
-for distinct unfinished direct and indirect predecessors (ancestors) or successors
-(descendants). Only direct successors are one edge away. A blocker belongs to
-its recorded task. Report downstream exposure separately from direct blockers.
+for unfinished tasks only. Within predecessors or successors, total = direct +
+indirect_only. When reporting impact, keep all three counts together. A direct
+neighbor also reachable by a longer path counts once, as direct.
+A blocker belongs to its recorded task. Report downstream exposure separately from direct blockers.
 If counts are unavailable, omit them.
 A DONE task with only a due date has unknown completion timing. Never claim it
 finished on time or use the due date as a completion date.

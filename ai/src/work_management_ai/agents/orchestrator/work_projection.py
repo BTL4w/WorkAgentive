@@ -86,19 +86,19 @@ def _project_paths(
     except CycleError:
         return {}
 
-    # Ancestors are the union across incoming branches. Only their intersection
-    # of dominators lies on every path from any root to the current node.
-    ancestors: dict[str, set[str]] = {}
-    common: dict[str, set[str]] = {}
+    # Paths ending at distinct incoming edges are disjoint. Add the number
+    # that pass through each ancestor without enumerating any paths.
+    via: dict[str, Counter[str]] = {}
     longest: dict[str, tuple[str, ...]] = {}
-    counts: dict[str, int] = {}
     joins: list[JsonValue] = []
     for node in order:
         incoming = parents[node]
-        ancestors[node] = {node}.union(*(ancestors[p] for p in incoming))
-        shared = ancestors[node].intersection(*(common[p] for p in incoming))
-        common[node] = shared | {node}
-        counts[node] = sum(counts[p] for p in incoming) if incoming else 1
+        paths: Counter[str] = Counter()
+        for parent in incoming:
+            paths.update(via[parent])
+        total = sum(via[parent][parent] for parent in incoming) or 1
+        paths[node] = total
+        via[node] = paths
         longest[node] = (
             *max((longest[p] for p in incoming), key=lambda path: (len(path), path), default=()),
             node,
@@ -107,10 +107,13 @@ def _project_paths(
             joins.append(
                 {
                     "target": titles[node],
-                    "root_path_count": counts[node],
+                    "root_path_count": total,
+                    "on_every_root_path": list[JsonValue](
+                        sorted(titles[p] for p in paths if p != node and paths[p] == total)
+                    ),
                     "required_predecessors": list[JsonValue](sorted(titles[p] for p in incoming)),
                     "ancestors_bypassed_by_some_paths": list[JsonValue](
-                        sorted(titles[p] for p in ancestors[node] - common[node])
+                        sorted(titles[p] for p in paths if paths[p] < total)
                     ),
                 }
             )
@@ -121,21 +124,44 @@ def _project_paths(
     }
     if len(json.dumps(summary, ensure_ascii=False)) > 4000:
         return {}
+    # Include targets downstream of joins as well. Drop only this optional
+    # detail if the model view would exceed the graph summary budget.
+    routes: list[JsonValue] = [
+        {
+            "target": titles[node],
+            "total": via[node][node],
+            "paths_via_ancestor": {titles[p]: via[node][p] for p in sorted(via[node]) if p != node},
+        }
+        for node in order
+        if via[node][node] > 1
+    ]
+    if routes and len(json.dumps({**summary, "root_paths": routes}, ensure_ascii=False)) <= 4000:
+        summary["root_paths"] = routes
     if parents.keys() <= statuses.keys():
         # A shared ancestor reached through multiple branches counts only once.
         unfinished = {node for node in parents if statuses[node] != "DONE"}
         direct = Counter(p for node in unfinished for p in parents[node])
-        downstream = Counter(p for node in unfinished for p in ancestors[node] - {node})
-        counts_by_task: list[JsonValue] = [
-            {
-                "task": titles[node],
-                "unfinished_ancestors": len((ancestors[node] - {node}) & unfinished),
-                "unfinished_direct_successors": direct[node],
-                "unfinished_descendants": downstream[node],
-            }
-            for node in order
-            if node in unfinished
-        ]
+        downstream = Counter(p for node in unfinished for p in via[node] if p != node)
+        counts_by_task: list[JsonValue] = []
+        for node in order:
+            if node not in unfinished:
+                continue
+            upstream = (via[node].keys() & unfinished) - {node}
+            counts_by_task.append(
+                {
+                    "task": titles[node],
+                    "predecessors": {
+                        "direct": len(parents[node] & unfinished),
+                        "indirect_only": len(upstream - parents[node]),
+                        "total": len(upstream),
+                    },
+                    "successors": {
+                        "direct": direct[node],
+                        "indirect_only": downstream[node] - direct[node],
+                        "total": downstream[node],
+                    },
+                }
+            )
         if len(json.dumps(counts_by_task, ensure_ascii=False)) <= 2000:
             summary["unfinished_reachability"] = counts_by_task
     return summary

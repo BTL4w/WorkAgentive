@@ -440,3 +440,70 @@ def test_project_paths_require_complete_unambiguous_visible_graph(case: str) -> 
         assert paths and paths["one_longest_path_by_edges"] == ["A", "B", "C"]
     else:
         assert paths is None
+
+
+def test_project_path_summary_matches_enumeration_on_small_dags() -> None:
+    """Compare with all paths for every nonempty subset of six forward edges."""
+    from itertools import combinations
+
+    tenant, project = uuid4(), str(uuid4())
+    nodes = "ABCD"
+    pairs = list(combinations(nodes, 2))
+    for mask in range(1, 1 << len(pairs)):
+        edges = [edge for i, edge in enumerate(pairs) if mask & (1 << i)]
+        refs = tuple(
+            _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
+            for kind in ["TASK"] * len(nodes) + ["DEPENDENCY"] * len(edges)
+        )
+        payload = _work(*refs)
+        data = payload["typed_output"]
+        rows = data["evidence"]
+        ids = {node: str(refs[i].resource_id) for i, node in enumerate(nodes)}
+        for i, node in enumerate(nodes):
+            rows[i]["fields"] = {"title": node, "project_id": project, "status": "TO_DO"}
+        for row, (source, target) in zip(rows[len(nodes) :], edges, strict=True):
+            row["fields"] = {"predecessor_task_id": ids[source], "successor_task_id": ids[target]}
+        data["read_coverage"] = [
+            {
+                "tool": "work.read_project_dependencies",
+                "resolution": "UNIQUE",
+                "filters": {"project_id": project, "page": 1},
+                "read": len(edges),
+                "shown": len(edges),
+                "omitted": 0,
+            }
+        ]
+        view = cast(dict[str, Any], WorkEvidenceProjection()("read", payload, refs))
+        summary = view["work_coverage"]["visible_project_paths"]
+        joins = {j["target"]: j for j in summary["joins"]}
+        routes = {r["target"]: r for r in summary.get("root_paths", [])}
+        reach = {r["task"]: r for r in summary["unfinished_reachability"]}
+        paths: dict[str, list[str]] = {}
+        for node in nodes:
+            incoming = {a for a, b in edges if b == node}
+            paths[node] = [path + node for a in incoming for path in paths[a]] or [node]
+            if len(incoming) > 1:
+                assert set(joins[node]["required_predecessors"]) == incoming
+                common = {a for a in nodes if all(a in path[:-1] for path in paths[node])}
+                assert set(joins[node]["on_every_root_path"]) == common
+            if len(paths[node]) > 1:
+                assert routes[node]["total"] == len(paths[node])
+                assert routes[node]["paths_via_ancestor"] == {
+                    a: sum(a in path for path in paths[node])
+                    for a in set("".join(paths[node])) - {node}
+                }
+        for node, counts in reach.items():
+            direct = {b for a, b in edges if a == node}
+            downstream = {b for b in nodes if any(node in p[:-1] for p in paths[b])}
+            assert counts["successors"] == {
+                "direct": len(direct),
+                "indirect_only": len(downstream - direct),
+                "total": len(downstream),
+            }
+            incoming = {a for a, b in edges if b == node}
+            upstream = set("".join(paths[node])) - {node}
+            assert counts["predecessors"] == {
+                "direct": len(incoming),
+                "indirect_only": len(upstream - incoming),
+                "total": len(upstream),
+            }

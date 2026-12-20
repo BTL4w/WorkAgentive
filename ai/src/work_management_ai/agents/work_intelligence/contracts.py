@@ -90,6 +90,17 @@ class WorkReadCoverage(_StrictFrozenModel):
         """Validate the chain for this filter, independently of request order."""
         return self.coverage_gap(reads) is None
 
+    def scope_covered(self, reads: Sequence["WorkReadCoverage"]) -> bool:
+        """Require every page for this tool and filter set, independent of page number."""
+        filters = self.filters.copy()
+        filters.pop("page", None)
+        return self.covered(reads) and all(
+            other.covered(reads)
+            for other in reads
+            if other.tool == self.tool
+            and {k: v for k, v in other.filters.items() if k != "page"} == filters
+        )
+
     def coverage_gap(self, reads: Sequence["WorkReadCoverage"]) -> str | None:
         """First blocking condition, without disclosing filter values."""
         if self.resolution != "UNIQUE":

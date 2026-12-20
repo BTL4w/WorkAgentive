@@ -213,8 +213,8 @@ available data separately. Optional details outside the brief are not gaps. Asse
 schedule exposure from dates, links and obstacles does not require a stored risk score.
 Unread fields and assessments are unknown. Verify stored scores with risk.read when
 requested. Reserve risk.explain for requests to explain a stored assessment.
-A complete project blocker read covers visible tasks for its status filter. Recheck a
-task when scope, freshness or contradictory evidence warrants it.
+A complete project blocker read covers visible tasks for its status filter. ALL includes
+every status. Reuse that source for subsets and read again only for uncovered scopes.
 Stop at null next_page. For project-wide lists use assigned_to_me=false.
 Only read formal criteria with a known criterion UUID. Task descriptions may
 already describe required work; distinguish them from formal criteria.
@@ -1042,6 +1042,29 @@ class WorkInvestigation:
         verifications = sum(item.resource_type == "RISK_CONTEXT" for item in self.evidence.values())
         return max(0, self.max_calls - self.calls - verifications)
 
+    def _blockers_already_read(self, query: dict[str, JsonValue]) -> bool:
+        """A complete project read covers narrower status and visible task filters."""
+        project = query.get("project_id")
+        if "task_id" in query:
+            project = next(
+                (
+                    item.fields.get("project_id")
+                    for item in self.evidence.values()
+                    if item.resource_type == "TASK" and str(item.resource_id) == query["task_id"]
+                ),
+                None,
+            )
+        elif query.get("status") == "ALL":
+            return False
+        pages = [p for p, _ in self.pages]
+        return isinstance(project, str) and any(
+            p.tool == "work.read_project_blockers"
+            and p.filters.get("project_id") == project
+            and p.filters.get("status") in ("ALL", query.get("status"))
+            and p.scope_covered(pages)
+            for p in pages
+        )
+
     async def execute_tool(self, call: ToolCall) -> ToolObservation:
         if call.call_id in self.excess_calls:
             return ToolObservation(
@@ -1059,6 +1082,18 @@ class WorkInvestigation:
                 succeeded=False,
                 expose_arguments=False,
             )
+        if self.live and tool_id in {"work.read_project_blockers", "work.read_blockers"}:
+            assert schema.input_contract is not None
+            query = schema.input_contract.model_validate(call.arguments).model_dump(mode="json")
+            if self._blockers_already_read(query):
+                return ToolObservation(
+                    content={
+                        "status": "REJECTED",
+                        "safe_code": "WORK_SCOPE_ALREADY_READ",
+                        "use_source": "work__read_project_blockers",
+                    },
+                    succeeded=False,
+                )
         if self.live and tool_id in {
             "work.read_project_blockers",
             "work.read_project_dependencies",
@@ -1318,41 +1353,33 @@ class WorkInvestigation:
         # Never echo model-provided source names or raw filters in diagnostics.
         self.evidence_gap = ()
         self.partial_available = False
+        pages = [page for page, _ in self.pages]
+        verified = sources & self.sources
+        required = [p for p in pages if p.tool.replace(".", "__") in verified]
+        missing = sources - self.sources
         if not sources:
             self.evidence_gap = ("WORK_NO_SOURCES",)
-        elif not sources <= self.sources:
-            missing = sources - self.sources
+        elif missing:
             self.evidence_gap = (
                 ("WORK_SOURCE_UNVERIFIED",)
                 if missing <= self.declarations.keys()
                 else ("WORK_SOURCE_UNKNOWN",)
             )
-            # Ignore the rejected declaration. A fully read project graph contains
-            # its own endpoints and can stand alone, even without another source.
-            pages = [page for page, _ in self.pages]
-            self.partial_available = any(
-                p.tool == "work.read_project_dependencies" and p.read for p in pages
-            ) and all(p.covered(pages) for p in pages)
-        elif not self.evidence and not self.pages and not self.empty_blocker_refs:
+        elif not self.evidence and not pages and not self.empty_blocker_refs:
             self.evidence_gap = ("WORK_NO_OBSERVATIONS",)
         elif exhaustive:
-            pages = [page for page, _ in self.pages]
-            required = [p for p in pages if p.tool.replace(".", "__") in sources]
-            gaps = [(p.tool, gap) for p in required if (gap := p.coverage_gap(pages))]
-            if gaps:
-                tool, reason = gaps[0]
-                self.evidence_gap = (reason, tool.upper().replace(".", "_"))
-                # A different, fully covered source must support a narrower answer.
-                incomplete = {name for name, _ in gaps}
-                self.partial_available = (
-                    all(p.resolution == "UNIQUE" for p in pages)
-                    and all(
-                        code in {"WORK_UNREAD_PAGE", "WORK_DEPTH_LIMIT", "WORK_PAGE_LIMIT"}
-                        for _, code in gaps
-                    )
-                    and any(p.tool not in incomplete and p.read for p in required)
-                )
+            for page in required:
+                if reason := page.coverage_gap(pages):
+                    self.evidence_gap = (reason, page.tool.upper().replace(".", "_"))
+                    break
         if self.evidence_gap:
+            # Only observed, requested scopes can support a narrower answer. When
+            # the declaration itself is invalid, require all observed pages to be complete.
+            allowed_gaps = {None, "WORK_UNREAD_PAGE", "WORK_DEPTH_LIMIT", "WORK_PAGE_LIMIT"}
+            self.partial_available = all(
+                p.covered(pages) if missing else p.coverage_gap(pages) in allowed_gaps
+                for p in pages
+            ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
 
     async def _verify_investigation(
