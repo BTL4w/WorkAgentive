@@ -97,3 +97,31 @@ Không có khoản chưa đối soát. Các lượt dùng những bản mã khá
 gộp thành một tỷ lệ thành công. Một lần trả lời đúng không đảm bảo các lần
 sau đều đúng. Đặc biệt cần theo dõi trường hợp chưa lấy đủ nguồn trước khi
 hết ngân sách, lượt đọc trùng và phát biểu về phương án thay thế.
+
+## Tra nguyên nhân dừng ở các lượt Work mới
+
+Lượt `6667b7a5` chỉ lưu mã chung nên không thể xác định lại giới hạn đã
+chạm từ tổng token và số lần gọi của cả hội thoại. Với các lượt Work mới,
+`stop_reason` giữ mã cũ. Khi vòng lặp thất bại do giới hạn, xem thêm
+`usage.budget_stop` trên bản ghi của chính agent đó. Trong psql, dùng ID tổ
+chức và lượt điều phối thuộc phạm vi được phép truy cập.
+
+```sql
+SELECT id, parent_agent_run_id, agent_id, stop_reason, usage->'budget_stop' AS budget_stop
+FROM agent_runs
+WHERE organization_id = :'organization_id'::uuid
+  AND orchestration_run_id = :'run_id'::uuid
+  AND usage ? 'budget_stop';
+```
+
+- `MODEL_STEPS` đếm bước quyết định. `MODEL_ATTEMPTS` tính cả lần gọi lại.
+  `model_attempt_limit` và `tool_call_limit` là hạn mức thực tế của Work.
+- Ví dụ `TOOL_BATCH` với `limit=1, used=0, remaining=1, requested=2` nghĩa là
+  còn một lượt nhưng nhóm cần hai lượt. Hệ thống từ chối cả nhóm.
+- Với mã `LEDGER_*`, `ledger_scope` cho biết hạn mức chung (`RUN`) hay phần
+  cấp cho agent con (`CHILD`). Số đã dùng có thể gồm cả phần đang giữ chỗ.
+  Các mã kết thúc bằng `_MS` và `_MILLISECONDS` dùng mili giây.
+- `charged_input_tokens` và `charged_output_tokens` là số token Work tính vào
+  hạn mức cục bộ. Nếu `estimated_token_charges` lớn hơn 0, một số lần gọi
+  dùng số giữ chỗ vì thiếu số liệu từ nhà cung cấp. Không dùng các số này
+  để đối soát hóa đơn. Trường bị thiếu là số liệu chưa biết hoặc không áp dụng.

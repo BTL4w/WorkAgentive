@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.execution_fence import ExecutionFenceContext, WorkflowJobFence, execution_fence
-from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
+from app.modules.assistant.adapters.session_usage import LedgerBudgetExhausted, PostgreSQLRunBudget
 from app.modules.assistant.adapters.tool_loop_recorder import session_scope
 from app.modules.assistant.domain.session import SessionError
 from app.modules.assistant.domain.session_usage import JobClaim
@@ -375,10 +375,21 @@ async def test_counter_denied_before_backend(
         await store.reserve(
             scope, request.model_copy(update={"operation_id": uuid4()}), lease=lease
         )
-    with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
+    with pytest.raises(LedgerBudgetExhausted, match="BUDGET_EXHAUSTED") as denied:
         await store.reserve(
             scope, request.model_copy(update={"operation_id": uuid4()}), lease=lease
         )
+    stop = denied.value.budget_stop
+    assert (
+        stop
+        and stop.code
+        == {
+            "MODEL": "LEDGER_ROOT_MODEL_REQUESTS",
+            "TOOL": "LEDGER_TOTAL_TOOL_CALLS",
+            "HANDOFF": "LEDGER_HANDOFFS",
+        }[kind]
+    )
+    assert (stop.limit, stop.used, stop.requested, stop.remaining) == (limit, limit, 1, 0)
     resumed = await PostgreSQLRunBudget(sessions, actor).remaining(scope)
     assert resumed.usage == (await store.remaining(scope)).usage
 
@@ -476,7 +487,7 @@ async def test_child_pool_conservation_and_aggregate_request_25(journal: Journal
             lease=lease,
         )
         await store.settle(scope, receipt, ModelUsage(input_tokens=60000, output_tokens=9000))
-    with pytest.raises(SessionError, match="BUDGET_EXHAUSTED"):
+    with pytest.raises(LedgerBudgetExhausted, match="BUDGET_EXHAUSTED") as denied:
         await store.reserve(
             scope,
             UsageReservation(
@@ -488,6 +499,9 @@ async def test_child_pool_conservation_and_aggregate_request_25(journal: Journal
             ),
             lease=lease,
         )
+    stop = denied.value.budget_stop
+    assert stop and stop.code == "LEDGER_TOTAL_MODEL_REQUESTS" and stop.ledger_scope == "CHILD"
+    assert (stop.limit, stop.used, stop.remaining, stop.requested) == (24, 24, 0, 1)
     await store.settle(scope, active, None)
     await store.close_child(scope, allocation.allocation_id, lease=lease)
     remaining = await store.remaining(scope)
@@ -511,12 +525,15 @@ async def test_expired_interval_and_stale_worker_cannot_reserve_or_settle(journa
             ),
             {"id": active.reservation.operation_id},
         )
-    with pytest.raises(BudgetError, match="ACTIVE_INTERVAL_EXPIRED"):
+    with pytest.raises(BudgetError, match="ACTIVE_INTERVAL_EXPIRED") as expired:
         await store.reserve(
             scope,
             UsageReservation(kind="TOOL", interval_id=active.reservation.operation_id),
             lease=lease,
         )
+    stop = expired.value.budget_stop
+    assert stop and stop.code == "LEDGER_INTERVAL_MS" and stop.ledger_scope == "RUN"
+    assert stop.limit == 180000 and stop.remaining == 0
     async with engine.begin() as conn:
         await conn.execute(
             text(

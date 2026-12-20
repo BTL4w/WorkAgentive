@@ -248,10 +248,12 @@ async def test_parallel_reads_observe_order_and_block_normalized_duplicate():
 async def test_tool_limit_rejects_batch_before_staging_any_call():
     gateway = Gateway(calls(lookup("one", "same"), lookup("two", "different")))
     hooks = Hooks()
-    result = await SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1).run(
-        timeout_seconds=2
-    )
+    loop = SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1)
+    result = await loop.run(timeout_seconds=2)
     assert result == "fallback:BUDGET_EXHAUSTED"
+    stop = loop.budget_stop
+    assert stop and stop.code == "TOOL_BATCH" and stop.step == 1
+    assert (stop.limit, stop.used, stop.remaining, stop.requested) == (1, 0, 1, 2)
     assert hooks.executed == hooks.staged == []
 
 
@@ -399,11 +401,12 @@ async def test_investigation_cutoff_leaves_time_for_root(remaining: float) -> No
         allocation_id=uuid4(),
         investigation_deadline=asyncio.get_running_loop().time() + remaining,
     )
+    loop = SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1)
     with candidate_budget(binding):
-        result = await SpecialistToolLoop(gateway, hooks, max_steps=3, max_tool_calls=1).run(
-            timeout_seconds=2
-        )
+        result = await loop.run(timeout_seconds=2)
     assert result == "fallback:BUDGET_EXHAUSTED"
+    assert loop.budget_stop and loop.budget_stop.code == "INVESTIGATION_DEADLINE_MS"
+    assert loop.budget_stop.remaining == 0
     assert hooks.cancelled == ({"wait"} if remaining > 0 else set())
     assert len(gateway.items) == int(remaining > 0)
 
@@ -439,3 +442,14 @@ async def test_provider_failure_never_repaired_as_output(empty: bool):
     assert hooks.hints == ([None, None] if empty else [None])
     assert hooks.recorded[0][1] == ModelUsage(12, 0)
     assert not hooks.staged
+
+
+@pytest.mark.asyncio
+async def test_step_limit_is_distinct_from_tool_limit():
+    loop = SpecialistToolLoop(
+        Gateway(calls(lookup("one", "a"))), Hooks(), max_steps=1, max_tool_calls=3
+    )
+    assert await loop.run(timeout_seconds=2) == "fallback:BUDGET_EXHAUSTED"
+    stop = loop.budget_stop
+    assert stop and stop.code == "MODEL_STEPS"
+    assert (stop.step, stop.limit, stop.used, stop.remaining, stop.requested) == (2, 1, 1, 0, 1)

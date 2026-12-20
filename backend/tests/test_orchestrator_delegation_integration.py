@@ -2056,3 +2056,75 @@ async def test_goal_assignment_replays_verified_reads_and_effects(
                 )
                 is None
             )
+
+
+@pytest.mark.asyncio
+async def test_work_budget_stop_is_durable_but_not_replayed_to_model(journal: Journal) -> None:
+    from app.modules.assistant.adapters.agent_runtime import build_agent_registry
+    from work_management_ai.runtime.contracts import BudgetStop
+
+    engine, sessions, actor, _, scope, _, _, _ = journal
+    registry, _ = build_agent_registry()
+    registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v1_5.yaml")
+    recorder = PostgreSQLExecutionRecorder(
+        transaction_factory=PostgreSQLAssistantTransactionFactory(sessions),
+        registry=registry,
+        actor=actor,
+        scope=ExecutionScope(
+            organization_id=scope.organization_id,
+            actor_membership_id=scope.membership_id,
+            orchestration_run_id=scope.orchestration_run_id,
+            trigger=ChatTurnTrigger(turn_id=scope.turn_id),
+        ),
+    )
+    handoff = AgentHandoffV2(
+        orchestration_run_id=scope.orchestration_run_id,
+        parent_agent_run_id=await recorder.ensure_orchestrator_run(),
+        target_agent_id=AgentId.WORK_INTELLIGENCE,
+        target_agent_version="1.5.0",
+        context_references=(),
+        actor=ActorReference(
+            organization_id=scope.organization_id, membership_id=scope.membership_id
+        ),
+        brief=DelegationBrief(objective="Read tasks", expected_result="Evidence"),
+        source_turn_ref=scope.turn_id,
+        locale="vi",
+        timezone="Asia/Ho_Chi_Minh",
+        budget=AgentBudget(max_iterations=3, max_tool_calls=2, timeout_seconds=30),
+        step_id="work",
+        idempotency_key=str(uuid4()),
+    )
+    run = await recorder.start_agent_run(handoff)
+    result = GoalDirectedAgentResult(
+        agent_id=handoff.target_agent_id,
+        agent_version=handoff.target_agent_version,
+        status=AgentRunStatus.FAILED,
+        typed_output={},
+        model_attempts_used=2,
+        tool_calls_used=1,
+        stop_reason="BUDGET_EXHAUSTED",
+        safe_error_code="BUDGET_EXHAUSTED",
+        budget_stop=BudgetStop(code="TOOL_BATCH", step=2, limit=2, used=1, requested=2),
+    )
+    await recorder.finish_goal_agent_run(run.id, result)
+    async with engine.connect() as conn:
+        usage, payload = (
+            await conn.execute(
+                text(
+                    "SELECT usage,typed_output FROM agent_runs WHERE id=:id "
+                    "AND organization_id=:org"
+                ),
+                {"id": run.id, "org": scope.organization_id},
+            )
+        ).one()
+    assert usage["budget_stop"] == {
+        "code": "TOOL_BATCH",
+        "limit": 2,
+        "used": 1,
+        "remaining": 1,
+        "requested": 2,
+        "step": 2,
+    }
+    assert "budget_stop" not in payload and usage["model_attempts"] == 2
+    replay = await recorder.start_agent_run(handoff)
+    assert replay.replayed_result and replay.replayed_result.model_dump(mode="json") == payload

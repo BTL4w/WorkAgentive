@@ -20,6 +20,7 @@ from app.modules.assistant.domain.session_usage import (
     BUDGET_CAPS,
     ChildJobKind,
     JobClaim,
+    UsageDenied,
     UsageEntry,
     add,
     assistant_job_interval,
@@ -138,7 +139,8 @@ class RunUsageService:
             - ((await repo.now()) - entry.started_at).total_seconds()
         )
         if seconds <= 0:
-            raise SessionError("ACTIVE_INTERVAL_EXPIRED")
+            limit = entry.amount["active_milliseconds"]
+            raise UsageDenied("interval_ms", limit, limit + int(-seconds * 1000), None)
         return min(seconds, 180)
 
     async def reserve(
@@ -249,7 +251,10 @@ class RunUsageService:
                 _, available = balances(entries)
             else:
                 available = self._child_available(entries, allocation_id)
-            subtract_budget(available, amount)
+            limits = (
+                pool.amount if allocation_id is None else self.entry(entries, allocation_id).amount
+            )
+            subtract_budget(available, amount, limits=limits)
             await repo.insert_usage(
                 scope,
                 UsageEntry(

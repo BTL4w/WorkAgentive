@@ -6,7 +6,15 @@ from typing import Annotated, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from work_management_ai.agents.retrieve.contracts import PublicURL
 
@@ -196,7 +204,53 @@ class AgentHarness(Protocol):
     async def run(self, handoff: AgentHandoff) -> AgentResult: ...
 
 
+class BudgetStop(_StrictFrozenModel):
+    """Internal snapshot of a reservation failure, timeout or settled overage."""
+
+    code: Literal[
+        "MODEL_STEPS",
+        "MODEL_ATTEMPTS",
+        "TOOL_BATCH",
+        "TOOL_CALLS",
+        "INPUT_TOKENS",
+        "OUTPUT_TOKENS",
+        "TOTAL_TOKENS",
+        "REQUEST_OUTPUT_TOKENS",
+        "INVESTIGATION_DEADLINE_MS",
+        "SPECIALIST_TIMEOUT_MS",
+        "RETRY_ATTEMPTS",
+        "LEDGER_ROOT_MODEL_REQUESTS",
+        "LEDGER_TOTAL_MODEL_REQUESTS",
+        "LEDGER_TOTAL_TOOL_CALLS",
+        "LEDGER_HANDOFFS",
+        "LEDGER_SEGMENTS",
+        "LEDGER_ACTIVE_MILLISECONDS",
+        "LEDGER_INTERVAL_MS",
+        "MODEL_RESERVATION_DENIED",
+        "TOOL_RESERVATION_DENIED",
+    ]
+    limit: int | None = Field(default=None, ge=0)
+    used: int | None = Field(default=None, ge=0)
+    requested: int | None = Field(default=None, ge=0)
+    step: int | None = Field(default=None, ge=0)
+    ledger_scope: Literal["RUN", "CHILD"] | None = None
+    estimated_token_charges: int | None = Field(default=None, ge=0)
+    charged_input_tokens: int | None = Field(default=None, ge=0)
+    charged_output_tokens: int | None = Field(default=None, ge=0)
+    model_attempt_limit: int | None = Field(default=None, ge=0)
+    tool_call_limit: int | None = Field(default=None, ge=0)
+
+    @computed_field
+    @property
+    def remaining(self) -> int | None:
+        if self.limit is None or self.used is None:
+            return None
+        return max(0, self.limit - self.used)
+
+
 class GoalDirectedAgentResult(AgentResult):
+    # For the recorder only. Never part of a handoff, tool payload or replay contract.
+    budget_stop: BudgetStop | None = Field(default=None, exclude=True)
     resolved_action: str | None = Field(default=None, min_length=1, max_length=100)
 
 

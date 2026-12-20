@@ -37,6 +37,7 @@ from work_management_ai.model_gateway.tool_contracts import (
 )
 from work_management_ai.runtime.contracts import (
     ActorReference,
+    BudgetStop,
     DelegationBrief,
     ToolExecutionRequest,
     ToolExecutionResult,
@@ -47,6 +48,8 @@ from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, T
 
 class BudgetError(ValueError):
     """Safe deterministic denial; no provider payloads."""
+
+    budget_stop: BudgetStop | None = None
 
 
 class _Contract(BaseModel):

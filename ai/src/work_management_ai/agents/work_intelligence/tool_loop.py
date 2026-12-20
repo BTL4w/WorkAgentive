@@ -64,6 +64,7 @@ from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
     AgentRunStatus,
+    BudgetStop,
     ContextReference,
     GoalActionAccessPort,
     GoalDirectedAgentResult,
@@ -318,6 +319,7 @@ class WorkInvestigation:
             self.max_calls = min(self.max_calls, binding.allowance.total_tool_calls)
             self.max_steps = min(self.max_steps, binding.allowance.total_model_requests)
         self.attempts = self.calls = self.input_used = self.output_used = 0
+        self.estimated_token_charges = 0
         self.evidence: dict[str, EvidenceItem] = {}
         self.pages: list[tuple[WorkReadCoverage, tuple[str, ...]]] = []
         self.references: dict[str, ContextReference] = {}
@@ -406,17 +408,40 @@ class WorkInvestigation:
             if self._trial is not None and budget is not None
             else nullcontext()
         )
+        loop = SpecialistToolLoop(
+            gateway, self, max_steps=self.max_steps, max_tool_calls=self.max_calls
+        )
+        seconds = self.handoff.budget.timeout_seconds
+        timer = asyncio.timeout(seconds)
+        started = asyncio.get_running_loop().time()
         try:
             with trace:
-                async with asyncio.timeout(self.handoff.budget.timeout_seconds):
-                    return await SpecialistToolLoop(
-                        gateway,
-                        self,
-                        max_steps=self.max_steps,
-                        max_tool_calls=self.max_calls,
-                    ).run(timeout_seconds=self.handoff.budget.timeout_seconds)
+                async with timer:
+                    result = await loop.run(timeout_seconds=seconds)
+            stop = loop.budget_stop
         except TimeoutError:
-            return await self.fallback("SPECIALIST_TIMEOUT")
+            result = await self.fallback("SPECIALIST_TIMEOUT")
+            stop = (
+                BudgetStop(
+                    code="SPECIALIST_TIMEOUT_MS",
+                    limit=seconds * 1000,
+                    used=int((asyncio.get_running_loop().time() - started) * 1000),
+                )
+                if timer.expired()
+                else None
+            )
+        if stop is not None and result.status == AgentRunStatus.FAILED:
+            stop = stop.model_copy(
+                update={
+                    "estimated_token_charges": self.estimated_token_charges,
+                    "charged_input_tokens": self.input_used,
+                    "charged_output_tokens": self.output_used,
+                    "model_attempt_limit": self.max_steps,
+                    "tool_call_limit": self.max_calls,
+                }
+            )
+            result = result.model_copy(update={"budget_stop": stop})
+        return result
 
     async def authorize(
         self, action: str = "work.answer_question", tool: str | None = None
@@ -449,9 +474,18 @@ class WorkInvestigation:
         total = self.handoff.budget.max_total_tokens
         if total is None:
             return request
-        available = total - self.input_used - self.output_used - _input_bound(request)
+        bound = _input_bound(request)
+        available = total - self.input_used - self.output_used - bound
         if available <= 0:
-            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
+            raise SpecialistLoopStop(
+                "WORK_MODEL_BUDGET_EXHAUSTED",
+                budget_stop=BudgetStop(
+                    code="TOTAL_TOKENS",
+                    limit=total,
+                    used=self.input_used + self.output_used,
+                    requested=bound + 1,
+                ),
+            )
         return request.model_copy(
             update={"max_output_tokens": min(available, self.handoff.budget.max_output_tokens)}
         )
@@ -563,7 +597,18 @@ class WorkInvestigation:
         if self.handoff.budget.max_total_tokens is None:
             output = min(1600, output)
         if output <= 0:
-            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
+            total = self.handoff.budget.max_total_tokens
+            raise SpecialistLoopStop(
+                "WORK_MODEL_BUDGET_EXHAUSTED",
+                budget_stop=BudgetStop(
+                    code="TOTAL_TOKENS" if total is not None else "OUTPUT_TOKENS",
+                    limit=total if total is not None else self.handoff.budget.max_output_tokens,
+                    used=self.input_used + self.output_used
+                    if total is not None
+                    else self.output_used,
+                    requested=1,
+                ),
+            )
         repair = (
             (
                 ToolItem(
@@ -918,16 +963,27 @@ class WorkInvestigation:
         self, step: int, attempt: int, request: ToolModelRequest[WorkLoopFinal | InvestigationFinal]
     ) -> tuple[int, int]:
         bound = _input_bound(request)
-        if (
-            self.attempts >= self.max_steps
-            or (
-                self.handoff.budget.max_total_tokens is not None
-                and self.input_used + self.output_used + bound + (request.max_output_tokens or 0)
-                > self.handoff.budget.max_total_tokens
+        budget = self.handoff.budget
+        used = self.input_used + self.output_used
+        requested = bound + (request.max_output_tokens or 0)
+        stop = None
+        if self.attempts >= self.max_steps:
+            stop = BudgetStop(
+                code="MODEL_ATTEMPTS", limit=self.max_steps, used=self.attempts, requested=1
             )
-            or self.input_used + bound > self.handoff.budget.max_input_tokens
-        ):
-            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
+        elif budget.max_total_tokens is not None and used + requested > budget.max_total_tokens:
+            stop = BudgetStop(
+                code="TOTAL_TOKENS", limit=budget.max_total_tokens, used=used, requested=requested
+            )
+        elif self.input_used + bound > budget.max_input_tokens:
+            stop = BudgetStop(
+                code="INPUT_TOKENS",
+                limit=budget.max_input_tokens,
+                used=self.input_used,
+                requested=bound,
+            )
+        if stop is not None:
+            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED", budget_stop=stop)
         self.attempts += 1
         self.sent_skill_refs.append(self._prepared_refs)
         assert request.max_output_tokens is not None
@@ -943,26 +999,31 @@ class WorkInvestigation:
         if usage is None and safe_code == "MODEL_RATE_LIMITED":
             # A rejected request still spends an attempt, but was not admitted for generation.
             return
+        if usage is None:
+            self.estimated_token_charges += 1
         input_tokens, output_tokens = (
             receipt if usage is None else (usage.input_tokens, usage.output_tokens)
         )
         self.input_used += input_tokens
         self.output_used += output_tokens
-        if (
-            self.input_used > self.handoff.budget.max_input_tokens
-            or (
-                self.handoff.budget.max_total_tokens is None
-                and self.output_used > self.handoff.budget.max_output_tokens
+        budget = self.handoff.budget
+        used = self.input_used + self.output_used
+        stop = None
+        if self.input_used > budget.max_input_tokens:
+            stop = BudgetStop(
+                code="INPUT_TOKENS", limit=budget.max_input_tokens, used=self.input_used
             )
-            or (
-                self.handoff.budget.max_total_tokens is not None
-                and (
-                    self.input_used + self.output_used > self.handoff.budget.max_total_tokens
-                    or output_tokens > receipt[1]
+        elif budget.max_total_tokens is None:
+            if self.output_used > budget.max_output_tokens:
+                stop = BudgetStop(
+                    code="OUTPUT_TOKENS", limit=budget.max_output_tokens, used=self.output_used
                 )
-            )
-        ):
-            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED")
+        elif used > budget.max_total_tokens:
+            stop = BudgetStop(code="TOTAL_TOKENS", limit=budget.max_total_tokens, used=used)
+        elif output_tokens > receipt[1]:
+            stop = BudgetStop(code="REQUEST_OUTPUT_TOKENS", limit=receipt[1], used=output_tokens)
+        if stop is not None:
+            raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED", budget_stop=stop)
 
     async def stage_calls(self, step: int, calls: tuple[ToolCall, ...]) -> None:
         remaining = self.remaining_read_slots()
@@ -1196,7 +1257,12 @@ class WorkInvestigation:
         self, tool_id: str, call_id: str, arguments: dict[str, JsonValue]
     ) -> ToolExecutionResult:
         if self.calls >= self.max_calls:
-            raise SpecialistLoopStop("WORK_TOOL_BUDGET_EXHAUSTED")
+            raise SpecialistLoopStop(
+                "WORK_TOOL_BUDGET_EXHAUSTED",
+                budget_stop=BudgetStop(
+                    code="TOOL_CALLS", limit=self.max_calls, used=self.calls, requested=1
+                ),
+            )
         self.calls += 1
         receipt = str(uuid5(self.run_id, call_id))
         try:
@@ -1211,8 +1277,11 @@ class WorkInvestigation:
                     idempotency_key=f"{self.handoff.idempotency_key}:{receipt}",
                 )
             )
-        except BudgetError:
-            raise SpecialistLoopStop("WORK_TOOL_BUDGET_EXHAUSTED") from None
+        except BudgetError as error:
+            raise SpecialistLoopStop(
+                "WORK_TOOL_BUDGET_EXHAUSTED",
+                budget_stop=(error.budget_stop or BudgetStop(code="TOOL_RESERVATION_DENIED")),
+            ) from None
 
     def observe(self, item: EvidenceItem, reference: ContextReference) -> None:
         if item.resource_type == "PROJECT":

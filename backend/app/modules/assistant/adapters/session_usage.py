@@ -13,9 +13,10 @@ from app.modules.assistant.adapters.tool_loop_recorder import session_lease, ses
 from app.modules.assistant.application.session_service import fingerprint
 from app.modules.assistant.application.session_usage_service import RunUsageService
 from app.modules.assistant.domain.session import SessionError, SessionLease
-from app.modules.assistant.domain.session_usage import DIMENSIONS, JobClaim
+from app.modules.assistant.domain.session_usage import DIMENSIONS, JobClaim, UsageDenied
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.runtime.contracts import BudgetStop
 from work_management_ai.runtime.run_budget import (
     BudgetError,
     BudgetReceipt,
@@ -132,7 +133,18 @@ class PostgreSQLRunBudget:
         except SessionError as error:
             if str(error) not in {"BUDGET_EXHAUSTED", "ACTIVE_INTERVAL_EXPIRED"}:
                 raise
-            raise LedgerBudgetExhausted(str(error)) from None
+            denial = LedgerBudgetExhausted(str(error))
+            if isinstance(error, UsageDenied):
+                denial.budget_stop = BudgetStop.model_validate(
+                    {
+                        "code": f"LEDGER_{error.dimension.upper()}",
+                        "ledger_scope": "CHILD" if reservation.allocation_id is not None else "RUN",
+                        "limit": error.limit,
+                        "used": error.used,
+                        "requested": error.requested,
+                    }
+                )
+            raise denial from None
         return BudgetReceipt(
             scope=scope,
             lease=lease,

@@ -61,11 +61,29 @@ def add(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
     return {key: left[key] + right[key] for key in DIMENSIONS}
 
 
-def subtract_budget(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
+class UsageDenied(SessionError):
+    """Numeric snapshot taken under the ledger lock, before a rejected reservation."""
+
+    def __init__(self, dimension: str, limit: int, used: int, requested: int | None) -> None:
+        super().__init__(
+            "ACTIVE_INTERVAL_EXPIRED" if dimension == "interval_ms" else "BUDGET_EXHAUSTED"
+        )
+        self.dimension = dimension
+        self.limit = limit
+        self.used = used
+        self.requested = requested
+
+
+def subtract_budget(
+    left: dict[str, int], right: dict[str, int], *, limits: dict[str, int] | None = None
+) -> dict[str, int]:
     # Tokens are telemetry. Only capacity dimensions participate in admission.
     value = vector(**{key: left[key] - right[key] for key in BUDGET_CAPS})
-    if any(v < 0 for v in value.values()):
-        raise SessionError("BUDGET_EXHAUSTED")
+    for key in BUDGET_CAPS:
+        if value[key] < 0:
+            if limits is not None:
+                raise UsageDenied(key, limits[key], limits[key] - left[key], right[key])
+            raise SessionError("BUDGET_EXHAUSTED")
     return value
 
 

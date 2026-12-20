@@ -2,6 +2,7 @@
 
 from itertools import pairwise
 from typing import Any, cast
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -165,16 +166,20 @@ async def test_actual_usage_and_unreported_reservations_share_a_hard_limit() -> 
     assert loop.input_used + loop.output_used == 46200
     await loop.record_model_step((465799, 1), ModelUsage(465799, 1))
     assert loop.input_used + loop.output_used == 512000
-    with pytest.raises(SpecialistLoopStop, match="WORK_MODEL_BUDGET_EXHAUSTED"):
+    with pytest.raises(SpecialistLoopStop, match="WORK_MODEL_BUDGET_EXHAUSTED") as error:
         await loop.record_model_step((1, 1), ModelUsage(1, 0))
+    stop = error.value.budget_stop
+    assert stop and stop.code == "TOTAL_TOKENS"
+    assert (stop.used, stop.limit, stop.remaining) == (512001, 512000, 0)
 
 
 @pytest.mark.asyncio
 async def test_legacy_budget_keeps_separate_caps() -> None:
     loop, _ = checkout(resource="agent.v1_3_1.yaml")
     assert loop.remaining_tokens() == (24000, 4000)
-    with pytest.raises(SpecialistLoopStop, match="WORK_MODEL_BUDGET_EXHAUSTED"):
+    with pytest.raises(SpecialistLoopStop, match="WORK_MODEL_BUDGET_EXHAUSTED") as error:
         await loop.record_model_step((10000, 8000), ModelUsage(1, 4001))
+    assert error.value.budget_stop and error.value.budget_stop.code == "OUTPUT_TOKENS"
 
 
 @pytest.mark.parametrize("tool", ["work.read_project_dependencies", "work.read_project_blockers"])
@@ -272,3 +277,69 @@ async def test_criterion_lookup_rejects_task_reference_before_dispatch() -> None
     assert result.status == AgentRunStatus.COMPLETED
     assert str(model.step_requests[2].items).count("WORK_CRITERION_ID_REQUIRED") == 2
     assert len(reads.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_work_budget_records_effective_tool_limit_without_changing_wire_result() -> None:
+    loop, reads = checkout()
+    loop.max_calls = 1
+    calls = [
+        {
+            "name": name,
+            "call_id": str(i),
+            "arguments": {"project_id": str(reads.records.project.resource_id)},
+        }
+        for i, name in enumerate(("work__read_project_tasks", "work__read_project_blockers"))
+    ]
+    result = await loop.run(gateway({"tool_calls": calls}))
+    assert result.status == AgentRunStatus.FAILED and result.stop_reason == "BUDGET_EXHAUSTED"
+    stop = result.budget_stop
+    assert stop and stop.code == "TOOL_BATCH"
+    assert (stop.limit, stop.used, stop.remaining, stop.requested, stop.step) == (1, 0, 1, 2, 1)
+    assert (stop.charged_input_tokens, stop.charged_output_tokens) == (3900, 4900)
+    assert stop.model_attempt_limit == loop.max_steps and stop.tool_call_limit == 1
+    assert "budget_stop" not in result.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_request_output_overage_is_distinct_from_pooled_limit() -> None:
+    loop, _ = checkout()
+    with pytest.raises(SpecialistLoopStop) as error:
+        await loop.record_model_step((100, 80), ModelUsage(100, 81))
+    stop = error.value.budget_stop
+    assert stop and stop.code == "REQUEST_OUTPUT_TOKENS" and stop.used == 81
+    assert stop.remaining == 0 and stop.limit == 80
+
+
+@pytest.mark.asyncio
+async def test_work_denial_does_not_copy_gateway_error_text() -> None:
+    from work_management_ai.runtime.run_budget import BudgetError
+
+    loop, _ = checkout()
+    model = gateway(final("work__read_project_tasks"))
+
+    with patch.object(model, "generate_step", side_effect=BudgetError("private provider details")):
+        result = await loop.run(model)
+    assert result.budget_stop and result.budget_stop.code == "MODEL_RESERVATION_DENIED"
+    assert result.budget_stop.remaining is None
+    assert result.budget_stop.estimated_token_charges == 1
+    assert "private provider details" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_attempt_limit_and_input_reservation_are_distinct() -> None:
+    loop, _ = checkout()
+    await loop.run(gateway(final("work__read_project_tasks")))
+    request = await loop.prepare_step(1, (), (), None)
+    loop.attempts = loop.max_steps
+    with pytest.raises(SpecialistLoopStop) as exhausted:
+        await loop.reserve_model_step(1, 2, request)
+    stop = exhausted.value.budget_stop
+    assert stop and stop.code == "MODEL_ATTEMPTS" and stop.remaining == 0
+    legacy, _ = checkout(resource="agent.v1_3_1.yaml")
+    legacy.input_used = legacy.handoff.budget.max_input_tokens - 10
+    with pytest.raises(SpecialistLoopStop) as denied:
+        await legacy.reserve_model_step(1, 1, request)
+    stop = denied.value.budget_stop
+    assert stop and stop.code == "INPUT_TOKENS" and stop.remaining == 10
+    assert stop.requested and stop.requested > 10 and legacy.attempts == 0

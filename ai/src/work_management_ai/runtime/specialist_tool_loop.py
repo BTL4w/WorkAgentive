@@ -28,12 +28,16 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolSchema,
     validate_response_calls,
 )
-from work_management_ai.runtime.contracts import JsonValue
+from work_management_ai.runtime.contracts import BudgetStop, JsonValue
 from work_management_ai.runtime.run_budget import BudgetError, current_candidate_budget
 
 
 class SpecialistLoopStop(RuntimeError):
     """An expected terminal condition, identified by a safe application code."""
+
+    def __init__(self, code: str, *, budget_stop: BudgetStop | None = None) -> None:
+        super().__init__(code)
+        self.budget_stop = budget_stop
 
     @property
     def safe_code(self) -> str:
@@ -100,6 +104,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         self.max_tool_calls = max_tool_calls
         self.max_repairs = max_repairs
         self.normalize_arguments = normalize_arguments
+        self.budget_stop: BudgetStop | None = None
 
     async def run(
         self,
@@ -116,6 +121,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         candidate: OutputT | None = None,
     ) -> ResultT:
         """Run from a fresh or restored, fully settled decision boundary."""
+        self.budget_stop = None
         step = start_step
         attempt = start_attempt
         successful = list(successful_calls)
@@ -124,6 +130,9 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         now = asyncio.get_running_loop().time()
         limited = cutoff is not None and cutoff <= now + timeout_seconds
         if cutoff is not None and cutoff <= now:
+            self.budget_stop = BudgetStop(
+                code="INVESTIGATION_DEADLINE_MS", limit=0, used=0, step=step
+            )
             return await self.hooks.fallback("BUDGET_EXHAUSTED")
         timer = asyncio.timeout_at(cutoff if limited else now + timeout_seconds)
         try:
@@ -140,7 +149,12 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                             candidate = None
 
                     if step > self.max_steps:
-                        raise SpecialistLoopStop("BUDGET_EXHAUSTED")
+                        raise SpecialistLoopStop(
+                            "BUDGET_EXHAUSTED",
+                            budget_stop=BudgetStop(
+                                code="MODEL_STEPS", limit=self.max_steps, used=step - 1, requested=1
+                            ),
+                        )
                     try:
                         request, response = await self._call_model(
                             step, attempt, history, tool_repair_items, repair_hint
@@ -172,7 +186,18 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                     attempt = 1
         except SpecialistLoopStop as error:
             safe_code = error.safe_code
+            if error.budget_stop is not None:
+                self.budget_stop = error.budget_stop.model_copy(update={"step": step})
         except TimeoutError:
+            if timer.expired():
+                self.budget_stop = BudgetStop(
+                    code="INVESTIGATION_DEADLINE_MS" if limited else "SPECIALIST_TIMEOUT_MS",
+                    limit=int(
+                        1000 * (cutoff - now if limited and cutoff is not None else timeout_seconds)
+                    ),
+                    used=int(1000 * (asyncio.get_running_loop().time() - now)),
+                    step=step,
+                )
             safe_code = "BUDGET_EXHAUSTED" if limited and timer.expired() else "SPECIALIST_TIMEOUT"
         return await self.hooks.fallback(safe_code)
 
@@ -224,11 +249,21 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                 code = "BUDGET_EXHAUSTED" if isinstance(error, BudgetError) else "MODEL_UNAVAILABLE"
                 usage = error.usage if isinstance(error, ModelUnavailableError) else None
                 await self.hooks.record_model_step(receipt, usage, safe_code=code)
-                raise SpecialistLoopStop(code) from error
+                denial = (
+                    error.budget_stop or BudgetStop(code="MODEL_RESERVATION_DENIED")
+                    if isinstance(error, BudgetError)
+                    else None
+                )
+                raise SpecialistLoopStop(code, budget_stop=denial) from error
             else:
                 await self.hooks.record_model_step(receipt, response.usage)
                 return request, response
-        raise SpecialistLoopStop("BUDGET_EXHAUSTED")
+        raise SpecialistLoopStop(
+            "BUDGET_EXHAUSTED",
+            budget_stop=BudgetStop(
+                code="RETRY_ATTEMPTS", limit=2, used=first_attempt - 1, requested=1
+            ),
+        )
 
     def _call_key(self, call: ToolCall, schemas: dict[str, ToolSchema]) -> tuple[str, str]:
         schema = schemas[call.name]
@@ -263,7 +298,15 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                 pending.append(call)
                 seen.add(key)
         if len(pending) > remaining:
-            raise SpecialistLoopStop("BUDGET_EXHAUSTED")
+            raise SpecialistLoopStop(
+                "BUDGET_EXHAUSTED",
+                budget_stop=BudgetStop(
+                    code="TOOL_BATCH",
+                    limit=self.max_tool_calls,
+                    used=self.max_tool_calls - remaining,
+                    requested=len(pending),
+                ),
+            )
         executed = await self._execute_calls(step, tuple(pending))
         observations = {
             call.call_id: outcome for call, outcome in zip(pending, executed, strict=True)

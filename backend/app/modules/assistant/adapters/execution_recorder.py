@@ -660,6 +660,15 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                             "iterations": result.iterations_used,
                             "tool_calls": result.tool_calls_used,
                             "model_attempts": result.model_attempts_used,
+                            **(
+                                {
+                                    "budget_stop": result.budget_stop.model_dump(
+                                        mode="json", exclude_none=True
+                                    )
+                                }
+                                if result.budget_stop is not None
+                                else {}
+                            ),
                         },
                     )
             await transaction.repository.finish_agent_run(run=updated)
