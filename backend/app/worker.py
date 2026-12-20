@@ -522,6 +522,7 @@ async def _run_worker_with_tracing(
         SqlAlchemyExplicitAssignmentTransactionFactory(session_factory)
     )
     work_tool_backend = WorkToolExecutor(
+        evidence_transactions=assistant_transaction_factory,
         blocker_service=BlockerService(SqlAlchemyBlockerTransactions(session_factory)),
         actor_resolver=actor_resolver,
         tool_registry=tool_registry,

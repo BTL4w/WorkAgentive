@@ -62,6 +62,7 @@ class WorkReadCoverage(_StrictFrozenModel):
     """A single page at read time. Never an aggregate or an authorization token."""
 
     tool: Literal[
+        "work.recall_evidence",
         "work.search_tasks",
         "work.read_project_tasks",
         "work.read_my_tasks",

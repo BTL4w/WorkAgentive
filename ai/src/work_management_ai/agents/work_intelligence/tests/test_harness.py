@@ -1633,3 +1633,95 @@ def test_work_evidence_contract_caps_even_small_records() -> None:
     assert select_fallback_records(rows) == rows[:64]
     with pytest.raises(ValueError):
         select_fallback_records(rows, limit=65)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("widen", [False, True])
+async def test_recall_respects_pinned_task_and_preserves_observation(widen: bool) -> None:
+    actor = _actor()
+    legacy = _handoff(actor, question="What was its status?")
+    project = uuid4()
+    task = _evidence("TASK", fields={"project_id": str(project), "status": "TO_DO"})
+    ref = ContextReference(
+        reference_id=uuid4(),
+        organization_id=actor.organization_id,
+        resource_type="TASK",
+        resource_id=task.resource_id,
+        version=1,
+        observed_at=_NOW,
+    )
+    goal = AgentHandoffV2.model_validate(
+        {
+            **legacy.model_dump(
+                exclude={"schema_version", "typed_input", "objective", "capability"}
+            ),
+            "target_agent_version": "1.3.1",
+            "locale": "en",
+            "timezone": "UTC",
+            "source_turn_ref": uuid4(),
+            "context_references": (ref,),
+            "brief": DelegationBrief(objective=legacy.objective, expected_result="Verified status"),
+        }
+    )
+
+    class Actors:
+        async def resolve(self, reference: ActorReference) -> ResolvedActorContext:
+            return ResolvedActorContext(**reference.model_dump(), role="MANAGER", is_active=True)
+
+    class Access:
+        async def verify(self, handoff: AgentHandoffV2) -> None:
+            assert handoff.context_references == (ref,)
+
+    gateway = MockModelGateway(
+        fixtures={
+            "work_intelligence.en.step:1": {
+                "tool_call": {
+                    "call_id": "history",
+                    "name": "work__recall_evidence",
+                    "arguments": {
+                        "scope_type": "PROJECT" if widen else "TASK",
+                        "scope_id": str(project if widen else task.resource_id),
+                        "resource_type": "TASK",
+                        "page": 1,
+                    },
+                }
+            },
+            "work_intelligence.en.step:2": {
+                "final": {
+                    "question_kind": "TASK_DETAIL",
+                    "claims": []
+                    if widen
+                    else [
+                        {
+                            "text": "Pending",
+                            "evidence_ids": [task.evidence_id],
+                            "assertions": [
+                                {
+                                    "evidence_id": task.evidence_id,
+                                    "field": "status",
+                                    "value_json": '"TO_DO"',
+                                }
+                            ],
+                        }
+                    ],
+                    "clarification_question": "Which project?" if widen else None,
+                    "requested_handoff": None,
+                }
+            },
+        }
+    )
+    executor = RecordingToolExecutor({"work.recall_evidence": _tool_result(task)})
+    result = await WorkIntelligenceHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        native_gateway=gateway,
+        tool_executor=executor,
+        actor_resolver=Actors(),
+        goal_access=Access(),
+    ).run(goal)
+    assert any(t.reference == "work.recall_evidence@1" for t in gateway.step_requests[0].tools)
+    if widen:
+        assert not executor.requests and not result.evidence
+    else:
+        assert [req.tool_id for req in executor.requests] == ["work.recall_evidence"]
+        assert _output(result).evidence == (task,)
+        assert _output(result).read_coverage[0].tool == "work.recall_evidence"

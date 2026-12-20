@@ -32,6 +32,8 @@ from work_management_ai.agents.work_intelligence.skills import AnswerWorkQuestio
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
+    RECALL_WORK_MANIFEST,
+    RECALL_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
     WORK_TOOL_LOOP_VERSION,
     WorkInvestigation,
@@ -71,6 +73,7 @@ _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _WORK_MANIFESTS = {
     WORK_TOOL_LOOP_VERSION: WORK_TOOL_LOOP_MANIFEST,
     INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
     SKILL_WORK_VERSION: SKILL_WORK_MANIFEST,
 }
 _TOOL_PACKAGES = {

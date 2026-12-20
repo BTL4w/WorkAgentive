@@ -278,7 +278,7 @@ def test_investigation_prompt_is_opt_in_and_survives_rollback(actor: Authenticat
         (p.reference, p.version)
         for p in trial.specialist_versions
         if p not in normal.specialist_versions
-    ] == [("work_intelligence", "1.3.0")]
+    ] == [("work_intelligence", "1.3.1")]
     assert default.select(actor, verified_action=False, continuation_source=trial) == trial
     earlier = old_trial.model_copy(update={"prompt_version": "orchestrator-tool-loop.v14"})
     assert default.resolve_saved(earlier) == earlier
@@ -306,7 +306,10 @@ def admission(demo_settings: Settings) -> DriverAdmission:
 
 
 @pytest.fixture
-def old_pin_json(admission: DriverAdmission, actor: AuthenticatedActor) -> dict[str, Any]:
+def old_pin_json(demo_settings: Settings, actor: AuthenticatedActor) -> dict[str, Any]:
+    admission = DriverAdmission(
+        demo_settings, build_candidate_artifacts(), demo_release_id=WORK_AUTO_RELEASE
+    )
     old = admission.select(actor, verified_action=False, continuation_source=None)
     assert old and old.contract_version == "2.0"
     # Byte-for-byte v16 / Work 1.3 pin from before the Specialist release contract.
@@ -548,7 +551,7 @@ def test_worker_retains_old_versions_and_keeps_work_skills_out_of_orchestrator(
     with pytest.raises(AgentRegistryError):
         old.resolve(AgentId.WORK_INTELLIGENCE, "1.4.0")
     worker, _ = build_worker_registry(activation, work_skill_candidate=True)
-    for version in ("1.1.0", "1.2.0", "1.3.0"):
+    for version in ("1.1.0", "1.2.0", "1.3.0", "1.3.1"):
         assert worker.resolve(AgentId.WORK_INTELLIGENCE, version) == old.resolve(
             AgentId.WORK_INTELLIGENCE, version
         )

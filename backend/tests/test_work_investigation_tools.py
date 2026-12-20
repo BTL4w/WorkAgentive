@@ -1,7 +1,7 @@
 """Work 1.3 reads are scoped, bounded and verifiable."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -46,7 +46,11 @@ class Fixture:
         self.blockers = AsyncMock()
         resolver = AsyncMock()
         resolver.resolve.return_value = self.actor
+        self.history = AsyncMock()
+        transactions = MagicMock()
+        transactions.return_value.__aenter__.return_value.repository = self.history
         self.executor = WorkToolExecutor(
+            evidence_transactions=transactions,
             actor_resolver=resolver,
             tool_registry=build_agent_registry()[1],
             blocker_service=self.blockers,
@@ -192,3 +196,87 @@ async def test_revoked_resources_do_not_reveal_counts_or_versions() -> None:
         assert not result.typed_output.get("next_page")
     f.tasks.list_tasks.assert_not_called()
     f.planning.dependency_graph.assert_not_called()
+
+
+def _stored(f: Fixture, result: ToolExecutionResult) -> SimpleNamespace:
+    return SimpleNamespace(
+        organization_id=f.actor.organization_id,
+        typed_output=result.typed_output,
+        context_references=[ref.model_dump(mode="json") for ref in result.evidence],
+    )
+
+
+@pytest.mark.asyncio
+async def test_recall_pages_omissions_first_and_rechecks_fields() -> None:
+    f = Fixture()
+    tasks = [SimpleNamespace(**{**vars(f.task), "id": uuid4(), "title": str(i)}) for i in range(7)]
+    other = SimpleNamespace(**{**vars(f.task), "id": uuid4(), "project_id": uuid4()})
+    f.tasks.list_tasks.return_value = SimpleNamespace(items=[*tasks, other], total=8)
+    snapshot = await f.call("read_project_tasks", project_id=str(f.project))
+    kept = frozenset(f"TASK:{t.id}:1" for t in tasks[:6])
+    f.history.recent_work_reads.return_value = [(_stored(f, snapshot), kept)] * 2
+
+    def by_id(**kw: object) -> SimpleNamespace:
+        return next(t for t in tasks if t.id == kw["task_id"])
+
+    f.tasks.get_task.side_effect = by_id
+    args: dict[str, JsonValue] = dict(
+        scope_type="PROJECT", scope_id=str(f.project), resource_type="TASK"
+    )
+    first = await f.call("recall_evidence", **args)
+    assert first.typed_output["next_page"] == 2
+    assert first.evidence == (snapshot.evidence[6], *snapshot.evidence[:4])
+    tasks[4].version += 1
+    tasks[5].title = "changed without version bump"
+    second = await f.call("recall_evidence", **args, page=2)
+    assert not second.evidence and second.typed_output["resolution"] == "NOT_FOUND"
+    assert f.tasks.list_tasks.await_count == 1
+    before = f.history.recent_work_reads.await_count
+    assert (
+        await f.call("recall_evidence", **args, membership_id=str(uuid4()))
+    ).status == "REJECTED"
+    assert f.history.recent_work_reads.await_count == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["DEPENDENCY", "BLOCKER"])
+async def test_recall_keeps_authorized_bundles_only(kind: str) -> None:
+    f = Fixture()
+    other = SimpleNamespace(**{**vars(f.task), "id": uuid4()})
+    edge = SimpleNamespace(
+        id=uuid4(), version=1, predecessor_task_id=other.id, successor_task_id=f.task.id
+    )
+
+    def endpoint(**kw: object) -> SimpleNamespace:
+        return f.task if kw["task_id"] == f.task.id else other
+
+    f.tasks.get_task.side_effect = endpoint
+    f.planning.dependency_graph.return_value = ((edge,), False, False)
+    f.planning.get_dependency.return_value = edge
+    graph = await f.call("read_dependency_graph", task_id=str(f.task.id), direction="BOTH")
+    blocker = SimpleNamespace(
+        id=uuid4(),
+        task_id=f.task.id,
+        text="Bank",
+        status="OPEN",
+        version=1,
+        severity="HIGH",
+        archived=False,
+    )
+    f.blockers.investigate.return_value = ((blocker, ()),)
+    blocked = await f.call("read_blockers", task_id=str(f.task.id))
+    f.history.recent_work_reads.return_value = [
+        (_stored(f, r), frozenset[str]()) for r in (blocked, graph)
+    ]
+    args: dict[str, JsonValue] = dict(
+        scope_type="TASK", scope_id=str(f.task.id), resource_type=kind
+    )
+    result = await f.call("recall_evidence", **args)
+    assert result.evidence[0].resource_type == kind
+    assert len(result.evidence) == (3 if kind == "DEPENDENCY" else 2)
+    assert f.task.id in {ref.resource_id for ref in result.evidence}
+    f.task.version += 1
+    assert not (await f.call("recall_evidence", **args)).evidence
+    f.task.version -= 1
+    f.history.recent_work_reads.return_value[-1][0].organization_id = uuid4()
+    assert not (await f.call("recall_evidence", **args)).evidence

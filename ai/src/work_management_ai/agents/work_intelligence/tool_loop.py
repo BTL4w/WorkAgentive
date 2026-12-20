@@ -89,8 +89,11 @@ from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersIn
 from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
 from work_management_ai.tools.work.read_project_tasks.contracts import ReadProjectTasksInput
+from work_management_ai.tools.work.recall_evidence.contracts import RecallEvidenceInput
 from work_management_ai.tools.work.search_tasks.contracts import SearchTasksInput
 
+RECALL_WORK_VERSION = "1.3.1"
+RECALL_WORK_MANIFEST = "agent.v1_3_1.yaml"
 INVESTIGATION_WORK_VERSION = "1.3.0"
 INVESTIGATION_WORK_MANIFEST = "agent.v1_3.yaml"
 WORK_TOOL_LOOP_VERSION = "1.2.0"
@@ -98,7 +101,7 @@ WORK_TOOL_LOOP_MANIFEST = "agent.v1_2.yaml"
 
 
 def is_investigation_version(version: str) -> bool:
-    return version in (INVESTIGATION_WORK_VERSION, SKILL_WORK_VERSION)
+    return version in (INVESTIGATION_WORK_VERSION, RECALL_WORK_VERSION, SKILL_WORK_VERSION)
 
 
 class _ResourceRead(BaseModel):
@@ -113,6 +116,7 @@ class _MyTasksRead(ReadMyTasksInput):
 
 
 _READS = (
+    ("work.recall_evidence", "work.recall_evidence", RecallEvidenceInput),
     ("work.read_blockers", "work.read_blockers", ReadBlockersInput),
     ("work.read_dependency_graph", "work.read_dependency_graph", ReadDependencyGraphInput),
     ("work.search_tasks", "work.search_tasks", SearchTasksInput),
@@ -174,6 +178,8 @@ _INVESTIGATION_SYSTEM = agent_system_prompt(_INVESTIGATION_READS + _ANSWER)
 
 
 def resolved_read_action(tool_id: str, arguments: dict[str, JsonValue]) -> str:
+    if tool_id == "work.recall_evidence":
+        return "work.read_task" if arguments.get("scope_type") == "TASK" else "work.read_project"
     if tool_id == "work.read_my_tasks":
         return tool_id
     if tool_id in {"work.read_project_tasks", "work.search_tasks"}:
@@ -451,7 +457,8 @@ class WorkInvestigation:
             tools = tuple(
                 schema
                 for schema in self.declarations.values()
-                if schema.reference != "risk.read@1" or remaining >= 2
+                if (schema.reference != "risk.read@1" or remaining >= 2)
+                and (schema.reference != "work.recall_evidence@1" or self._recall_targets())
             )
         elif graph and self.attempts + 1 == self.max_steps and not repair_hint:
             # The parent can synthesize verified records after the last read. Offer only
@@ -501,6 +508,15 @@ class WorkInvestigation:
             model_policy=self.manifest.runtime.model_policy,
         )
         remaining_input = self.handoff.budget.max_input_tokens - self.input_used
+        # Historical evidence is optional. Preserve room for live verification first.
+        if (
+            any(t.reference == "work.recall_evidence@1" for t in tools)
+            and _input_bound(request) > remaining_input
+        ):
+            tools = tuple(t for t in tools if t.reference != "work.recall_evidence@1")
+            request = request.model_copy(
+                update={"tools": tools, "parallel_tool_calls": bool(tools)}
+            )
         hint = ""
         if (
             not graph
@@ -886,6 +902,7 @@ class WorkInvestigation:
             )
             self.observe(item, context_reference(item, self.handoff.actor, fingerprint=fingerprint))
         if is_investigation_version(self.manifest.agent.version) and tool_id in (
+            "work.recall_evidence",
             "work.read_project_tasks",
             "work.search_tasks",
             "work.read_dependency_graph",
@@ -922,8 +939,30 @@ class WorkInvestigation:
             succeeded=True,
         )
 
+    def _recall_targets(self) -> set[tuple[str, str]]:
+        # Never widen a task-specific handoff to all observations of its project.
+        pinned = {
+            ("TASK", str(ref.resource_id))
+            for ref in self.handoff.context_references
+            if ref.resource_type.upper() == "TASK"
+        }
+        if pinned:
+            return pinned
+        projects = self.project_scope or self.observed_projects
+        return {("PROJECT", project) for project in projects} | {
+            ("TASK", str(row.resource_id))
+            for row in self.evidence.values()
+            if row.resource_type == "TASK"
+            and (not projects or str(row.fields.get("project_id")) in projects)
+        }
+
     def target_in_scope(self, tool_id: str, arguments: dict[str, JsonValue]) -> bool:
         projects = self.project_scope or self.observed_projects
+        if tool_id == "work.recall_evidence":
+            return (
+                str(arguments.get("scope_type")),
+                str(arguments.get("scope_id")),
+            ) in self._recall_targets()
         if tool_id == "work.read_my_tasks":
             return not projects
         if tool_id == "risk.read":
@@ -1217,6 +1256,12 @@ class WorkInvestigation:
             coverage = self.coverage({item.evidence_id for item in output.evidence})
             limits = list(output.limitations)
             vi = self.handoff.locale == "vi"
+            if any(page.tool == "work.recall_evidence" for page in coverage):
+                limits.append(
+                    "Bằng chứng lấy lại chỉ bao gồm các bản ghi đã đọc và xác minh lại."
+                    if vi
+                    else "Recalled evidence covers only previously observed and revalidated rows."
+                )
             if any(page.tool == "work.read_dependency_graph" for page in coverage):
                 limits.append(
                     "Đồ thị chỉ bao phủ hướng, độ sâu và trang đã đọc. Không thể kết luận "

@@ -1,0 +1,24 @@
+schema_version: "1.0"
+name: work.recall_evidence
+version: "1.0.0"
+owner: work-intelligence
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER, EMPLOYEE]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.work.recall_evidence.contracts.RecallEvidenceInput
+output_contract: work_management_ai.agents.work_intelligence.contracts.ReadToolEnvelope
+timeout_seconds: 5
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
+description: >-
+  Recover previously read Work evidence from this conversation for an observed Project
+  or Task. Use for follow-ups and evidence omitted from an earlier handoff.
+  Returns revalidated records with original timestamps, omitted records first, then
+  recent ones. Follow next_page with the same filters. A Task scope covers that task
+  and its direct links or blockers. Partial history cannot establish totals, absence
+  or new changes. For gaps or NOT_FOUND use the relevant live read. Read only.

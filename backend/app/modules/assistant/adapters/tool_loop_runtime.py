@@ -94,6 +94,8 @@ from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
+    RECALL_WORK_MANIFEST,
+    RECALL_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
 )
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
@@ -176,6 +178,10 @@ _NATIVE_SPECIALIST_MANIFESTS = {
     AgentId.RETRIEVE: RETRIEVE_TOOL_LOOP_MANIFESTS[RETRIEVE_LIVE_VERSION],
     AgentId.RISK: RISK_TOOL_LOOP_MANIFEST,
     AgentId.WORK_INTELLIGENCE: WORK_TOOL_LOOP_MANIFEST,
+}
+_INVESTIGATION_MANIFESTS = {
+    INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
 }
 _PREVIOUS_SPECIALIST_MANIFESTS = {
     (AgentId.RETRIEVE, "1.1.0"): _RETRIEVE_V1_1_RESOURCE,
@@ -263,9 +269,8 @@ def register_candidate_specialists(
         registry.register_resource(f"work_management_ai.agents.{identifier.value}", resource)
     if retrieval_enabled:
         registry.register_resource(_RETRIEVE_PACKAGE, _RETRIEVE_V1_1_RESOURCE)
-    registry.register_resource(
-        "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
-    )
+    for work_resource in _INVESTIGATION_MANIFESTS.values():
+        registry.register_resource("work_management_ai.agents.work_intelligence", work_resource)
     if work_skill_candidate:
         registry.register_resource(*WORK_AGENT_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
@@ -303,7 +308,7 @@ class DriverAdmission:
         *,
         planning_version: str | None = None,
         previous_specialists: frozenset[tuple[AgentId, str]] = frozenset(),
-        investigation_work: bool = False,
+        investigation_work: str | None = None,
         prompt_version: str = PROMPT_VERSION,
         release_id: str | None = None,
     ) -> PinnedDriver:
@@ -340,7 +345,8 @@ class DriverAdmission:
             overrides[AgentId.WORK_INTELLIGENCE.value] = WORK_AGENT_PIN
         elif investigation_work:
             manifest = load_agent_manifest_resource(
-                "work_management_ai.agents.work_intelligence", INVESTIGATION_WORK_MANIFEST
+                "work_management_ai.agents.work_intelligence",
+                _INVESTIGATION_MANIFESTS[investigation_work],
             )
             overrides[AgentId.WORK_INTELLIGENCE.value] = VersionPin(
                 reference=manifest.agent.id.value,
@@ -383,12 +389,12 @@ class DriverAdmission:
             for identifier, version in _PREVIOUS_SPECIALIST_MANIFESTS
             if saved_versions.get(identifier.value) == version
         )
+        work = saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
         planning = saved_versions.get(AgentId.PLANNING.value)
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or pin != self._pin(
             planning_version=planning if planning in ADAPTIVE_PLANNING_MANIFESTS else None,
             previous_specialists=previous_specialists,
-            investigation_work=saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
-            == INVESTIGATION_WORK_VERSION,
+            investigation_work=work if work and work in _INVESTIGATION_MANIFESTS else None,
             prompt_version=pin.prompt_version,
             release_id=pin.skill_release.release_id if pin.skill_release else None,
         ):
@@ -452,7 +458,10 @@ class DriverAdmission:
                 pass
         return self._pin(
             planning_version=planning_version,
-            investigation_work=investigation,
+            # Keep the Skill experiment's original comparison arm reproducible.
+            investigation_work=(INVESTIGATION_WORK_VERSION if release_id else RECALL_WORK_VERSION)
+            if investigation
+            else None,
             prompt_version=INVESTIGATION_PROMPT_VERSION if investigation else PROMPT_VERSION,
         )
 

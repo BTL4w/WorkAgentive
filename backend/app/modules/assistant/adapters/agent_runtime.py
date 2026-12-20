@@ -128,6 +128,7 @@ _TOOL_RESOURCES = (
     ("work_management_ai.tools.work.read_my_tasks", "tool.yaml"),
     ("work_management_ai.tools.work.search_tasks", "tool.yaml"),
     ("work_management_ai.tools.work.read_dependency_graph", "tool.yaml"),
+    ("work_management_ai.tools.work.recall_evidence", "tool.yaml"),
     ("work_management_ai.tools.work.read_blockers", "tool.yaml"),
     ("work_management_ai.tools.work.read_project_tasks", "tool.yaml"),
     ("work_management_ai.tools.specialist_retrieval", "tool.yaml"),

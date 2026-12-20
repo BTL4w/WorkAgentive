@@ -56,6 +56,7 @@ from work_management_ai.tools.work.read_project_tasks.contracts import (
     ReadProjectTasksOutput,
 )
 from work_management_ai.tools.work.read_resource.contracts import ReadResourceInput
+from work_management_ai.tools.work.recall_evidence.contracts import RecallEvidenceInput
 from work_management_ai.tools.work.search_tasks.contracts import SearchTasksInput
 from work_management_ai.tracing import trace_span
 
@@ -226,6 +227,7 @@ class RecordingToolExecutor:
                     "automation.preview",
                     "reporting.read",
                     "reporting.chat",
+                    "work.recall_evidence",
                     "work.search_tasks",
                     "work.read_dependency_graph",
                     "work.read_blockers",
@@ -373,6 +375,7 @@ class WorkToolExecutor:
         planning_service: ManualPlanningService,
         blocker_service: BlockerService | None = None,
         project_progress: ProjectProgressReader | None = None,
+        evidence_transactions: AssistantTransactionFactory | None = None,
     ) -> None:
         self._actor_resolver = actor_resolver
         self._registry = tool_registry
@@ -381,6 +384,7 @@ class WorkToolExecutor:
         self._planning = planning_service
         self._blockers = blocker_service
         self._project_progress = project_progress
+        self._evidence_transactions = evidence_transactions
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
         major = request.tool_version.split(".", maxsplit=1)[0]
@@ -394,6 +398,8 @@ class WorkToolExecutor:
             return self._rejected("ACTOR_CONTEXT_UNAVAILABLE")
         if actor.role.value not in registered.manifest.roles:
             return self._rejected("TOOL_NOT_ALLOWED")
+        if request.tool_id == "work.recall_evidence":
+            return await self._recall(actor, request)
         if request.tool_id == "work.read_my_tasks":
             return await self._read_my_tasks(actor, request)
         if request.tool_id == "work.read_resource":
@@ -405,6 +411,99 @@ class WorkToolExecutor:
         if request.tool_id in {"work.read_project_tasks", "work.search_tasks"}:
             return await self._read_project_tasks(actor, request)
         return self._rejected("TOOL_NOT_ALLOWED")
+
+    async def _recall(
+        self, actor: AuthenticatedActor, request: ToolExecutionRequest
+    ) -> ToolExecutionResult:
+        if self._evidence_transactions is None:
+            return self._rejected("TOOL_NOT_ALLOWED")
+        try:
+            query = RecallEvidenceInput.model_validate(request.typed_input)
+        except ValueError:
+            return self._rejected("TOOL_INPUT_INVALID")
+        try:
+            if query.scope_type == "PROJECT":
+                await self._projects.get_project(actor=actor, project_id=query.scope_id)
+                project_id = query.scope_id
+            else:
+                task = await self._tasks.get_task(actor=actor, task_id=query.scope_id)
+                project_id = task.project_id
+        except (ProjectNotFoundError, TaskNotFoundError):
+            return self._not_found(actor.organization_id)
+        async with self._evidence_transactions(actor) as tx:
+            reads = await tx.repository.recent_work_reads(
+                actor=actor, agent_run_id=request.agent_run_id
+            )
+        # Most recent observation wins. Never trust cached fields independently of
+        # the original reference, or refresh their observation time on replay.
+        records: dict[tuple[str, UUID], EvidenceItem] = {}
+        omitted: set[str] = set()
+        for read, returned in reads:
+            try:
+                page = ReadToolEnvelope.model_validate(read.typed_output)
+                refs = tuple(ContextReference.model_validate(r) for r in read.context_references)
+            except ValueError:
+                continue
+            if (
+                read.organization_id != actor.organization_id
+                or page.resolution != "UNIQUE"
+                or refs != self._evidence_refs(actor.organization_id, page.evidence)
+            ):
+                continue
+            for row in page.evidence:
+                key = row.resource_type, row.resource_id
+                if key not in records and row.resource_version is not None:
+                    records[key] = row
+                    if row.evidence_id not in returned:
+                        omitted.add(row.evidence_id)
+
+        tasks = {
+            str(r.resource_id): r
+            for r in records.values()
+            if r.resource_type == "TASK" and r.fields.get("project_id") == str(project_id)
+        }
+        bundles: list[tuple[EvidenceItem, ...]] = []
+        for row in records.values():
+            if row.resource_type != query.resource_type:
+                continue
+            if row.resource_type == "TASK":
+                ids = (str(row.resource_id),)
+            elif row.resource_type == "BLOCKER":
+                ids = (str(row.fields.get("task_id")),)
+            else:
+                ids = (
+                    str(row.fields.get("predecessor_task_id")),
+                    str(row.fields.get("successor_task_id")),
+                )
+            if query.scope_type == "TASK" and str(query.scope_id) not in ids:
+                continue
+            if all(key in tasks for key in ids):
+                bundles.append(
+                    (row,) if row.resource_type == "TASK" else (row, *(tasks[key] for key in ids))
+                )
+        bundles.sort(key=lambda group: group[0].evidence_id not in omitted)
+        # Page before verification to bound domain reads. Reject stale groups as a unit.
+        start = (query.page - 1) * 5
+        verified: dict[str, bool] = {}
+        visible: dict[str, EvidenceItem] = {}
+        for group in bundles[start : start + 5]:
+            for row, ref in zip(
+                group, self._evidence_refs(actor.organization_id, group), strict=True
+            ):
+                if row.evidence_id not in verified:
+                    verified[row.evidence_id] = await self.verify_reference(actor, ref)
+            if all(verified[item.evidence_id] for item in group):
+                visible.update((item.evidence_id, item) for item in group)
+        more = len(bundles) > start + 5
+        return self._work_result(
+            actor,
+            ReadToolEnvelope(
+                resolution="UNIQUE" if visible else "NOT_FOUND",
+                evidence=tuple(visible.values()),
+                next_page=query.page + 1 if more and query.page < 32 else None,
+                page_limited=more and query.page == 32,
+            ),
+        )
 
     async def _graph(
         self, actor: AuthenticatedActor, request: ToolExecutionRequest

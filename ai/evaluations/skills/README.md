@@ -81,3 +81,16 @@ Kiểm tra từ thư mục `ai` với `python -m pytest -q` trong môi trường
 | `investigation_pages_and_verified_sources` | Gói nhỏ giữ đủ 23 bản ghi. Khi nội dung blocker dài, gói vẫn vừa giới hạn byte và giữ hai đầu quan hệ. |
 | `evidence_fits_remaining_request` | Bộ đếm mô phỏng cho phép 12, 3 hoặc 0 bản ghi. Ca không có bộ đếm dùng giới hạn byte. Mỗi ca chỉ gọi Work một lần. |
 | `tight_view_restores_fields` | Khi bỏ lần xuất hiện đầu, lần sau vẫn cung cấp các trường dữ liệu gốc. |
+
+## Lấy lại bằng chứng trong cùng hội thoại
+
+Work 1.3.1 bổ sung `work.recall_evidence@1` cho lượt điều tra mới khi tổ chức bật tool loop và chế độ điều tra. Các phiên đã lưu giữ phiên bản cũ. Thử nghiệm Skill vẫn dùng Work 1.3.0 và 1.4.0.
+
+Work có thể gọi công cụ khi được giao việc lần nữa trong cùng lượt hoặc ở lượt sau. Mỗi lần gọi chọn một dự án hoặc task đã xác định và một loại bản ghi (`TASK`, `BLOCKER`, `DEPENDENCY`). Khi phạm vi được giao là task, Work chỉ được tra theo task đó. Runtime không tự nạp toàn bộ lịch sử. Nếu thiếu ngân sách đầu vào, runtime bỏ công cụ này trước để dành chỗ cho các công cụ đọc trực tiếp.
+
+- Nguồn là 64 lần đọc gốc thành công gần nhất còn được lưu của các lần chạy Work đã hoàn tất trong cùng tổ chức, thành viên và hội thoại. Kết quả lấy lại không trở thành nguồn mới.
+- Mỗi tài nguyên giữ lần quan sát mới nhất. Trong phạm vi đã chọn, ưu tiên bản ghi bị lược khỏi kết quả Work trả về, sau đó đến các bản ghi còn lại. Trong mỗi nhóm, lần đọc gần hơn đứng trước. Phần bị rút gọn riêng khi dựng đầu vào cho model không thay đổi thứ tự này.
+- Mỗi trang xét tối đa 5 bản ghi chính cùng các task liên quan. Runtime kiểm tra lại quyền, phiên bản và dữ liệu đối chiếu, giữ nguyên thời điểm quan sát. Nếu thiếu task đi kèm hoặc một phần của nhóm không còn hợp lệ, cả nhóm bị loại. Vì vậy trang có thể trống dù còn `next_page`. Giới hạn là 32 trang cho mỗi bộ lọc.
+- Dùng công cụ đọc trực tiếp khi cần dữ liệu mới, tổng số, xác nhận không có bản ghi hoặc khi lịch sử không đủ. Việc lấy lại bằng chứng vẫn tính vào ngân sách gọi công cụ.
+
+Kiểm thử tích hợp ở `backend/tests/test_work_recall_integration.py` cần PostgreSQL đã chạy migration và `RUN_POSTGRES_INTEGRATION=1`.

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
+from pydantic import JsonValue
 from sqlalchemy import case, func, select, text, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,6 +71,7 @@ from app.modules.planning_runs.domain.models import WorkflowEvent
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
 from app.modules.work.planning.assignment.adapters.database_models import TeamRequirementSetModel
 from work_management_ai.agents.orchestrator.contracts import PendingFollowup
+from work_management_ai.agents.work_intelligence.tool_loop import RECALL_WORK_VERSION
 from work_management_ai.runtime.context_exploration import ContextUseAccessPort
 from work_management_ai.runtime.contracts import AgentId
 from work_management_ai.workflows.planning.planning_review_signals import REVIEW_SIGNAL_RESOURCE
@@ -2311,6 +2313,104 @@ class PostgreSQLAssistantRepository:
         conversation.version += 1
         conversation.updated_at = now
         await self._session.flush()
+
+    async def recent_work_reads(
+        self, *, actor: AuthenticatedActor, agent_run_id: UUID
+    ) -> tuple[tuple[ToolInvocation, frozenset[str]], ...]:
+        """Scoped original reads paired with the IDs retained in each Work result."""
+        agent, run, turn = AgentRunModel, OrchestrationRunModel, AssistantTurnModel
+        conversation, tool = AssistantConversationModel, ToolInvocationModel
+        org, member = actor.organization_id, actor.membership_id
+        # The worker's running child is the only source of the conversation ID.
+        scoped = (
+            select(
+                agent.id.label("child"),
+                run.id.label("run_id"),
+                turn.conversation_id,
+                agent.status,
+                run.status.label("run_status"),
+                turn.status.label("turn_status"),
+                turn.created_at.label("turn_at"),
+            )
+            .select_from(agent)
+            .join(run, run.id == agent.orchestration_run_id)
+            .join(turn, turn.id == run.turn_id)
+            .join(conversation, conversation.id == turn.conversation_id)
+            .where(
+                agent.organization_id == org,
+                run.organization_id == org,
+                turn.organization_id == org,
+                conversation.organization_id == org,
+                run.actor_membership_id == member,
+                turn.actor_membership_id == member,
+                conversation.owner_membership_id == member,
+                conversation.status == ConversationStatus.ACTIVE.value,
+                agent.agent_id == AgentId.WORK_INTELLIGENCE.value,
+                live_payload(agent, "agent_runs"),
+                live_payload(run, "orchestration_runs"),
+                live_payload(turn, "assistant_turns"),
+            )
+        )
+        current = scoped.where(
+            agent.id == agent_run_id,
+            agent.agent_version == RECALL_WORK_VERSION,
+            agent.status == "RUNNING",
+            run.status == "RUNNING",
+            turn.status == "RUNNING",
+            active_actor_scope(actor),
+        ).cte()
+        # Prior turns must have finished successfully. Same-turn delegations share a run.
+        prior = scoped.where(
+            turn.conversation_id == select(current.c.conversation_id).scalar_subquery(),
+            agent.status == "COMPLETED",
+        ).cte()
+        rows = await self._session.execute(
+            select(tool, agent.typed_output["typed_output"]["evidence"])
+            .select_from(tool)
+            .join(agent, agent.id == tool.agent_run_id)
+            .join(prior, prior.c.child == agent.id)
+            .join(current, current.c.conversation_id == prior.c.conversation_id)
+            .where(
+                tool.organization_id == org,
+                agent.organization_id == org,
+                (prior.c.run_id == current.c.run_id)
+                | (
+                    (prior.c.turn_at < current.c.turn_at)
+                    & (prior.c.turn_status == "COMPLETED")
+                    & (prior.c.run_status == "COMPLETED")
+                ),
+                tool.status == "SUCCEEDED",
+                tool.tool_version == "1.0.0",
+                tool.tool_id.in_(
+                    (
+                        "work.read_resource",
+                        "work.read_project_tasks",
+                        "work.read_my_tasks",
+                        "work.search_tasks",
+                        "work.read_dependency_graph",
+                        "work.read_blockers",
+                    )
+                ),
+                tool.typed_output.is_not(None),
+                tool.completed_at.is_not(None),
+                live_payload(tool, "tool_invocations"),
+            )
+            .order_by(tool.completed_at.desc(), tool.id.desc())
+            .limit(64)
+        )
+        return tuple(
+            (
+                _tool_invocation(read),
+                frozenset(
+                    evidence_id
+                    for row in cast(list[JsonValue], retained)
+                    if isinstance(row, dict)
+                    and isinstance(evidence_id := row.get("evidence_id"), str)
+                ),
+            )
+            for read, retained in rows
+            if isinstance(retained, list)
+        )
 
     async def get_tool_invocation(
         self, *, organization_id: UUID, agent_run_id: UUID, dedupe_key: str

@@ -274,6 +274,10 @@ class AssistantRepository(Protocol):
         dedupe_key: str,
     ) -> None: ...
 
+    async def recent_work_reads(
+        self, *, actor: AuthenticatedActor, agent_run_id: UUID
+    ) -> tuple[tuple[ToolInvocation, frozenset[str]], ...]: ...
+
     async def get_tool_invocation(
         self, *, organization_id: UUID, agent_run_id: UUID, dedupe_key: str
     ) -> ToolInvocation | None: ...
