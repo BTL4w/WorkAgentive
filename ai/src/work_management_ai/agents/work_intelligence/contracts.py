@@ -88,10 +88,23 @@ class WorkReadCoverage(_StrictFrozenModel):
 
     def covered(self, reads: Sequence["WorkReadCoverage"]) -> bool:
         """Validate the chain for this filter, independently of request order."""
-        if self.resolution != "UNIQUE" or self.depth_limited or self.page_limited:
-            return False
+        return self.coverage_gap(reads) is None
+
+    def coverage_gap(self, reads: Sequence["WorkReadCoverage"]) -> str | None:
+        """First blocking condition, without disclosing filter values."""
+        if self.resolution != "UNIQUE":
+            return "WORK_SOURCE_" + self.resolution
+        if not self._has_predecessor(reads):
+            return "WORK_PAGE_CHAIN_GAP"
+        if self.depth_limited:
+            return "WORK_DEPTH_LIMIT"
+        if self.page_limited:
+            return "WORK_PAGE_LIMIT"
         if self.unread_filters(reads) is not None:
-            return False
+            return "WORK_UNREAD_PAGE"
+        return None
+
+    def _has_predecessor(self, reads: Sequence["WorkReadCoverage"]) -> bool:
         number = self.filters.get("page", 1)
         if number == 1:
             return True

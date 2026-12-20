@@ -335,6 +335,8 @@ class WorkInvestigation:
         }
         self.observed_projects: set[str] = set()
         self.sources: set[str] = set()
+        self.evidence_gap: tuple[str, ...] = ()
+        self.partial_available = False
         self.actions: set[str] = set()
         self.next_task_ids: set[str] = set()
         self.declarations: dict[str, ToolSchema] = {}
@@ -609,6 +611,8 @@ class WorkInvestigation:
                     requested=1,
                 ),
             )
+        if repair_hint == "WORK_EVIDENCE_INCOMPLETE" and self.evidence_gap:
+            repair_hint += " " + " ".join(self.evidence_gap)
         repair = (
             (
                 ToolItem(
@@ -1310,6 +1314,47 @@ class WorkInvestigation:
             return observed
         return cast(JsonValue, json.loads(assertion.value_json))
 
+    def _check_sources(self, sources: set[str], exhaustive: bool) -> None:
+        # Never echo model-provided source names or raw filters in diagnostics.
+        self.evidence_gap = ()
+        self.partial_available = False
+        if not sources:
+            self.evidence_gap = ("WORK_NO_SOURCES",)
+        elif not sources <= self.sources:
+            missing = sources - self.sources
+            self.evidence_gap = (
+                ("WORK_SOURCE_UNVERIFIED",)
+                if missing <= self.declarations.keys()
+                else ("WORK_SOURCE_UNKNOWN",)
+            )
+            # Ignore the rejected declaration. A fully read project graph contains
+            # its own endpoints and can stand alone, even without another source.
+            pages = [page for page, _ in self.pages]
+            self.partial_available = any(
+                p.tool == "work.read_project_dependencies" and p.read for p in pages
+            ) and all(p.covered(pages) for p in pages)
+        elif not self.evidence and not self.pages and not self.empty_blocker_refs:
+            self.evidence_gap = ("WORK_NO_OBSERVATIONS",)
+        elif exhaustive:
+            pages = [page for page, _ in self.pages]
+            required = [p for p in pages if p.tool.replace(".", "__") in sources]
+            gaps = [(p.tool, gap) for p in required if (gap := p.coverage_gap(pages))]
+            if gaps:
+                tool, reason = gaps[0]
+                self.evidence_gap = (reason, tool.upper().replace(".", "_"))
+                # A different, fully covered source must support a narrower answer.
+                incomplete = {name for name, _ in gaps}
+                self.partial_available = (
+                    all(p.resolution == "UNIQUE" for p in pages)
+                    and all(
+                        code in {"WORK_UNREAD_PAGE", "WORK_DEPTH_LIMIT", "WORK_PAGE_LIMIT"}
+                        for _, code in gaps
+                    )
+                    and any(p.tool not in incomplete and p.read for p in required)
+                )
+        if self.evidence_gap:
+            raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
+
     async def _verify_investigation(
         self, candidate: InvestigationFinal, requested: RequestedHandoff | None
     ) -> GoalDirectedAgentResult:
@@ -1334,17 +1379,9 @@ class WorkInvestigation:
                 requested=requested,
             )
         sources = {name.replace(".", "__") for name in candidate.sources}
-        if not sources or not sources <= self.sources:
-            raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
-        pages = [page for page, _ in self.pages]
-        if candidate.exhaustive and any(
-            not page.covered(pages) for page in pages if page.tool.replace(".", "__") in sources
-        ):
-            raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
+        self._check_sources(sources, candidate.exhaustive)
         if self.empty_blocker_refs:
             return self._empty_blocker_result()
-        if not self.evidence and not pages:
-            raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
         if candidate.question_kind == WorkQuestionKind.NEXT_TASK and not self.next_task_ids:
             raise SpecialistRepairRequired("WORK_NEXT_TASK_INVALID")
         records = tuple(self.evidence.values())
@@ -1474,7 +1511,8 @@ class WorkInvestigation:
             await self.authorize()
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
-        if self.live:
+        recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
+        if self.live and not recover:
             # A budget stop or raw observations do not certify completion of a brief.
             return self._failed(safe_code)
         if self.manifest.agent.version == SKILL_WORK_VERSION and self.empty_blocker_refs:
@@ -1489,7 +1527,9 @@ class WorkInvestigation:
             "WORK_GROUNDING_FAILED",
             "UNKNOWN_TOOL",
         }
-        if self.evidence and (safe_code in _EVIDENCE_FALLBACK_CODES or rejected_decision):
+        if self.evidence and (
+            recover or safe_code in _EVIDENCE_FALLBACK_CODES or rejected_decision
+        ):
             try:
                 await self.authorize()
                 recent = tuple(reversed(tuple(self.evidence.values())))
@@ -1598,6 +1638,12 @@ class WorkInvestigation:
             coverage = self.coverage({item.evidence_id for item in output.evidence})
             limits = list(output.limitations)
             vi = self.handoff.locale == "vi"
+            if self.live and stop == "WORK_VERIFIED_EVIDENCE_ONLY":
+                limits.append(
+                    "Chưa xác minh đủ nguồn yêu cầu. Chỉ dùng bản ghi có trong kết quả."
+                    if vi
+                    else "Required sources are incomplete. Use only the returned records."
+                )
             if any(page.tool == "work.recall_evidence" for page in coverage):
                 limits.append(
                     "Bằng chứng lấy lại chỉ bao gồm các bản ghi đã đọc và xác minh lại."
@@ -1657,6 +1703,9 @@ class WorkInvestigation:
             }
         ):
             error = stop
+        codes = (error,) if error else ()
+        if stop in {"WORK_EVIDENCE_INCOMPLETE", "WORK_VERIFIED_EVIDENCE_ONLY"}:
+            codes += self.evidence_gap
         return GoalDirectedAgentResult(
             agent_id=AgentId.WORK_INTELLIGENCE,
             agent_version=self.manifest.agent.version,
@@ -1668,7 +1717,7 @@ class WorkInvestigation:
                     verifier_id="work_grounding",
                     verifier_version="1.0.0",
                     passed=status is AgentRunStatus.COMPLETED and requested is None,
-                    safe_codes=(error,) if error else (),
+                    safe_codes=codes,
                 ),
             ),
             requested_handoff=requested,

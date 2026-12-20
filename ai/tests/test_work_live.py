@@ -9,7 +9,10 @@ import pytest
 
 from evaluations.skills.ablation.work_live import checkout
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
-from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+from work_management_ai.agents.work_intelligence.contracts import (
+    WorkIntelligenceOutput,
+    WorkReadCoverage,
+)
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import AgentRunStatus
@@ -135,7 +138,7 @@ async def test_single_question_can_stop_without_unrelated_reads() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "unread", "foreign", "later"])
+@pytest.mark.parametrize("failure", ["missing", "unread", "foreign", "later", "empty"])
 async def test_incomplete_scope_does_not_complete(failure: str) -> None:
     loop, reads = checkout()
     name = "work__read_project_tasks"
@@ -151,11 +154,22 @@ async def test_incomplete_scope_does_not_complete(failure: str) -> None:
         },
     }
     report = final(name, "work__read_project_blockers") if failure == "missing" else final(name)
+    if failure == "empty":
+        report = final()
     model = gateway({"tool_call": call}, report, report)
     result = await loop.run(model)
     assert result.status == AgentRunStatus.FAILED and not result.evidence
     if failure == "foreign":
         assert not reads.requests
+    else:
+        expected = {
+            "missing": "WORK_SOURCE_UNVERIFIED",
+            "empty": "WORK_NO_SOURCES",
+            "unread": "WORK_UNREAD_PAGE",
+            "later": "WORK_PAGE_CHAIN_GAP",
+        }
+        assert result.stop_reason == "WORK_EVIDENCE_INCOMPLETE"
+        assert result.verifier_results[0].safe_codes[1] == expected[failure]
 
 
 @pytest.mark.asyncio
@@ -343,3 +357,117 @@ async def test_attempt_limit_and_input_reservation_are_distinct() -> None:
     stop = denied.value.budget_stop
     assert stop and stop.code == "INPUT_TOKENS" and stop.remaining == 10
     assert stop.requested and stop.requested > 10 and legacy.attempts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair", ["incomplete", "corrected", "unverified"])
+async def test_partial_graph_after_complete_project_read(repair: str) -> None:
+    loop, reads = checkout()
+    project = str(reads.records.project.resource_id)
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    graph = "work__read_dependency_graph"
+    calls = [
+        {"name": name, "call_id": name, "arguments": {"project_id": project}}
+        for name in (tasks, edges)
+    ]
+    graph_call = {
+        "name": graph,
+        "call_id": "graph",
+        "arguments": {
+            "task_id": str(reads.records.tasks[0].resource_id),
+            "direction": "BOTH",
+            "max_depth": 6,
+            "page": 1,
+            "limit": 5,
+        },
+    }
+    report = final(tasks, edges, graph)
+    retry = report
+    if repair == "corrected":
+        retry = final(tasks, edges)
+    if repair == "unverified":
+        retry = final(tasks, edges, graph, "untrusted_source")
+    model = gateway({"tool_calls": calls}, {"tool_call": graph_call}, report, retry)
+    result = await loop.run(model)
+    codes = result.verifier_results[0].safe_codes
+    assert "WORK_UNREAD_PAGE" in str(model.step_requests[-1].items[-1].content)
+    if repair == "unverified":
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        assert codes == ("WORK_EVIDENCE_INCOMPLETE", "WORK_SOURCE_UNKNOWN")
+        assert "untrusted_source" not in str(result.model_dump())
+        return
+    assert result.status == AgentRunStatus.COMPLETED
+    if repair == "corrected":
+        assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED" and not codes
+        return
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert codes == ("WORK_UNREAD_PAGE", "WORK_READ_DEPENDENCY_GRAPH")
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert not output.claims and output.limitations
+    assert output.read_coverage[-1].next_page == 2
+    assert {row.evidence_id for row in output.evidence} == {
+        row.evidence_id for row in (*reads.records.tasks, *reads.records.edges)
+    }
+    payload = result.model_dump(mode="json")
+    view = cast(dict[str, Any], WorkEvidenceProjection()("partial", payload, result.evidence))
+    assert len(view["work_coverage"]["visible_project_paths"]["one_longest_path_by_edges"]) == 7
+    with patch.object(loop, "authorize", side_effect=SpecialistLoopStop("WORK_CONTEXT_CHANGED")):
+        denied = await loop.fallback("WORK_EVIDENCE_INCOMPLETE")
+    assert denied.status == AgentRunStatus.FAILED and not denied.evidence
+    assert denied.stop_reason == "WORK_CONTEXT_CHANGED"
+    exhausted = await loop.fallback("BUDGET_EXHAUSTED")
+    assert exhausted.status == AgentRunStatus.FAILED and not exhausted.evidence
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"resolution": "AMBIGUOUS"}, "WORK_SOURCE_AMBIGUOUS"),
+        ({"resolution": "NOT_FOUND"}, "WORK_SOURCE_NOT_FOUND"),
+        ({"depth_limited": True}, "WORK_DEPTH_LIMIT"),
+        ({"page_limited": True}, "WORK_PAGE_LIMIT"),
+        ({"next_page": 2}, "WORK_UNREAD_PAGE"),
+        ({"filters": {"page": 2}, "next_page": 3}, "WORK_PAGE_CHAIN_GAP"),
+        ({}, None),
+    ],
+)
+def test_page_diagnostic_matches_coverage(changes: dict[str, object], reason: str | None) -> None:
+    page = WorkReadCoverage.model_validate(
+        {
+            "tool": "work.read_dependency_graph",
+            "filters": {"page": 1},
+            "resolution": "UNIQUE",
+            "read": 1,
+            "shown": 1,
+            "omitted": 0,
+            **changes,
+        }
+    )
+    assert page.coverage_gap([page]) == reason
+    assert page.covered([page]) == (reason is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["work__read_project_blockers", "untrusted_source"])
+async def test_complete_project_graph_survives_rejected_extra_source(missing: str) -> None:
+    loop, reads = checkout()
+    edges = "work__read_project_dependencies"
+    call = {
+        "name": edges,
+        "call_id": "edges",
+        "arguments": {"project_id": str(reads.records.project.resource_id)},
+    }
+    report = final(edges, missing)
+    result = await loop.run(gateway({"tool_call": call}, report, report))
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.status == AgentRunStatus.COMPLETED
+    expected = "WORK_SOURCE_UNKNOWN" if missing == "untrusted_source" else "WORK_SOURCE_UNVERIFIED"
+    assert result.verifier_results[0].safe_codes == (expected,)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert not output.claims and output.limitations
+    assert {p.tool for p in output.read_coverage} == {"work.read_project_dependencies"}
+    assert {r.evidence_id for r in output.evidence if r.resource_type == "DEPENDENCY"} == {
+        row.evidence_id for row in reads.records.edges
+    }
+    assert missing not in str(result.model_dump())
