@@ -201,7 +201,9 @@ continue the same filters at the indicated page if affordable. For dependency
 chains, pass relevant graph_continuations to Work in one brief with the observed
 task references. Skip pages already verified in other calls. Prefer continuing
 a traversal over restarting from overlapping roots. Report any remaining gaps.
-Never infer project completeness from empty gap lists.
+Project blocker pages cover task blockers across visible project tasks, subject
+to the recorded status filter and pagination. Individual reads are not a separate
+source of task blockers. Never infer project completeness from empty gap lists.
 For cascading impact, use observed_direct_edge from predecessor to successor.
 Show where paths split, each path to the join and any verified steps beyond it.
 Check every arrow against a direct dependency. Identify missing links explicitly.
@@ -212,13 +214,17 @@ completion. Dependency edges alone do not prove the sole cause of a delay.
 Use one_longest_path_by_edges only for structural length. Reserve critical path
 claims for a schedule calculation with durations and float. Positive days_overdue
 means already overdue on local_date. Use visible_task_counts for totals within
-this result. Unfinished includes tasks that are not yet overdue. Count all unfinished
-predecessors, including work in progress, or avoid giving an unsupported count.
+this result. Unfinished includes tasks that are not yet overdue. Use unfinished_reachability
+for distinct unfinished direct and indirect predecessors (ancestors) or successors
+(descendants). Only direct successors are one edge away. A blocker belongs to
+its recorded task. Report downstream exposure separately from direct blockers.
+If counts are unavailable, omit them.
 A DONE task with only a due date has unknown completion timing. Never claim it
 finished on time or use the due date as a completion date.
 Distinguish task descriptions from formal acceptance criteria. Before proposing
 substitutes, check all affected task descriptions for required evidence.
-If unknown, limit substitutes to preparation pending validation.
+When proposing a workaround, state which requirements it leaves unmet. Never
+imply it preserves a rollout date without evidence. If unknown, limit it to preparation.
 Only explicit is_assigned=false establishes an unassigned task. Omitted fields are
 unknown. Separate inferred exposure from stored scores. risk_context_in_call=false
 means unverified here. Use a matching READY RISK_CONTEXT with a non-null score

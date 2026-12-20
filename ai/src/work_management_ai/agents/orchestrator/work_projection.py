@@ -57,6 +57,7 @@ def _project_paths(
     tasks: dict[tuple[UUID, str], tuple[str, str]],
     edges: list[tuple[str, str]],
     organization: UUID,
+    statuses: dict[str, str],
 ) -> dict[str, JsonValue]:
     """Summarize one complete visible DAG only. Avoid exponential path enumeration."""
     graph = [r for r in reads if r.tool == "work.read_project_dependencies"]
@@ -118,7 +119,26 @@ def _project_paths(
         "one_longest_path_by_edges": [titles[p] for p in path],
         "joins": joins,
     }
-    return summary if len(json.dumps(summary, ensure_ascii=False)) <= 4000 else {}
+    if len(json.dumps(summary, ensure_ascii=False)) > 4000:
+        return {}
+    if parents.keys() <= statuses.keys():
+        # A shared ancestor reached through multiple branches counts only once.
+        unfinished = {node for node in parents if statuses[node] != "DONE"}
+        direct = Counter(p for node in unfinished for p in parents[node])
+        downstream = Counter(p for node in unfinished for p in ancestors[node] - {node})
+        counts_by_task: list[JsonValue] = [
+            {
+                "task": titles[node],
+                "unfinished_ancestors": len((ancestors[node] - {node}) & unfinished),
+                "unfinished_direct_successors": direct[node],
+                "unfinished_descendants": downstream[node],
+            }
+            for node in order
+            if node in unfinished
+        ]
+        if len(json.dumps(counts_by_task, ensure_ascii=False)) <= 2000:
+            summary["unfinished_reachability"] = counts_by_task
+    return summary
 
 
 class WorkEvidenceProjection:
@@ -258,6 +278,7 @@ class WorkEvidenceProjection:
             if ref.resource_type == "RISK_CONTEXT" and ref.version is not None
         }
         edges: list[tuple[str, str]] = []
+        statuses: dict[str, str] = {}
         overdue = done = not_due = 0
         projected: list[JsonValue] = []
         repeated = 0
@@ -281,13 +302,16 @@ class WorkEvidenceProjection:
                     ref.resource_id,
                     ref.version,
                 ) in risk_keys
-                if task_fields.get("status") == "DONE":
+                status = task_fields.get("status")
+                if isinstance(status, str) and status in {"TO_DO", "IN_PROGRESS", "DONE"}:
+                    statuses[str(ref.resource_id)] = status
+                if status == "DONE":
                     done += 1
                 due = task_fields.get("due_date")
                 if (
                     today is not None
                     and isinstance(due, str)
-                    and task_fields.get("status") in ("TO_DO", "IN_PROGRESS")
+                    and status in ("TO_DO", "IN_PROGRESS")
                 ):
                     try:
                         days = (today - date.fromisoformat(due)).days
@@ -332,7 +356,7 @@ class WorkEvidenceProjection:
                 summary = _page_summary(
                     reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
                 )
-                if paths := _project_paths(reads, tasks, edges, refs[0].organization_id):
+                if paths := _project_paths(reads, tasks, edges, refs[0].organization_id, statuses):
                     summary["visible_project_paths"] = paths
             labeled: list[JsonValue] = []
             blocker_reads: set[str] = set()

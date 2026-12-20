@@ -108,6 +108,14 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
     longest = paths["one_longest_path_by_edges"]
     assert len(longest) == 7 and "Xuất bảng đối soát theo ngày" in longest
     assert all(pair in edges for pair in pairwise(longest))
+    reach = {r["task"]: r for r in paths["unfinished_reachability"]}
+    assert len(reach) == 7
+    assert reach[longest[-1]]["unfinished_ancestors"] == 6
+    assert reach[longest[1]]["unfinished_descendants"] == 6
+    assert reach[longest[1]]["unfinished_direct_successors"] == 1
+    assert reach[callback]["unfinished_direct_successors"] == 2
+    assert reach[callback]["unfinished_descendants"] == 5
+    assert reach[bypass[2]]["unfinished_ancestors"] == 2
 
 
 @pytest.mark.asyncio
