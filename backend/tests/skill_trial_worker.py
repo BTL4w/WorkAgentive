@@ -5,11 +5,12 @@ import json
 import os
 import sys
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, LiteralString, cast
+from typing import Any, LiteralString, TextIO, cast
 from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -54,7 +55,42 @@ def digest(value: object) -> str:
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def preflight(settings: Settings, turns: int) -> Decimal:
+@dataclass
+class Allowance:
+    """One shared balance for the serial batch. A missing settlement blocks all jobs."""
+
+    worst: Decimal
+    remaining: Decimal
+    journal: TextIO | None = None
+    pending: tuple[UUID, int] | None = None
+    denied: bool = False
+
+    def check(self) -> None:
+        if self.pending or self.remaining < self.worst:
+            self.denied = True
+            raise RuntimeError("Insufficient or unsettled P0 allowance")
+
+    def record(self, job: UUID, number: int, state: str, amount: Decimal) -> None:
+        if self.journal:
+            entry = [job.hex[:12], number, state, str(amount)]
+            print(json.dumps(entry), file=self.journal, flush=True)
+            os.fsync(self.journal.fileno())
+
+    def reserve(self, job: UUID, number: int) -> None:
+        self.check()
+        self.pending = job, number
+        self.remaining -= self.worst
+        self.record(job, number, "hold", self.worst)
+
+    def settle(self, job: UUID, number: int, cost: Decimal) -> None:
+        if self.pending != (job, number) or not cost.is_finite() or not 0 <= cost <= self.worst:
+            raise RuntimeError("Unreconciled provider spend")
+        self.record(job, number, "paid", cost)
+        self.remaining += self.worst - cost
+        self.pending = None
+
+
+def preflight(settings: Settings, turns: int) -> Allowance:
     db = urlsplit(settings.database_url)
     if (
         os.environ.get("RUN_T17_DEMO") != "1"
@@ -82,16 +118,20 @@ def preflight(settings: Settings, turns: int) -> Decimal:
         Decimal(os.environ["P0_" + name + "_USD"])
         for name in ("APPROVED", "BALANCE", "HELD", "MAX_REQUEST")
     )
+    mode = os.environ.get("P0_RESERVE_MODE", "batch")
+    if not all(x.is_finite() and x >= 0 for x in (cap, balance, held, worst)):
+        raise RuntimeError("Invalid P0 allowance")
+    available = min(cap, balance - held)
     age = datetime.now(UTC) - datetime.fromisoformat(os.environ["P0_BALANCE_AT"])
     if (
-        not all(x.is_finite() and x >= 0 for x in (cap, balance, held, worst))
-        or not 0 <= age.total_seconds() <= 300
+        not 0 <= age.total_seconds() <= 300
         or worst <= 0
         or turns != 87
-        or worst * turns * MAX_CALLS > min(cap, balance - held)
+        or mode not in ("batch", "request")
+        or worst * (turns * MAX_CALLS if mode == "batch" else 1) > available
     ):
         raise RuntimeError("No fresh allowance for worst-case P0 spend")
-    return worst
+    return Allowance(worst, available)
 
 
 def snapshot(db: DB) -> str:
@@ -148,8 +188,8 @@ class Posted(BaseModel):
 class Meter:
     """Reserve the full operator-supplied bound before each physical HTTP request."""
 
-    def __init__(self, settings: Settings, job: UUID, worst: Decimal):
-        self.settings, self.job, self.worst = settings, job, worst
+    def __init__(self, settings: Settings, job: UUID, allowance: Allowance):
+        self.settings, self.job, self.allowance = settings, job, allowance
         self.hashes: list[str] = []
         self.cost = Decimal(0)
         self.unsettled = 0
@@ -182,14 +222,14 @@ class Meter:
         if system["role"] in ("system", "developer"):
             suffix = system["content"].encode()[-BODY_BYTES:]
             self.guided += sha256(suffix).hexdigest() == BODY_HASH
+        self.allowance.reserve(self.job, len(self.hashes) + 1)
         self.hashes.append(sha256(request.content).hexdigest())
         self.unsettled += 1
         response = await _send(client, request, **kwargs)
         await response.aread()
         usage = response.json()["usage"]
         cost = Decimal(str(usage["cost"]))
-        if not cost.is_finite() or not 0 <= cost <= self.worst:
-            raise RuntimeError("Unreconciled provider spend")
+        self.allowance.settle(self.job, len(self.hashes), cost)
         self.cost += cost
         self.tokens_in += usage["prompt_tokens"]
         self.tokens_out += usage["completion_tokens"]
@@ -355,7 +395,7 @@ async def batch(
     service: AssistantJobService,
     settings: Settings,
     cases: list[TrialCase],
-    worst: Decimal,
+    allowance: Allowance,
     output: Path,
 ) -> None:
 
@@ -370,7 +410,9 @@ async def batch(
         kwargs["policy"] = None
         return select(admission, actor, **kwargs)
 
-    with output.open("x") as sink:
+    charges = output.with_name(output.name + ".charges")
+    with output.open("x") as sink, charges.open("x") as journal:
+        allowance.journal = journal
         for case in cases:
             previous = None
             with ExitStack() as stack:
@@ -382,6 +424,7 @@ async def batch(
                         patch.object(PostgreSQLSkillDecisions, "dispatch", direct_dispatch)
                     )
                 for n, message in enumerate(case.messages, 1):
+                    allowance.check()
                     if snapshot(db) != before or day != datetime.now(zone).date().isoformat():
                         raise RuntimeError("Demo snapshot or reference date changed")
                     print(json.dumps({"first": n == 1, "message": message}), flush=True)
@@ -392,7 +435,7 @@ async def batch(
                     if posted.interrupted:
                         await asyncio.sleep(2)
                     job, turn_id, pin = inspect_job(db, posted, message, case.arm, settings)
-                    meter = Meter(settings, job, worst)
+                    meter = Meter(settings, job, allowance)
 
                     async def send(
                         client: httpx.AsyncClient,
@@ -407,6 +450,8 @@ async def batch(
                             await service.run_once(
                                 worker_id=settings.worker_id, organization_id=ORG
                             )
+                        if allowance.denied:
+                            raise RuntimeError("P0 allowance exhausted")
                         row = measure(db, posted, case, n, turn_id, pin, meter, before, day)
                     except (Exception, asyncio.CancelledError):
                         # Retain the exact attempt even if its charge or terminal state is unknown.
@@ -441,7 +486,7 @@ async def batch(
 def main(output: Path) -> None:
     settings = get_settings()
     cases = build_matrix("p0", 17)
-    worst = preflight(settings, sum(len(r.messages) for r in cases))
+    allowance = preflight(settings, sum(len(r.messages) for r in cases))
     url = settings.database_url.replace("postgresql+psycopg:", "postgresql:", 1)
     with psycopg.Connection[dict[str, Any]].connect(
         url, autocommit=True, row_factory=dict_row
@@ -462,7 +507,12 @@ def main(output: Path) -> None:
 
             server = uvicorn.Server(
                 uvicorn.Config(
-                    app, host="127.0.0.1", port=8055, access_log=False, log_level="error"
+                    app,
+                    host="127.0.0.1",
+                    port=8055,
+                    access_log=False,
+                    log_level="error",
+                    timeout_graceful_shutdown=5,
                 )
             )
             task = asyncio.create_task(server.serve())
@@ -471,7 +521,7 @@ def main(output: Path) -> None:
                     if task.done():
                         raise RuntimeError("Local API unavailable")
                     await asyncio.sleep(0.05)
-                await batch(db, assistant_job_service, settings, cases, worst, output)
+                await batch(db, assistant_job_service, settings, cases, allowance, output)
             finally:
                 server.should_exit = True
                 await task
