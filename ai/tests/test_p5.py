@@ -179,7 +179,7 @@ def test_full_graph_and_its_blocker_fit_before_unrelated_pair(newest_first: bool
     records = case.records
     other = records.blockers[1]
     rows = (other, *records.edges, *records.tasks, case.cause, records.project)
-    selected = select_fallback_records(rows if newest_first else rows[::-1])
+    selected = select_fallback_records(rows if newest_first else rows[::-1], limit=16)
     assert len(selected) == 16
     assert case.cause in selected and other not in selected
     assert all(edge in selected for edge in records.edges)
@@ -206,7 +206,7 @@ def test_blocked_paths_survive_extra_prerequisites(newest_first: bool) -> None:
         )
     )
     rows = (*extras, *records.edges, *records.tasks, case.cause, records.project)
-    selected = select_fallback_records(rows if newest_first else rows[::-1])
+    selected = select_fallback_records(rows if newest_first else rows[::-1], limit=16)
     assert len(selected) == 16 and case.cause in selected
     assert all(edge in selected for edge in records.edges)
     assert all(edge not in selected for edge in extras)
@@ -239,7 +239,7 @@ def test_cycle_and_overflow_keep_nearest_links_with_both_endpoints() -> None:
         if target != case.root:
             tasks.append(target)
     rows = (*reversed(edges), *tasks, case.cause)
-    selected = select_fallback_records(rows)
+    selected = select_fallback_records(rows, limit=16)
     assert len(selected) == 16
     assert selected == (*reversed(edges[:7]), *tasks[:8], case.cause)
     assert len(related_tasks(selected, {str(records.project.resource_id)})) == 8
@@ -312,6 +312,11 @@ async def test_last_attempt_can_finish_known_graph_without_extending_budget() ->
     }
     _, sources = synthesis_request(case.question, result, reads, group_links=True)
     assert len(sources.links) == 7 and case.cause in sources.blockers.values()
+    assert len(result.evidence) == 17
+    assert all(
+        page.omitted == 0
+        for page in WorkIntelligenceOutput.model_validate(result.typed_output).read_coverage
+    )
 
 
 @pytest.mark.asyncio

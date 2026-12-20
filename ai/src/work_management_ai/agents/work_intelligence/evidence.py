@@ -1,11 +1,16 @@
 """Project authorized tool results into Work Intelligence evidence."""
 
+from collections import deque
 from collections.abc import Collection
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 
 from work_management_ai.agents.risk.contracts import RiskExplanationInput
-from work_management_ai.agents.work_intelligence.contracts import EvidenceItem, ReadToolEnvelope
+from work_management_ai.agents.work_intelligence.contracts import (
+    WORK_EVIDENCE_LIMIT,
+    EvidenceItem,
+    ReadToolEnvelope,
+)
 from work_management_ai.runtime.contracts import ActorReference, ContextReference, JsonValue
 
 _TASK_LINKS = {
@@ -52,6 +57,61 @@ def related_tasks(
         else:
             linked[item.evidence_id] = tuple(endpoints)
     return linked
+
+
+def select_fallback_records(
+    recent: tuple[EvidenceItem, ...],
+    projects: set[str] | None = None,
+    *,
+    limit: int = WORK_EVIDENCE_LIMIT,
+) -> tuple[EvidenceItem, ...]:
+    """Keep a relationship with its observed tasks or omit the whole relationship."""
+    if not 1 <= limit <= WORK_EVIDENCE_LIMIT:
+        raise ValueError("Invalid evidence limit")
+    if len(recent) <= limit:
+        return recent
+    groups = related_tasks(recent, projects or set())
+    graph_tasks = {
+        task.evidence_id for group in groups.values() if len(group) == 2 for task in group
+    }
+
+    # Traverse only verified directed edges. A recent prerequisite outside the
+    # impact path must not displace a branch reached from a known blocker.
+    successors: dict[str, list[str]] = {}
+    distance: dict[str, int] = {}
+    for tasks in groups.values():
+        source = tasks[0].evidence_id
+        if len(tasks) == 2:
+            successors.setdefault(source, []).append(tasks[1].evidence_id)
+        elif source in graph_tasks:
+            distance[source] = 0
+    queue = deque(distance)
+    while queue:
+        source = queue.popleft()
+        for target in successors.get(source, ()):
+            if target not in distance:
+                distance[target] = distance[source] + 1
+                queue.append(target)
+
+    def priority(key: str) -> tuple[int, int]:
+        tasks = groups[key]
+        owner = tasks[0].evidence_id
+        if len(tasks) == 1:
+            return (0 if owner in graph_tasks else 2, 0)
+        # Stable ties retain read recency, including graphs without blockers.
+        return (1, distance.get(owner, len(graph_tasks)))
+
+    keep: set[str] = set()
+    for key in sorted(groups, key=priority):
+        bundle = {key, *(task.evidence_id for task in groups[key])}
+        if len(keep | bundle) <= limit:
+            keep.update(bundle)
+    for item in recent:
+        if len(keep) == limit:
+            break
+        if item.evidence_id not in groups:
+            keep.add(item.evidence_id)
+    return tuple(item for item in recent if item.evidence_id in keep)
 
 
 def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelope:

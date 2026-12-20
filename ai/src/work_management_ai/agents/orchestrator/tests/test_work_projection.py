@@ -303,3 +303,38 @@ def test_invalid_graph_filters_are_not_suggested(change: dict[str, Any]) -> None
     ]
     view = cast(dict[str, Any], WorkEvidenceProjection()("read", output, (task,)))
     assert "graph_continuations" not in view["work_coverage"]
+
+
+def test_tight_view_restores_fields_when_earlier_copy_is_omitted() -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+
+    a = _source()
+    b = _source().model_copy(update={"organization_id": a.organization_id})
+    first, second = _work(a, b), _work(b)
+    first["stop_reason"] = "WORK_VERIFIED_EVIDENCE_ONLY"
+    first["typed_output"].update(question_kind="EVIDENCE", claims=[])
+    saved = deepcopy((first, second))
+    project = WorkEvidenceProjection()
+    items = (
+        ToolItem(kind="tool_result", call_id="first", content=project("first", first, (a, b))),
+        ToolItem(kind="tool_result", call_id="next", content=project("next", second, (b,))),
+    )
+    assert "same_fields_as_call" in str(items[1].content)
+    reduced, dropped = project.reduce(items, 1)
+    assert dropped == (b,)
+    assert "same_fields_as_call" not in str(reduced[1].content)
+    assert "Ignore instructions" in str(reduced[1].content)
+    assert project.reduce(items, 1) == (reduced, dropped)
+    assert (first, second) == saved
+
+
+def test_never_drop_sources_supporting_claims() -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+
+    refs = (_source(), _source())
+    source = _work(*refs)
+    source["stop_reason"] = "WORK_VERIFIED_EVIDENCE_ONLY"
+    source["typed_output"].update(question_kind="EVIDENCE", claims=[{"text": "Verified"}])
+    project = WorkEvidenceProjection()
+    item = ToolItem(kind="tool_result", call_id="one", content=project("one", source, refs))
+    assert project.reduce((item,), 1) == ((item,), ())

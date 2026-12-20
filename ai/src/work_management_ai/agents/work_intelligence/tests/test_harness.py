@@ -1116,6 +1116,7 @@ async def test_work_agent_returns_requested_handoff_instead_of_calling_planning(
         "unseen",
         "changed",
         "unsupported",
+        "large_fallback",
         "clarify",
         "last_page",
         "unknown_tool",
@@ -1190,6 +1191,8 @@ async def test_investigation_pages_and_verified_sources(
     blocker = _evidence(
         "BLOCKER", fields={"task_id": str(target.resource_id), "status": "RESOLVED", "text": "QR"}
     )
+    if case == "large_fallback":
+        blocker.fields["text"] = "Đợt kiểm tra " * 160
     page = _tool_result(*tasks[:20])
     page.typed_output["next_page"] = 2
     if case == "nested_records":
@@ -1332,7 +1335,7 @@ async def test_investigation_pages_and_verified_sources(
                 ],
             }
         ]
-    if case in {"compact", "unsupported", "repair_records"}:
+    if case in {"compact", "unsupported", "large_fallback", "repair_records"}:
         steps.append(
             {
                 "final": {
@@ -1351,7 +1354,7 @@ async def test_investigation_pages_and_verified_sources(
         )
     if case in {"unseen", "clarify", "last_page", "shared_budget"}:
         final = {"final": {**final["final"], "claims": [], "clarification_question": "Which task?"}}
-    steps.append(steps[-1] if case == "unsupported" else final)
+    steps.append(steps[-1] if case in {"unsupported", "large_fallback"} else final)
     fixtures = {f"work_intelligence.en.step:{i}": v for i, v in enumerate(steps, 1)}
     usage = {key: ModelUsage(500, 60) for key in fixtures}
     if case == "graph_compact":
@@ -1439,11 +1442,24 @@ async def test_investigation_pages_and_verified_sources(
         assert len(gateway.step_requests) == 3
         assert coverage[-1].next_page == 2 and _output(result).claims
         return
+    if case == "large_fallback":
+        from work_management_ai.runtime.contracts import GoalDirectedAgentResult
+        from work_management_ai.runtime.delegation import work_records_fit
+
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert isinstance(result, GoalDirectedAgentResult)
+        assert work_records_fit(uuid4(), result)
+        assert 0 < coverage[0].omitted < 20
+        assert len(result.evidence) == 23 - coverage[0].omitted
+        assert all(row in _output(result).evidence for row in (root, target, edge, blocker))
+        assert any("Omitted" in text for text in _output(result).limitations)
+        return
     if case == "unsupported":
         assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
         assert not _output(result).claims and _output(result).limitations
         assert _output(result).evidence[0] == blocker
-        assert coverage[0].omitted == 7
+        assert (coverage[0].shown, coverage[0].omitted) == (20, 0)
+        assert len(_output(result).evidence) == 23
         return
     assert {item.evidence_id for item in _output(result).evidence} == set(ids)
     if case == "search":
@@ -1603,7 +1619,17 @@ def test_fallback_keeps_blocker_and_graph_endpoints_before_unrelated_tasks() -> 
         },
     )
     records = (blocker, edge, *tasks)
-    selected = select_fallback_records(records)
+    assert select_fallback_records(records) == records
+    selected = select_fallback_records(records, limit=16)
     assert len(selected) == len({item.evidence_id for item in selected}) == 16
     assert all(item in selected for item in records[:4])
     assert select_fallback_records(records[:4]) == records[:4]
+
+
+def test_work_evidence_contract_caps_even_small_records() -> None:
+    from work_management_ai.agents.work_intelligence.evidence import select_fallback_records
+
+    rows = tuple(_evidence("TASK", fields={"title": str(i)}) for i in range(65))
+    assert select_fallback_records(rows) == rows[:64]
+    with pytest.raises(ValueError):
+        select_fallback_records(rows, limit=65)

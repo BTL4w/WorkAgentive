@@ -3810,3 +3810,87 @@ async def test_v16_past_deadline_does_not_reserve_a_final_request(
     assert result.output.stop_reason == "BUDGET_EXHAUSTED"
     assert len(gateway.step_requests) == 1
     assert (await orch.budget.remaining(scope)).usage.root_model_requests == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [0, 3, 12, None])
+async def test_work_evidence_fits_remaining_request_without_repeating_reads(
+    capacity: int | None,
+) -> None:
+    calls = 0
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        nonlocal calls
+        calls += 1
+        rows: list[JsonValue] = [
+            {
+                "resource_type": ref.resource_type,
+                "resource_id": str(ref.resource_id),
+                "resource_version": ref.version,
+                "observed_at": ref.model_dump(mode="json")["observed_at"],
+                "fields": {"title": f"Task {i}"},
+                "evidence_id": str(ref.resource_id),
+            }
+            for i, ref in enumerate(tasks)
+        ]
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.WORK_INTELLIGENCE,
+                agent_version="1.4.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="work.answer_question",
+                status=AgentRunStatus.COMPLETED,
+                typed_output={"evidence": rows, "claims": [], "question_kind": "EVIDENCE"},
+                evidence=tasks,
+                stop_reason="WORK_VERIFIED_EVIDENCE_ONLY",
+            ),
+            evidence=tasks,
+        )
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("one", "Check tasks"), _answer_fixture("Partial list.")),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        message="Check tasks",
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    tasks = tuple(
+        ContextReference(
+            reference_id=uuid4(),
+            organization_id=scope.organization_id,
+            resource_type="TASK",
+            resource_id=uuid4(),
+            version=1,
+            observed_at=_NOW,
+        )
+        for _ in range(12)
+    )
+
+    def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
+        for item in req.items:
+            if item.kind == "tool_result":
+                data = cast(dict[str, Any], item.content)
+                return 1000 + 100 * len(data["typed_output"]["evidence"])
+        return 1000
+
+    if capacity is None:
+        orch.history_limits = HistoryLimits(max_bytes=3000)
+    else:
+        orch.request_budget = RequestBudget(
+            orch.model_ref, 7000 + 100 * capacity, 4000, 2000, counter
+        )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert calls == 1 and isinstance(result, PublishedResponse)
+    if capacity == 0:
+        assert result.output.stop_reason == "HISTORY_LIMIT"
+        assert len(gateway.step_requests) == 1
+        return
+    gateway.assert_complete()
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    last = gateway.step_requests[-1]
+    view = cast(dict[str, Any], next(i.content for i in last.items if i.kind == "tool_result"))
+    shown = len(view["typed_output"]["evidence"])
+    if capacity is None:
+        assert 0 < shown < 12
+    else:
+        assert shown == capacity
+    assert view["work_coverage"].get("omitted_from_model_view", 0) == 12 - shown

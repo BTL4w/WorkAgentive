@@ -64,3 +64,20 @@ uv run --locked python -m work_management_ai.evaluation.skill_matrix --stage p0 
 ```
 
 Thứ tự quyết định là `INCOMPLETE` nếu thiếu dữ liệu hoặc chi phí, `HOLD` nếu sai quyền hoặc replay khác, `REPEAT` nếu B/C lệch ít nhất hai lượt trên một chỉ số. Chỉ `PASS` khi C đạt 8/8 T17, tăng ít nhất 2/15 nguyên nhân đúng so với A và không giảm số lượt đủ hai nhánh. Các trường hợp còn lại trả `HOLD`. Kết quả chỉ dùng cho báo cáo, không đổi cấu hình phục vụ.
+
+## Cấu hình D cho bằng chứng Work
+
+D thay đổi cách giới hạn bằng chứng, áp dụng chung cho các nhánh thử Skill khi dùng Work 1.3 hoặc 1.4 và Orchestrator v16. Các kết quả live ngày 20/12 trong [báo cáo Sao Mai](matched-sao.md) được đo trước thay đổi này.
+
+1. Work chỉ bỏ qua lượt tổng hợp cuối khi có thể chuyển đủ các bản ghi đã xác minh và thỏa các điều kiện đọc trực tiếp. Khi phải trả kết quả dự phòng, Work chọn tối đa 64 bản ghi theo hợp đồng và đo cả gói chuyển giao, gồm tham chiếu và thông tin phân trang. Trần 16.384 byte có thể làm số bản ghi thực tế thấp hơn 64. Work ưu tiên blocker và các nhánh phụ thuộc có đủ hai đầu. Xem số bản ghi bị lược trong `limitations` và số liệu từng trang trong `read_coverage`.
+2. Orchestrator thử toàn bộ lịch sử hiện tại với ngân sách đầu vào còn lại. Khi có bộ đếm đã xác minh, runtime đo yêu cầu gồm cả prompt và schema công cụ, có dự phòng đầu ra. Worker mặc định dùng cận trên theo byte UTF-8. Các trần byte và số tham chiếu của lịch sử vẫn áp dụng.
+3. Khi lịch sử đã rút gọn vẫn quá lớn, runtime thử giảm số bản ghi hiển thị cho mỗi kết quả `WORK_VERIFIED_EVIDENCE_ONLY` không chứa nhận định. Thao tác này chỉ dựng lại dữ liệu cho model, giữ nguyên kết quả đã lưu và không gọi lại tool. `work_coverage.omitted_from_model_view` đếm phần lược thêm ở bước này. Khi `page_counts_before_model_omissions` là true, số liệu từng trang mô tả gói Work gửi trước khi rút gọn. Nếu không có phương án vừa ngân sách, runtime trả lỗi giới hạn hiện có.
+
+Kiểm tra từ thư mục `ai` với `python -m pytest -q` trong môi trường của dự án, chọn các ca sau bằng `-k`.
+
+| Ca kiểm tra | Kỳ vọng |
+|---|---|
+| `last_attempt_can_finish_known_graph` | Fixture Checkout giữ đủ 17 bản ghi gồm 8 task, 7 quan hệ, 1 blocker và 1 dự án. |
+| `investigation_pages_and_verified_sources` | Gói nhỏ giữ đủ 23 bản ghi. Khi nội dung blocker dài, gói vẫn vừa giới hạn byte và giữ hai đầu quan hệ. |
+| `evidence_fits_remaining_request` | Bộ đếm mô phỏng cho phép 12, 3 hoặc 0 bản ghi. Ca không có bộ đếm dùng giới hạn byte. Mỗi ca chỉ gọi Work một lần. |
+| `tight_view_restores_fields` | Khi bỏ lần xuất hiện đầu, lần sau vẫn cung cấp các trường dữ liệu gốc. |

@@ -47,6 +47,9 @@ class _Contract(BaseModel):
 
 # Arguments are the complete retained history and the two system prompt flags.
 type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool]
+type HistoryReducer = Callable[
+    [tuple[ToolItem, ...], int], tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]
+]
 type HistoryReference = PayloadReference | ContextReference
 type HistoryStatus = Literal[
     "READY",
@@ -386,6 +389,7 @@ def _history_items(
     evidence: list[ContextReference],
     request_fits: HistoryFit | None,
     has_prior: bool,
+    reduce_delegations: HistoryReducer | None = None,
 ) -> _CurrentHistory:
     """Compact oldest complete groups until the model view fits all three budgets."""
     groups = [group for _, group in sorted(units, key=lambda unit: unit[0])]
@@ -440,6 +444,31 @@ def _history_items(
         history = render()
         if fits(history):
             return history
+    if reduce_delegations is not None and len(history.items) <= limits.max_items:
+        # Retry only the ephemeral view. Never reload payloads or repeat a tool.
+        low, high = 1, min(len(evidence), limits.max_references)
+        best = None
+        while low <= high:
+            limit = (low + high) // 2
+            items, dropped = reduce_delegations(history.items, limit)
+            if not dropped:
+                high = limit - 1
+                continue
+            counts = Counter({ref.reference_id: n for ref, n in evidence_counts.items()})
+            counts.subtract(ref.reference_id for ref in dropped)
+            candidate = _CurrentHistory(
+                items,
+                history.compacted_ids,
+                history.refs,
+                tuple(ref for ref in history.evidence if counts[ref.reference_id] > 0),
+            )
+            if fits(candidate):
+                best = candidate
+                low = limit + 1
+            else:
+                high = limit - 1
+        if best is not None:
+            return best
     raise _Stop("HISTORY_LIMIT")
 
 
@@ -663,6 +692,7 @@ class SessionHistory:
         compactable_tools: frozenset[str] = frozenset(),
         available_input_bytes: int | None = None,
         request_fits: HistoryFit | None = None,
+        reduce_delegations: HistoryReducer | None = None,
         delegation_view: Callable[[str, JsonValue, tuple[ContextReference, ...]], JsonValue]
         | None = None,
     ) -> ModelHistory:
@@ -981,6 +1011,7 @@ class SessionHistory:
             max_bytes = limits.max_bytes
             if pending_call is not None or pending_wait is not None:
                 request_fits = None
+                reduce_delegations = None
             elif available_input_bytes is not None:
                 max_bytes = min(max_bytes, max(0, available_input_bytes))
             if request_fits is not None:
@@ -992,6 +1023,7 @@ class SessionHistory:
                 compactable=compactable_calls,
                 request_fits=request_fits,
                 has_prior=bool(prior_turns),
+                reduce_delegations=reduce_delegations,
                 refs=refs,
                 evidence=evidence,
             )

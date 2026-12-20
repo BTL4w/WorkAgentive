@@ -112,13 +112,16 @@ def pending_graph_pages(reads: Sequence[WorkReadCoverage]) -> list[dict[str, Jso
     return pending
 
 
+WORK_EVIDENCE_LIMIT = 64
+
+
 class WorkIntelligenceOutput(_StrictFrozenModel):
     read_coverage: tuple[WorkReadCoverage, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
     question_kind: WorkQuestionKind
     claims: tuple[GroundedClaim, ...] = Field(max_length=16)
-    evidence: tuple[EvidenceItem, ...] = Field(max_length=64)
+    evidence: tuple[EvidenceItem, ...] = Field(max_length=WORK_EVIDENCE_LIMIT)
     needs_clarification: bool
     clarification_question: str | None = Field(default=None, max_length=4_000)
     limitations: tuple[str, ...] = Field(default=(), max_length=8)

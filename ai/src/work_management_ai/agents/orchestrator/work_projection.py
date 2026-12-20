@@ -7,9 +7,12 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from work_management_ai.agents.work_intelligence.contracts import (
+    EvidenceItem,
     WorkReadCoverage,
     pending_graph_pages,
 )
+from work_management_ai.agents.work_intelligence.evidence import select_fallback_records
+from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
 
@@ -45,6 +48,65 @@ class WorkEvidenceProjection:
 
     def __init__(self) -> None:
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
+        self._sources: dict[str, tuple[dict[str, JsonValue], tuple[ContextReference, ...]]] = {}
+
+    def reduce(
+        self, items: tuple[ToolItem, ...], limit: int
+    ) -> tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]:
+        """Rebuild deduplication from retained rows so repeated facts stay resolvable."""
+        fresh = WorkEvidenceProjection()
+        omitted: list[ContextReference] = []
+        result: list[ToolItem] = []
+        for item in items:
+            call_id = item.call_id
+            if item.kind != "tool_result" or not call_id or call_id not in self._sources:
+                result.append(item)
+                continue
+            source, refs = self._sources[call_id]
+            data = source["typed_output"]
+            assert isinstance(data, dict)
+            removed = 0
+            if (
+                len(refs) > limit
+                and source.get("stop_reason") == "WORK_VERIFIED_EVIDENCE_ONLY"
+                and data.get("claims") == []
+                and data.get("question_kind") == "EVIDENCE"
+                and source.get("artifact_refs") in (None, [], source["evidence"])
+            ):
+                rows = data["evidence"]
+                assert isinstance(rows, list)
+                try:
+                    records = tuple(EvidenceItem.model_validate(row) for row in rows)
+                except ValidationError:
+                    return items, ()
+                if len({r.evidence_id for r in records}) != len(records):
+                    return items, ()
+                keep = {r.evidence_id for r in select_fallback_records(records, limit=limit)}
+                if not keep:
+                    return items, ()
+                mask = [r.evidence_id in keep for r in records]
+                omitted.extend(ref for ref, kept in zip(refs, mask, strict=True) if not kept)
+                removed = len(refs) - len(keep)
+                refs = tuple(ref for ref, kept in zip(refs, mask, strict=True) if kept)
+                visible: list[JsonValue] = [
+                    row for row, kept in zip(rows, mask, strict=True) if kept
+                ]
+                source = {
+                    **source,
+                    "artifact_refs": [],
+                    "evidence": [ref.model_dump(mode="json") for ref in refs],
+                    "typed_output": {**data, "evidence": visible},
+                }
+            view = fresh(call_id, source, refs)
+            if removed:
+                if not isinstance(view, dict) or not isinstance(
+                    coverage := view.get("work_coverage"), dict
+                ):
+                    return items, ()
+                coverage["omitted_from_model_view"] = removed
+                coverage["page_counts_before_model_omissions"] = True
+            result.append(item.model_copy(update={"content": view}))
+        return tuple(result), tuple(omitted)
 
     def __call__(
         self, call_id: str, output: JsonValue, refs: tuple[ContextReference, ...]
@@ -82,6 +144,8 @@ class WorkEvidenceProjection:
             ):
                 return output
             joined.append((ref, row))
+
+        self._sources[call_id] = output, refs
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}

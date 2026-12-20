@@ -431,6 +431,18 @@ def _build_output(
     )
 
 
+def work_records_fit(child_run_id: UUID, result: GoalDirectedAgentResult) -> bool:
+    """Preflight a read-only Work handoff without the optional duplicate references."""
+    output = _build_output(capability="work", child_run_id=child_run_id, result=result)
+    value = DelegateAgentOutputV2.model_validate(
+        {
+            **output.model_dump(exclude={"capability", "artifact_refs"}),
+            "resolved_action": result.resolved_action,
+        }
+    )
+    return tool_output_size_bytes(value) <= TOOL_OUTPUT_MAX_BYTES
+
+
 def _is_adaptive_planning(agent_id: AgentId, version: str) -> bool:
     return agent_id is AgentId.PLANNING and version in ADAPTIVE_PLANNING_MANIFESTS
 

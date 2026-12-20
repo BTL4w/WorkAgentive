@@ -1006,7 +1006,12 @@ class _GraphHandlers:
         projected = None
         if use_counter:
             try:
-                projected = await project(request_fits=fits, delegation_view=work_view())
+                view = work_view()
+                projected = await project(
+                    request_fits=fits,
+                    delegation_view=view,
+                    reduce_delegations=view.reduce if view else None,
+                )
             except MeasurementUnavailable:
                 use_counter = False
         if projected is None:
@@ -1027,8 +1032,11 @@ class _GraphHandlers:
                 if remaining.input_tokens_limited
                 else self._orch.limits.input_tokens
             )
+            view = work_view()
             projected = await project(
-                available_input_bytes=input_limit - input_overhead, delegation_view=work_view()
+                available_input_bytes=input_limit - input_overhead,
+                delegation_view=view,
+                reduce_delegations=view.reduce if view else None,
             )
         if self._orch.prior_read_sink is not None:
             self._orch.prior_read_sink(self._run.scope, projected.prior_read_refs)

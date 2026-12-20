@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from collections import deque
 from contextlib import nullcontext
 from dataclasses import replace
 from itertools import batched
@@ -14,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.agents.work_intelligence.contracts import (
+    WORK_EVIDENCE_LIMIT,
     EvidenceAssertion,
     EvidenceItem,
     GroundedClaim,
@@ -32,6 +32,9 @@ from work_management_ai.agents.work_intelligence.evidence import (
     context_reference,
     read_envelope,
     related_tasks,
+)
+from work_management_ai.agents.work_intelligence.evidence import (
+    select_fallback_records as select_fallback_records,
 )
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     SKILL_WORK_VERSION,
@@ -118,7 +121,7 @@ _READS = (
     ("work.read_my_tasks", "work.read_my_tasks", _MyTasksRead),
     ("risk.read", "risk", RiskToolInput),
 )
-_RECORD_LIMIT = 16
+_LEGACY_RECORD_LIMIT = 16
 _EVIDENCE_FALLBACK_CODES = frozenset(
     {
         "BUDGET_EXHAUSTED",
@@ -168,56 +171,6 @@ planning.create or risk.explain when another Specialist is needed.
 Submit claims, a clarification question, or a requested handoff. Use null for unused fields."""
 _SYSTEM = agent_system_prompt(_LEGACY_READS + _ANSWER)
 _INVESTIGATION_SYSTEM = agent_system_prompt(_INVESTIGATION_READS + _ANSWER)
-
-
-def select_fallback_records(
-    recent: tuple[EvidenceItem, ...], projects: set[str] | None = None
-) -> tuple[EvidenceItem, ...]:
-    """Keep a relationship with its observed tasks or omit the whole relationship."""
-    if len(recent) <= _RECORD_LIMIT:
-        return recent
-    groups = related_tasks(recent, projects or set())
-    graph_tasks = {
-        task.evidence_id for group in groups.values() if len(group) == 2 for task in group
-    }
-
-    # Traverse only verified directed edges. A recent prerequisite outside the
-    # impact path must not displace a branch reached from a known blocker.
-    successors: dict[str, list[str]] = {}
-    distance: dict[str, int] = {}
-    for tasks in groups.values():
-        source = tasks[0].evidence_id
-        if len(tasks) == 2:
-            successors.setdefault(source, []).append(tasks[1].evidence_id)
-        elif source in graph_tasks:
-            distance[source] = 0
-    queue = deque(distance)
-    while queue:
-        source = queue.popleft()
-        for target in successors.get(source, ()):
-            if target not in distance:
-                distance[target] = distance[source] + 1
-                queue.append(target)
-
-    def priority(key: str) -> tuple[int, int]:
-        tasks = groups[key]
-        owner = tasks[0].evidence_id
-        if len(tasks) == 1:
-            return (0 if owner in graph_tasks else 2, 0)
-        # Stable ties retain read recency, including graphs without blockers.
-        return (1, distance.get(owner, len(graph_tasks)))
-
-    keep: set[str] = set()
-    for key in sorted(groups, key=priority):
-        bundle = {key, *(task.evidence_id for task in groups[key])}
-        if len(keep | bundle) <= _RECORD_LIMIT:
-            keep.update(bundle)
-    for item in recent:
-        if len(keep) == _RECORD_LIMIT:
-            break
-        if item.evidence_id not in groups:
-            keep.add(item.evidence_id)
-    return tuple(item for item in recent if item.evidence_id in keep)
 
 
 def resolved_read_action(tool_id: str, arguments: dict[str, JsonValue]) -> str:
@@ -685,7 +638,7 @@ class WorkInvestigation:
         return (
             is_investigation_version(self.manifest.agent.version)
             and not self.next_task_ids
-            and 0 < len(self.evidence) <= _RECORD_LIMIT
+            and 0 < len(self.evidence) <= WORK_EVIDENCE_LIMIT
             and all(
                 isinstance(event.content, dict)
                 and event.content.get("status") == "SUCCEEDED"
@@ -712,6 +665,7 @@ class WorkInvestigation:
                 )
                 for item in self.evidence.values()
             )
+            and self._records_fit(tuple(self.evidence.values()), 0)
         )
 
     def coverage(self, visible: set[str]) -> tuple[WorkReadCoverage, ...]:
@@ -1072,7 +1026,7 @@ class WorkInvestigation:
             ref for claim in candidate.claims for ref in claim.evidence_ids
         )
         try:
-            if len(evidence_ids) > 64:
+            if len(evidence_ids) > WORK_EVIDENCE_LIMIT:
                 raise GroundingError("WORK_EVIDENCE_LIMIT")
             evidence = tuple(self.evidence[ref] for ref in evidence_ids)
             if candidate.question_kind is WorkQuestionKind.NEXT_TASK and candidate.claims:
@@ -1086,7 +1040,7 @@ class WorkInvestigation:
                 for item in evidence:
                     for task in linked.get(item.evidence_id, ()):
                         evidence_ids[task.evidence_id] = None
-                if len(evidence_ids) > 64:
+                if len(evidence_ids) > WORK_EVIDENCE_LIMIT:
                     raise GroundingError("WORK_EVIDENCE_LIMIT")
                 evidence = tuple(self.evidence[ref] for ref in evidence_ids)
             output = WorkIntelligenceOutput(
@@ -1162,46 +1116,76 @@ class WorkInvestigation:
             try:
                 await self.authorize()
                 recent = tuple(reversed(tuple(self.evidence.values())))
-                evidence = (
-                    select_fallback_records(recent, self.project_scope)
-                    if is_investigation_version(self.manifest.agent.version)
-                    else recent[:_RECORD_LIMIT]
-                )
+                if is_investigation_version(self.manifest.agent.version):
+                    evidence = self._bounded_records(recent)
+                    omitted = len(recent) - len(evidence)
+                else:
+                    evidence = recent[:_LEGACY_RECORD_LIMIT]
+                    omitted = 0
                 for item in evidence:
                     await self.revalidate_risk(item)
             except SpecialistLoopStop as error:
                 safe_code = error.safe_code
             else:
-                return self.result(
-                    WorkIntelligenceOutput(
-                        question_kind=WorkQuestionKind.EVIDENCE,
-                        claims=(),
-                        evidence=tuple(
-                            item.model_copy(
-                                update={
-                                    "fields": {
-                                        field: value
-                                        for field, value in item.fields.items()
-                                        if value is None
-                                        or isinstance(value, str | bool | int | float)
-                                    }
-                                }
-                            )
-                            for item in evidence
-                        ),
-                        needs_clarification=False,
-                        limitations=(
-                            "Chỉ xác minh các bản ghi đã đọc. Chưa thể kết luận về các công việc "
-                            "hoặc trở ngại chưa được kiểm tra."
-                            if self.handoff.locale == "vi"
-                            else "Only the supplied records were verified. Unread tasks and "
-                            "blockers may affect the answer.",
-                        ),
-                    ),
-                    AgentRunStatus.COMPLETED,
-                    "WORK_VERIFIED_EVIDENCE_ONLY",
-                )
+                return self._record_result(evidence, omitted)
         return self._failed(safe_code)
+
+    def _records_fit(self, rows: tuple[EvidenceItem, ...], omitted: int) -> bool:
+        # Include the delegation envelope, per-page coverage and references.
+        from work_management_ai.runtime.delegation import work_records_fit
+
+        return work_records_fit(self.run_id, self._record_result(rows, omitted))
+
+    def _bounded_records(self, recent: tuple[EvidenceItem, ...]) -> tuple[EvidenceItem, ...]:
+        limit = min(len(recent), WORK_EVIDENCE_LIMIT)
+        while limit:
+            rows = select_fallback_records(recent, self.project_scope, limit=limit)
+            if not rows:
+                break
+            if self._records_fit(rows, len(recent) - len(rows)):
+                return rows
+            limit = len(rows) - 1
+        raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
+
+    def _record_result(
+        self, evidence: tuple[EvidenceItem, ...], omitted: int = 0
+    ) -> GoalDirectedAgentResult:
+        omissions = ()
+        if omitted:
+            omissions = (
+                f"Đã lược {omitted} bản ghi do giới hạn kết quả."
+                if self.handoff.locale == "vi"
+                else f"Omitted {omitted} records due to output limits.",
+            )
+        return self.result(
+            WorkIntelligenceOutput(
+                question_kind=WorkQuestionKind.EVIDENCE,
+                claims=(),
+                evidence=tuple(
+                    item.model_copy(
+                        update={
+                            "fields": {
+                                field: value
+                                for field, value in item.fields.items()
+                                if value is None or isinstance(value, str | bool | int | float)
+                            }
+                        }
+                    )
+                    for item in evidence
+                ),
+                needs_clarification=False,
+                limitations=(
+                    *omissions,
+                    "Chỉ xác minh các bản ghi đã đọc. Chưa thể kết luận về các công việc "
+                    "hoặc trở ngại chưa được kiểm tra."
+                    if self.handoff.locale == "vi"
+                    else "Only the supplied records were verified. Unread tasks and "
+                    "blockers may affect the answer.",
+                ),
+            ),
+            AgentRunStatus.COMPLETED,
+            "WORK_VERIFIED_EVIDENCE_ONLY",
+        )
 
     def _failed(self, safe_code: str) -> GoalDirectedAgentResult:
         question = (
