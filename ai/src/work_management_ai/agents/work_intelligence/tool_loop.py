@@ -4,9 +4,11 @@ import asyncio
 import json
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import datetime
 from itertools import batched
 from typing import Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -208,7 +210,10 @@ Use the remaining budget to close material gaps. Identify the sources required f
 part of the brief independently of which ones you already read. Report limitations of
 available data separately. Optional details outside the brief are not gaps. Assessing
 schedule exposure from dates, links and obstacles does not require a stored risk score.
-Reserve risk.explain for requests to explain a stored assessment.
+Unread fields and assessments are unknown. Verify stored scores with risk.read when
+requested. Reserve risk.explain for requests to explain a stored assessment.
+A complete project blocker read covers visible tasks for its status filter. Recheck a
+task when scope, freshness or contradictory evidence warrants it.
 The parent receives the verified records and will synthesize the final answer.
 Report only your coverage assessment. Use null for unused clarification_question and
 requested_handoff. Clarify ambiguous scope. Delegate planning.create or risk.explain if needed.
@@ -1241,7 +1246,16 @@ class WorkInvestigation:
                 claims=(),
                 evidence=records,
                 needs_clarification=False,
-                limitations=candidate.limitations,
+                # Only runtime-derived limitations belong in verified evidence.
+                limitations=(
+                    (
+                        "Có thể còn thiếu thông tin. Đối chiếu các trường và phạm vi đã đọc."
+                        if self.handoff.locale == "vi"
+                        else "Possible information gaps. Check the returned fields and scope."
+                    ),
+                )
+                if candidate.limitations
+                else (),
             ),
             AgentRunStatus.COMPLETED,
             "WORK_INVESTIGATION_VERIFIED",
@@ -1461,6 +1475,10 @@ class WorkInvestigation:
         *,
         requested: RequestedHandoff | None = None,
     ) -> GoalDirectedAgentResult:
+        if self.live and status is AgentRunStatus.COMPLETED and output.evidence:
+            output = output.model_copy(
+                update={"local_date": datetime.now(ZoneInfo(self.handoff.timezone)).date()}
+            )
         if self.pages and status is not AgentRunStatus.FAILED:
             coverage = self.coverage({item.evidence_id for item in output.evidence})
             limits = list(output.limitations)

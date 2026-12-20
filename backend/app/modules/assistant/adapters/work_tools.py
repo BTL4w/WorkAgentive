@@ -32,7 +32,7 @@ from app.modules.progress.domain.blockers import Blocker, BlockerError, BlockerT
 from app.modules.work.application.project_service import ProjectService
 from app.modules.work.application.task_service import TaskService
 from app.modules.work.domain.projects import Project, ProjectNotFoundError
-from app.modules.work.domain.tasks import TaskNotFoundError, TaskStatus
+from app.modules.work.domain.tasks import Task, TaskNotFoundError, TaskStatus
 from app.modules.work.planning.application.manual_service import (
     ManualPlanningService,
     PlanningNotFoundError,
@@ -303,18 +303,22 @@ class RecordingToolExecutor:
         )
 
 
-def _task_evidence(task: object) -> EvidenceItem:
-    # Task is intentionally structural here: application services own its model.
+def _task_evidence(task: Task) -> EvidenceItem:
+    # Keep the same task snapshot across list, graph and revalidation reads.
+    description = task.description
+    omitted = description is not None and len(description) > 300
     return EvidenceItem(
-        evidence_id=f"TASK:{task.id}:{task.version}",  # type: ignore[attr-defined]
+        evidence_id=f"TASK:{task.id}:{task.version}",
         resource_type="TASK",
-        resource_id=task.id,  # type: ignore[attr-defined]
-        resource_version=task.version,  # type: ignore[attr-defined]
+        resource_id=task.id,
+        resource_version=task.version,
         fields={
-            "title": task.title,  # type: ignore[attr-defined]
-            "project_id": str(task.project_id),  # type: ignore[attr-defined]
-            "status": task.status.value,  # type: ignore[attr-defined]
-            "due_date": task.due_date.isoformat() if task.due_date else None,  # type: ignore[attr-defined]
+            "title": task.title,
+            **({"description_omitted": True} if omitted else {"description": description}),
+            "is_assigned": task.assignee_membership_id is not None,
+            "project_id": str(task.project_id),
+            "status": task.status.value,
+            "due_date": task.due_date.isoformat() if task.due_date else None,
         },
         observed_at=datetime.now(UTC),
     )

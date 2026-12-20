@@ -338,3 +338,50 @@ def test_never_drop_sources_supporting_claims() -> None:
     project = WorkEvidenceProjection()
     item = ToolItem(kind="tool_result", call_id="one", content=project("one", source, refs))
     assert project.reduce((item,), 1) == ((item,), ())
+
+
+@pytest.mark.parametrize(
+    ("status", "due", "expected"),
+    [
+        ("TO_DO", "2026-12-18", 2),
+        ("IN_PROGRESS", "2026-12-19", 1),
+        ("TO_DO", "2026-12-20", 0),
+        ("TO_DO", "2026-12-22", 0),
+        ("DONE", "2026-12-18", None),
+        ("TO_DO", None, None),
+        ("TO_DO", "invalid", None),
+    ],
+)
+def test_deadline_at_local_investigation_date(
+    status: str, due: str | None, expected: int | None
+) -> None:
+    task = _source()
+    work = _work(task)
+    data = work["typed_output"]
+    data["local_date"] = "2026-12-20"
+    data["evidence"][0]["fields"].update(status=status, due_date=due)
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", work, (task,)))
+    row = view["typed_output"]["evidence"][0]
+    assert row.get("days_overdue") == expected
+    assert row["risk_context_in_call"] is False
+    assert "is_assigned" not in row["fields"]
+
+
+@pytest.mark.parametrize("match", ["same", "other_task", "other_org", "old_version"])
+def test_risk_coverage_is_scoped_to_task_and_version(match: str) -> None:
+    task = _source()
+    risk = task.model_copy(
+        update={
+            "reference_id": uuid4(),
+            "resource_type": "RISK_CONTEXT",
+            "organization_id": uuid4() if match == "other_org" else task.organization_id,
+            "resource_id": uuid4() if match == "other_task" else task.resource_id,
+            "version": 1 if match == "old_version" else task.version,
+        }
+    )
+    work = _work(task, risk)
+    work["typed_output"]["evidence"][1]["fields"] = {"state": "PENDING", "score": None}
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", work, (task, risk)))
+    row, context = view["typed_output"]["evidence"]
+    assert row["risk_context_in_call"] is (match == "same")
+    assert context["fields"]["score"] is None

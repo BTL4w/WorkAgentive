@@ -87,6 +87,8 @@ async def test_work_read_store_scope_and_expiry(
         id=uuid4(),
         project_id=project,
         title="Checkout",
+        description=None,
+        assignee_membership_id=actor.membership_id,
         version=1,
         due_date=None,
         status=TaskStatus.TO_DO,

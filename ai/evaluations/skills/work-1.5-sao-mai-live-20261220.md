@@ -40,4 +40,36 @@ Callback phụ thuộc sandbox và không có blocker trực tiếp được ghi
 
 Khi đánh giá lại, đối chiếu câu trả lời cuối với dữ liệu có tại thời điểm chạy
 và các trường mà công cụ thực sự trả về. Chấm theo tính đúng đắn của kết luận,
-cho phép agent tự chọn nguồn và thứ tự đọc. Các mục trên đang chờ xử lý.
+cho phép agent tự chọn nguồn và thứ tự đọc.
+
+## Kiểm tra sau thay đổi
+
+- **P0.6** Công cụ trả `is_assigned` từ quan hệ phân công, không gửi tên hay mã
+  thành viên. Bản ghi thiếu trường này không xác nhận tình trạng phân công.
+- **P0.7** Work chỉ chuyển cảnh báo chung khi model báo thiếu dữ liệu. Các giới
+  hạn do runtime xác định vẫn được giữ riêng. Orchestrator ghép `RISK_CONTEXT`
+  theo tổ chức, công việc và phiên bản. `risk_context_in_call` chỉ báo có bản
+  ghi trong lần gọi này. Muốn báo điểm hiện tại cần trạng thái READY và có điểm.
+- **P1.1–P1.3** Chạy lại đồ thị theo cả hai thứ tự đọc. Kiểm tra nhánh qua bộ
+  kiểm thử giả lập vẫn hiện diện bên cạnh nhánh callback. Hướng dẫn tổng hợp
+  yêu cầu phân biệt quan hệ bắt buộc, đường đi và đường găng. Runtime tính số
+  ngày quá hạn cho việc chưa xong theo ngày tại múi giờ của lần điều tra.
+- **P1.4** Mô tả công việc có tối đa 300 ký tự được giữ nguyên. Mô tả dài hơn
+  có cờ `description_omitted` để tránh trích thiếu điều kiện. Khi chưa xác minh
+  tiêu chí, chỉ đề xuất giải pháp thay thế cho bước chuẩn bị.
+- **P1.5** Trong lượt gốc, lần đọc toàn dự án với bộ lọc ALL trả hai blocker
+  và hai công việc liên quan, hết trang. Đọc riêng callback cùng bộ lọc trả
+  không bản ghi, mất 25,11 ms theo nhật ký công cụ. Lần này xác nhận trực
+  tiếp kết quả rỗng, không bổ sung blocker. Chưa đo được phần độ trễ của model
+  hay tác động đến chất lượng. Work vẫn có thể đọc lại khi cần xác minh.
+
+Phát lại 24 bản ghi gốc với ngày 20/12/2026 và bổ sung dữ liệu công việc sau
+khi đối chiếu phiên bản cho thấy 10 việc đã phân công, 11 cạnh, 6 việc quá hạn,
+nghiệm thu trễ 2 ngày. Cả 10 việc đều thiếu bản ghi rủi ro trong lần gọi này.
+
+Có thể chạy lại kiểm thử từ thư mục `ai` bằng
+`uv run --locked python -m pytest tests/test_work_live.py src/work_management_ai/agents/orchestrator/tests/test_work_projection.py`
+và từ `backend` bằng
+`uv run --locked python -m pytest tests/test_work_investigation_tools.py`.
+Các phép thử kiểm tra bằng chứng và dữ liệu chuyển cho model. Cần chấm lại
+câu trả lời qua nhiều lượt live theo bảng trên để đánh giá chất lượng tổng hợp.

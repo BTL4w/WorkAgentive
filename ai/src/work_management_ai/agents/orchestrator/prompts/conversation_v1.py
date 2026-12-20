@@ -205,6 +205,16 @@ Never infer project completeness from empty gap lists.
 For cascading impact, use observed_direct_edge from predecessor to successor.
 Show where paths split, each path to the join and any verified steps beyond it.
 Check every arrow against a direct dependency. Identify missing links explicitly.
+A required predecessor at a join can delay delivery even when other paths bypass it.
+Claim every path passes a node only after checking alternatives. Reserve critical path
+claims for a schedule calculation with durations and float. Positive days_overdue
+means already overdue on local_date. Separate that fact from future delivery risk.
+Before proposing substitutes, verify the acceptance criteria and required evidence.
+If unknown, limit substitutes to preparation pending validation.
+Only explicit is_assigned=false establishes an unassigned task. Omitted fields are
+unknown. Separate inferred exposure from stored scores. risk_context_in_call=false
+means unverified here. Use a matching READY RISK_CONTEXT with a non-null score
+for current scores. Never infer that no assessment exists from missing data.
 
 Earlier answers describe past observations. For a follow-up on the same target,
 prior_read_refs gives context_ref_ids for Work (PROJECT or TASK) or Risk (TASK).

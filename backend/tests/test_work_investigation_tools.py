@@ -37,6 +37,8 @@ class Fixture:
             title="Kiện 500",
             version=1,
             due_date=None,
+            description=None,
+            assignee_membership_id=None,
             status=TaskStatus.TO_DO,
         )
         self.tasks = AsyncMock()
@@ -74,6 +76,21 @@ class Fixture:
                 idempotency_key="read",
             )
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assigned", [True, False])
+async def test_assignment_flag_does_not_disclose_identity(assigned: bool) -> None:
+    f = Fixture()
+    member = uuid4()
+    f.task.assignee_membership_id = member if assigned else None
+    f.tasks.list_tasks.return_value = SimpleNamespace(items=[f.task], total=1)
+    result = await f.call("read_project_tasks", project_id=str(f.project))
+    rows = result.typed_output["evidence"]
+    assert isinstance(rows, list) and isinstance(rows[0], dict)
+    fields = rows[0]["fields"]
+    assert isinstance(fields, dict) and fields["is_assigned"] is assigned
+    assert str(member) not in str(result.typed_output)
 
 
 @pytest.mark.asyncio
@@ -330,3 +347,20 @@ async def test_project_blocker_page_respects_actor_scope_and_empty_results() -> 
         "read_project_blockers", project_id=str(f.project), organization_id=str(uuid4())
     )
     assert invalid.status == "REJECTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [300, 301])
+async def test_description_is_complete_or_explicitly_omitted(length: int) -> None:
+    f = Fixture()
+    f.task.description = "đ" * length
+    f.tasks.list_tasks.return_value = SimpleNamespace(items=[f.task], total=1)
+    result = await f.call("read_project_tasks", project_id=str(f.project))
+    rows = result.typed_output["evidence"]
+    assert isinstance(rows, list) and isinstance(rows[0], dict)
+    fields = rows[0]["fields"]
+    assert isinstance(fields, dict)
+    if length == 300:
+        assert fields["description"] == f.task.description
+    else:
+        assert fields["description_omitted"] is True and "description" not in fields

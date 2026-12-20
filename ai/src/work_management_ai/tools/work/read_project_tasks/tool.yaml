@@ -26,7 +26,9 @@ description: >-
   Project, or change Task or Project state.
 
   Returns evidence for the Tasks on this page and the next page number when
-  available. An empty successful page means there are no visible matches on
+  available. is_assigned indicates assignment without identifying the person.
+  Task descriptions over 300 characters are omitted with description_omitted=true.
+  An empty successful page means there are no visible matches on
   that page. A Project that cannot be read returns NOT_FOUND.
 
   This tool is read-only.

@@ -1,10 +1,13 @@
 """Coverage and token accounting for Work 1.5 without provider traffic."""
 
+from itertools import pairwise
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 
 from evaluations.skills.ablation.work_live import checkout
+from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.mock import MockModelGateway
@@ -59,6 +62,31 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
     assert loop.output_used == 9800 and loop.input_used == 7800
     assert all(req.max_output_tokens == 8000 for req in model.step_requests)
     assert reads.scope_ok
+
+    # Replay on the date of the original demo regardless of the test clock.
+    payload = result.model_dump(mode="json")
+    payload["typed_output"]["local_date"] = "2026-12-20"
+    view = cast(dict[str, Any], WorkEvidenceProjection()("demo", payload, result.evidence))
+    rows = view["typed_output"]["evidence"]
+    overdue = {
+        row["fields"]["title"]: row["days_overdue"]
+        for row in rows
+        if row.get("days_overdue", 0) > 0
+    }
+    assert len(overdue) == 6 and overdue["Nghiệm thu thanh toán QR"] == 2
+    edges = {
+        (edge["predecessor_title"], edge["successor_title"])
+        for row in rows
+        if (edge := row.get("observed_direct_edge"))
+    }
+    bypass = (
+        "Chốt quy tắc ghi nhận giao dịch",
+        "Viết bộ kiểm thử với máy chủ giả lập",
+        "Kiểm thử giao dịch QR đầu cuối",
+        "Nghiệm thu thanh toán QR",
+    )
+    assert all(pair in edges for pair in pairwise(bypass))
+    assert ("Tích hợp callback thanh toán", bypass[2]) in edges
 
 
 @pytest.mark.asyncio
@@ -140,3 +168,23 @@ async def test_output_shrinks_to_balance_after_input_reservation() -> None:
     loop.input_used = 512000 - loop.output_used - bound - 421
     reduced = await loop.prepare_step(1, (), (), None)
     assert reduced.max_output_tokens == 421
+
+
+@pytest.mark.asyncio
+async def test_unverified_specialist_notes_cannot_certify_absence() -> None:
+    loop, reads = checkout()
+    name = "work__read_project_tasks"
+    call = {
+        "name": name,
+        "call_id": "tasks",
+        "arguments": {"project_id": str(reads.records.project.resource_id), "limit": 20},
+    }
+    report = final(name)
+    candidate = report["final"]
+    assert isinstance(candidate, dict)
+    candidate["limitations"] = ["No stored scores", "All tasks unassigned"]
+    result = await loop.run(gateway({"tool_call": call}, report))
+    assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+    assert "No stored scores" not in str(result.typed_output)
+    assert "All tasks unassigned" not in str(result.typed_output)
+    assert result.typed_output["local_date"]

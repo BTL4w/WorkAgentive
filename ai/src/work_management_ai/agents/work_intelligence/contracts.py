@@ -1,7 +1,7 @@
 """Typed contracts for permission-safe Work Intelligence."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
@@ -139,6 +139,7 @@ WORK_EVIDENCE_LIMIT = 64
 
 
 class WorkIntelligenceOutput(_StrictFrozenModel):
+    local_date: date | None = Field(default=None, exclude_if=lambda value: value is None)
     read_coverage: tuple[WorkReadCoverage, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )

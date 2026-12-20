@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from datetime import date
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -152,6 +153,8 @@ class WorkEvidenceProjection:
                 or "same_fields_as_call" in row
                 or "has_blocker_read_in_this_call" in row
                 or "observed_direct_edge" in row
+                or "risk_context_in_call" in row
+                or "days_overdue" in row
             ):
                 return output
             joined.append((ref, row))
@@ -177,6 +180,17 @@ class WorkEvidenceProjection:
             if isinstance(title, str) and 0 < len(title) <= 160 and isinstance(project, str):
                 tasks[ref.organization_id, str(ref.resource_id)] = project, title
 
+        # Recompute against visible rows after any context reduction.
+        local_date = data.get("local_date")
+        try:
+            today = date.fromisoformat(local_date) if isinstance(local_date, str) else None
+        except ValueError:
+            today = None
+        risk_keys = {
+            (ref.organization_id, ref.resource_id, ref.version)
+            for ref, _ in joined
+            if ref.resource_type == "RISK_CONTEXT" and ref.version is not None
+        }
         projected: list[JsonValue] = []
         repeated = 0
         for ref, row in joined:
@@ -191,6 +205,26 @@ class WorkEvidenceProjection:
             else:
                 self._seen[ref.reference_id] = (ref, facts, call_id)
             fields = item.get("fields")
+            if ref.resource_type == "TASK":
+                task_fields = row["fields"]
+                assert isinstance(task_fields, dict)
+                item["risk_context_in_call"] = (
+                    ref.organization_id,
+                    ref.resource_id,
+                    ref.version,
+                ) in risk_keys
+                due = task_fields.get("due_date")
+                if (
+                    today is not None
+                    and isinstance(due, str)
+                    and task_fields.get("status") in ("TO_DO", "IN_PROGRESS")
+                ):
+                    try:
+                        days = (today - date.fromisoformat(due)).days
+                    except ValueError:
+                        pass
+                    else:
+                        item["days_overdue"] = max(0, days)
             if ref.resource_type == "DEPENDENCY" and isinstance(fields, dict):
                 source = fields.get("predecessor_task_id")
                 target = fields.get("successor_task_id")
