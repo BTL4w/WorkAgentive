@@ -214,6 +214,9 @@ Unread fields and assessments are unknown. Verify stored scores with risk.read w
 requested. Reserve risk.explain for requests to explain a stored assessment.
 A complete project blocker read covers visible tasks for its status filter. Recheck a
 task when scope, freshness or contradictory evidence warrants it.
+Stop at null next_page. For project-wide lists use assigned_to_me=false.
+Only read formal criteria with a known criterion UUID. Task descriptions may
+already describe required work; distinguish them from formal criteria.
 The parent receives the verified records and will synthesize the final answer.
 Report only your coverage assessment. Use null for unused clarification_question and
 requested_handoff. Clarify ambiguous scope. Delegate planning.create or risk.explain if needed.
@@ -991,6 +994,49 @@ class WorkInvestigation:
                 succeeded=False,
                 expose_arguments=False,
             )
+        if self.live and tool_id in {
+            "work.read_project_blockers",
+            "work.read_project_dependencies",
+            "work.read_project_tasks",
+        }:
+            assert schema.input_contract is not None
+            filters = schema.input_contract.model_validate(call.arguments).model_dump(mode="json")
+            number = filters["page"]
+            if number > 1 and any(
+                page.tool == tool_id
+                and page.filters == {**filters, "page": number - 1}
+                and page.resolution == "UNIQUE"
+                and page.next_page is None
+                and not page.page_limited
+                for page, _ in self.pages
+            ):
+                return ToolObservation(
+                    content={
+                        "status": "REJECTED",
+                        "safe_code": "WORK_END_OF_PAGES",
+                        "next_page": None,
+                        "last_page": number - 1,
+                    },
+                    succeeded=False,
+                )
+        if (
+            self.live
+            and tool_id == "work.read_resource"
+            and call.arguments.get("resource_type") == "ACCEPTANCE_CRITERION"
+        ):
+            try:
+                criterion_id = UUID(str(call.arguments.get("reference")))
+            except ValueError:
+                criterion_id = None
+            if criterion_id is None or any(
+                item.resource_id == criterion_id and item.resource_type != "ACCEPTANCE_CRITERION"
+                for item in (*self.handoff.context_references, *self.evidence.values())
+            ):
+                return ToolObservation(
+                    content={"status": "REJECTED", "safe_code": "WORK_CRITERION_ID_REQUIRED"},
+                    succeeded=False,
+                    expose_arguments=False,
+                )
         result = await self.read(tool_id, call.call_id, call.arguments)
         if result.status != "SUCCEEDED":
             return ToolObservation(

@@ -86,7 +86,21 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
         "Nghiệm thu thanh toán QR",
     )
     assert all(pair in edges for pair in pairwise(bypass))
-    assert ("Tích hợp callback thanh toán", bypass[2]) in edges
+    callback = "Tích hợp callback thanh toán"
+    assert (callback, bypass[2]) in edges
+    summary = view["work_coverage"]
+    assert summary["stored_scores"] == "NOT_CHECKED_IN_THIS_CALL"
+    assert summary["completion_dates"] == "NOT_CHECKED_DUE_DATES_ONLY"
+    assert summary["formal_acceptance_criteria"] == "NOT_VERIFIED_IN_THIS_CALL"
+    paths = summary["visible_project_paths"]
+    joins = {j["target"]: j for j in paths["joins"]}
+    assert joins[bypass[3]]["root_path_count"] == 3
+    assert callback in joins[bypass[2]]["required_predecessors"]
+    assert callback in joins[bypass[3]]["ancestors_bypassed_by_some_paths"]
+    assert bypass[0] not in joins[bypass[3]]["ancestors_bypassed_by_some_paths"]
+    longest = paths["one_longest_path_by_edges"]
+    assert len(longest) == 7 and "Xuất bảng đối soát theo ngày" in longest
+    assert all(pair in edges for pair in pairwise(longest))
 
 
 @pytest.mark.asyncio
@@ -188,3 +202,58 @@ async def test_unverified_specialist_notes_cannot_certify_absence() -> None:
     assert "No stored scores" not in str(result.typed_output)
     assert "All tasks unassigned" not in str(result.typed_output)
     assert result.typed_output["local_date"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_page_rejects_only_same_filters_without_spending_read() -> None:
+    loop, reads = checkout()
+    project = str(reads.records.project.resource_id)
+    name = "work__read_project_blockers"
+
+    def read(call_id: str, page: int, status: str) -> dict[str, object]:
+        return {
+            "tool_call": {
+                "name": name,
+                "call_id": call_id,
+                "arguments": {"project_id": project, "page": page, "status": status},
+            }
+        }
+
+    model = gateway(
+        read("first", 1, "ALL"), read("extra", 2, "ALL"), read("open", 1, "OPEN"), final(name)
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert "WORK_END_OF_PAGES" in str(model.step_requests[2].items)
+    assert [r.typed_input["status"] for r in reads.requests] == ["ALL", "OPEN"]
+    assert loop.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_criterion_lookup_rejects_task_reference_before_dispatch() -> None:
+    loop, reads = checkout()
+    name = "work__read_project_tasks"
+    model = gateway(
+        {
+            "tool_call": {
+                "name": name,
+                "call_id": "first",
+                "arguments": {"project_id": str(reads.records.project.resource_id), "limit": 20},
+            }
+        },
+        {
+            "tool_calls": [
+                {
+                    "name": "work__read_resource",
+                    "call_id": str(i),
+                    "arguments": {"resource_type": "ACCEPTANCE_CRITERION", "reference": ref},
+                }
+                for i, ref in enumerate(("Task title", str(reads.records.tasks[0].resource_id)))
+            ]
+        },
+        final(name),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert str(model.step_requests[2].items).count("WORK_CRITERION_ID_REQUIRED") == 2
+    assert len(reads.requests) == 1

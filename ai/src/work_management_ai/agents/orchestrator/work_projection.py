@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 from datetime import date
+from graphlib import CycleError, TopologicalSorter
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -17,12 +18,8 @@ from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
 
-def _page_summary(pages: list[JsonValue], task_ids: set[str]) -> dict[str, JsonValue]:
+def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str, JsonValue]:
     """Describe gaps in this result only. Page indices are one-based."""
-    try:
-        reads = [WorkReadCoverage.model_validate(p, strict=True) for p in pages]
-    except ValidationError:
-        return {}
     pending: list[JsonValue] = []
     checked: set[str] = set()
     for index, read in enumerate(reads, 1):
@@ -53,6 +50,75 @@ def _page_summary(pages: list[JsonValue], task_ids: set[str]) -> dict[str, JsonV
         "reads_with_omissions": [i for i, r in enumerate(reads, 1) if r.omitted],
         "unresolved_reads": [i for i, r in enumerate(reads, 1) if r.resolution != "UNIQUE"],
     }
+
+
+def _project_paths(
+    reads: list[WorkReadCoverage],
+    tasks: dict[tuple[UUID, str], tuple[str, str]],
+    edges: list[tuple[str, str]],
+    organization: UUID,
+) -> dict[str, JsonValue]:
+    """Summarize one complete visible DAG only. Avoid exponential path enumeration."""
+    graph = [r for r in reads if r.tool == "work.read_project_dependencies"]
+    if not graph or not edges or any(r.omitted or not r.covered(graph) for r in graph):
+        return {}
+    project = graph[0].filters.get("project_id")
+    if not isinstance(project, str) or any(r.filters.get("project_id") != project for r in graph):
+        return {}
+    if sum(r.shown for r in graph) != len(set(edges)):
+        return {}
+    titles = {
+        key: title
+        for (org, key), (pid, title) in tasks.items()
+        if org == organization and pid == project
+    }
+    if len(set(titles.values())) != len(titles):
+        return {}
+    parents: dict[str, set[str]] = {}
+    for start, end in edges:
+        if start not in titles or end not in titles:
+            return {}
+        parents.setdefault(start, set())
+        parents.setdefault(end, set()).add(start)
+    try:
+        order = tuple(TopologicalSorter(parents).static_order())
+    except CycleError:
+        return {}
+
+    # Ancestors are the union across incoming branches. Only their intersection
+    # of dominators lies on every path from any root to the current node.
+    ancestors: dict[str, set[str]] = {}
+    common: dict[str, set[str]] = {}
+    longest: dict[str, tuple[str, ...]] = {}
+    counts: dict[str, int] = {}
+    joins: list[JsonValue] = []
+    for node in order:
+        incoming = parents[node]
+        ancestors[node] = {node}.union(*(ancestors[p] for p in incoming))
+        shared = ancestors[node].intersection(*(common[p] for p in incoming))
+        common[node] = shared | {node}
+        counts[node] = sum(counts[p] for p in incoming) if incoming else 1
+        longest[node] = (
+            *max((longest[p] for p in incoming), key=lambda path: (len(path), path), default=()),
+            node,
+        )
+        if len(incoming) > 1:
+            joins.append(
+                {
+                    "target": titles[node],
+                    "root_path_count": counts[node],
+                    "required_predecessors": list[JsonValue](sorted(titles[p] for p in incoming)),
+                    "ancestors_bypassed_by_some_paths": list[JsonValue](
+                        sorted(titles[p] for p in ancestors[node] - common[node])
+                    ),
+                }
+            )
+    path = max(longest.values(), key=lambda path: (len(path), path))
+    summary: dict[str, JsonValue] = {
+        "one_longest_path_by_edges": [titles[p] for p in path],
+        "joins": joins,
+    }
+    return summary if len(json.dumps(summary, ensure_ascii=False)) <= 4000 else {}
 
 
 class WorkEvidenceProjection:
@@ -191,6 +257,7 @@ class WorkEvidenceProjection:
             for ref, _ in joined
             if ref.resource_type == "RISK_CONTEXT" and ref.version is not None
         }
+        edges: list[tuple[str, str]] = []
         projected: list[JsonValue] = []
         repeated = 0
         for ref, row in joined:
@@ -225,13 +292,16 @@ class WorkEvidenceProjection:
                         pass
                     else:
                         item["days_overdue"] = max(0, days)
-            if ref.resource_type == "DEPENDENCY" and isinstance(fields, dict):
-                source = fields.get("predecessor_task_id")
-                target = fields.get("successor_task_id")
+            if ref.resource_type == "DEPENDENCY":
+                original = row["fields"]
+                assert isinstance(original, dict)
+                source = original.get("predecessor_task_id")
+                target = original.get("successor_task_id")
                 if isinstance(source, str) and isinstance(target, str):
+                    edges.append((source, target))
                     before = tasks.get((ref.organization_id, source))
                     after = tasks.get((ref.organization_id, target))
-                    if before and after and before[0] == after[0]:
+                    if isinstance(fields, dict) and before and after and before[0] == after[0]:
                         item["observed_direct_edge"] = {
                             "predecessor_title": before[1],
                             "successor_title": after[1],
@@ -247,9 +317,16 @@ class WorkEvidenceProjection:
         pages = data.get("read_coverage")
         # Empty successful reads have no blocker row to identify the task by name.
         if isinstance(pages, list) and pages and len({ref.organization_id for ref in refs}) == 1:
-            summary = _page_summary(
-                pages, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
-            )
+            try:
+                reads = [WorkReadCoverage.model_validate(p, strict=True) for p in pages]
+            except ValidationError:
+                reads = []
+            if reads:
+                summary = _page_summary(
+                    reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
+                )
+                if paths := _project_paths(reads, tasks, edges, refs[0].organization_id):
+                    summary["visible_project_paths"] = paths
             labeled: list[JsonValue] = []
             blocker_reads: set[str] = set()
             for page in pages:
@@ -274,6 +351,12 @@ class WorkEvidenceProjection:
                         item["has_blocker_read_in_this_call"] = (
                             str(ref.resource_id) in blocker_reads
                         )
+        if today is not None and any(ref.resource_type == "TASK" for ref in refs):
+            if not risk_keys:
+                summary["stored_scores"] = "NOT_CHECKED_IN_THIS_CALL"
+            summary["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
+            if not any(ref.resource_type == "ACCEPTANCE_CRITERION" for ref in refs):
+                summary["formal_acceptance_criteria"] = "NOT_VERIFIED_IN_THIS_CALL"
         view["typed_output"] = projected_data
         view["work_coverage"] = {
             **summary,

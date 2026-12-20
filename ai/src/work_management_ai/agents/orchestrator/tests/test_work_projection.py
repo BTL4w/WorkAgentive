@@ -385,3 +385,56 @@ def test_risk_coverage_is_scoped_to_task_and_version(match: str) -> None:
     row, context = view["typed_output"]["evidence"]
     assert row["risk_context_in_call"] is (match == "same")
     assert context["fields"]["score"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete",
+        "omitted",
+        "pending",
+        "cycle",
+        "cross_project",
+        "duplicate_title",
+        "missing_start",
+    ],
+)
+def test_project_paths_require_complete_unambiguous_visible_graph(case: str) -> None:
+    tenant, project = uuid4(), str(uuid4())
+    refs = tuple(
+        _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
+        for kind in ("TASK", "TASK", "TASK", "DEPENDENCY", "DEPENDENCY")
+    )
+    work = _work(*refs)
+    data = work["typed_output"]
+    rows = data["evidence"]
+    for row, title in zip(rows[:3], "ABC", strict=True):
+        row["fields"] = {"title": title, "project_id": project}
+    if case == "cross_project":
+        rows[1]["fields"]["project_id"] = str(uuid4())
+    if case == "duplicate_title":
+        rows[1]["fields"]["title"] = "A"
+    for row, (source, target) in zip(
+        rows[3:], [(0, 1), (1, 0 if case == "cycle" else 2)], strict=True
+    ):
+        row["fields"] = {
+            "predecessor_task_id": str(refs[source].resource_id),
+            "successor_task_id": str(refs[target].resource_id),
+        }
+    data["read_coverage"] = [
+        {
+            "tool": "work.read_project_dependencies",
+            "resolution": "UNIQUE",
+            "filters": {"project_id": project, "page": 2 if case == "missing_start" else 1},
+            "read": 3 if case == "omitted" else 2,
+            "shown": 2,
+            "omitted": int(case == "omitted"),
+            "next_page": 2 if case == "pending" else None,
+        }
+    ]
+    view = cast(dict[str, Any], WorkEvidenceProjection()("read", work, refs))
+    paths = view["work_coverage"].get("visible_project_paths")
+    if case == "complete":
+        assert paths and paths["one_longest_path_by_edges"] == ["A", "B", "C"]
+    else:
+        assert paths is None
