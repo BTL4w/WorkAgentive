@@ -1307,7 +1307,12 @@ class _GraphHandlers:
             with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
                 response = await self._orch.gateway.generate_step(req)
             if policy is not None and measured is not None:
-                policy.observe(measured, response.usage, model_ref=response.model_ref)
+                policy.observe(
+                    measured,
+                    response.usage,
+                    model_ref=response.model_ref,
+                    model_changed=response.model_changed,
+                )
             # Recheck the current filtered catalog even for gateways that skip validation.
             validate_response_calls(
                 req,
@@ -1317,7 +1322,7 @@ class _GraphHandlers:
             )
         except ModelInvalidOutputError as error:
             if policy is not None and measured is not None:
-                policy.observe(measured, error.usage)
+                policy.observe(measured, error.usage, model_changed=error.model_changed)
             await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, error.usage)

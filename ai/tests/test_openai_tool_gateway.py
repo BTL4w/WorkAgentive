@@ -1471,3 +1471,17 @@ async def test_zero_filled_by_sdk_is_not_confirmation_of_empty_completion() -> N
     )
     with pytest.raises(ModelInvalidOutputError):
         await adapter.generate_step(request())
+
+
+@pytest.mark.asyncio
+async def test_model_alias_disables_measurement_even_on_repair() -> None:
+    message = final_message()
+    message.response_metadata["model_name"] = "provider-alias"
+    adapter, _, _ = gateway(message)
+    result = await adapter.generate_step(request())
+    assert result.model_changed and result.model_ref == "openai:configured-model"
+    assert "provider-alias" not in result.model_dump_json()
+    message.content = "invalid"
+    with pytest.raises(ModelInvalidOutputError) as invalid:
+        await adapter.generate_step(request())
+    assert invalid.value.model_changed

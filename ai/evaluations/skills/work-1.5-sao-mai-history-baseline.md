@@ -122,3 +122,28 @@ worker mới dựng lại từ các sự kiện đã ghi trong thời gian còn 
 Test ngắt sau commit xác minh lần nhận lại job giữ nguyên kết quả. Cả hai
 đối chiếu fingerprint và số lần gọi gateway. Quy tắc hết hạn, kiểm tra
 quyền và ngân sách của run vẫn áp dụng.
+
+## T2 · Đo request trên worker
+
+Dùng cùng fixture và PostgreSQL như T1. Đặt `APP_AI_DEEPSEEK_ASSETS` tới
+thư mục chứa hai tệp [đúng bản T10](../t17/T10.md) rồi chạy lại
+`test_checkout_history_publication`. Ba trường hợp đo token được bỏ qua
+nếu không tìm thấy tokenizer. SDK dựng request thật. Test chặn HTTP, đếm lại
+model, messages và tools trên payload và trả usage giả lập bằng số đếm đó.
+
+| Fixture | Chặn theo byte | Token đầu vào ở lần tổng hợp trong một lần chạy | Số request gồm tổng hợp |
+|---|---|---:|---:|
+| Ca 5, ba điểm Risk | HISTORY_LIMIT | 17.065 | 3 |
+| Ca 8, Work 23 + Risk | HISTORY_LIMIT | 18.394 | 4 |
+| Ca 8, Work 24 + Risk | HISTORY_LIMIT | 18.537 | 4 |
+
+Cả ba lượt đo đều xuất bản câu trả lời giả lập và giữ nguyên bằng chứng.
+Số token có thể thay đổi theo ID sinh trong test. Kiểm tra so sánh số đo
+trước khi gửi với payload của chính lượt đó. Chưa đánh giá chất lượng trả lời
+hoặc độ lệch token trên provider thật trong đợt này.
+
+Trần lịch sử 48.000 byte vẫn áp dụng. Trần đầu vào là giá trị nhỏ nhất giữa
+48.000 token, ngân sách đầu vào còn lại nếu có và cửa sổ trừ 8.192 token
+dự phòng output cùng 512 token sai số. Nếu mất usage, đổi model hoặc lệch
+quá 512 token, các request tiếp theo trong lần thực thi trở về cách tính
+theo byte. Mỗi lần thực thi có trạng thái bộ đếm riêng.

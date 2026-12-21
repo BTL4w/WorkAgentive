@@ -425,6 +425,7 @@ class ReadyPort:
 def make_harness(
     *,
     responses: tuple[object, ...],
+    usage: ModelUsage | None = None,
     prompt_version: str = PROMPT_VERSION,
     backends: dict[str, Any] | None = None,
     limits: ToolLoopLimits | None = None,
@@ -647,6 +648,7 @@ def make_harness(
         fixtures={},
         model_ref=model_ref,
         tool_sequence_fixtures={seq_key: responses},
+        usage_fixtures={seq_key: usage} if usage is not None else None,
     )
 
     orchestrator = OrchestratorRunner(

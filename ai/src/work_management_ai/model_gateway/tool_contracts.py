@@ -138,6 +138,7 @@ class ToolModelResponse[OutputT: BaseModel](_Contract):
     tool_calls: tuple[ToolCall, ...] = Field(default=(), max_length=MAX_TOOL_CALLS_PER_STEP)
     final: OutputT | None = None
     model_ref: str = Field(min_length=1, max_length=200)
+    model_changed: bool = Field(default=False, exclude=True)
     usage: ModelUsage | None = None
     finish: Literal["TOOL_CALL", "FINAL"] | None = None
 

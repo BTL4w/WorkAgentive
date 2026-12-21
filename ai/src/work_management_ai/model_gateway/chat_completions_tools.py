@@ -30,6 +30,8 @@ from work_management_ai.model_gateway.answer_preview import (
     current_answer_preview,
 )
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
+from work_management_ai.model_gateway.deepseek_counter import ENDPOINT as DEEPSEEK_ENDPOINT
+from work_management_ai.model_gateway.deepseek_counter import MODEL as DEEPSEEK_MODEL
 from work_management_ai.model_gateway.errors import (
     ModelEmptyResponseError,
     ModelInvalidInputError,
@@ -360,7 +362,13 @@ class ChatCompletionsToolGateway:
         self._supports_reasoning_with_tool_history = (
             model_name,
             openrouter_endpoint.strip(),
-        ) == ("deepseek/deepseek-v4.1-flash-1017", "sail-research/fp4")
+        ) == (DEEPSEEK_MODEL, DEEPSEEK_ENDPOINT)
+        self._calibrated_route = (
+            provider == "openrouter"
+            and self._supports_reasoning_with_tool_history
+            and self._reasoning_by_policy.get("native_tool_calling") == "low"
+            and chat_model_factory is None
+        )
         self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
             if provider == "openrouter"
@@ -370,6 +378,11 @@ class ChatCompletionsToolGateway:
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    @property
+    def calibrated_route(self) -> bool:
+        """Only the native OpenRouter transport pinned to the calibrated endpoint."""
+        return self._calibrated_route
 
     def _prepare_input[T: BaseModel](
         self, request: ToolModelRequest[T]
@@ -546,12 +559,18 @@ class ChatCompletionsToolGateway:
             raise type(normalized)("model provider request failed") from None
 
         usage: ModelUsage | None = None
+        model_changed = False
         reason: LiteralString = "response_shape"
         try:
             if not isinstance(raw, AIMessage):
                 raise ValueError("invalid native response")
             usage = _usage(raw)
             model_ref = f"{self._provider}:{self._model_name}"
+            # Keep the configured pin for receipts. Only pass a mismatch bit to the runner.
+            model_changed = any(
+                raw.response_metadata.get(key) not in (None, self._model_name)
+                for key in ("model_name", "model")
+            )
             finish = raw.response_metadata.get("finish_reason")
             if finish == "error":
                 self._log_failure("provider_error", usage)
@@ -615,7 +634,9 @@ class ChatCompletionsToolGateway:
                         raise ModelInvalidToolCallsError.from_rejections(
                             calls, {call.call_id: ("TOOL_ARGUMENTS_INVALID", issues)}, usage=usage
                         ) from None
-                    return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
+                    return ToolModelResponse[OutputT](
+                        final=final, model_ref=model_ref, usage=usage, model_changed=model_changed
+                    )
                 reason = "tool_arguments"
                 validate_response_calls(request, calls, usage=usage)
                 reason = "response_schema"
@@ -623,6 +644,7 @@ class ChatCompletionsToolGateway:
                     tool_calls=calls,
                     commentary=(text or None) if text_to_final is None else None,
                     model_ref=model_ref,
+                    model_changed=model_changed,
                     usage=usage,
                 )
             if use_final_tool:
@@ -637,11 +659,15 @@ class ChatCompletionsToolGateway:
                 if text_to_final is None
                 else text_to_final(text)
             )
-            return ToolModelResponse[OutputT](final=final, model_ref=model_ref, usage=usage)
+            return ToolModelResponse[OutputT](
+                final=final, model_ref=model_ref, usage=usage, model_changed=model_changed
+            )
         except ModelInvalidToolCallsError as error:
+            error.model_changed = model_changed
             self._log_failure("unknown_tool" if error.code == "UNKNOWN_TOOL" else reason, usage)
             raise
-        except ModelInvalidOutputError:
+        except ModelInvalidOutputError as error:
+            error.model_changed = model_changed
             if reason in ("tool_arguments", "final_arguments"):
                 reason = "duplicate_call_id"
             self._log_failure(reason, usage)
@@ -655,6 +681,8 @@ class ChatCompletionsToolGateway:
             if any(rule == "json_invalid" for _, rule in issues):
                 reason = "invalid_json"
             self._log_failure(reason, usage)
-            raise ModelInvalidOutputError(
+            invalid = ModelInvalidOutputError(
                 "model output failed schema validation", usage=usage, schema_issues=issues
-            ) from None
+            )
+            invalid.model_changed = model_changed
+            raise invalid from None

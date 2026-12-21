@@ -147,6 +147,7 @@ services:
 
   ai-worker:
     volumes:
+      - ${APP_AI_DEEPSEEK_ASSETS:-${HOME}/.cache/workagentive/deepseek-v4.1-flash-1017}:/opt/workagentive/deepseek:ro
       - evidence_data:/var/lib/work-management/evidence
     build:
       context: .
@@ -168,6 +169,8 @@ services:
       APP_REDIS_WAKEUP_ENABLED: ${APP_REDIS_WAKEUP_ENABLED:-false}
       APP_ASSISTANT_ANSWER_PREVIEW_ENABLED: ${APP_ASSISTANT_ANSWER_PREVIEW_ENABLED:-false}
       APP_AI_MODEL: ${APP_AI_MODEL:-}
+      APP_AI_MODEL_CONTEXT_WINDOWS: ${APP_AI_MODEL_CONTEXT_WINDOWS:-{}}
+      APP_AI_DEEPSEEK_ASSETS: /opt/workagentive/deepseek
       APP_AI_SMALLER_LLM_MODEL: ${APP_AI_SMALLER_LLM_MODEL-${APP_AI_TITLE_MODEL:-}}
       APP_AI_TITLE_TIMEOUT_SECONDS: ${APP_AI_TITLE_TIMEOUT_SECONDS:-3}
       APP_AI_PROVIDER: ${APP_AI_PROVIDER:-disabled}

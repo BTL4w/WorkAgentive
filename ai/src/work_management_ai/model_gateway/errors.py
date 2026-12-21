@@ -48,6 +48,7 @@ class ModelInvalidOutputError(ModelGatewayError):
         super().__init__(message)
         self.usage = usage
         self.schema_issues = schema_issues
+        self.model_changed = False
 
 
 @lru_cache(maxsize=64)

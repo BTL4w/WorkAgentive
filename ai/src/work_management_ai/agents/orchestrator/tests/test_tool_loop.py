@@ -3154,6 +3154,7 @@ async def test_investigation_last_request_uses_verified_partial_result(
     measured: bool,
 ) -> None:
     orch, value, scope, lease, gateway, *_ = _make_harness(
+        usage=ModelUsage(1000, 20) if measured else None,
         responses=(_work_call("status", "Check task status"), _answer_fixture("Cause unknown.")),
         backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
         message="Check task status and cause",
@@ -3468,24 +3469,41 @@ async def test_request_check_precedes_model_reservation(case: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_measurement_drift_during_repair_restores_legacy_projection() -> None:
+@pytest.mark.parametrize(
+    ("usage", "reason"),
+    [
+        (None, "USAGE_UNAVAILABLE"),
+        (ModelUsage(1201, 20), "COUNTER_DRIFT"),
+        (ModelUsage(1200, 20), None),
+        (ModelUsage(1000, 20), "MODEL_CHANGED"),
+    ],
+)
+async def test_measurement_during_repair(usage: ModelUsage | None, reason: str | None) -> None:
+    error = ModelInvalidOutputError("invalid", usage=usage)
+    error.model_changed = reason == "MODEL_CHANGED"
     orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(
-            ModelInvalidOutputError("invalid", usage=ModelUsage(1201, 20)),
+            error,
             _answer_fixture("Repaired"),
         )
     )
-    seen: list[int] = []
+    seen: list[str] = []
 
     def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
-        seen.append(len(req.items))
+        seen.append(str(req.items[0].content))
         return 1000
 
     orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 200, counter)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWER_READY"
-    assert len(gateway.step_requests) == 2 and len(seen) == 2
-    assert orch.request_budget.disabled_reason == "COUNTER_DRIFT"
+    assert len(gateway.step_requests) == 2
+    if reason:
+        assert len(seen) == 2
+        assert orch.request_budget.disabled_reason == reason
+    else:
+        assert len(seen) >= 4
+        assert seen[-1] == gateway.step_requests[-1].items[0].content
+        assert seen[-1] != seen[0]
 
 
 @pytest.mark.asyncio
@@ -3890,6 +3908,7 @@ async def test_work_evidence_fits_remaining_request_without_repeating_reads(
         )
 
     orch, value, scope, lease, gateway, *_ = _make_harness(
+        usage=ModelUsage(1000, 20) if capacity is not None else None,
         responses=(_work_call("one", "Check tasks"), _answer_fixture("Partial list.")),
         backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
         message="Check tasks",

@@ -370,6 +370,17 @@ context limit published for that model and endpoint. The chat ring divides the
 latest measured input plus output tokens by that limit. An unconfigured model
 still shows its measured counts in the tooltip.
 
+The v16 investigation worker can also measure native text requests locally.
+The calibrated route uses OpenRouter, `deepseek/deepseek-v4.1-flash-1017`,
+`sail-research/fp4`, low reasoning for `native_tool_calling`, and a window of
+1,048,576 tokens under the exact key `openrouter:deepseek/deepseek-v4.1-flash-1017`.
+Put the [pinned tokenizer and chat template](ai/evaluations/t17/T10.md)
+in the directory named by `APP_AI_DEEPSEEK_ASSETS`. Compose mounts this
+directory read-only and defaults to `~/.cache/workagentive/deepseek-v4.1-flash-1017`.
+A worker outside Compose needs the explicit directory. The worker checks both
+file digests locally. Missing assets or an unmatched route keep the byte bound.
+See the [offline checkout comparison](ai/evaluations/skills/work-1.5-sao-mai-history-baseline.md).
+
 Manual Project/Task, assignment, Daily Update and metrics-only report flows remain
 available with AI disabled. The worker is still needed for background in-app
 summary delivery. Mock results verify workflow behavior; they do not measure

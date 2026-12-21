@@ -3,7 +3,7 @@
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
@@ -2052,8 +2052,110 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
         await engine.dispose()
 
 
-@pytest.mark.parametrize("case", ["work", "utf8", "scores", "board23", "board24"])
-async def test_checkout_history_publication(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def _checkout_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+    replies: tuple[dict[str, Any], ...],
+    counts: list[int],
+) -> Settings:
+    """Use the real SDK and pinned offline assets, with no network or provider usage."""
+    import json
+    from pathlib import Path
+
+    import httpx
+    from pydantic import SecretStr
+
+    from work_management_ai.model_gateway.deepseek_counter import ENDPOINT, MODEL, DeepSeekCounter
+
+    assets = (
+        settings.ai_deepseek_assets
+        or Path.home() / ".cache" / "workagentive" / "deepseek-v4.1-flash-1017"
+    )
+    if not (assets / "tokenizer.json").is_file():
+        pytest.skip("requires the verified DeepSeek 1017 assets")
+    counter = DeepSeekCounter(assets)
+
+    async def send(
+        client: httpx.AsyncClient, request: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["provider"]["only"] == [ENDPOINT] and body["reasoning"]["effort"] == "low"
+        assert "history_projection" not in str(body)
+        count = counter.count({k: body[k] for k in ("model", "messages", "tools") if k in body})
+        reply = replies[len(counts)]
+        counts.append(count)
+        message: dict[str, Any] = {"role": "assistant"}
+        if "tool_call" in reply:
+            call = reply["tool_call"]
+            message["tool_calls"] = [
+                dict(
+                    id=call["call_id"],
+                    type="function",
+                    function=dict(
+                        name=call["name"],
+                        arguments=json.dumps(call["arguments"], ensure_ascii=False),
+                    ),
+                )
+            ]
+        else:
+            observations = [
+                json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"
+            ]
+            work = observations[1]["typed_output"]["evidence"]
+            if len(replies) == 4:
+                assert observations[2]["stop_reason"] == "STORED_RATIONALE_FALLBACK"
+                assert observations[2]["typed_output"]["score"] == "72"
+                assert len(work) in (23, 24)
+            else:
+                assert sum(row["fields"].get("score") == "72" for row in work) == 3
+            message["content"] = reply["final"]["blocks"][0]["text"]
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "chatcmpl-offline",
+                "object": "chat.completion",
+                "created": 0,
+                "model": MODEL,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": message,
+                        "finish_reason": "tool_calls" if "tool_calls" in message else "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": count,
+                    "completion_tokens": 10,
+                    "total_tokens": count + 10,
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return settings.model_copy(
+        update=dict(
+            ai_provider="openrouter",
+            ai_model=MODEL,
+            openrouter_api_key=SecretStr("offline"),
+            openrouter_endpoint=ENDPOINT,
+            openrouter_reasoning_by_policy={"native_tool_calling": "low"},
+            ai_model_context_windows={f"openrouter:{MODEL}": 1_048_576},
+            ai_deepseek_assets=assets,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "measured"),
+    [
+        *((case, False) for case in ("work", "utf8", "scores", "board23", "board24")),
+        *((case, True) for case in ("scores", "board23", "board24")),
+    ],
+)
+async def test_checkout_history_publication(
+    case: str, measured: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Exercise v16 from admission through the persisted conversation read model."""
     from fixtures.checkout_history import ANSWER, CheckoutTurn, observe_projection
 
@@ -2062,6 +2164,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         DriverAdmission,
         ToolLoopTurnExecutor,
         build_candidate_artifacts,
+        build_native_gateway,
         register_candidate_specialists,
     )
     from work_management_ai.runtime.contracts import ContextReference
@@ -2076,6 +2179,10 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         orchestrator_tool_loop_organizations=(org,),
         orchestrator_investigation_organizations=(org,),
     )
+    counts: list[int] = []
+    if measured:
+        settings = _checkout_transport(monkeypatch, settings, turn.responses(), counts)
+    succeeds = measured or case in ("work", "utf8")
     engine = create_database_engine(settings)
     try:
         actor = await seed_manager(engine, org, uuid4())
@@ -2112,6 +2219,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         key = f"orchestrator.tool_loop:{submitted.run.id}"
         turn.objective_ref = uuid5(NAMESPACE_URL, f"candidate-objective:{submitted.turn.id}")
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: turn.responses()})
+        transport = build_native_gateway(settings) if measured else gateway
         registry, _ = build_agent_registry()
         if case == "board23":
             from work_management_ai.runtime.session_history import HistoryDiagnostics, HistoryLimits
@@ -2155,7 +2263,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
                 actors=actors,
                 admission=admission,
                 artifacts=artifacts,
-                gateway=gateway,
+                gateway=transport,
                 backend_factory=backends,
                 specialist_registry=registry,
                 reference_check=verify,
@@ -2167,7 +2275,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
                 organization_scopes={org},
             )
 
-        check = observe_projection(monkeypatch, gateway, case)
+        check = None if measured else observe_projection(monkeypatch, gateway, case)
         params = {"org": org, "run": submitted.run.id, "job": submitted.job.id}
         root_query = text(
             "SELECT organization_id,status,usage,manifest_fingerprint FROM agent_runs "
@@ -2185,7 +2293,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
             "SELECT closed FROM orchestration_usage WHERE organization_id=:org "
             "AND orchestration_run_id=:run AND kind='INTERVAL' AND allocation_id IS NULL"
         )
-        if case in ("board24", "scores"):
+        if not measured and case in ("board24", "scores"):
             import asyncio
 
             from app.modules.assistant.adapters.repository import PostgreSQLAssistantRepository
@@ -2231,7 +2339,7 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         async with engine.connect() as conn:
             root = (await conn.execute(root_query, params)).one()
             assert root.organization_id == org
-            assert root.status == ("COMPLETED" if case in ("work", "utf8") else "FAILED")
+            assert root.status == ("COMPLETED" if succeeds else "FAILED")
             assert (await conn.execute(intervals, params)).scalar_one() is True
             if before is not None:
                 assert before.manifest_fingerprint == root.manifest_fingerprint
@@ -2239,14 +2347,22 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
                 if case == "scores":
                     assert root.usage == before.usage
             report = root.usage["history_projection"]
-            assert report["method"] == "byte_bound"
+            if measured:
+                assert report["method"] == "token_counter"
+                assert len(counts) == len(turn.responses())
+                assert report["dispatch"]["input_tokens"] == counts[-1]
+                assert report["dispatch"]["effective_limit_tokens"] == 48000
+                assert report["compacted_calls"] == 0
+                assert report["effective_limit_bytes"] == 48000
+            else:
+                assert report["method"] == "byte_bound"
+                assert report["effective_limit_bytes"] == 48000 - sum(
+                    report[key]
+                    for key in ("prompt_bytes", "schema_bytes", "repair_bytes", "framing_bytes")
+                )
             assert report["work_bytes"] > 0
             assert (report["risk_bytes"] > 0) == case.startswith("board")
-            assert report["effective_limit_bytes"] == 48000 - sum(
-                report[key]
-                for key in ("prompt_bytes", "schema_bytes", "repair_bytes", "framing_bytes")
-            )
-            if case not in ("work", "utf8"):
+            if not succeeds:
                 assert report["current"]["reasons"] == ["input_bytes"]
                 assert report["compacted_calls"] == 1
                 assert report["current"]["history_bytes"] > report["effective_limit_bytes"]
@@ -2258,7 +2374,8 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
             )
         snapshot = await service.get_conversation(actor=actor, conversation_id=cid)
         (run,) = snapshot.orchestration_runs
-        check()
+        if check is not None:
+            check()
         assert run.id == submitted.run.id
         assert pin.prompt_version == "orchestrator-tool-loop.v16"
         assert {
@@ -2268,8 +2385,9 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         } == {"risk": "1.2.0", "work_intelligence": "1.5.0"}
         assert len(snapshot.messages) == 2
         (block,) = snapshot.messages[-1].content_blocks
-        if case in ("work", "utf8"):
-            gateway.assert_complete()
+        if succeeds:
+            if not measured:
+                gateway.assert_complete()
             assert block == {"kind": "text", "text": ANSWER}
         else:
             assert run.stop_reason == "HISTORY_LIMIT"

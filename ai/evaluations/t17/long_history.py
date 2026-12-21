@@ -9,11 +9,11 @@ from time import perf_counter
 from unittest.mock import Mock
 from uuid import uuid4
 
-from deepseek_counter import ENDPOINT, MODEL, DeepSeekCounter
 from pydantic import SecretStr
 
 from work_management_ai.evaluation.tool_loop_harness import answer_fixture, make_harness
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
+from work_management_ai.model_gateway.deepseek_counter import ENDPOINT, MODEL, DeepSeekCounter
 from work_management_ai.runtime.request_budget import RequestBudget
 from work_management_ai.runtime.session_history import PriorTurn
 

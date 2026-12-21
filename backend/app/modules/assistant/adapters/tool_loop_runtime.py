@@ -77,6 +77,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
 )
 from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
+    ModelFinalResponse,
     OrchestratorOutputV2,
     PublishedResponse,
 )
@@ -104,6 +105,8 @@ from work_management_ai.agents.work_intelligence.tool_loop import (
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
+from work_management_ai.model_gateway.deepseek_counter import MODEL as DEEPSEEK_MODEL
+from work_management_ai.model_gateway.deepseek_counter import DeepSeekCounter
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import (
     NativeToolGateway,
@@ -133,6 +136,7 @@ from work_management_ai.runtime.manifests import (
     canonical_manifest_fingerprint,
     load_agent_manifest_resource,
 )
+from work_management_ai.runtime.request_budget import RequestBudget
 from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway, BudgetReceipt
 from work_management_ai.runtime.session_history import (
     ContextPayload,
@@ -311,6 +315,50 @@ class DriverAdmission:
         self._settings = settings
         self._artifacts = artifacts
         self._demo_release_id = demo_release_id
+
+    async def request_budget(
+        self, pin: PinnedDriver, gateway: NativeToolGateway
+    ) -> RequestBudget[ModelFinalResponse] | None:
+        """One fresh counter per execution. A configured window alone never enables it."""
+        settings = self._settings
+        route = f"openrouter:{DEEPSEEK_MODEL}"
+        directory = settings.ai_deepseek_assets
+        window = settings.ai_model_context_windows.get(route)
+        if (
+            pin.prompt_version != INVESTIGATION_PROMPT_VERSION
+            or pin.model_provider != "openrouter"
+            or settings.ai_provider != pin.model_provider
+            or pin.model_ref != DEEPSEEK_MODEL
+            or settings.ai_model != pin.model_ref
+            or not isinstance(gateway, ChatCompletionsToolGateway)
+            or not gateway.calibrated_route
+            or window != 1_048_576
+            or directory is None
+        ):
+            return None
+        try:
+            counter = await asyncio.to_thread(DeepSeekCounter, directory)
+        except (OSError, ValueError):
+            return None
+
+        def count(request: ToolModelRequest[ModelFinalResponse]) -> int | None:
+            if (
+                request.model_policy != "native_tool_calling"
+                or request.text_to_final is None
+                or request.max_output_tokens is not None
+                or request.parallel_tool_calls
+            ):
+                return None
+            return counter.count(gateway.input_payload(request))
+
+        return RequestBudget(
+            model_ref=pin.model_ref,
+            response_model_ref=route,
+            window=window,
+            reserved_output=8192,
+            margin=512,
+            count_input=count,
+        )
 
     def _pin(
         self,
@@ -881,6 +929,7 @@ class ToolLoopTurnExecutor:
             deferred_interval = receipt
 
         orchestrator = OrchestratorRunner(
+            request_budget=await self._admission.request_budget(pin, self._gateway),
             gateway=_CandidateGateway(_AuthorizedGateway(self._gateway, access, scope)),
             catalog=catalog,
             pipeline=ToolPipeline(

@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -620,3 +621,71 @@ def test_live_work_skill_requires_current_policy_and_preserves_legacy_pins(
     assert (
         blocked and blocked.skill_release is None and WORK_LIVE_PIN in blocked.specialist_versions
     )
+
+
+@pytest.mark.parametrize("value", ["", "  ", "''", "{}"])
+def test_empty_context_windows(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("APP_AI_MODEL_CONTEXT_WINDOWS", value)
+    assert Settings().ai_model_context_windows == {}
+
+
+@pytest.mark.asyncio
+async def test_counter_requires_verified_route_and_isolated_state(
+    demo_settings: Settings,
+    actor: AuthenticatedActor,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    from app.modules.assistant.adapters import tool_loop_runtime as runtime
+    from work_management_ai.model_gateway.deepseek_counter import ENDPOINT, MODEL
+
+    route = f"openrouter:{MODEL}"
+    settings = demo_settings.model_copy(
+        update=dict(
+            ai_provider="openrouter",
+            ai_model=MODEL,
+            openrouter_api_key=SecretStr("offline"),
+            openrouter_endpoint=ENDPOINT,
+            openrouter_reasoning_by_policy={"native_tool_calling": "low"},
+            ai_model_context_windows={route: 1_048_576},
+            ai_deepseek_assets=tmp_path,
+        )
+    )
+    artifacts = build_candidate_artifacts()
+    owner = DriverAdmission(settings, artifacts)
+    pin = owner.select(actor, verified_action=False, continuation_source=None)
+    assert pin is not None
+    gateway = runtime.build_native_gateway(settings)
+    assert await owner.request_budget(pin, gateway) is None
+    (tmp_path / "chat_template.jinja").write_text("invalid")
+    assert await owner.request_budget(pin, gateway) is None
+
+    def fake_counter(directory: Path) -> object:
+        assert directory == tmp_path
+        return object()
+
+    monkeypatch.setattr(runtime, "DeepSeekCounter", fake_counter)
+    variants: tuple[dict[str, object], ...] = (
+        {"ai_model_context_windows": {}},
+        {"ai_model_context_windows": {MODEL: 1_048_576}},
+        {"ai_model_context_windows": {route: 1_048_575}},
+        {"ai_model": "other"},
+        {"ai_provider": "mock"},
+        {"openrouter_endpoint": ""},
+        {"openrouter_reasoning_by_policy": {}},
+    )
+    for changes in variants:
+        other = settings.model_copy(update=changes)
+        admission = DriverAdmission(other, artifacts)
+        assert await admission.request_budget(pin, runtime.build_native_gateway(other)) is None
+    for update in ({"model_ref": route}, {"model_provider": "openai"}, {"prompt_version": "v1"}):
+        assert await owner.request_budget(pin.model_copy(update=update), gateway) is None
+    first = await owner.request_budget(pin, gateway)
+    second = await owner.request_budget(pin, gateway)
+    assert first and second
+    first.observe(1000, None)
+    assert first.disabled_reason == "USAGE_UNAVAILABLE"
+    assert second.enabled_for(MODEL)
+    assert (second.reserved_output, second.margin) == (8192, 512)

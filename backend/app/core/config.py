@@ -26,7 +26,7 @@ class CustomEnvSettingsSource(EnvSettingsSource):
 
     def decode_complex_value(self, field_name: str, field: Any, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip().strip("'\"")):
-            return []
+            return {} if field_name == "ai_model_context_windows" else []
         if isinstance(value, str):
             clean_value = value.strip()
             if (clean_value.startswith("'") and clean_value.endswith("'")) or (
@@ -34,7 +34,7 @@ class CustomEnvSettingsSource(EnvSettingsSource):
             ):
                 clean_value = clean_value[1:-1].strip()
             if not clean_value:
-                return []
+                return {} if field_name == "ai_model_context_windows" else []
             value = clean_value
         return super().decode_complex_value(field_name, field, value)
 
@@ -140,6 +140,7 @@ class Settings(BaseSettings):
     report_evaluation_budget_tokens: int = Field(default=100000, ge=1, le=1000000)
     ai_model: str = ""
     ai_model_context_windows: dict[str, PositiveInt] = Field(default_factory=dict)
+    ai_deepseek_assets: Path | None = None
     ai_smaller_llm_model: str = Field(
         default="",
         validation_alias=AliasChoices("APP_AI_SMALLER_LLM_MODEL", "APP_AI_TITLE_MODEL"),

@@ -1,4 +1,4 @@
-"""Offline T6b calibration for the demo's text-only native root. No provider calls."""
+"""Pinned DeepSeek 1017 text-only counter calibrated in evaluations/t17/T10.md."""
 
 import hashlib
 import json
@@ -15,10 +15,16 @@ REVISION = "08c8657f02291e11b6f6b63e0e16014f8e748518"
 
 
 def _read(path: Path, digest: str) -> str:
+    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Missing or oversized tokenizer asset")
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Unexpected DeepSeek asset digest")
     return data.decode("utf-8")
+
+
+def _to_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _reject(message: str) -> Never:
@@ -31,8 +37,7 @@ class DeepSeekCounter:
     def __init__(self, directory: Path):
         self._counts: OrderedDict[bytes, int] = OrderedDict()
         env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
-        env.globals["raise_exception"] = _reject
-        env.filters["tojson"] = lambda value: json.dumps(value, ensure_ascii=False)
+        env.filters["tojson"] = _to_json
         self.template = env.from_string(
             _read(
                 directory / "chat_template.jinja",
@@ -66,6 +71,7 @@ class DeepSeekCounter:
                     raise ValueError("Expected an argument object")
                 function["arguments"] = arguments
         rendered = self.template.render(
+            raise_exception=_reject,
             messages=messages,
             tools=payload.get("tools"),
             add_generation_prompt=True,

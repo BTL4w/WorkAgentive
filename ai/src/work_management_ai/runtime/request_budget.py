@@ -110,9 +110,18 @@ class RequestBudget[T: BaseModel]:
         return result
 
     def observe(
-        self, count: int, usage: ModelUsage | None, *, model_ref: str | None = None
+        self,
+        count: int,
+        usage: ModelUsage | None,
+        *,
+        model_ref: str | None = None,
+        model_changed: bool = False,
     ) -> None:
-        if model_ref is not None and model_ref != (self.response_model_ref or self.model_ref):
+        if model_changed or (
+            model_ref is not None and model_ref != (self.response_model_ref or self.model_ref)
+        ):
             self.disabled_reason = "MODEL_CHANGED"
-        elif usage is not None and abs(usage.input_tokens - count) > self.margin:
+        elif usage is None:
+            self.disabled_reason = "USAGE_UNAVAILABLE"
+        elif abs(usage.input_tokens - count) > self.margin:
             self.disabled_reason = "COUNTER_DRIFT"
