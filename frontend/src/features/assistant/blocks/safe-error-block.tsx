@@ -8,7 +8,7 @@ export function SafeErrorBlock({ block, onContinueManually }: { block: Block; on
   const t = useTranslations("assistant");
   const risk = useTranslations("risk.chat");
   const isRiskUnavailable = block.code === "RISK_CONTEXT_UNAVAILABLE";
-  const isOutputLimit = block.code === "TOOL_OUTPUT_LIMIT";
+  const isOutputLimit = block.code === "TOOL_OUTPUT_LIMIT" || block.code === "HISTORY_LIMIT";
   const message = isRiskUnavailable
     ? risk("contextUnavailable")
     : t(isOutputLimit ? "error.outputLimit" : "error.safe");

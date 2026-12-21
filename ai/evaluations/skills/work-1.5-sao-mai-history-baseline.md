@@ -166,3 +166,48 @@ offline T2.1, nhánh byte giữ 6 message và mất mã ở đầu hội thoại
 Nhánh token giữ 8 message, gồm cả mã đó. Số token lần lượt là 12.189
 và 18.354. Thay đổi manifest ảnh hưởng kích thước prompt, nên chỉ so
 sánh hai nhánh trong cùng lần chạy.
+
+## T3 · Thu gọn khi tổng hợp Work và Risk
+
+Đo trên bản sửa từ `3aab804`, cùng cấu hình v16 và dữ liệu T0, ngày
+21/12/2026 theo giờ Việt Nam. Chạy lại bằng các lệnh ở trên. Bảng ghi
+byte UTF-8 trên worker PostgreSQL dùng gateway giả lập theo giới hạn byte.
+Cột T0 và T3 đo lịch sử sau lần thử cuối của từng phiên bản.
+
+| Ca | Lịch sử T0 | Lịch sử T3 | Trần | Dư | Số dòng bằng chứng bị lược | Request T3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Work 23 | 23.947 | 23.947 | 26.013 | 2.066 | 0 | 3 |
+| Work 23 UTF-8 | 25.747 | 25.747 | 26.013 | 266 | 0 | 3 |
+| 5 · ba điểm Risk | 30.486 | 24.118 | 26.013 | 1.895 | 0 | 3 |
+| 8 · Work 23 + Risk | 34.173 | 24.426 | 26.014 | 1.588 | 0 | 4 |
+| 8 · Work 24 + Risk | 34.628 | 24.774 | 26.014 | 1.240 | 0 | 4 |
+
+Trước T3, bộ chọn dòng chỉ áp dụng cho `WORK_VERIFIED_EVIDENCE_ONLY`
+với câu hỏi dạng `EVIDENCE`. Cả ba ca lỗi trả `WORK_INVESTIGATION_VERIFIED`.
+Ở T3, sau khi thu gọn lượt tìm dự án mà vẫn vượt trần, runtime thử giữ
+tất cả bản ghi. Work dùng chung mốc quan sát khi trùng hoàn toàn, bỏ ID
+có thể dựng lại và một số bảng tính sẵn từ cạnh trực tiếp. Mỗi cạnh giữ
+ID của cả hai đầu. Ca 5 giảm riêng phần Work từ 27.642 xuống 21.274 byte.
+Ở ca 8, Work 23 giảm từ 18.798 xuống 12.552 byte. Risk giảm từ 10.594
+xuống 7.093 byte nhờ loại bản sao reference và phần diễn giải trùng khớp
+với quan sát, giới hạn và đề xuất gốc. Nếu nội dung diễn giải khác hoặc
+có assertion, giữ nguyên diễn giải. Các số đo này phụ thuộc mức độ trùng
+lặp của dữ liệu thử.
+
+Nếu vẫn vượt trần, runtime chỉ xét lược dòng trong dữ liệu đã xác minh,
+không có claim và có reference khớp từng dòng. Giữ các đích đã ghim,
+blocker cùng việc, điểm Risk cùng phiên bản việc và các đầu mút của cạnh
+được giữ. Khi có dòng bị lược, `work_coverage.scope` là `PARTIAL`.
+Số việc chỉ tính trên phần hiện ra. Bộ lọc và con trỏ trang vẫn còn.
+Vì không có ánh xạ từ dòng về từng trang, bỏ các bộ đếm trang dễ gây
+hiểu nhầm và phần tổng hợp đường đi. Work có thể dùng lại
+`work.recall_evidence` khi được giao đúng phạm vi và còn quyền, ngân sách.
+Quá trình thử mức thu gọn chỉ dùng dữ liệu đã nạp. Kiểm tra lại quyền
+vẫn bao gồm cả reference bị lược.
+
+Hai đối chứng thêm 3.900 ký tự ba byte vào yêu cầu giữ nguyên trần.
+Ca 5 còn 27.996 byte, ca 8 với Work 24 còn 28.114 byte. Cả hai dừng
+ở `input_bytes`, giữ `HISTORY_LIMIT` qua lần nhận lại job và không gửi
+request tổng hợp. Giao diện gợi ý chọn một mốc hoặc nhóm công việc.
+Ba ca đo token dùng SDK với HTTP giả lập vẫn giữ đủ nguồn. Chưa đo chất
+lượng báo cáo, chi phí hay độ trễ với model live.

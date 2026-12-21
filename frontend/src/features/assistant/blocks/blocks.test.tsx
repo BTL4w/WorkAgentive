@@ -55,6 +55,11 @@ describe("SafeErrorBlock", () => {
     expect(onContinue).toHaveBeenCalledOnce();
   });
 
+  it("offers a narrower scope when the minimum history still exceeds the budget", () => {
+    renderWithAppProviders(<SafeErrorBlock block={{ ...block, code: "HISTORY_LIMIT", message_key: "assistant.errors.history_limit" }} />, "en");
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a milestone or a group of tasks");
+  });
+
   it.each([
     ["UNKNOWN_ERROR", "The request could not be completed. Internal details are not displayed."],
     ["RISK_CONTEXT_UNAVAILABLE", "Access or source data has changed. Open Work to inspect current permitted information."],

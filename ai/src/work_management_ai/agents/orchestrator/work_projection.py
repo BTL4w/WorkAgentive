@@ -8,12 +8,17 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
 from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
+    WorkIntelligenceOutput,
     WorkReadCoverage,
     pending_graph_pages,
 )
-from work_management_ai.agents.work_intelligence.evidence import select_fallback_records
+from work_management_ai.agents.work_intelligence.evidence import (
+    related_tasks,
+    select_fallback_records,
+)
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
@@ -167,68 +172,232 @@ def _project_paths(
     return summary
 
 
+def _verified_records(
+    source: dict[str, JsonValue], refs: tuple[ContextReference, ...]
+) -> tuple[EvidenceItem, ...]:
+    """Only claim-free, completed reads with a one-to-one reference mirror may shrink."""
+    data = source["typed_output"]
+    assert isinstance(data, dict)
+    reason = source.get("stop_reason")
+    if reason == "WORK_VERIFIED_EVIDENCE_ONLY" and data.get("question_kind") == "EVIDENCE":
+        # Older read-only responses predate the explicit clarification flag.
+        data = {"needs_clarification": False, **data}
+    elif reason != "WORK_INVESTIGATION_VERIFIED":
+        return ()
+    if (
+        source.get("artifact_refs") not in (None, [], source["evidence"])
+        or len({ref.organization_id for ref in refs}) != 1
+        or any(
+            source.get(k)
+            for k in (
+                "requested_handoff",
+                "proposed_actions",
+                "safe_error_code",
+                "interaction_outcome",
+                "workflow_run_id",
+                "draft_id",
+                "proposal_id",
+            )
+        )
+    ):
+        return ()
+    try:
+        work = WorkIntelligenceOutput.model_validate_json(json.dumps(data), strict=True)
+    except ValidationError:
+        return ()
+    if work.claims or work.needs_clarification:
+        return ()
+    if len({row.evidence_id for row in work.evidence}) != len(refs):
+        return ()
+    return work.evidence
+
+
+def _retained_ids(
+    records: tuple[EvidenceItem, ...],
+    refs: tuple[ContextReference, ...],
+    pinned: set[str],
+    limit: int,
+) -> set[str]:
+    """Keep explicit targets and version-bound scores even at the smallest level."""
+    tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
+    if len(tasks) != sum(r.resource_type == "TASK" for r in records):
+        return set()
+    links = related_tasks(records, set())
+    required: set[str] = set()
+    for row, ref in zip(records, refs, strict=True):
+        if row.resource_type in ("BLOCKER", "DEPENDENCY") and row.evidence_id not in links:
+            return set()
+        if row.resource_type == "ACCEPTANCE_CRITERION":
+            owner = row.fields.get("task_id")
+            if not isinstance(owner, str) or owner not in tasks:
+                return set()
+            required.add(tasks[owner].evidence_id)
+        if row.resource_type == "RISK_CONTEXT":
+            task = tasks.get(str(row.resource_id))
+            if (
+                not task
+                or row.resource_version is None
+                or task.resource_version != row.resource_version
+            ):
+                return set()
+            required.update((row.evidence_id, task.evidence_id))
+        if (
+            row.resource_type in ("PROJECT", "BLOCKER", "ACCEPTANCE_CRITERION")
+            or str(ref.reference_id) in pinned
+        ):
+            required.add(row.evidence_id)
+            required.update(t.evidence_id for t in links.get(row.evidence_id, ()))
+    if required and limit <= len(required):
+        return required
+    keep = {r.evidence_id for r in select_fallback_records(records, limit=limit)}
+    return keep | required
+
+
+def _compact_work_view(view: dict[str, JsonValue], removed: int) -> None:
+    """Only modify fresh derived dictionaries. No canonical source data is edited."""
+    data, coverage = view["typed_output"], view["work_coverage"]
+    assert isinstance(data, dict) and isinstance(coverage, dict)
+    rows = data["evidence"]
+    assert isinstance(rows, list)
+    times = [row["observed_at"] for row in rows if isinstance(row, dict)]
+    shared_time = len(times) > 1 and all(t == times[0] for t in times)
+    for row in rows:
+        assert isinstance(row, dict)
+        if shared_time:
+            coverage["all_rows_observed_at"] = row.pop("observed_at")
+        # Endpoints still carry their task IDs. Titles are present on those tasks.
+        row.pop("observed_direct_edge", None)
+        # A claim-free row already carries the three components and its citation ID.
+        version = row.get("resource_version")
+        if version is not None and row.get("evidence_id") == (
+            f"{row['resource_type']}:{row['resource_id']}:{version}"
+        ):
+            del row["evidence_id"]
+    paths = coverage.get("visible_project_paths")
+    if isinstance(paths, dict):
+        # Optional derived tables can be recovered from the visible direct edges.
+        paths.pop("root_paths", None)
+        paths.pop("unfinished_reachability", None)
+    if removed:
+        coverage["omitted_from_model_view"] = removed
+        coverage["scope"] = "PARTIAL"
+        coverage["visible_rows"] = len(rows)
+        coverage.pop("visible_project_paths", None)
+        pages = data.get("read_coverage")
+        if isinstance(pages, list):
+            # Rows have no per-page provenance. Preserve filters and cursors without
+            # attributing pre-reduction counts to a partial model view.
+            data["read_coverage"] = [
+                {k: v for k, v in page.items() if k not in ("shown", "read", "omitted")}
+                for page in pages
+                if isinstance(page, dict)
+            ]
+
+
+def _compact_risk(output: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Collapse only exact mirrors in a stored explanation, preserving source bindings."""
+    data = output.get("typed_output")
+    if not isinstance(data, dict) or output.get("stop_reason") != "STORED_RATIONALE_FALLBACK":
+        return output
+    try:
+        card = RiskInvestigationOutput.model_validate_json(json.dumps(data), strict=True)
+    except ValidationError:
+        return output
+    if not card.fallback or output.get("requested_handoff") or output.get("proposed_actions"):
+        return output
+    view = dict(output)
+    if view.get("artifact_refs") == view["evidence"]:
+        del view["artifact_refs"]
+    explanation = card.explanation
+    if (
+        explanation.limitations == card.limitations
+        and explanation.recommendations == card.recommendations
+        and len(explanation.observation_explanations) == len(card.observations)
+        and all(
+            e.observation_ids == (o.id,)
+            and e.text == o.text
+            and e.source_ids == o.source_ids
+            and not e.assertions
+            for e, o in zip(explanation.observation_explanations, card.observations, strict=True)
+        )
+    ):
+        view["typed_output"] = {
+            **data,
+            "explanation": {
+                "same_as_stored_observations_and_notes": True,
+                "replan_requested": explanation.replan_requested,
+            },
+        }
+    return view
+
+
 class WorkEvidenceProjection:
     """Rebuild from ordered, retained tool pairs on every history projection."""
 
     def __init__(self) -> None:
+        self._verified: dict[str, tuple[EvidenceItem, ...]] = {}
+        self._risk: dict[str, dict[str, JsonValue]] = {}
+        self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
         self._sources: dict[str, tuple[dict[str, JsonValue], tuple[ContextReference, ...]]] = {}
 
     def reduce(
-        self, items: tuple[ToolItem, ...], limit: int
+        self, items: tuple[ToolItem, ...], limit: int | None
     ) -> tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]:
-        """Rebuild deduplication from retained rows so repeated facts stay resolvable."""
+        """Try representation-only compaction first, then rebuild from retained rows."""
         fresh = WorkEvidenceProjection()
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
+        pinned: set[str] = set()
+        for item in items:
+            if item.call and isinstance(ids := item.call.arguments.get("context_ref_ids"), list):
+                pinned.update(key for key in ids if isinstance(key, str))
         for item in items:
             call_id = item.call_id
-            if item.kind != "tool_result" or not call_id or call_id not in self._sources:
+            if item.kind != "tool_result" or not call_id:
                 result.append(item)
                 continue
+            if call_id in self._risk:
+                result.append(item.model_copy(update={"content": self._risk[call_id]}))
+                continue
+            if call_id not in self._sources:
+                result.append(item)
+                continue
+            source: dict[str, JsonValue]
             source, refs = self._sources[call_id]
             data = source["typed_output"]
             assert isinstance(data, dict)
             removed = 0
-            if (
-                len(refs) > limit
-                and source.get("stop_reason") == "WORK_VERIFIED_EVIDENCE_ONLY"
-                and data.get("claims") == []
-                and data.get("question_kind") == "EVIDENCE"
-                and source.get("artifact_refs") in (None, [], source["evidence"])
-            ):
-                rows = data["evidence"]
-                assert isinstance(rows, list)
-                try:
-                    records = tuple(EvidenceItem.model_validate(row) for row in rows)
-                except ValidationError:
-                    return items, ()
-                if len({r.evidence_id for r in records}) != len(records):
-                    return items, ()
-                keep = {r.evidence_id for r in select_fallback_records(records, limit=limit)}
-                if not keep:
-                    return items, ()
-                mask = [r.evidence_id in keep for r in records]
-                omitted.extend(ref for ref, kept in zip(refs, mask, strict=True) if not kept)
-                removed = len(refs) - len(keep)
-                refs = tuple(ref for ref, kept in zip(refs, mask, strict=True) if kept)
-                visible: list[JsonValue] = [
-                    row for row, kept in zip(rows, mask, strict=True) if kept
-                ]
-                source = {
-                    **source,
-                    "artifact_refs": [],
-                    "evidence": [ref.model_dump(mode="json") for ref in refs],
-                    "typed_output": {**data, "evidence": visible},
-                }
+            rows = data["evidence"]
+            assert isinstance(rows, list)
+            if call_id not in self._verified:
+                self._verified[call_id] = _verified_records(source, refs)
+            records = self._verified[call_id]
+            if records and limit is not None and len(records) > limit:
+                pinned.update(
+                    str(ref.reference_id)
+                    for ref in refs
+                    if ref.resource_type == "TASK"
+                    and (ref.organization_id, ref.resource_id, ref.version) in self._risk_tasks
+                )
+                keep = _retained_ids(records, refs, pinned, limit)
+                if keep and len(keep) < len(records):
+                    mask = [r.evidence_id in keep for r in records]
+                    omitted.extend(ref for ref, kept in zip(refs, mask, strict=True) if not kept)
+                    removed = len(refs) - len(keep)
+                    refs = tuple(ref for ref, kept in zip(refs, mask, strict=True) if kept)
+                    visible: list[JsonValue] = [
+                        row for row, kept in zip(rows, mask, strict=True) if kept
+                    ]
+                    source = {
+                        **source,
+                        "artifact_refs": [],
+                        "evidence": [ref.model_dump(mode="json") for ref in refs],
+                        "typed_output": {**data, "evidence": visible},
+                    }
             view = fresh(call_id, source, refs)
-            if removed:
-                if not isinstance(view, dict) or not isinstance(
-                    coverage := view.get("work_coverage"), dict
-                ):
-                    return items, ()
-                coverage["omitted_from_model_view"] = removed
-                coverage["page_counts_before_model_omissions"] = True
+            if records and isinstance(view, dict):
+                _compact_work_view(view, removed)
             result.append(item.model_copy(update={"content": view}))
         return tuple(result), tuple(omitted)
 
@@ -238,11 +407,20 @@ class WorkEvidenceProjection:
         if (
             not refs
             or not isinstance(output, dict)
-            or output.get("agent_id") != "work_intelligence"
             or output.get("status") != "COMPLETED"
             or output.get("evidence") != [ref.model_dump(mode="json") for ref in refs]
             or len({ref.reference_id for ref in refs}) != len(refs)
         ):
+            return output
+        if output.get("agent_id") == "risk":
+            self._risk[call_id] = _compact_risk(output)
+            self._risk_tasks.update(
+                (r.organization_id, r.resource_id, r.version)
+                for r in refs
+                if r.resource_type in ("TASK", "RISK_CONTEXT")
+            )
+            return output
+        if output.get("agent_id") != "work_intelligence":
             return output
         data = output.get("typed_output")
         if not isinstance(data, dict):
@@ -272,6 +450,7 @@ class WorkEvidenceProjection:
             joined.append((ref, row))
 
         self._sources[call_id] = output, refs
+        self._verified.pop(call_id, None)
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}

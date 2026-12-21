@@ -49,7 +49,7 @@ class _Contract(BaseModel):
 # Arguments are the complete retained history and the two system prompt flags.
 type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool | RequestCapacity]
 type HistoryReducer = Callable[
-    [tuple[ToolItem, ...], int], tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]
+    [tuple[ToolItem, ...], int | None], tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]
 ]
 type HistoryReference = PayloadReference | ContextReference
 type HistoryStatus = Literal[
@@ -572,6 +572,11 @@ def _history_items(
     last = history
     if reduce_delegations is not None and len(history.items) <= limits.max_items:
         # Retry only the ephemeral view. Never reload payloads or repeat a tool.
+        compact, _ = reduce_delegations(history.items, None)
+        if compact != history.items:
+            last = _CurrentHistory(compact, history.compacted_ids, history.refs, history.evidence)
+            if fits(last):
+                return last
         low, high = 1, min(len(evidence), limits.max_references)
         best = None
         while low <= high:

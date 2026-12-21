@@ -415,7 +415,11 @@ class CheckoutTurn:
 
 
 def observe_projection(
-    monkeypatch: pytest.MonkeyPatch, gateway: MockModelGateway, case: str
+    monkeypatch: pytest.MonkeyPatch,
+    gateway: MockModelGateway,
+    case: str,
+    *,
+    oversized: bool = False,
 ) -> Callable[[], None]:
     """Record the real fit attempts. No substituted limits or extra projections."""
     results: dict[str, Any] = {}
@@ -468,6 +472,10 @@ def observe_projection(
             remaining=measures["limit"] - sizes[-1],
             requests=len(gateway.step_requests),
         )
+        if not oversized:
+            for item in last.items:
+                if item.kind == "tool_result" and item.call_id:
+                    measures[item.call_id.rstrip("0") + "_sent"] = measure((item,))
         print(case, measures)
         assert measures["limit"] + schemas + prompts[-1] + 512 == 48000
         assert measures["items"] < 48 and measures["refs"] < 64 and measures["raw"] < 48000
@@ -494,13 +502,44 @@ def observe_projection(
         if case.startswith("board"):
             assert results["risk"]["stop_reason"] == "STORED_RATIONALE_FALLBACK"
             assert results["risk"]["typed_output"]["score"] == "72"
+        if oversized:
+            assert 0 < measures["limit"] < sizes[-1] < sizes[0]
+            assert len(gateway.step_requests) == (2 if case == "scores" else 3)
+            return
+        gateway.assert_complete()
+        assert len(gateway.step_requests) == (4 if case.startswith("board") else 3)
         if case in ("work", "utf8"):
-            gateway.assert_complete()
             assert measures["remaining"] >= 0
             assert last.items[-1].content == results["work"]
         else:
-            # T0 characterization. Switch to a synthesis assertion once T3 lands.
-            assert 0 < measures["limit"] < sizes[-1] < sizes[0]
-            assert len(gateway.step_requests) == (2 if case == "scores" else 3)
+            assert sizes[-1] <= measures["limit"] < sizes[0]
+            visible: dict[str, Any] = {
+                i.call_id.rstrip("0"): i.content for i in last.items if i.call_id
+            }
+            assert measures["work_sent"] < measures["work"]
+            work = visible["work"]
+            assert work["work_coverage"]["returned_by_type"] == counts
+            assert work["work_coverage"]["visible_task_counts"] == coverage["visible_task_counts"]
+            for before, after in zip(
+                results["work"]["typed_output"]["evidence"],
+                work["typed_output"]["evidence"],
+                strict=True,
+            ):
+                for key in (
+                    "fields",
+                    "reference_id",
+                    "resource_id",
+                    "resource_type",
+                    "resource_version",
+                ):
+                    assert before[key] == after[key]
+            if case.startswith("board"):
+                assert measures["risk_sent"] < measures["risk"]
+                risk = visible["risk"]
+                assert risk["evidence"] == results["risk"]["evidence"]
+                assert risk["stop_reason"] == "STORED_RATIONALE_FALLBACK"
+                for key, original in results["risk"]["typed_output"].items():
+                    if key != "explanation":
+                        assert risk["typed_output"][key] == original
 
     return check

@@ -1228,3 +1228,85 @@ async def test_prior_preflight_reports_only_known_counts() -> None:
     assert report.prior is not None and report.prior.preflight
     assert set(report.prior.reasons) == {"items", "references", "history_bytes", "input_bytes"}
     assert report.prior.history_bytes is None and report.prior.capacity is None
+
+
+@pytest.mark.asyncio
+async def test_partial_work_replay_checks_even_omitted_references() -> None:
+    from copy import deepcopy
+
+    from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="work")
+    f.checkpoint = f.checkpoint.model_copy(
+        update={"tool_versions": (*f.checkpoint.tool_versions, pin)}
+    )
+    call, payload = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    refs = [
+        ContextReference(
+            reference_id=uuid4(),
+            organization_id=f.scope.organization_id,
+            resource_type="TASK",
+            resource_id=uuid4(),
+            version=1,
+            observed_at=f.now,
+        )
+        for _ in range(5)
+    ]
+    bindings = [r.model_dump(mode="json") for r in refs]
+    rows = [
+        dict(
+            resource_type="TASK",
+            resource_id=r["resource_id"],
+            resource_version=1,
+            observed_at=r["observed_at"],
+            evidence_id=r["resource_id"],
+            fields={"title": "A"},
+        )
+        for r in bindings
+    ]
+    f.payloads.values[payload.payload_id] = dict(
+        kind="TOOL_RESULT",
+        references=bindings,
+        output=dict(
+            agent_id="work_intelligence",
+            status="COMPLETED",
+            stop_reason="WORK_INVESTIGATION_VERIFIED",
+            evidence=bindings,
+            typed_output=dict(
+                question_kind="PROGRESS", needs_clarification=False, claims=[], evidence=rows
+            ),
+        ),
+    )
+    saved = deepcopy((f.payloads.values, f.checkpoint))
+
+    class ScopedAccess(Access):
+        async def revalidate(
+            self, scope: RunScope, refs: tuple[HistoryReference, ...]
+        ) -> RevalidatedContext:
+            if excluded in refs:
+                self.revoked = True
+            return await super().revalidate(scope, refs)
+
+    excluded = refs[-1]
+    for access in (f.access, ScopedAccess()):
+        view = WorkEvidenceProjection()
+        history = await SessionHistory(f.payloads, now=lambda: f.now).project(
+            f.scope,
+            tuple(f.records),
+            checkpoint=f.checkpoint,
+            access=access,
+            skill_access=access,
+            delegation_view=view,
+            reduce_delegations=view.reduce,
+            limits=HistoryLimits(max_references=4),
+        )
+        if access is f.access:
+            assert history.status == "READY"
+            assert history.evidence == tuple(refs[:2])
+            assert history.diagnostics.omitted_evidence == 3
+            validate_history(history.items)
+            assert history.items[-1].call_id == call.call_id
+        else:
+            assert history.status == "CONTEXT_REVOKED" and not history.items
+        assert saved == (f.payloads.values, f.checkpoint)

@@ -2151,6 +2151,8 @@ def _checkout_transport(
     [
         *((case, False) for case in ("work", "utf8", "scores", "board23", "board24")),
         *((case, True) for case in ("scores", "board23", "board24")),
+        ("scores-large", False),
+        ("board24-large", False),
     ],
 )
 async def test_checkout_history_publication(
@@ -2170,7 +2172,11 @@ async def test_checkout_history_publication(
     from work_management_ai.runtime.contracts import ContextReference
     from work_management_ai.runtime.manifests import GoalDirectedAgentManifest
 
+    oversized = case.endswith("-large")
+    case = case.removesuffix("-large")
     turn = CheckoutTurn(case)
+    if oversized:
+        turn.message += "ộ" * 3900
     org = uuid4()
     settings = Settings(
         environment="test",
@@ -2182,7 +2188,7 @@ async def test_checkout_history_publication(
     counts: list[int] = []
     if measured:
         settings = _checkout_transport(monkeypatch, settings, turn.responses(), counts)
-    succeeds = measured or case in ("work", "utf8")
+    succeeds = not oversized
     engine = create_database_engine(settings)
     try:
         actor = await seed_manager(engine, org, uuid4())
@@ -2275,7 +2281,11 @@ async def test_checkout_history_publication(
                 organization_scopes={org},
             )
 
-        check = None if measured else observe_projection(monkeypatch, gateway, case)
+        check = (
+            None
+            if measured
+            else observe_projection(monkeypatch, gateway, case, oversized=oversized)
+        )
         params = {"org": org, "run": submitted.run.id, "job": submitted.job.id}
         root_query = text(
             "SELECT organization_id,status,usage,manifest_fingerprint FROM agent_runs "
@@ -2293,7 +2303,7 @@ async def test_checkout_history_publication(
             "SELECT closed FROM orchestration_usage WHERE organization_id=:org "
             "AND orchestration_run_id=:run AND kind='INTERVAL' AND allocation_id IS NULL"
         )
-        if not measured and case in ("board24", "scores"):
+        if oversized:
             import asyncio
 
             from app.modules.assistant.adapters.repository import PostgreSQLAssistantRepository
@@ -2362,6 +2372,8 @@ async def test_checkout_history_publication(
                 )
             assert report["work_bytes"] > 0
             assert (report["risk_bytes"] > 0) == case.startswith("board")
+            if succeeds:
+                assert report["omitted_evidence"] == 0
             if not succeeds:
                 assert report["current"]["reasons"] == ["input_bytes"]
                 assert report["compacted_calls"] == 1
