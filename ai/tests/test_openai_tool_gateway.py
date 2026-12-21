@@ -311,6 +311,17 @@ async def test_batch_history_sends_one_assistant_message_and_ordered_observation
 
 
 INVALID_CALLS: list[object] = [
+    AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "id": "c1",
+                "name": "automation__preview",
+                "args": "{project_reference: 'p1'}",
+                "error": "invalid arguments",
+            }
+        ],
+    ),
     AIMessage(content="", tool_calls=[{"id": "c1", "name": "unknown", "args": {}}]),
     AIMessage(
         content="", tool_calls=[{"id": "c1", "name": "automation__preview", "args": {"wrong": 1}}]
@@ -1629,6 +1640,8 @@ async def test_invalid_content_block_is_distinct_from_tool_markup(
     "raw",
     [
         AIMessage(content='{"answer":"Đã đọc"}'),
+        AIMessage(content="{answer: 'Đã đọc'}"),
+        AIMessage(content='{"result":"Đã đọc" "confidence":0.95}'),
         AIMessage(content='{"text":"Đã đọc",  }'),
         AIMessage(content='{"result":"Đã đọc","confidence":0.9}'),
         AIMessage(content='{"type":"answer","value":"Đã đọc"}'),
@@ -1657,6 +1670,11 @@ async def test_answer_envelope_uses_one_request(raw: AIMessage) -> None:
     "body",
     [
         '{"answer":"private","answer":"other"}',
+        '{"answer":"private","answer":"other",}',
+        '{"answer":"private}',
+        '{"answer":"private" garbage}',
+        '{"answer":"private","tool_calls":}',
+        '{"answer":"private"}{"answer":"other"}',
         '{"answer":"private","tool_calls":[]}',
         '{"answer":"private","citations":[]}',
         '{"result":"private","confidence":true}',
@@ -1731,3 +1749,43 @@ async def test_streamed_envelope_waits_for_validation() -> None:
         )
     assert result.final and result.final.summary == "Đã đọc"
     assert preview.aborted and not preview.parts
+
+
+@pytest.mark.asyncio
+async def test_native_json_recovery_validates_original_output_contract() -> None:
+    adapter, stub, _ = gateway(AIMessage(content="{text: 'Đã đọc'}"))
+    result = await adapter.generate_step(request())
+    assert result.final == Answer(text="Đã đọc")
+    assert stub.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{text:'ok',extra:true}",
+        "{text:'ok',text:'overwritten'}",
+        "{text:'ok'",
+        "{text:'ok}",
+        "{text:'ok', missing:}",
+        "{text:'" + "a" * 65_536 + "'}",
+    ],
+)
+async def test_native_json_recovery_rejects_lossy_or_invalid_output(body: str) -> None:
+    adapter, _, _ = gateway(AIMessage(content=body))
+    with pytest.raises(ModelInvalidOutputError):
+        await adapter.generate_step(request())
+
+
+@pytest.mark.asyncio
+async def test_recoverable_final_cannot_be_mixed_with_native_tool_calls() -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="{text:'ok'}",
+            tool_calls=[
+                {"name": "automation__preview", "args": {"project_reference": "p1"}, "id": "c1"}
+            ],
+        )
+    )
+    with pytest.raises(ModelInvalidOutputError):
+        await adapter.generate_step(request())

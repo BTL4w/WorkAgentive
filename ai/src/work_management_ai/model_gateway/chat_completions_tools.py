@@ -41,6 +41,7 @@ from work_management_ai.model_gateway.errors import (
     normalize_model_error,
     output_schema_issues,
 )
+from work_management_ai.model_gateway.json_recovery import validate_json_output
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
@@ -659,7 +660,7 @@ class ChatCompletionsToolGateway:
                 )
                 if text_to_final is None and text.strip():
                     try:
-                        request.response_schema.model_validate_json(text)
+                        validate_json_output(request.response_schema, text)
                     except (ValidationError, ValueError):
                         pass
                     else:
@@ -702,7 +703,7 @@ class ChatCompletionsToolGateway:
                 raise ValueError("native final function call is required")
             reason = "final_schema"
             final = (
-                request.response_schema.model_validate_json(text)
+                validate_json_output(request.response_schema, text)
                 if text_to_final is None
                 else text_to_final(text)
             )

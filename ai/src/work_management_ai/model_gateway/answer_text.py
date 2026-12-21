@@ -3,6 +3,7 @@
 import json
 
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError
+from work_management_ai.model_gateway.json_recovery import repair_object
 
 DSML_MARKER = "<\uff5cDSML\uff5c"
 
@@ -17,11 +18,8 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _decode(text: str) -> dict[str, object]:
     try:
         return json.loads(text, object_pairs_hook=_unique_fields)
-    except json.JSONDecodeError as error:
-        # Only remove a parser-rejected comma immediately before the outer brace.
-        if text[error.pos : error.pos + 1] != "," or text[error.pos + 1 :].strip(" \t\r\n") != "}":
-            raise
-        return json.loads(text[: error.pos] + "}", object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError:
+        return json.loads(repair_object(text), object_pairs_hook=_unique_fields)
 
 
 def answer_markdown(text: str) -> str:

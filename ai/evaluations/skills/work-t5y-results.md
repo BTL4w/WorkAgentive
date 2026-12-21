@@ -52,10 +52,17 @@ Sau commit `942b36a`, [bộ đọc câu trả lời](../../src/work_management_a
 | `{"answer":"Đã đọc"}`, `{"text":"Đã đọc"}` hoặc `{"result":"Đã đọc"}` | Chuyển văn bản sang bước xác minh hiện có |
 | `{"result":"Đã đọc","confidence":0.95}` | Chỉ lấy văn bản. Điểm phải nằm trong [0, 1] và không được dùng làm bằng chứng |
 | `{"type":"answer","value":"Đã đọc"}` | Chấp nhận cả dạng văn bản JSON và một khối nội dung duy nhất có đúng hai trường này |
-| `{"answer":"Đã đọc",}` | Chỉ bỏ dấu phẩy ở cuối object khi bộ đọc JSON báo lỗi tại dấu đó, rồi kiểm tra lại toàn bộ |
+| `{"answer":"Đã đọc",}` | Khôi phục dấu phẩy thừa rồi kiểm tra lại toàn bộ |
+| `{answer: 'Đã đọc'}` hoặc `{"result":"Đã đọc" "confidence":0.95}` | Khôi phục dấu nháy hoặc dấu phẩy thiếu nếu nội dung được giữ nguyên |
 | Thiếu nội dung, khóa trùng, trường lạ, dữ liệu bị cắt hoặc cấu trúc chưa hỗ trợ | Từ chối và áp dụng giới hạn sửa của T5.y.3 |
 
 Khi nhận luồng JSON, gateway ngừng xem trước để tránh hiển thị dữ liệu chưa kiểm tra. Ký hiệu DSML bị chặn cả sau khi giải mã chuỗi. Các nhánh gọi tool và đầu ra có schema riêng vẫn dùng hợp đồng ban đầu. [Kiểm thử gateway](../../tests/test_openai_tool_gateway.py) dùng phản hồi giả lập. Chưa có dữ liệu xác nhận ba run live trước đây thuộc các mẫu khôi phục này.
+
+### Phục hồi cú pháp bằng json-repair
+
+[Bộ phục hồi](../../src/work_management_ai/model_gateway/json_recovery.py) chỉ chạy khi bộ đọc thông thường báo lỗi cú pháp. Runtime dùng `json-repair` ở chế độ nghiêm ngặt với object có đủ hai ngoặc ngoài và tối đa 65.536 ký tự. Runtime đối chiếu thứ tự trường, kiểu giá trị, nội dung chuỗi và cấu trúc lồng nhau trước và sau khi sửa. Thư viện có thể bỏ khóa trùng hoặc tự đóng chuỗi bị cắt, nên kết quả thay đổi dữ liệu bị từ chối. Việc kiểm tra bảo thủ có thể từ chối cả một số cách viết tương đương, như khi thư viện đổi cách biểu diễn số.
+
+Sau khi sửa, Orchestrator kiểm tra lại các mẫu trên. Với đầu ra JSON có schema riêng, gateway xác thực lại bằng Pydantic theo schema gốc. [Adapter OpenRouter](../../src/work_management_ai/model_gateway/structured_output.py) chỉ thử khôi phục khi SDK không trả kết quả hợp lệ, có văn bản JSON sai cú pháp, trạng thái kết thúc là `stop`, không có lệnh tool hoặc tín hiệu từ chối. Không sửa đối số tool hay kết quả qua `function_calling`. Nếu không thể phục hồi, runtime tiếp tục dùng chính sách xử lý lỗi và ngân sách hiện có.
 
 ## Đối chứng
 

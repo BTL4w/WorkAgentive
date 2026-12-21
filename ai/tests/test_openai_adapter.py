@@ -230,3 +230,51 @@ async def test_openrouter_json_object_mode_validates_against_original_contract()
     assert messages[0][0] == "system"
     assert '"properties"' in messages[0][1]
     assert messages[-1] == ("user", "Plan a product launch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["json_mode", "json_schema", "function_calling", "length", "refusal", "schema", "valid"]
+)
+async def test_repair_only_complete_malformed_json_from_text_providers(mode: str) -> None:
+    import json
+
+    body = json.dumps(VALID_PLAN)
+    if mode != "valid":
+        body = body[:-1] + ",}"
+    if mode == "schema":
+        body = "{project: {}}"
+    raw = AIMessage(
+        content=body,
+        response_metadata={"finish_reason": "length" if mode == "length" else "stop"},
+        additional_kwargs={"refusal": "declined"} if mode == "refusal" else {},
+        usage_metadata={"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+    )
+
+    class FailedParser(FakeChatModel):
+        def with_structured_output(
+            self, schema: type[BaseModel], *, method: str, include_raw: bool = False
+        ) -> FakeStructuredModel:
+            return FakeStructuredModel(
+                {"raw": raw, "parsed": None, "parsing_error": ValueError("private")}
+            )
+
+    def factory(**_: object) -> FailedParser:
+        return FailedParser(None)
+
+    adapter = StructuredOutputGateway(
+        model_name="test-planning",
+        api_key=SecretStr("test-key"),
+        provider="openai" if mode == "function_calling" else "openrouter",
+        chat_model_factory=factory,
+    )
+    request = replace(planning_request(), prefer_json_object=mode == "json_mode")
+    if mode in ("json_mode", "json_schema"):
+        result = await adapter.generate_structured(request)
+        assert result.parsed == PlanningModelOutput.model_validate(VALID_PLAN)
+        assert result.usage and result.usage.output_tokens == 10
+    else:
+        with pytest.raises(ModelInvalidOutputError) as error:
+            await adapter.generate_structured(request)
+        assert error.value.usage and error.value.usage.output_tokens == 10
+        assert "private" not in str(error.value)

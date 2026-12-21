@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from functools import partial
 from typing import Literal, Protocol, cast, override
 
+from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableType]
 from openai import LengthFinishReasonError
@@ -28,6 +29,7 @@ from work_management_ai.model_gateway.errors import (
     normalize_model_error,
     output_schema_issues,
 )
+from work_management_ai.model_gateway.json_recovery import repair_object
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 
 _private_media_call: ContextVar[bool] = ContextVar("model_gateway_private_media", default=False)
@@ -256,9 +258,29 @@ class StructuredOutputGateway:
                 )
             parsing_error = envelope.get("parsing_error")
             if parsing_error is not None or envelope.get("parsed") is None:
-                raise ValueError("invalid structured response")
-            parsed = request.output_schema.model_validate(envelope["parsed"])
-        except (TypeError, ValidationError, ValueError) as error:
+                if (
+                    method == "function_calling"
+                    or not isinstance(raw_message, AIMessage)
+                    or not isinstance(raw_message.content, str)
+                    or raw_message.response_metadata.get("finish_reason") != "stop"
+                    or raw_message.additional_kwargs.get("refusal")
+                    or raw_message.tool_calls
+                    or raw_message.invalid_tool_calls
+                ):
+                    raise ValueError("invalid structured response")
+                # A valid JSON document rejected by the SDK is not a syntax failure.
+                try:
+                    json.loads(raw_message.content)
+                except json.JSONDecodeError:
+                    parsing_error = None
+                    parsed = request.output_schema.model_validate_json(
+                        repair_object(raw_message.content)
+                    )
+                else:
+                    raise ValueError("invalid structured response")
+            else:
+                parsed = request.output_schema.model_validate(envelope["parsed"])
+        except (TypeError, ValidationError, ValueError, RecursionError) as error:
             raise ModelInvalidOutputError(
                 "model output failed schema validation",
                 usage=usage,
