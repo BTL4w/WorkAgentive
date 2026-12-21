@@ -85,15 +85,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
     async def read_context_source(self, task_id: UUID) -> tuple[RiskReadContext, datetime | None]:
         # Re-read DB membership; stale AuthenticatedActor.role never grants scope.
         await super().authenticate()
-        task = await self.permitted_task(task_id)
-        role = await self.session.scalar(
-            text("SELECT role FROM memberships WHERE organization_id=:org AND id=:member"),
-            {"org": self.org, "member": self.actor.membership_id},
-        )
-        manager = role in {"ADMIN", "MANAGER"}
+        task, manager = await self._permitted_task_with_scope(task_id)
         result = None
         if manager:
-            inputs = await self.inputs(task_id)
+            inputs = await self._inputs_for_task(task)
             result = await self._assessment_for(inputs, limited=False)
             facts = inputs.facts
         else:
@@ -328,7 +323,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
         )
 
     async def inputs(self, task_id: UUID) -> RiskInputs:
-        task = await self.permitted_task(task_id)
+        return await self._inputs_for_task(await self.permitted_task(task_id))
+
+    async def _inputs_for_task(self, task: TaskModel) -> RiskInputs:
+        task_id = task.id
         reporting_zone = ZoneInfo(self.timezone)
         today = datetime.now(reporting_zone).date()
         facts = [

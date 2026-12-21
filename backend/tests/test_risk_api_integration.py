@@ -649,3 +649,108 @@ async def test_worker_uses_risk_agent_and_revalidates_stored_scores(
     with pytest.raises(BlockerError, match="RISK_CONTEXT_LIMIT"):
         await reader.read_many(manager, {uuid4(): None for _ in range(21)})
     gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+async def test_batch_rechecks_pins_across_assessment_lifecycle(harness: Harness) -> None:
+    from app.modules.progress.domain.blockers import BlockerError
+    from app.modules.risk.application.read_service import RiskReadService
+
+    first, second = UUID(await seed_task(harness)), UUID(await seed_task(harness))
+    _, service, model, manager = await setup(harness)
+    reader = RiskReadService(service.transactions)
+    requested: dict[UUID, str | None] = {first: None, second: None}
+    initial = await reader.read_many(manager, requested)
+    assert all(value.state == "UNAVAILABLE" for value in initial.values())
+    await service.refresh(manager, second, uuid4())
+    pending = await reader.read_many(manager, requested)
+    assert pending[second].state == "PENDING" and pending[second].score is None
+    assert await service.run_once(manager)
+    ready = await reader.read_many(manager, requested)
+    assert ready[first] == initial[first] == pending[first]
+    assert ready[second].state == "READY" and ready[second].score == "83"
+    with pytest.raises(BlockerError, match="RISK_CONTEXT_CHANGED"):
+        await reader.read_many(manager, {k: v.fingerprint for k, v in pending.items()})
+    pins: dict[UUID, str | None] = {k: v.fingerprint for k, v in ready.items()}
+    assert await reader.read_many(manager, pins) == ready
+    await harness.sql("UPDATE tasks SET version=version+1 WHERE id=:id", {"id": second})
+    with pytest.raises(BlockerError, match="RISK_CONTEXT_CHANGED"):
+        await reader.read_many(manager, pins)
+    stale = (await reader.read_many(manager, requested))[second]
+    assert stale.state == "STALE" and stale.score is None and stale.band is None
+    assert not stale.rationale and not stale.recommendations
+    assert model.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_rechecks_scope_on_every_task_and_replay(harness: Harness) -> None:
+    from app.modules.progress.domain.blockers import BlockerError
+    from app.modules.risk.application.read_service import RiskReadService
+
+    own, other = (
+        UUID(await seed_task(harness)),
+        UUID(await seed_task(harness, harness.peer.membership_id)),
+    )
+    _, service, _, manager = await setup(harness)
+    reader = RiskReadService(service.transactions)
+    await service.refresh(manager, own, uuid4())
+    assert await service.run_once(manager)
+    managed = await reader.read_many(manager, {own: None, other: None})
+    assert managed[own].score == "83"
+    foreign = UUID(await seed_task(replace(harness, actor=harness.foreign, peer=harness.foreign)))
+    with pytest.raises(BlockerError, match="RESOURCE_NOT_FOUND"):
+        await reader.read_many(manager, {own: managed[own].fingerprint, foreign: None})
+    employee = await reader.read(harness.actor, own)
+    assert employee.scope == "OWN_WORK"
+    assert employee.score is None and employee.risk_assessment_id is None
+    assert not employee.rationale and not employee.recommendations
+    assert {fact.kind for fact in employee.permitted_sources} == {"TASK"}
+    with pytest.raises(BlockerError, match="RISK_CONTEXT_CHANGED"):
+        await reader.read(harness.actor, own, managed[own].fingerprint)
+    with pytest.raises(BlockerError, match="RESOURCE_NOT_FOUND"):
+        await reader.read_many(harness.actor, {own: employee.fingerprint, other: None})
+    await harness.sql(
+        "UPDATE memberships SET role='EMPLOYEE' WHERE id=:id", {"id": manager.membership_id}
+    )
+    assert (await reader.read(manager, other)).scope == "OWN_WORK"
+    with pytest.raises(BlockerError, match="RESOURCE_NOT_FOUND"):
+        await reader.read_many(manager, {other: None, own: None})
+    await harness.sql(
+        "UPDATE memberships SET is_active=false WHERE id=:id", {"id": manager.membership_id}
+    )
+    with pytest.raises(BlockerError, match="FORBIDDEN"):
+        await reader.read_many(manager, {other: None})
+
+
+@pytest.mark.asyncio
+async def test_batch_statement_cost_and_size_limit(harness: Harness) -> None:
+    from sqlalchemy import event
+
+    from app.modules.progress.domain.blockers import BlockerError
+    from app.modules.risk.application.read_service import RiskReadService
+
+    tasks = [UUID(await seed_task(harness)) for _ in range(20)]
+    _, service, model, manager = await setup(harness)
+    reader = RiskReadService(service.transactions)
+    for invalid in ({}, dict.fromkeys([*tasks, uuid4()])):
+        with pytest.raises(BlockerError, match="RISK_CONTEXT_LIMIT"):
+            await reader.read_many(manager, invalid)
+    connection = harness.connection.sync_connection
+    statements = 0
+
+    def record(*args: object) -> None:
+        nonlocal statements
+        statements += 1
+
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        # Four statements for savepoint and tenant setup. Tasks have no dependencies or week.
+        for actor, per_task in ((manager, 13), (harness.actor, 7)):
+            for size in (1, 10, 20):
+                statements = 0
+                values = await reader.read_many(actor, dict.fromkeys(tasks[:size]))
+                assert list(values) == tasks[:size]
+                assert 0 < statements <= 4 + per_task * size
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert model.calls == 0

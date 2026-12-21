@@ -56,16 +56,22 @@ class SqlAlchemyBlockerRepository(SqlAlchemyDailyUpdateRepository):
         )
 
     async def permitted_task(self, task_id: UUID, *, lock: bool = False) -> TaskModel:
+        task, _ = await self._permitted_task_with_scope(task_id, lock=lock)
+        return task
+
+    async def _permitted_task_with_scope(
+        self, task_id: UUID, *, lock: bool = False
+    ) -> tuple[TaskModel, bool]:
         query = select(TaskModel).where(
             TaskModel.organization_id == self.org, TaskModel.id == task_id
         )
         task = await self.session.scalar(query.with_for_update() if lock else query)
-        allowed = await self._can_manage()
+        can_manage = await self._can_manage()
         if task is None or (
-            not allowed and task.assignee_membership_id != self.actor.membership_id
+            not can_manage and task.assignee_membership_id != self.actor.membership_id
         ):
             raise BlockerError("RESOURCE_NOT_FOUND", 404)
-        return task
+        return task, can_manage
 
     async def authorize(self, task_id: UUID) -> None:
         await self.permitted_task(task_id, lock=True)
