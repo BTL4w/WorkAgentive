@@ -1,4 +1,5 @@
 import { useTranslations } from "next-intl";
+const capacityFields = new Set(["available_hours", "known_remaining_hours", "unknown_tasks", "overload", "remaining_working_days"]);
 type Source = { kind: string; values: Record<string, unknown> };
 
 export function SourceLabel({ source }: { source?: Source }) {
@@ -16,13 +17,15 @@ export function SourceLabel({ source }: { source?: Source }) {
 
 export function SourceFacts({ source }: { source: Source }) {
   const t = useTranslations("risk.chat");
+  const fieldLabel = useTranslations("risk.field");
+  const isCapacityField = (key: string) => source.kind === "CAPACITY" && capacityFields.has(key);
   return (
     <>
       {Object.entries(source.values)
-        .filter(([field]) => field !== "title" && t.has(`fields.${field}`))
+        .filter(([field]) => field !== "title" && (isCapacityField(field) || t.has(`fields.${field}`)))
         .map(([field, value]) => (
           <p key={field}>
-            <span>{t(`fields.${field}`)}: </span>
+            <span>{isCapacityField(field) ? fieldLabel(field) : t(`fields.${field}`)}: </span>
             {value === null
               ? t("unknown")
               : typeof value === "boolean"

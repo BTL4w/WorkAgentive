@@ -19,6 +19,10 @@ export function RiskBlock({ block }: { block: Block }) {
     [error, setError] = useState(false);
   const task = data.permitted_sources.find((source) => source.kind === "TASK")?.values;
   const title = task?.title;
+  const capacity = data.permitted_sources.find((source) => source.kind === "CAPACITY");
+  const reasons = data.explanation.observation_explanations.filter(
+    (item) => !item.observation_ids.some((id) => id.startsWith("fact:")),
+  );
   const score = data.state === "READY" ? data.score : null;
   async function open() {
     setOpening(true);
@@ -69,12 +73,25 @@ export function RiskBlock({ block }: { block: Block }) {
         </button>
       )}
       {error && <p role="alert">{risk("error")}</p>}
-      {data.fallback ? <p className={styles.notice}>{t("fallback")}</p> : null}
-      {data.rationale ? <p className={styles.rationale}>{data.rationale}</p> : null}
-      {data.explanation.observation_explanations.length > 0 ? (
+      {data.fallback && (
+        <p className={styles.notice}>{t(score === null ? "fallbackFacts" : "fallback")}</p>
+      )}
+      {capacity && (
+        <div className={styles.section}>
+          <h4>{t("sourceTypes.CAPACITY")}</h4>
+          <SourceFacts source={capacity} />
+        </div>
+      )}
+      {score !== null && data.rationale && (
+        <div className={styles.section}>
+          <h4>{t("storedRationale")}</h4>
+          <p className={styles.rationale}>{data.rationale}</p>
+        </div>
+      )}
+      {reasons.length > 0 ? (
         <div className={styles.section}>
           <h4>{t("reasons")}</h4>
-          {data.explanation.observation_explanations.map((item, index) => (
+          {reasons.map((item, index) => (
             <div className={styles.reason} key={index}>
               <p>{item.text}</p>
               <div className={styles.references}>

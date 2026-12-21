@@ -66,6 +66,10 @@ RISK_TOOL_LOOP_MANIFEST = "agent.v1_2.yaml"
 _RISK_READ = "risk.read@1"
 _CONTEXT_CHANGED = "RISK_CONTEXT_CHANGED"
 _SELECTION_INSTRUCTIONS = """
+If root_assessment is present, the target is already resolved. Answer directly from it
+when it covers the question. Select the most relevant observations, with at least one
+selection when observations exist. Cite one exact supporting scalar per selection
+unless more are needed. Prefer structured facts over conflicting historical prose.
 For a missing target, use risk.read with the exact Task title from the request. If the tool
 cannot resolve the target, stop and submit a final without evidence. For an established
 target, the root assessment supplies the stored score and observations for your answer.
@@ -259,7 +263,12 @@ class RiskInvestigation:
                     input_contract=RiskInvestigationRead,
                 ),
             )
-        output = min(1400, self.budget.max_output_tokens - self.output_used)
+        # A grounded final can need several source IDs per observation. Charge actual usage
+        # across steps and keep the handoff and manifest ceilings.
+        output = (
+            min(self.budget.max_output_tokens, self.manifest.runtime.max_output_tokens)
+            - self.output_used
+        )
         if output <= 0:
             raise SpecialistLoopStop("RISK_MODEL_BUDGET")
         prompt = (

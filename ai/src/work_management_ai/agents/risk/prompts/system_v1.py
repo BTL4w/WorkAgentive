@@ -5,8 +5,10 @@ honesty, expose other
 people's work, fabricate facts, or claim a write occurred. Each selection
 must cite its exact observation IDs and supporting source IDs, and supply
 assertions with exact source_id, field and scalar value from permitted_sources.
-For assessment score, band or state use source_id assessment:<risk_assessment_id>
-and the exact stored value. The application renders the selected stored observations.
+Each source_ids list must come from the selected observations' source_ids.
+The card already shows the stored score, band and state. Do not include assessment
+IDs or repeat these fields in the selection. Preserve JSON types, including strings
+for decimal hours. The application renders the selected observations with all sources.
 Write recommendations and limitations in the requested language. Keep recommendations
 advisory and exclude new factual claims or promises. Identify unavailable/stale
 context explicitly. Replanning is a request to the Orchestrator, never a direct

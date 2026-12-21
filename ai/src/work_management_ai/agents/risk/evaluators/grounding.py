@@ -15,15 +15,22 @@ from work_management_ai.agents.risk.contracts import (
 )
 
 
+def _verify_sources(context: RiskExplanationInput) -> None:
+    sources = {s.id for s in context.permitted_sources}
+    if len(sources) != len(context.permitted_sources):
+        raise ValueError("DUPLICATE_SOURCES")
+    if len({o.id for o in context.observations}) != len(context.observations):
+        raise ValueError("DUPLICATE_OBSERVATIONS")
+    if any(not o.source_ids or not sources.issuperset(o.source_ids) for o in context.observations):
+        raise ValueError("UNSUPPORTED_SOURCE")
+
+
 def ground_explanation(
     context: RiskExplanationInput, result: RiskExplanationSelection
 ) -> RiskExplanation:
+    _verify_sources(context)
     sources = {s.id: s.values for s in context.permitted_sources}
     observations = {o.id: o for o in context.observations}
-    if len(observations) != len(context.observations):
-        raise ValueError("DUPLICATE_OBSERVATIONS")
-    if len(sources) != len(context.permitted_sources):
-        raise ValueError("DUPLICATE_SOURCES")
     if context.observations and not result.observation_explanations:
         raise ValueError("EXPLANATION_REQUIRED")
     assessment_id = f"assessment:{context.risk_assessment_id}"
@@ -33,8 +40,10 @@ def ground_explanation(
         if not set(explanation.observation_ids).issubset(observations):
             raise ValueError("UNSUPPORTED_OBSERVATION")
         selected = [observations[ref] for ref in explanation.observation_ids]
-        permitted = {source for observation in selected for source in observation.source_ids}
-        if not set(explanation.source_ids).issubset(sources.keys() & permitted):
+        # Render the complete citation set for the complete stored text, even when
+        # the model only used one of its sources for the scalar assertion.
+        citations = tuple(dict.fromkeys(s for item in selected for s in item.source_ids))
+        if not set(explanation.source_ids).issubset(citations):
             raise ValueError("UNSUPPORTED_SOURCE")
         if not explanation.assertions:
             raise ValueError("FACT_ASSERTIONS_REQUIRED")
@@ -55,7 +64,7 @@ def ground_explanation(
             ObservationExplanation(
                 text="\n".join(observation.text for observation in selected),
                 observation_ids=explanation.observation_ids,
-                source_ids=explanation.source_ids,
+                source_ids=citations,
                 assertions=explanation.assertions,
             )
         )
@@ -68,6 +77,7 @@ def ground_explanation(
 
 
 def stored_explanation(context: RiskExplanationInput) -> RiskExplanation:
+    _verify_sources(context)
     return RiskExplanation(
         observation_explanations=tuple(
             ObservationExplanation(

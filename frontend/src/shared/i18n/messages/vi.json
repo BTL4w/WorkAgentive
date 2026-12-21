@@ -1221,6 +1221,8 @@
       "reasons": "Nguyên nhân cần chú ý",
       "actions": "Đề xuất xử lý",
       "limitations": "Giới hạn dữ liệu",
+      "storedRationale": "Lý do đã lưu khi đánh giá",
+      "fallbackFacts": "Chưa có điểm hiện hành. Bạn có thể xem dữ liệu nguồn bên dưới.",
       "fallback": "Đang hiển thị lý do đã lưu và dữ liệu thực tế",
       "advisory": "Đề xuất để bạn cân nhắc; chưa có thay đổi nào được thực hiện.",
       "replan": "Đã ghi nhận yêu cầu điều chỉnh kế hoạch. Cần xem xét đề xuất trước khi thay đổi.",

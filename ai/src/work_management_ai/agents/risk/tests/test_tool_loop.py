@@ -210,6 +210,8 @@ async def test_risk_loop_follows_verified_predecessors(
         goal_access=Access(),
     ).run(goal)
 
+    if case == "success":
+        assert [r.max_output_tokens for r in gateway.step_requests] == [4000, 3970, 3940]
     if case == "stale":
         assert result.status is AgentRunStatus.FAILED
         assert "score" not in result.typed_output

@@ -364,3 +364,74 @@ async def test_assessment_score_and_source_status_assertions(incorrect: bool):
     ).run(handoff(tools))
     assert result.status is AgentRunStatus.COMPLETED
     assert result.typed_output["fallback"] is incorrect
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("missing_source", [False, True])
+async def test_complete_stored_observation_requires_all_its_sources(
+    fallback: bool, missing_source: bool
+) -> None:
+    from work_management_ai.agents.risk.contracts import RiskCardContent
+
+    tools = Tools()
+    sources = tools.snapshot["permitted_sources"]
+    assert isinstance(sources, list)
+    if not missing_source:
+        sources.append({"id": "dependency:2", "kind": "DEPENDENCY", "values": {"overdue": True}})
+    tools.snapshot["observations"] = [
+        {"id": "observation:0", "text": "Two facts", "source_ids": ["task:1:v2", "dependency:2"]}
+    ]
+    selection = {
+        "observation_explanations": [
+            {
+                "observation_ids": ["observation:0"],
+                "source_ids": ["task:1:v2"],
+                "assertions": [
+                    {"source_id": "task:1:v2", "field": "status", "value": "IN_PROGRESS"}
+                ],
+            }
+        ],
+        "limitations": [],
+        "recommendations": [],
+        "replan_requested": False,
+    }
+    result = await RiskHarness(
+        model_gateway=MockModelGateway(fixtures={} if fallback else {"risk.vi.explain": selection}),
+        tool_executor=tools,
+        actor_resolver=Actors(),
+    ).run(handoff(tools))
+    if missing_source:
+        assert result.status is AgentRunStatus.FAILED
+        assert "score" not in result.typed_output
+        return
+    card = RiskCardContent.model_validate(result.typed_output)
+    assert card.fallback is fallback
+    assert card.explanation.observation_explanations[0].source_ids == ("task:1:v2", "dependency:2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["PENDING", "STALE", "UNAVAILABLE"])
+async def test_fallback_without_a_judgment_preserves_only_available_facts(state: str) -> None:
+    from work_management_ai.agents.risk.contracts import RiskCardContent
+
+    tools = Tools()
+    tools.snapshot.update(
+        state=state,
+        score=None,
+        band=None,
+        rationale="",
+        recommendations=[],
+        limitations=["RISK_UNAVAILABLE"],
+        observations=[{"id": "fact:task:1:v2", "text": "raw data", "source_ids": ["task:1:v2"]}],
+    )
+    result = await RiskHarness(
+        model_gateway=MockModelGateway(fixtures={}), tool_executor=tools, actor_resolver=Actors()
+    ).run(handoff(tools))
+    card = RiskCardContent.model_validate(result.typed_output)
+    assert card.state == state and card.score is None and card.band is None
+    assert card.fallback and not card.explanation.observation_explanations
+    assert not card.rationale and not card.explanation.recommendations
+    assert card.explanation.limitations == ("RISK_UNAVAILABLE",)
+    assert card.permitted_sources[0].id == "task:1:v2"
+    assert result.requested_handoff is None

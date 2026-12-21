@@ -1221,6 +1221,8 @@
       "reasons": "Why this needs attention",
       "actions": "Suggested next steps",
       "limitations": "Data limitations",
+      "storedRationale": "Saved assessment rationale",
+      "fallbackFacts": "No current score is available. You can review the source data below.",
       "fallback": "Showing the saved rationale and facts",
       "advisory": "Suggestions require your judgment; no changes have been made.",
       "replan": "Replanning requested. A reviewed proposal is needed before any plan changes.",
