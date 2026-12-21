@@ -76,3 +76,20 @@ it("renders the worker's new assessment version without losing the stored eviden
  expect(await screen.findByText("83 / 100")).toBeInTheDocument();
  expect(screen.getByText("Deadline passed")).toBeInTheDocument();
 });
+
+it("keeps missing data visible and lets readers expand long AI notes and remaining actions", async () => {
+ const rationale = "Detailed explanation. ".repeat(16).trim();
+ const judgment = {...ready.judgment, rationale, recommendations: ["First", "Second", "Third"]};
+ vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+   Response.json(path.endsWith("/reviews") ? [] : { ...ready, judgment })
+ ));
+ mount();
+ expect(await screen.findByText("83 / 100")).toBeVisible();
+ expect(screen.getByText(/Missing context/i)).toBeVisible();
+ expect(screen.getByText(rationale)).not.toBeVisible();
+ fireEvent.click(screen.getByText("Why this score?"));
+ expect(screen.getByText(rationale)).toBeVisible();
+ expect(screen.getByText("Third")).not.toBeVisible();
+ fireEvent.click(screen.getByText(/Show 1 more/));
+ expect(screen.getByText("Third")).toBeVisible();
+});
