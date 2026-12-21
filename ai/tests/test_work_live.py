@@ -1305,3 +1305,69 @@ async def test_goal_reads_source_repair_shares_batch_repair_budget() -> None:
     assert result.stop_reason == "WORK_SOURCE_INVALID" and not result.evidence
     assert len(model.step_requests) == 3 and "TOOL_BATCH" in str(model.step_requests[2].items)
     assert len(reads.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["repair", "repeat", "risk_over_budget", "invalid_source"])
+async def test_goal_reads_response_call_limit_before_risk_reservations(scenario: str) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    # The first read uses one slot. Four risk reads need eight further slots.
+    loop.max_calls = 8 if scenario == "risk_over_budget" else 9
+    tasks = "work__read_project_tasks"
+    risk = "risk__read"
+    project = {"project_id": str(reads.records.project.resource_id)}
+
+    def group(prefix: str, count: int, source: str = "R1.1") -> dict[str, object]:
+        return {
+            "tool_calls": [
+                goal_call(
+                    risk,
+                    f"{prefix}-{i}",
+                    {"task_reference": str(reads.records.tasks[i].resource_id)},
+                    source,
+                )
+                for i in range(count)
+            ]
+        }
+
+    model = gateway(
+        {"tool_call": goal_call(tasks, "tasks", project, None, "START")},
+        group("oversized", 5),
+        group(
+            "retry",
+            5 if scenario == "repeat" else 4,
+            "R1.2" if scenario == "invalid_source" else "R1.1",
+        ),
+        final(tasks, risk),
+    )
+    result = await loop.run(model)
+    repair = model.step_requests[2]
+    assert "oversized-" not in str(repair.items)
+    assert "Allowed source_ref values: R1.1." in str(repair.items)
+    assert "Select at most 4" in str(repair.items)
+    assert any(
+        isinstance(item.content, str)
+        and '"dispatched": 0' in item.content
+        and '"proposed_calls": 5' in item.content
+        for item in repair.items
+    )
+    assert loop.input_used == 3900 * len(model.step_requests)
+    assert loop.output_used == 4900 * len(model.step_requests)
+    if scenario == "repair":
+        assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+        assert result.tool_calls_used == len(reads.requests) == 9
+        assert len(model.step_requests) == 4
+        assert "TOOL_BATCH_LIMIT" not in str(model.step_requests[-1].items)
+        assert loop.latest_sources == {f"R2.{i + 1}": f"retry-{i}" for i in range(4)}
+    else:
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        assert len(model.step_requests) == 3
+        assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+        assert (
+            result.stop_reason
+            == {
+                "repeat": "TOOL_BATCH_LIMIT",
+                "risk_over_budget": "BUDGET_EXHAUSTED",
+                "invalid_source": "WORK_SOURCE_INVALID",
+            }[scenario]
+        )

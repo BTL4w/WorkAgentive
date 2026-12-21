@@ -292,8 +292,6 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
             receipt = await self.hooks.reserve_model_step(step, attempt, request)
             try:
                 response = await self.gateway.generate_step(request)
-                if len(response.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
-                    raise ModelInvalidOutputError("tool batch limit", usage=response.usage)
                 validate_response_calls(request, response.tool_calls, usage=response.usage)
             except ModelInvalidOutputError as error:
                 await self.hooks.record_model_step(

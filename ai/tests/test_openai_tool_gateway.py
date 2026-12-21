@@ -1562,3 +1562,44 @@ async def test_request_budget_checks_actual_route_and_request_format(
             other.measure(req.model_copy(update=changes))
         assert other.disabled_reason == "COUNTER_UNAVAILABLE"
     assert len(payloads) == 1 and budget.enabled_for(model)
+
+
+@pytest.mark.asyncio
+async def test_native_oversized_group_reports_only_counts_and_keeps_usage() -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": f"private-id-{i}",
+                    "name": "automation__preview",
+                    "args": {"project_reference": f"private-value-{i}"},
+                }
+                for i in range(5)
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+        )
+    )
+    req = request()
+    with pytest.raises(ModelInvalidToolCallsError) as caught:
+        await adapter.generate_step(req)
+    error = caught.value
+    assert error.code == "TOOL_BATCH_LIMIT"
+    assert error.usage == ModelUsage(20, 5)
+    (feedback,) = error.items
+    assert feedback.kind == "message" and feedback.role == "developer"
+    assert isinstance(feedback.content, str)
+    assert json.loads(feedback.content) == {
+        "status": "REJECTED",
+        "safe_code": "TOOL_BATCH_LIMIT",
+        "max_calls_per_response": 4,
+        "proposed_calls": 5,
+        "dispatched": 0,
+    }
+    next_adapter, stub, _ = gateway(final_message())
+    repaired = await next_adapter.generate_step(
+        req.model_copy(update={"items": (*req.items, feedback)})
+    )
+    assert repaired.final == Answer(text="20 nhân viên")
+    assert stub.messages and "private-" not in str(stub.messages)

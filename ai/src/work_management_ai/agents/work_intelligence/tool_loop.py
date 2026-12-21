@@ -59,6 +59,7 @@ from work_management_ai.agents.work_intelligence.investigation_skill import (
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
     MAX_TOOL_CALLS_PER_STEP,
+    TOOL_BATCH_LIMIT,
     NativeToolGateway,
     ToolCall,
     ToolItem,
@@ -190,6 +191,7 @@ _EVIDENCE_FALLBACK_CODES = frozenset(
     {
         "BUDGET_EXHAUSTED",
         "MODEL_INVALID_OUTPUT",
+        TOOL_BATCH_LIMIT,
         "MODEL_RATE_LIMITED",
         "MODEL_TIMEOUT",
         "MODEL_UNAVAILABLE",
@@ -694,6 +696,13 @@ class WorkInvestigation:
             repair_hint += (
                 " No reads ran for the rejected group. Follow the current assessment options "
                 "and source_ref list. Resubmit only needed reads or finish from verified data."
+            )
+        if repair_hint == TOOL_BATCH_LIMIT:
+            repair_hint += (
+                f" No reads ran. Select at most {MAX_TOOL_CALLS_PER_STEP} independent calls "
+                "for this response, prioritizing the most useful reads within available slots. "
+                "Each Risk read also needs a verification slot. If tools are unavailable, "
+                "finish from verified data or ask for clarification."
             )
         if repair_hint == "TOOL_BATCH":
             repair_hint += (
@@ -2027,6 +2036,7 @@ class WorkInvestigation:
             in {
                 "WORK_EVIDENCE_INCOMPLETE",
                 "WORK_SOURCE_INVALID",
+                TOOL_BATCH_LIMIT,
                 "WORK_MODEL_BUDGET_EXHAUSTED",
                 "BUDGET_EXHAUSTED",
                 "WORK_TOOL_BUDGET_EXHAUSTED",

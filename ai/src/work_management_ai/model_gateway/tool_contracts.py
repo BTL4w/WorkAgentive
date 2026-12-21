@@ -12,6 +12,7 @@ from work_management_ai.model_gateway.errors import ModelInvalidOutputError, out
 from work_management_ai.runtime.contracts import JsonValue
 
 MAX_TOOL_CALLS_PER_STEP = 4
+TOOL_BATCH_LIMIT = "TOOL_BATCH_LIMIT"
 
 
 class _Contract(BaseModel):
@@ -98,7 +99,7 @@ def validate_history(items: tuple[ToolItem, ...]) -> None:
             if settling or item.call.call_id in seen:
                 raise ValueError("TOOL_CALL_DUPLICATE_OR_UNSETTLED")
             if len(pending) >= MAX_TOOL_CALLS_PER_STEP:
-                raise ValueError("TOOL_BATCH_LIMIT")
+                raise ValueError(TOOL_BATCH_LIMIT)
             pending.append(item.call.call_id)
             seen.add(item.call.call_id)
         elif item.kind == "tool_result":
@@ -225,6 +226,27 @@ class ModelInvalidToolCallsError(ModelInvalidOutputError):
         )
 
 
+def validate_tool_batch_size(count: int, *, usage: ModelUsage | None) -> None:
+    """Reject the whole proposal before parsing or staging any individual call."""
+    if count <= MAX_TOOL_CALLS_PER_STEP:
+        return
+    # An oversized call/result history would itself be invalid. Return counts only.
+    feedback = ToolItem(
+        kind="message",
+        role="developer",
+        content=json.dumps(
+            {
+                "status": "REJECTED",
+                "safe_code": TOOL_BATCH_LIMIT,
+                "proposed_calls": count,
+                "max_calls_per_response": MAX_TOOL_CALLS_PER_STEP,
+                "dispatched": 0,
+            }
+        ),
+    )
+    raise ModelInvalidToolCallsError(TOOL_BATCH_LIMIT, (feedback,), usage=usage, schema_issues=())
+
+
 def validate_tool_calls(
     tools: tuple[ToolSchema, ...], calls: tuple[ToolCall, ...], *, usage: ModelUsage | None = None
 ) -> None:
@@ -275,6 +297,7 @@ def validate_response_calls[OutputT: BaseModel](
     reserved_call_ids: Iterable[str] = (),
 ) -> None:
     """Check all proposed calls against the declarations and IDs of this step."""
+    validate_tool_batch_size(len(calls), usage=usage)
     validate_response_call_ids(
         request.items, calls, usage=usage, reserved_call_ids=reserved_call_ids
     )

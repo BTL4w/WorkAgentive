@@ -23,6 +23,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolModelRequest,
     ToolModelResponse,
     validate_response_calls,
+    validate_tool_batch_size,
 )
 
 
@@ -98,6 +99,12 @@ class MockModelGateway:
             if not isinstance(fixture, dict):
                 raise ValueError("native fixture must be a response object")
             payload = dict(cast(dict[str, object], fixture))
+            calls = payload.get("tool_calls")
+            if isinstance(calls, (list, tuple)):
+                validate_tool_batch_size(
+                    len(cast(list[object] | tuple[object, ...], calls)),
+                    usage=self._usage_fixtures.get(request.invocation_key),
+                )
             final = payload.get("final")
             if isinstance(final, str) and request.text_to_final is not None:
                 payload["final"] = request.text_to_final(final)

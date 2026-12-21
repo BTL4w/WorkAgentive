@@ -43,7 +43,6 @@ from work_management_ai.model_gateway.errors import (
 from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
 from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
-    MAX_TOOL_CALLS_PER_STEP,
     ModelInvalidToolCallsError,
     ToolCall,
     ToolItem,
@@ -51,6 +50,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolModelResponse,
     validate_response_call_ids,
     validate_response_calls,
+    validate_tool_batch_size,
 )
 from work_management_ai.runtime.request_budget import RequestBudget
 
@@ -628,9 +628,8 @@ class ChatCompletionsToolGateway:
             if text_to_final is not None and _DSML_MARKER in text:
                 raise ValueError("unexpected tool markup")
             if raw.tool_calls:
-                if len(raw.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
-                    reason = "tool_batch"
-                    raise ValueError("native tool batch exceeds the call limit")
+                reason = "tool_batch"
+                validate_tool_batch_size(len(raw.tool_calls), usage=usage)
                 reason = "tool_call_schema"
                 calls = tuple(
                     ToolCall.model_validate(

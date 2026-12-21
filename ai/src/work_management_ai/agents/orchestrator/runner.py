@@ -1338,7 +1338,7 @@ class _GraphHandlers:
             if isinstance(error, ModelInvalidToolCallsError):
                 code = error.code
                 hint = (
-                    "The previous tool calls were rejected before execution. Use the tool results "
+                    "The previous tool calls were rejected before execution. Use the feedback "
                     "to correct the calls with new call IDs, or answer directly in Markdown."
                 )
                 self._run.tool_repair_items = error.items

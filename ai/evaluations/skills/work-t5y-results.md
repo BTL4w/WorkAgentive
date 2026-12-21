@@ -21,6 +21,20 @@ Mốc so sánh là commit `8645463` trên `main` với [T5.x](work-t5x-results.m
 
 [Kiểm thử ngoại tuyến](../../tests/test_work_live.py) bao gồm nhóm có một lệnh sai, thiếu mã, dùng ID gốc, mã hết hạn, lặp START, nhóm chỉ bị từ chối tại chỗ, nhóm thành công một phần, quyền bị thu hồi và giới hạn sửa dùng chung. Kết quả live của commit `563f65c` chỉ là mốc trước sửa. Chưa chạy lại với nhà cung cấp cho T5.y.1.
 
+## T5.y.2 · Sửa nhóm vượt giới hạn mỗi phản hồi
+
+Ở hai lượt live `abee6ba0` và `925108d8`, model đề xuất quá 4 lệnh trong cùng phản hồi rồi lặp lại lỗi khi sửa. [Gateway](../../src/work_management_ai/model_gateway/chat_completions_tools.py) và [mock](../../src/work_management_ai/model_gateway/mock.py) hiện dùng chung [kiểm tra kích thước nhóm](../../src/work_management_ai/model_gateway/tool_contracts.py). Giới hạn này áp dụng trước khi loại lệnh trùng, tính số dư và chạy tool.
+
+Khi model đề xuất 5 lệnh, runtime gửi thông tin sau trong lượt sửa. ID, tên tool và đối số của nhóm bị từ chối không đi vào lịch sử.
+
+```json
+{"status":"REJECTED","safe_code":"TOOL_BATCH_LIMIT","proposed_calls":5,"max_calls_per_response":4,"dispatched":0}
+```
+
+Model tự chọn tối đa 4 lệnh cần thiết hoặc kết luận từ dữ liệu đã xác minh. Runtime không cắt nhóm, không tự chia đợt để chạy đề xuất bị từ chối. Lượt model vẫn tính phí. Nếu đề xuất sửa tiếp tục vượt 4, Work dừng với `TOOL_BATCH_LIMIT`. Nếu nhóm hợp lệ về kích thước nhưng vượt số dư, đường kiểm tra `TOOL_BATCH` hiện có vẫn tính cả xác minh Risk. Hai loại lỗi và lỗi tham chiếu T5.y.1 dùng chung một lượt sửa.
+
+[Ca kiểm thử Work](../../tests/test_work_live.py) bắt đầu bằng một lần đọc danh sách. Đề xuất 5 lệnh Risk bị từ chối, 4 lệnh thay thế cần 4 lần đọc và 4 lần xác minh. Tổng 9 lượt khi đủ ngân sách. Nếu chỉ cấp 8 thì không có lần đọc Risk nào được thực thi. [Kiểm thử gateway](../../tests/test_openai_tool_gateway.py) kiểm tra số token, phản hồi không chứa đối số nhạy cảm và khả năng gửi lượt sửa qua adapter. Chưa đo lại tỷ lệ sửa thành công với model live.
+
 ## Đối chứng
 
 | Ca giả lập | Kết quả |
