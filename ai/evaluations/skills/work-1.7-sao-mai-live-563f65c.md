@@ -49,3 +49,51 @@ Commit `563f65c` trên `main`. Cấu hình [Work 1.7](work-t5y-results.md) và r
 - Script đo ghi trùng tên tham số khi lưu thông tin tool, làm hỏng ba lượt `d38a4fee`, `e561e5f8`, `4ed1b337` trước khi Work chạy. Có 4 yêu cầu đã gửi thiếu biên nhận chi phí. Không tính chúng là miễn phí. Đã sửa script, đặt ghi biên nhận trước chẩn đoán và chạy bù mỗi ca một lần. Giữ nguyên các lỗi phát sinh bên trong ứng dụng trong mẫu 12 lượt.
 - Trần chi phí của script là 0,50 USD. Giá gửi lên nhà cung cấp tối đa 0,09 USD đầu vào và 0,30 USD đầu ra mỗi triệu token. Sau sự cố, dự trù 0,055 USD mỗi yêu cầu chưa có biên nhận, kể cả 4 yêu cầu trên. Khoản dự trù này chưa được đối chiếu hóa đơn.
 - Tag của các worker có thể khác thứ tự tạo job. Chỉ cộng chi phí theo cả đợt. Thống kê theo từng run lấy từ ledger. Chẩn đoán chi tiết `source_call_id` chỉ có từ 9 lượt cuối. Không gán mọi lỗi `WORK_EVIDENCE_INCOMPLETE` cho cùng một nguyên nhân.
+
+## Phân tích lỗi sau đối soát
+
+Đối chiếu ngày 22/12/2026 trên cùng mẫu. Ghép từng lần giao Work với `skill_decisions.requests` theo ID của agent run, ghép log từ chối theo ID child. Đối chiếu lỗi gateway với cặp token vào và ra trong biên nhận và ledger. Dùng thứ tự sự kiện của từng run để kiểm tra các lần gọi ở Orchestrator.
+
+### 1. Work dừng ngay khi cần đọc thêm
+
+| Kết quả Work | Số lần | Lượt model trong mỗi lần | Diễn giải |
+|---|---:|---:|---|
+| `WORK_INVESTIGATION_VERIFIED` | 8 | 2 | Đọc một nhóm rồi kết luận |
+| `WORK_EVIDENCE_INCOMPLETE` | 18 | 2 | 14 lần xác định được lỗi khi đề xuất nhóm kế tiếp, 4 lần đầu thiếu log chi tiết |
+| `MODEL_INVALID_OUTPUT` | 2 | 3 | Đề xuất vượt giới hạn nhóm hai lần liên tiếp |
+
+**Không có lần xác minh thành công nào cần hơn hai lượt model.** Test giả lập đã chứng minh có thể vượt 20, nhưng model live gặp khó khăn ngay ở lần đọc tiếp theo. Do đó chưa thể đánh giá lợi ích của ngưỡng 20 trong vận hành.
+
+[Work kiểm tra trạng thái](../../src/work_management_ai/agents/work_intelligence/tool_loop.py#L1192) cho mọi nhóm có lệnh mới. Dù còn ngân sách, nếu một lệnh báo `ADVANCED` và không dẫn đúng ID thành công của nhóm gần nhất, cả nhóm bị chặn trước khi chạy. Lỗi dùng `SpecialistLoopStop`, nên [vòng lặp](../../src/work_management_ai/runtime/specialist_tool_loop.py#L216) kết thúc child ngay. Không có lượt sửa riêng như khi đề xuất nhóm vượt số dư.
+
+- 10 nhóm có ID không khớp, 1 nhóm thiếu ID và 3 nhóm lặp `START`. Không có dữ liệu để xác định model đã nhìn thấy chính xác những ID nào phía nhà cung cấp.
+- 12/14 nhóm bị chặn dù runtime vừa ghi nhận tiến triển. Trong 2 trường hợp khác, nhóm trước đã được tính nhưng chưa thực thi lệnh backend nào. Khi đó cách hiểu “trước khi đọc” trong hướng dẫn có thể khác cách runtime đếm nhóm.
+- Ở ca 8 `1e3f2216`, cả ba lần giao Work đều bị chặn. Orchestrator vẫn trả lời, nhưng chỉ xác nhận được dự án và nêu giới hạn điều tra.
+
+**Ưu tiên 1.** Thử để model chọn tham chiếu ngắn từ danh sách kết quả thành công của nhóm gần nhất. Runtime ánh xạ sang ID thật dưới đúng child và quyền hiện hành. Phân biệt trạng thái chưa có kết quả với trạng thái đã có dữ liệu. Nếu tham chiếu sai, dùng tối đa một lần sửa trong ngân sách hiện có, không chạy lại nhóm trước. Giữ kiểm tra nguồn trước khi công bố và khi xét vượt 20. Kiểm thử cả ID cũ, nguồn đã mất quyền, nhóm chỉ bị từ chối cục bộ và lặp cùng truy vấn với lý do mới.
+
+### 2. Hai lần Work đề xuất nhóm quá lớn
+
+Trong `abee6ba0` và `925108d8`, Work nhận phản hồi đầu thành công, rồi cả đề xuất kế tiếp lẫn lần sửa đều gặp `tool_batch`. Bốn cặp token vào/ra tương ứng là 9746/1710, 9758/1708, 9869/1409 và 9881/1349. [Gateway](../../src/work_management_ai/model_gateway/chat_completions_tools.py#L631) từ chối trên 4 lệnh mỗi phản hồi trước khi runtime tính số dư. Vì vậy phản hồi sửa theo số dư của T5 chưa chạy. [Vòng lặp](../../src/work_management_ai/runtime/specialist_tool_loop.py#L264) chuyển lỗi thành `MODEL_INVALID_OUTPUT`, làm mất thông tin về giới hạn nhóm trong lời nhắc sửa.
+
+**Ưu tiên 2.** Truyền mã riêng và giới hạn 4 vào lượt sửa, nêu rõ chưa có lệnh nào chạy. Kiểm tra trường hợp đề xuất 5 lệnh rồi chọn lại tối đa 4, có dự phòng xác minh Risk, không tự tách nhóm hoặc tăng số lượt sửa.
+
+### 3. Ba run hết lượt model sau khi đã nhận văn bản
+
+| Run | Tool toàn run | Lần tra khả năng agent ở cuối | Token vào/ra lần thứ 8 của Orchestrator | Ký tự phản hồi |
+|---|---:|---:|---:|---:|
+| `9886e615` | 9 | 3 | 9863/403 | 1103 |
+| `370801a1` | 14 | 2 | 14443/681 | 1261 |
+| `66e81065` | 12 | 2 | 10019/834 | 2010 |
+
+Trong cả ba run, ngay trước khi kết luận, Orchestrator gọi `get_agent_capabilities@1` nhiều lần. Riêng `9886e615` có dấu vân tay đối số theo thứ tự A → B → A. Các lần còn lại có đối số khác nhau. Chưa đủ căn cứ để coi cả 7 lần tra là thừa.
+
+Cả ba phản hồi thứ 8 đều HTTP 200, có văn bản và kết thúc bằng `stop`. [Gateway](../../src/work_management_ai/model_gateway/chat_completions_tools.py#L626) ghi `content_shape`. [Orchestrator](../../src/work_management_ai/agents/orchestrator/runner.py#L1347) chuyển sang nhánh sửa khi đã tiêu hết 8 lượt, kết quả cuối là `BUDGET_EXHAUSTED`. Mã này che mất lỗi đầu ra ngay trước đó. Có thể lỗi xảy ra khi đọc khối nội dung hoặc phát hiện ký hiệu gọi tool trong văn bản. Log không giữ nội dung thô để phân biệt hai khả năng.
+
+**Ưu tiên 3.** Tách mã lỗi hình dạng nội dung và ký hiệu tool, ghi nguyên nhân đầu tiên bên cạnh lý do dừng. Khi chỉ còn một lượt model, tránh yêu cầu sửa vượt ngân sách. Thử tái sử dụng kết quả tra khả năng khi đối số và quyền không đổi. Giữ giới hạn 8 lượt và kiểm tra đầu ra an toàn. Không công bố trực tiếp nội dung bị từ chối.
+
+### 4. Chất lượng câu trả lời
+
+Đánh giá lại trên cùng câu hỏi, dữ liệu và quyền. Báo riêng tỷ lệ Work thực hiện được nhóm đọc thứ hai, tỷ lệ nguồn hợp lệ, số lần giao lại, số lần đọc trùng và tỷ lệ trả lời đủ căn cứ. Với ca 3, tính số tổ tiên và độ dài đường bằng đồ thị. Với ca 5, đếm số task có kết quả Risk xác minh theo từng trạng thái. Với ca 7, kiểm tra ngày và phân biệt dữ liệu cũ với lần đọc mới. Với ca 8, kiểm tra nguồn cho từng kết luận điều hành. Giữ câu hỏi đơn giản làm đối chứng chi phí.
+
+Đã chạy lại kiểm thử ngoại tuyến trên commit `563f65c`. 160 test qua trong các bộ `test_openai_tool_gateway.py`, `test_specialist_tool_loop.py` và `test_work_live.py`. Các đề xuất trên chưa được triển khai hoặc kiểm chứng live.
