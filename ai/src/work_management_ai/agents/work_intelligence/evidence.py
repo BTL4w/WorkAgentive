@@ -151,8 +151,13 @@ def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelop
 def context_reference(
     evidence: EvidenceItem, actor: ActorReference, *, fingerprint: str | None = None
 ) -> ContextReference:
+    # A task version may have both a legacy four-field binding and a newer
+    # description/assignment binding. Keep their identities distinct on replay.
+    binding = evidence.evidence_id
+    if evidence.resource_type == "TASK" and "is_assigned" in evidence.fields:
+        binding = f"work.task.v2:{binding}"
     return ContextReference(
-        reference_id=uuid5(NAMESPACE_URL, evidence.evidence_id),
+        reference_id=uuid5(NAMESPACE_URL, binding),
         organization_id=actor.organization_id,
         resource_type=evidence.resource_type,
         resource_id=evidence.resource_id,

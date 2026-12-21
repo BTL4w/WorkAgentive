@@ -1310,3 +1310,132 @@ async def test_partial_work_replay_checks_even_omitted_references() -> None:
         else:
             assert history.status == "CONTEXT_REVOKED" and not history.items
         assert saved == (f.payloads.values, f.checkpoint)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["single", "next", "third", "switch", "ambiguous", "intervening", "denied", "tight"]
+)
+async def test_work_followup_candidates_after_reprojection(case: str) -> None:
+    f = Fixture()
+    project = ContextReference(
+        reference_id=uuid4(),
+        organization_id=f.scope.organization_id,
+        resource_type="PROJECT",
+        resource_id=uuid4(),
+        version=2,
+        fingerprint="work",
+        observed_at=f.now - timedelta(hours=3, minutes=35),
+    )
+    overview = project.model_copy(
+        update={"resource_type": "project", "reference_id": uuid4(), "fingerprint": "overview"}
+    )
+    other = project.model_copy(update={"resource_id": uuid4(), "reference_id": uuid4()})
+    rows = tuple(
+        project.model_copy(
+            update={"resource_id": uuid4(), "reference_id": uuid4(), "resource_type": kind}
+        )
+        for kind, count in (("TASK", 10), ("DEPENDENCY", 11), ("BLOCKER", 2))
+        for _ in range(count)
+    )
+
+    def prior(question: str, answer: str, refs: tuple[ContextReference, ...]) -> PriorTurn:
+        return PriorTurn(
+            scope=f.scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()}),
+            request_ref=f.payload({"role": "user", "text": question}),
+            response_ref=f.payload(
+                {
+                    "role": "assistant",
+                    "text": answer,
+                    "references": refs,
+                    "verified_publication": {
+                        "output": {"blocks": [{"kind": "text", "text": answer}]}
+                    },
+                }
+            ),
+        )
+
+    questions = (
+        "Điểm nghẽn của Sao Mai là gì?",
+        "Nếu giải quyết được thì còn rủi ro nào?",
+        "Đề xuất ưu tiên ba ngày tới.",
+    )
+    first = prior(questions[0], "Sao Mai · sandbox", (overview, project, *rows))
+    turns = [first]
+    expected = (project,)
+    question = questions[1]
+    if case == "single":
+        turns, expected, question = [], (), " ".join(questions)
+    elif case == "third":
+        turns.append(prior(questions[1], "Cần xác minh tiến độ.", (project,)))
+        question = questions[2]
+    elif case == "switch":
+        turns.append(prior("Chuyển sang dự án khác.", "Dự án khác", (other,)))
+        expected = (other,)
+    elif case in ("intervening", "ambiguous"):
+        turns.append(
+            prior(
+                "Tra cứu",
+                "Hai dự án cùng tên" if case == "ambiguous" else "Đã xong",
+                (project, other) if case == "ambiguous" else (),
+            )
+        )
+        expected = ()
+    elif case in ("tight", "denied"):
+        expected = ()
+    objective = f.payload({"role": "user", "text": question})
+    checkpoint = f.checkpoint.model_copy(update={"objective_ref": objective})
+
+    class Check(Access):
+        async def revalidate(
+            self, scope: RunScope, refs: tuple[HistoryReference, ...]
+        ) -> RevalidatedContext:
+            return RevalidatedContext(
+                allowed=not (case == "denied" and overview in refs), references=refs
+            )
+
+    for _ in range(2):
+        history = await SessionHistory(f.payloads, now=lambda: f.now).project(
+            f.scope,
+            (),
+            checkpoint=checkpoint,
+            access=Check(),
+            prior_turns=tuple(turns),
+            offer_prior_reads=True,
+            limits=HistoryLimits(max_references=26 if case == "tight" else 64),
+        )
+        assert history.status == "READY" and history.prior_read_refs == expected
+        assert history.items[-1].content == question
+        if case in ("denied", "tight"):
+            assert not history.prior_evidence and len(history.items) == 1
+            assert history.diagnostics.prior_gaps == (
+                ("CONTEXT_REVOKED",) if case == "denied" else ("HISTORY_LIMIT",)
+            )
+        if case == "next":
+            assert len(history.prior_evidence) == 25
+            assert str(project.reference_id) in str(history.items)
+            assert str(project.resource_id) not in str(history.items)
+            assert str(overview.reference_id) not in str(history.items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["organization_id", "membership_id", "conversation_id"])
+async def test_resume_never_reuses_a_prior_pair_from_another_scope(field: str) -> None:
+    f = Fixture()
+    prior = PriorTurn(
+        scope=f.scope.model_copy(
+            update={field: uuid4(), "turn_id": uuid4(), "orchestration_run_id": uuid4()}
+        ),
+        request_ref=f.payload({"role": "user", "text": "private"}),
+        response_ref=f.payload({"role": "assistant", "text": "private"}),
+    )
+    result = await SessionHistory(f.payloads).project(
+        f.scope,
+        (),
+        checkpoint=f.checkpoint,
+        limits=HistoryLimits(),
+        access=f.access,
+        prior_turns=(prior,),
+        offer_prior_reads=True,
+    )
+    assert result.status == "HISTORY_INVALID" and not result.items and not result.prior_read_refs

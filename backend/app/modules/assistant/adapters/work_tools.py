@@ -676,9 +676,16 @@ class WorkToolExecutor:
                 return False
         except (ProjectNotFoundError, TaskNotFoundError, PlanningNotFoundError, BlockerError):
             return False
-        return version == ref.version and (
-            ref.fingerprint is None or _fingerprint(fields) == ref.fingerprint
-        )
+        if version != ref.version:
+            return False
+        if ref.fingerprint is None or _fingerprint(fields) == ref.fingerprint:
+            return True
+        if ref.resource_type == "TASK":
+            # Before 7a25d88, Work bound exactly these four fields. Verify that
+            # projection against the authorized current task, never the cached row.
+            legacy = {key: fields[key] for key in ("title", "project_id", "status", "due_date")}
+            return _fingerprint(legacy) == ref.fingerprint
+        return False
 
     async def _project_evidence_fields(
         self,

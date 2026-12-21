@@ -1051,6 +1051,7 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
     await denied(args.model_copy(update={"agent_id": AgentId.PLANNING}))
     await denied(args.model_copy(update={"agent_id": AgentId.RISK}))
     await denied(args.model_copy(update={"context_ref_ids": (key, uuid4())}))
+    await denied(args.model_copy(update={"context_ref_ids": (ref.resource_id,)}))
     with pytest.raises(DelegationError):
         adapter.replace_prior_reads(earlier, (ref,))
     adapter.replace_prior_reads(scope, ())

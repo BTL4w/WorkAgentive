@@ -439,3 +439,87 @@ async def test_schedule_preview_replay_rechecks_authority() -> None:
 
     assert result.status == "REJECTED"
     assert result.safe_error_code == "ACTOR_INACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_task_reference_revalidates_exact_historical_field_set() -> None:
+    import json
+    from hashlib import sha256
+    from unittest.mock import AsyncMock
+
+    from app.modules.work.domain.tasks import Task, TaskNotFoundError, TaskStatus
+    from work_management_ai.agents.work_intelligence.contracts import EvidenceItem
+    from work_management_ai.agents.work_intelligence.evidence import context_reference
+
+    actor = AuthenticatedActor(
+        uuid4(), "test@example.test", "Test", uuid4(), uuid4(), "Tenant", MembershipRole.MANAGER
+    )
+    subject = ActorReference(
+        organization_id=actor.organization_id, membership_id=actor.membership_id
+    )
+    now = datetime.now(UTC)
+    task = Task(
+        id=uuid4(),
+        organization_id=actor.organization_id,
+        project_id=uuid4(),
+        milestone_id=None,
+        title="Kiểm tra cổng thanh toán",
+        description="Check credentials",
+        assignee_membership_id=None,
+        assignee_display_name=None,
+        status=TaskStatus.IN_PROGRESS,
+        due_date=now.date(),
+        version=3,
+        created_at=now,
+        updated_at=now,
+    )
+    tasks = AsyncMock()
+    tasks.get_task.return_value = task
+    executor = WorkToolExecutor(
+        actor_resolver=Resolver(),
+        tool_registry=registry(),
+        task_service=tasks,
+        project_service=AsyncMock(),
+        planning_service=AsyncMock(),
+    )
+    legacy = EvidenceItem(
+        evidence_id=f"TASK:{task.id}:{task.version}",
+        resource_type="TASK",
+        resource_id=task.id,
+        resource_version=task.version,
+        observed_at=now,
+        fields={
+            "title": task.title,
+            "project_id": str(task.project_id),
+            "status": "IN_PROGRESS",
+            "due_date": now.date().isoformat(),
+        },
+    )
+    current = legacy.model_copy(
+        update={"fields": {**legacy.fields, "description": task.description, "is_assigned": False}}
+    )
+
+    def bind(item: EvidenceItem):
+        body = json.dumps(item.fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return context_reference(item, subject, fingerprint=sha256(body.encode()).hexdigest())
+
+    old, new = bind(legacy), bind(current)
+    assert old.reference_id != new.reference_id
+    assert new == bind(current)
+    assert await executor.verify_reference(actor, old)
+    assert await executor.verify_reference(actor, new)
+    assert not await executor.verify_reference(
+        actor, old.model_copy(update={"fingerprint": "invalid"})
+    )
+    tasks.get_task.return_value = replace(task, description="Different")
+    assert not await executor.verify_reference(actor, new)
+    for changed in (
+        replace(task, version=4),
+        replace(task, title="Changed"),
+        replace(task, project_id=uuid4()),
+    ):
+        tasks.get_task.return_value = changed
+        assert not await executor.verify_reference(actor, old)
+    tasks.get_task.side_effect = TaskNotFoundError()
+    assert not await executor.verify_reference(actor, old)
+    tasks.get_task.assert_called_with(actor=actor, task_id=task.id)
