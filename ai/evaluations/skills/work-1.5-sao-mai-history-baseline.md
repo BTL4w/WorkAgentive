@@ -1,0 +1,88 @@
+# Sao Mai Checkout · T0 · Đối chứng HISTORY_LIMIT
+
+Ngày 21/12/2026, checkout chính `main` tại `44e39cc`. Orchestrator 2.0.0,
+prompt `orchestrator-tool-loop.v16`, Work 1.5.0, Risk 1.2.0.
+
+**Ca 5 và cả hai biến thể ca 8 dừng trước khi gửi request tổng hợp.**
+Worker đã có các nguồn cần kiểm tra trong lịch sử của lượt hiện tại.
+Sau khi rút gọn kết quả tìm dự án, lịch sử vẫn lớn hơn phần ngân sách
+còn lại. T0 giữ nguyên hành vi này để làm mốc so sánh cho bản sửa.
+
+## Kết quả trên worker thử nghiệm
+
+Mỗi ca mở hội thoại mới, không có lượt cũ hoặc yêu cầu sửa đầu ra.
+Worker dùng PostgreSQL riêng, chế độ tool loop và investigation, vai trò
+manager, tiếng Việt, tắt Retrieve. Gateway và backend tìm dự án, Work,
+Risk dùng dữ liệu tổng hợp có kiểu. Worker thực hiện kiểm tra phạm vi,
+ghi nhật ký, công bố kết quả và đọc lại qua `get_conversation`.
+Ca 5 và 8 lưu `HISTORY_LIMIT` với mã run `ORCHESTRATOR_MANUAL_FALLBACK`.
+Hai đối chứng lưu đúng một câu trả lời sau khi request cuối nhận được
+kết quả Work. Stub không đánh giá chất lượng câu trả lời của model hay
+việc specialist chọn công cụ.
+
+Các cột dung lượng tính bằng byte UTF-8 của biểu diễn gửi model.
+Cột cuối đếm request Orchestrator thực sự gửi cho gateway, gồm cả
+request tổng hợp nếu có. Ref gộp payload và evidence trước rút gọn.
+
+| Ca | Work | Risk riêng | Item / ref | Ban đầu | Lần thử cuối | Trần hiệu lực | Dư / thiếu | Request |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Work 23 | 18.798 | — | 5 / 29 | 23.947 | 23.947 | 26.013 | +2.066 | 3 |
+| Work 23 UTF-8 | 20.598 | — | 5 / 29 | 25.747 | 25.747 | 26.013 | +266 | 3 |
+| 5 · ba điểm trong Work | 27.642 | — | 5 / 30 | 31.995 | 30.486 | 26.013 | −4.473 | 2 |
+| 8 · Work 23 + Risk | 18.798 | 10.594 | 7 / 32 | 35.682 | 34.173 | 26.014 | −8.159 | 3 |
+| 8 · Work 24 + Risk | 19.253 | 10.594 | 7 / 33 | 36.137 | 34.628 | 26.014 | −8.614 | 3 |
+
+Trong nhánh không dùng bộ đếm token, runner sử dụng giá trị
+`input_tokens` 48.000 làm ngân sách byte bảo thủ. Schema chiếm 7.472,
+phần dự phòng cố định 512 và prompt dự trù 14.003 byte (14.002 ở ca 8).
+Ví dụ ca 5 còn 48.000 − 7.472 − 512 − 14.003 = 26.013 byte.
+Phép đo không cho biết số token thực tế của provider. Các ca đều dưới
+trần riêng 48 item, 64 ref và 48.000 byte lịch sử. Mỗi lần thất bại,
+rút gọn tìm dự án tiết kiệm 1.509 byte. Work trả
+`WORK_INVESTIGATION_VERIFIED`, ngoài phạm vi rút gọn của
+`WorkEvidenceProjection.reduce` ở phiên bản này.
+
+Runner độc lập có danh sách specialist ngắn hơn và schema khác.
+Prompt dự trù 13.158 hoặc 13.157 byte, schema 6.717 byte, còn 27.613
+hoặc 27.614 byte. Cả năm kết quả khớp worker dù có thêm 1.600 byte.
+
+## Đối chiếu nhật ký UI
+
+Đọc lại các sự kiện đã lưu và dựng biểu diễn model bằng code tại mốc
+đối chứng. Chỉ số sau rút gọn dưới đây được tính lại bằng cách thay cặp
+tìm dự án bằng quan sát rút gọn. Không suy ra trần chính xác của từng
+request live từ cấu hình worker thử nghiệm.
+
+| Ca và mã lượt | Work | Risk riêng | Lịch sử ban đầu | Sau rút gọn | Kết quả UI |
+|---|---:|---:|---:|---:|---|
+| 1 · `252d7356` | 18.803 | — | 22.713 | — | Có câu trả lời |
+| 4 · `51779254` | 18.794 | — | 23.069 | — | Có câu trả lời |
+| 6 · `9c0e5a31` | 19.252 | — | 23.836 | — | Có câu trả lời |
+| 5 · `2c7bb600` | 27.887 | — | 32.287 | 30.792 | HISTORY_LIMIT |
+| 8 · `a02377ce` | 18.794 | 10.481 | 35.539 | 34.044 | HISTORY_LIMIT |
+| 8 · `4807ad88` | 19.252 | 10.481 | 36.176 | 34.681 | HISTORY_LIMIT |
+| 8 · `4e2be74a` | 19.252 | 10.481 | 35.447 | 33.952 | HISTORY_LIMIT |
+
+Fixture dùng đồ thị tổng hợp trong `evaluations/skills/ablation/work_live.py`,
+10 việc và 11 cạnh vào ngày 21/12. Ca 5 có ba nguồn RISK_CONTEXT riêng
+ở trạng thái READY, cùng điểm 72 cho sandbox, callback và kiểm thử đầu cuối.
+Lần đọc Risk bị từ chối ở lượt khác thuộc phạm vi kiểm thử riêng.
+Ca 8 có hai blocker, tùy chọn thêm một bản ghi dự án và kết quả Risk
+`STORED_RATIONALE_FALLBACK` lặp lại bằng chứng trong phần giải thích.
+Đối chứng UTF-8 đổi 90 ký tự một byte trong mỗi mô tả việc thành 90 ký tự
+ba byte, tăng tổng cộng 1.800 byte và giữ nguyên số dòng.
+
+## Chạy lại
+
+Chạy từ gốc repo. Cấu hình `APP_DATABASE_URL` trỏ tới PostgreSQL thử riêng
+đã chạy migration trước khi chạy nhóm backend. Tùy chọn `-s` in các số đo.
+
+```bash
+(cd ai && uv run --locked python -m pytest -qs tests/test_checkout_history.py)
+(cd backend && RUN_POSTGRES_INTEGRATION=1 uv run --locked python -m pytest -qs \
+  tests/test_orchestrator_tool_loop_worker_integration.py -k checkout_history)
+```
+
+Khi sửa phần tổng hợp, đổi kỳ vọng của các ca đang dừng để kiểm tra
+bằng chứng trong request cuối và kết quả đã công bố. Giữ nguyên dữ liệu
+đối chứng và các giới hạn khi so sánh.

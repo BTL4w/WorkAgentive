@@ -4,7 +4,7 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Literal, cast
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from pydantic import BaseModel
@@ -2048,5 +2048,125 @@ async def test_same_card_action_routes_precisely_in_both_drivers(
             == 1
         )
         gateway.assert_complete()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("case", ["work", "utf8", "scores", "board23", "board24"])
+async def test_checkout_history_publication(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise v16 from admission through the persisted conversation read model."""
+    from fixtures.checkout_history import ANSWER, CheckoutTurn, observe_projection
+
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        CandidateBackends,
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+        register_candidate_specialists,
+    )
+    from work_management_ai.runtime.contracts import ContextReference
+    from work_management_ai.runtime.manifests import GoalDirectedAgentManifest
+
+    turn = CheckoutTurn(case)
+    org = uuid4()
+    settings = Settings(
+        environment="test",
+        ai_provider="mock",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(org,),
+        orchestrator_investigation_organizations=(org,),
+    )
+    engine = create_database_engine(settings)
+    try:
+        actor = await seed_manager(engine, org, uuid4())
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLAssistantTransactionFactory(sessions)
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        artifacts = build_candidate_artifacts()
+        admission = DriverAdmission(settings, artifacts)
+        service = AssistantService(
+            transaction_factory=transactions,
+            planning_snapshot=PlanningSnapshot(),
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=admission,
+        )
+        conversation = await service.create_conversation(
+            actor=actor,
+            locale="vi",
+            title="Checkout",
+            request_id="create",
+            idempotency_key="create",
+        )
+        cid = conversation.conversation.id
+        submitted = await service.post_message(
+            actor=actor,
+            conversation_id=cid,
+            message=turn.message,
+            locale="vi",
+            card_action=None,
+            if_match_version=None,
+            request_id="read",
+            idempotency_key="read",
+        )
+        key = f"orchestrator.tool_loop:{submitted.run.id}"
+        turn.objective_ref = uuid5(NAMESPACE_URL, f"candidate-objective:{submitted.turn.id}")
+        gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: turn.responses()})
+        registry, _ = build_agent_registry()
+        register_candidate_specialists(registry, retrieval_enabled=False)
+        pin = admission.select(actor, verified_action=False, continuation_source=None)
+        assert pin is not None
+        available: list[tuple[AgentId, str]] = []
+        for p in pin.specialist_versions:
+            agent = AgentId(p.reference)
+            if agent == AgentId.RETRIEVE:
+                continue
+            manifest = registry.resolve(agent, p.version).manifest
+            assert isinstance(manifest, GoalDirectedAgentManifest)
+            available.append((agent, manifest.delegation_summary))
+
+        async def backends(*args: object) -> CandidateBackends:
+            return CandidateBackends(turn.backends, specialists=lambda _: tuple(sorted(available)))
+
+        async def verify(current: AuthenticatedActor, ref: ContextReference) -> bool:
+            return current.membership_id == actor.membership_id and ref in turn.allowed
+
+        executor = ToolLoopTurnExecutor(
+            sessions=sessions,
+            transactions=transactions,
+            actors=actors,
+            admission=admission,
+            artifacts=artifacts,
+            gateway=gateway,
+            backend_factory=backends,
+            specialist_registry=registry,
+            reference_check=verify,
+        )
+        execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+        check = observe_projection(monkeypatch, gateway, case)
+        worker = AssistantJobService(
+            transaction_factory=transactions, handler=execution.execute, organization_scopes={org}
+        )
+        assert await worker.run_once(worker_id="checkout", organization_id=org)
+        snapshot = await service.get_conversation(actor=actor, conversation_id=cid)
+        (run,) = snapshot.orchestration_runs
+        check()
+        assert run.id == submitted.run.id
+        assert pin.prompt_version == "orchestrator-tool-loop.v16"
+        assert {
+            p.reference: p.version
+            for p in pin.specialist_versions
+            if p.reference in ("risk", "work_intelligence")
+        } == {"risk": "1.2.0", "work_intelligence": "1.5.0"}
+        assert len(snapshot.messages) == 2
+        (block,) = snapshot.messages[-1].content_blocks
+        if case in ("work", "utf8"):
+            gateway.assert_complete()
+            assert block == {"kind": "text", "text": ANSWER}
+        else:
+            assert run.stop_reason == "HISTORY_LIMIT"
+            assert run.safe_error_code == "ORCHESTRATOR_MANUAL_FALLBACK"
+            assert block["kind"] == "safe_error" and block["code"] == "HISTORY_LIMIT"
+            assert len(gateway.step_requests) == len(turn.responses()) - 1
     finally:
         await engine.dispose()
