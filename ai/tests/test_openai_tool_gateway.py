@@ -1358,6 +1358,7 @@ async def test_dsml_tool_markup_is_never_published_as_markdown(stream: bool) -> 
     with scope, pytest.raises(ModelInvalidOutputError) as error:
         await adapter.generate_step(req)
     assert error.value.usage == ModelUsage(5, 7)
+    assert error.value.content_error == "tool_markup"
     if stream:
         assert preview.aborted
         assert "".join(text for _, text in preview.parts) == "Status\n"
@@ -1603,3 +1604,21 @@ async def test_native_oversized_group_reports_only_counts_and_keeps_usage() -> N
     )
     assert repaired.final == Answer(text="20 nhân viên")
     assert stub.messages and "private-" not in str(stub.messages)
+
+
+@pytest.mark.asyncio
+async def test_invalid_content_block_is_distinct_from_tool_markup(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, _, _ = gateway(
+        AIMessage(
+            content=[{"type": "unsupported", "text": "private-payload"}],
+            usage_metadata={"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
+        )
+    )
+    with pytest.raises(ModelInvalidOutputError) as error:
+        await adapter.generate_step(request())
+    assert error.value.content_error == "content_shape"
+    assert error.value.usage == ModelUsage(5, 7)
+    assert "reason=content_shape" in caplog.text
+    assert "private-payload" not in caplog.text

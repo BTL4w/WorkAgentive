@@ -35,6 +35,14 @@ Model tự chọn tối đa 4 lệnh cần thiết hoặc kết luận từ dữ
 
 [Ca kiểm thử Work](../../tests/test_work_live.py) bắt đầu bằng một lần đọc danh sách. Đề xuất 5 lệnh Risk bị từ chối, 4 lệnh thay thế cần 4 lần đọc và 4 lần xác minh. Tổng 9 lượt khi đủ ngân sách. Nếu chỉ cấp 8 thì không có lần đọc Risk nào được thực thi. [Kiểm thử gateway](../../tests/test_openai_tool_gateway.py) kiểm tra số token, phản hồi không chứa đối số nhạy cảm và khả năng gửi lượt sửa qua adapter. Chưa đo lại tỷ lệ sửa thành công với model live.
 
+## T5.y.3 · Giữ nguyên nguyên nhân khi lượt kết luận bị từ chối
+
+Trong ba run `9886e615`, `370801a1` và `66e81065`, phản hồi thứ 8 bị từ chối trước khi công bố. Log cũ không đủ để xác định lỗi cụ thể. [Gateway](../../src/work_management_ai/model_gateway/chat_completions_tools.py) hiện phân biệt `content_shape` (khối nội dung không đọc được) và `tool_markup` (ký hiệu DSML trong văn bản trả lời). Lượt sửa chỉ nhận hướng dẫn theo loại lỗi. Nội dung bị từ chối không đi vào hướng dẫn hoặc log.
+
+[Orchestrator](../../src/work_management_ai/agents/orchestrator/runner.py) kiểm tra số lượt còn lại của cả Orchestrator và toàn run sau khi tính phí. Quy tắc áp dụng khi đầu ra sai, nhóm lệnh không được chạy chung hoặc câu trả lời không qua xác minh. Nếu không còn lượt, runtime dừng ngay với lý do tương ứng như `MODEL_INVALID_OUTPUT` hoặc `FINAL_VERIFICATION_FAILED`. Khi phải trả lỗi, log ghi `first_output_error` của đoạn chạy hiện tại cùng `run_id` và `stop_reason`.
+
+Vẫn giới hạn 8 lượt Orchestrator. Ở v16, nếu chỉ còn một lượt để sửa, model chỉ được kết luận từ thông tin đã có. [Kiểm thử](../../src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py) bao gồm sửa thành công, sửa sai lần nữa và từ chối ngay ở lượt cuối. Chưa đo lại tỷ lệ trả lời thành công với nhà cung cấp live.
+
 ## Đối chứng
 
 | Ca giả lập | Kết quả |

@@ -3988,3 +3988,62 @@ async def test_work_evidence_fits_remaining_request_without_repeating_reads(
     else:
         assert shown == capacity
     assert view["work_coverage"].get("omitted_from_model_view", 0) == 12 - shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verify", [False, True])
+async def test_last_rejection_preserves_stop_reason(
+    verify: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    invalid = _answer_fixture("private-payload")
+    cast(dict[str, object], invalid["final"])["outcome"] = "NEEDS_INPUT"
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            invalid
+            if verify
+            else ModelInvalidOutputError(
+                "private-payload", content_error="tool_markup", usage=ModelUsage(42, 2)
+            ),
+        ),
+        limits=ToolLoopLimits(root_model_requests=1),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    expected = "FINAL_VERIFICATION_FAILED" if verify else "MODEL_INVALID_OUTPUT"
+    assert result.output.stop_reason == expected
+    assert len(gateway.step_requests) == 1
+    assert f"stop_reason={expected}" in caplog.text
+    assert "private-payload" not in caplog.text + str(result.output)
+    if not verify:
+        assert "first_output_error=tool_markup" in caplog.text
+        usage = (await orch.budget.remaining(scope)).usage
+        assert (usage.input_tokens, usage.output_tokens) == (42, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [False, True])
+async def test_last_repair_is_text_only_and_retains_first_error(
+    recover: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            ModelInvalidOutputError("private-payload", content_error="content_shape"),
+            _answer_fixture("Done")
+            if recover
+            else ModelInvalidOutputError("invalid", content_error="tool_markup"),
+        ),
+        limits=ToolLoopLimits(root_model_requests=2),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    _, last = gateway.step_requests
+    assert not last.tools
+    assert "single Markdown text string" in str(last.items[0].content)
+    assert "private-payload" not in caplog.text + str(last.items) + str(result.output)
+    if recover:
+        assert result.output.status is OrchestratorStatus.COMPLETED
+    else:
+        assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+        assert "first_output_error=content_shape stop_reason=MODEL_INVALID_OUTPUT" in caplog.text

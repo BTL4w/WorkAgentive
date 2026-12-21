@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -248,6 +249,7 @@ class _SegmentRun:
     measured_history: bool = False
     diagnostics: HistoryDiagnostics | None = None
     step_tools: tuple[ToolSchema, ...] = ()
+    first_output_error: str | None = None
     tool_repair_items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
     parallel_reads: tuple[str, ...] = ()
@@ -1238,6 +1240,15 @@ class _GraphHandlers:
         )
         return {"route": "model"}
 
+    async def _can_repair(self, state: ToolLoopGraphState, cause: str) -> bool:
+        if self._run.first_output_error is None:
+            self._run.first_output_error = cause
+        if state["repair_attempts"] >= self._orch.limits.repair_per_response:
+            return False
+        # Check the shared budget after settlement, including any child usage.
+        available = (await self._orch.budget.remaining(self._run.scope)).available
+        return min(available.root_model_requests, available.total_model_requests) > 0
+
     async def call_model(self, state: ToolLoopGraphState) -> dict[str, object]:
         rem = await self._orch.budget.remaining(self._run.scope)
         if rem.available.root_model_requests <= 0 or rem.available.total_model_requests <= 0:
@@ -1333,6 +1344,13 @@ class _GraphHandlers:
                 "Return valid permitted tool calls according to the tool instructions, "
                 "or answer the user directly in Markdown."
             )
+            if error.content_error == "tool_markup":
+                hint = (
+                    "Tool markup in visible text was rejected. Return plain Markdown "
+                    "using verified results. Do not embed tool calls in the answer."
+                )
+            elif error.content_error == "content_shape":
+                hint = "Return the answer as a single Markdown text string."
             if isinstance(error, MarkdownLimitError):
                 hint = error.repair_hint
             if isinstance(error, ModelInvalidToolCallsError):
@@ -1344,7 +1362,7 @@ class _GraphHandlers:
                 self._run.tool_repair_items = error.items
             else:
                 self._run.tool_repair_items = ()
-            if state["repair_attempts"] < self._orch.limits.repair_per_response:
+            if await self._can_repair(state, error.content_error or code):
                 return {
                     "step": step,
                     "repair_attempts": state["repair_attempts"] + 1,
@@ -1409,7 +1427,7 @@ class _GraphHandlers:
             if len(calls) > 1:
                 if any(call.name not in self._run.parallel_reads for call in calls):
                     await self._run.abort_preview()
-                    if state["repair_attempts"] < self._orch.limits.repair_per_response:
+                    if await self._can_repair(state, "TOOL_BATCH_REQUIRES_READS"):
                         return {
                             "step": step,
                             "repair_attempts": state["repair_attempts"] + 1,
@@ -1730,7 +1748,7 @@ class _GraphHandlers:
                     "Reply in Markdown using only verified tool results and ask a focused "
                     "question only if essential information is missing."
                 )
-            if state["repair_attempts"] < self._orch.limits.repair_per_response:
+            if await self._can_repair(state, code):
                 return {
                     "repair_attempts": state["repair_attempts"] + 1,
                     "candidate_final": None,
@@ -1789,6 +1807,13 @@ class _GraphHandlers:
         self._run.close_admitted()
         code = state["fallback_code"] or "ORCHESTRATOR_MANUAL_FALLBACK"
         stop = state["fallback_stop_reason"] or code
+        if self._run.first_output_error is not None:
+            logging.getLogger(__name__).warning(
+                "Orchestrator fallback run_id=%s first_output_error=%s stop_reason=%s",
+                self._run.scope.orchestration_run_id,
+                self._run.first_output_error,
+                stop,
+            )
         return {
             "result": _fallback_response(
                 code=code,

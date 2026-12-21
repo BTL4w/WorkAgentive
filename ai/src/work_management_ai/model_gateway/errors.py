@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel, ValidationError
 
@@ -43,10 +43,12 @@ class ModelInvalidOutputError(ModelGatewayError):
         message: str,
         *,
         usage: ModelUsage | None = None,
+        content_error: Literal["content_shape", "tool_markup"] | None = None,
         schema_issues: tuple[tuple[str, str], ...] = (),
     ) -> None:
         super().__init__(message)
         self.usage = usage
+        self.content_error = content_error
         self.schema_issues = schema_issues
         self.model_changed = False
 

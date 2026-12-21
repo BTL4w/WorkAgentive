@@ -626,6 +626,7 @@ class ChatCompletionsToolGateway:
             reason = "content_shape"
             text = _visible_text(raw)
             if text_to_final is not None and _DSML_MARKER in text:
+                reason = "tool_markup"
                 raise ValueError("unexpected tool markup")
             if raw.tool_calls:
                 reason = "tool_batch"
@@ -717,5 +718,9 @@ class ChatCompletionsToolGateway:
             invalid = ModelInvalidOutputError(
                 "model output failed schema validation", usage=usage, schema_issues=issues
             )
+            if reason == "content_shape":
+                invalid.content_error = "content_shape"
+            elif reason == "tool_markup":
+                invalid.content_error = "tool_markup"
             invalid.model_changed = model_changed
             raise invalid from None
