@@ -775,12 +775,30 @@ def test_already_finished_adaptive_job_waits_for_its_committed_card_event(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", [16_383, 16_384, 16_385, 16_683])
-async def test_work_output_byte_boundary(size: int) -> None:
+@pytest.mark.parametrize(
+    ("size", "handoff"),
+    [(16_383, False), (16_384, False), (16_385, False), (16_683, False), (32_769, True)],
+)
+async def test_work_output_byte_boundary(size: int, handoff: bool) -> None:
+    from work_management_ai.runtime.contracts import RequestedHandoff
+    from work_management_ai.runtime.tool_pipeline import tool_output_limit, tool_output_size_bytes
+
     scope = _scope()
     original = work_observation(scope, size)
+    if handoff:
+        original = original.model_copy(
+            update={
+                "agent_version": "1.5.0",
+                "requested_handoff": RequestedHandoff(
+                    target_capability="risk.explain", objective="Explain risk", typed_input={}
+                ),
+                "stop_reason": "REQUESTED_HANDOFF",
+                "summary": "REQUESTED_HANDOFF",
+            }
+        )
     manifest = load_agent_manifest_resource(
-        "work_management_ai.agents.work_intelligence", "agent.v1_2.yaml"
+        "work_management_ai.agents.work_intelligence",
+        "agent.v1_5.yaml" if handoff else "agent.v1_2.yaml",
     )
     assert isinstance(manifest, GoalDirectedAgentManifest)
     child = GoalDirectedAgentResult(
@@ -790,6 +808,7 @@ async def test_work_output_byte_boundary(size: int) -> None:
         resolved_action=original.resolved_action,
         typed_output=original.typed_output,
         evidence=original.evidence,
+        requested_handoff=original.requested_handoff,
         stop_reason=original.stop_reason,
     )
     adapter = DelegationAdapterV2(
@@ -813,7 +832,9 @@ async def test_work_output_byte_boundary(size: int) -> None:
     )
     assert isinstance(result.output, DelegateAgentOutputV2)
     assert result.evidence == original.evidence
-    assert len(result.output.model_dump_json().encode()) <= 16_384
+    assert tool_output_size_bytes(result.output) <= tool_output_limit(result.output)
+    if handoff:
+        assert tool_output_size_bytes(original) > tool_output_limit(original)
     expected = original if size <= 16_384 else original.model_copy(update={"artifact_refs": ()})
     assert result.output == expected
     assert child.typed_output == original.typed_output

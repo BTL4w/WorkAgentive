@@ -54,7 +54,10 @@ from work_management_ai.agents.risk.harness import RiskHarness
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_VERSION
 from work_management_ai.agents.work_intelligence.harness import WorkIntelligenceHarness
 from work_management_ai.agents.work_intelligence.investigation_skill import WorkSkillTrial
-from work_management_ai.agents.work_intelligence.tool_loop import WORK_TOOL_LOOP_VERSION
+from work_management_ai.agents.work_intelligence.tool_loop import (
+    WORK_TOOL_LOOP_VERSION,
+    RiskCheckFactory,
+)
 from work_management_ai.model_gateway.contracts import ModelGateway
 from work_management_ai.model_gateway.tool_contracts import NativeToolGateway
 from work_management_ai.runtime.activation import ActivationContext
@@ -244,6 +247,7 @@ class CandidateSpecialists:
     retrieval: RetrievalRuntime | None
     activation: ActivationContext | None
     timezone: str
+    risk_checks: RiskCheckFactory | None = None
     planning_references: PlanningReferences | None = None
     adaptive_planning_runs: PlanningRunService | None = None
     planning_project_context: PlanningProjectContextReader | None = None
@@ -336,6 +340,7 @@ class CandidateSpecialists:
 
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
+                risk_checks=self.risk_checks,
                 trial_factory=work_trial if access.skill_release is not None else None,
                 model_gateway=gateway,
                 tool_executor=BudgetedSpecialistTools(_ReadTools(self.work, self.recorded_risk)),

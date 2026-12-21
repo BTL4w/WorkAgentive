@@ -72,6 +72,7 @@ from app.modules.planning_runs.domain.models import WorkflowEvent
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
 from app.modules.work.planning.assignment.adapters.database_models import TeamRequirementSetModel
 from work_management_ai.agents.orchestrator.contracts import PendingFollowup
+from work_management_ai.agents.work_intelligence.investigation_skill import ADAPTIVE_WORK_VERSION
 from work_management_ai.agents.work_intelligence.tool_loop import (
     LIVE_WORK_VERSION,
     RECALL_WORK_VERSION,
@@ -2359,7 +2360,9 @@ class PostgreSQLAssistantRepository:
         )
         current = scoped.where(
             agent.id == agent_run_id,
-            agent.agent_version.in_((RECALL_WORK_VERSION, LIVE_WORK_VERSION)),
+            agent.agent_version.in_(
+                (RECALL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+            ),
             agent.status == "RUNNING",
             run.status == "RUNNING",
             turn.status == "RUNNING",

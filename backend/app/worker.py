@@ -605,6 +605,17 @@ async def _run_worker_with_tracing(
         reads=RiskReadService(RiskTransactions(session_factory, settings.reporting_timezone)),
         review_signals=risk_review_signals,
     )
+    from work_management_ai.runtime.contracts import ActorReference, ToolExecutorPort
+
+    async def verify_work_risks(
+        reference: ActorReference, expected: dict[UUID, tuple[int, str]]
+    ) -> ToolExecutorPort:
+        return RecordingToolExecutor(
+            transaction_factory=assistant_transaction_factory,
+            tool_registry=tool_registry,
+            backend=await risk_backend.verify_many(reference, expected),
+        )
+
     risk_tools = RecordingToolExecutor(
         transaction_factory=assistant_transaction_factory,
         tool_registry=tool_registry,
@@ -729,6 +740,7 @@ async def _run_worker_with_tracing(
         daily_update_contexts=daily_update_contexts,
         risk=risk_backend,
         recorded_risk=risk_tools,
+        risk_checks=verify_work_risks,
         reporting=chat_tools,
         automation=automation_tools,
         retrieval=retrieval_runtime,

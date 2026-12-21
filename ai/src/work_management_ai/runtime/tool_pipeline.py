@@ -57,14 +57,17 @@ TOOL_OUTPUT_MAX_BYTES = 16_384
 
 def tool_output_limit(output: BaseModel) -> int:
     """Allow a full read-only project page plus its versioned references."""
-    from work_management_ai.agents.work_intelligence.investigation_skill import LIVE_WORK_VERSION
+    from work_management_ai.agents.work_intelligence.investigation_skill import (
+        ADAPTIVE_WORK_VERSION,
+        LIVE_WORK_VERSION,
+    )
     from work_management_ai.runtime.contracts import AgentId, AgentRunStatus
     from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 
     if (
         isinstance(output, DelegateAgentOutputV2)
         and output.agent_id == AgentId.WORK_INTELLIGENCE
-        and output.agent_version == LIVE_WORK_VERSION
+        and output.agent_version in (LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
         and output.status == AgentRunStatus.COMPLETED
         and not output.proposed_actions
         and output.workflow_run_id is None

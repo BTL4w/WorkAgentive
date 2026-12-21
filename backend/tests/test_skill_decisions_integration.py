@@ -16,6 +16,7 @@ from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
 from app.modules.assistant.adapters.skill_decisions import PostgreSQLSkillDecisions
 from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
 from app.modules.assistant.adapters.skill_release import (
+    WORK_ADAPTIVE_RELEASE,
     WORK_AGENT_PIN,
     WORK_AUTO_RELEASE,
     WORK_FORCED_RELEASE,
@@ -240,13 +241,30 @@ async def test_revoked_after_read(
 
 
 @pytest.mark.parametrize(
-    "stage", ["auto", "settled", "loading", "loaded", "revoke", "dispatch", "response", "claimed"]
+    "stage",
+    [
+        "auto",
+        "adaptive",
+        "adaptive_response",
+        "settled",
+        "loading",
+        "loaded",
+        "revoke",
+        "dispatch",
+        "response",
+        "claimed",
+    ],
 )
 async def test_worker_restart_at_skill_boundary(
     pilot: Pilot, stage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second worker runs the actual pinned Work harness, never a second selection."""
+    adaptive = stage in ("adaptive", "adaptive_response")
+    if adaptive:
+        stage = "loaded" if stage == "adaptive" else "response"
     release_id = WORK_AUTO_RELEASE if stage == "auto" else WORK_FORCED_RELEASE
+    if adaptive:
+        release_id = WORK_ADAPTIVE_RELEASE
     await pilot.policy.configure(
         pilot.operator,
         ref=REF,
@@ -290,6 +308,21 @@ async def test_worker_restart_at_skill_boundary(
         },
     )
     native = gateway()
+    if adaptive:
+        native = MockModelGateway(
+            fixtures={
+                "work_intelligence.en.step:1": {
+                    "final": {
+                        "question_kind": "RISK",
+                        "sources": [],
+                        "exhaustive": False,
+                        "limitations": [],
+                        "clarification_question": "Which project?",
+                        "requested_handoff": None,
+                    }
+                }
+            }
+        )
     backends = CandidateSpecialists(
         sessions=sessions,
         registry=registry,

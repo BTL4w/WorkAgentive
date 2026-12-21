@@ -1104,3 +1104,50 @@ async def test_root_interval_keeps_original_deadline_across_renewable_leases(jou
         scope, UsageReservation(kind="MODEL", interval_id=request.operation_id), lease=lease
     )
     assert 0 < attempt.seconds_remaining <= 20
+
+
+@pytest.mark.asyncio
+async def test_exclusive_inline_work_grant_conserves_held_and_spent_slots(journal: Journal) -> None:
+    _, sessions, actor, _, scope, lease, _, _ = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    root = await interval(store, scope, lease)
+    handoff = await store.reserve(
+        scope,
+        UsageReservation(kind="HANDOFF", interval_id=root.reservation.operation_id),
+        lease=lease,
+    )
+    await store.settle(scope, handoff, None)
+    grants = [
+        ChildAllocation(
+            allocation_id=uuid4(),
+            allowance=ToolLoopUsage(
+                total_tool_calls=11, total_model_requests=5, segments=1, active_seconds=180
+            ),
+        )
+        for _ in range(2)
+    ]
+    results = await asyncio.gather(
+        *(store.allocate_child(scope, g, lease=lease) for g in grants), return_exceptions=True
+    )
+    assert sum(isinstance(res, LedgerBudgetExhausted) for res in results) == 1
+    granted = next(res for res in results if isinstance(res, ChildAllocation))
+    assert (await store.remaining(scope)).available.total_tool_calls == 0
+    active = await interval(store, scope, lease, granted.allocation_id)
+    for _ in range(9):
+        receipt = await store.reserve(
+            scope,
+            UsageReservation(
+                kind="TOOL",
+                allocation_id=granted.allocation_id,
+                interval_id=active.reservation.operation_id,
+            ),
+            lease=lease,
+        )
+        await store.settle(scope, receipt, None)
+    reloaded = PostgreSQLRunBudget(sessions, actor)
+    assert await reloaded.allocate_child(scope, granted, lease=lease) == granted
+    await reloaded.settle(scope, active, None)
+    await reloaded.close_child(scope, granted.allocation_id, lease=lease)
+    balance = await store.remaining(scope)
+    assert (balance.usage.total_tool_calls, balance.available.total_tool_calls) == (10, 2)
+    await store.settle(scope, root, None)

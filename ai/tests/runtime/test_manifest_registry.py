@@ -561,3 +561,32 @@ async def test_candidate_requires_callable_bindings_instead_of_legacy_ids() -> N
     assert resolved is evaluate_context_exploration
     report = await evaluate_context_exploration()
     assert report.passed
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("agent", "version", "1.5.0"),
+        ("runtime", "work_reads", None),
+        ("runtime", "max_tool_calls", 7),
+        ("runtime", "max_tool_calls", 13),
+        ("work_reads", "parallel", 0),
+        ("work_reads", "parallel", 5),
+        ("work_reads", "stall_limit", 0),
+        ("permissions", "risk_ceiling", "PROPOSAL_ONLY"),
+        ("approval", "produced_writes", "ALWAYS"),
+    ],
+)
+def test_adaptive_reads_require_bounded_read_only_work(
+    section: str, field: str, value: object
+) -> None:
+    from work_management_ai.runtime.manifests import load_agent_manifest_resource
+
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.work_intelligence", "agent.v1_6.yaml"
+    )
+    data = manifest.model_dump(mode="json")
+    target = data["runtime"]["work_reads"] if section == "work_reads" else data[section]
+    target[field] = value
+    with pytest.raises(ValidationError):
+        type(manifest).model_validate(data)

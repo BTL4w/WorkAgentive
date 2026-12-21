@@ -818,3 +818,60 @@ async def test_goal_risk_receipts_recheck_authorized_snapshot(
         with pytest.raises(ToolPolicyError, match="RISK_CONTEXT_UNAVAILABLE"):
             await runner.run(handoff)
         assert observed == [handoff]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="requires PostgreSQL")
+@pytest.mark.asyncio
+async def test_work_group_revalidates_each_risk_once(harness: Harness) -> None:
+    from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
+    from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
+    from app.modules.work.application.task_service import TaskService
+    from work_management_ai.runtime.contracts import ToolExecutionRequest
+
+    ids = [UUID(await seed_task(harness)) for _ in range(2)]
+    _, _, _, manager = await setup(harness)
+    reads = reader(harness)
+    rows = await reads.read_many(manager, dict.fromkeys(ids))
+    expected = {k: (v.task_version, v.fingerprint) for k, v in rows.items()}
+
+    class Actors:
+        async def resolve(
+            self, *, organization_id: UUID, membership_id: UUID
+        ) -> AuthenticatedActor | None:
+            return manager
+
+    sessions = async_sessionmaker(
+        bind=harness.connection,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    adapter = RiskToolAdapter(
+        actors=Actors(), tasks=TaskService(SqlAlchemyTaskTransactionFactory(sessions)), reads=reads
+    )
+    ref = manager_ref(manager)
+    with pytest.raises(ValueError, match="ACTOR_UNAVAILABLE"):
+        await adapter.verify_many(ref.model_copy(update={"organization_id": uuid4()}), expected)
+    for invalid in ((999, "0" * 64), (999, rows[ids[1]].fingerprint)):
+        with pytest.raises(ValueError, match="WORK_CONTEXT_CHANGED"):
+            await adapter.verify_many(ref, {**expected, ids[1]: invalid})
+    batch = await adapter.verify_many(ref, expected)
+    run_id = uuid4()
+    for task in ids:
+        request = ToolExecutionRequest(
+            agent_run_id=run_id,
+            actor=ref,
+            tool_id="risk.read",
+            tool_version="1.0.0",
+            call_id=str(task),
+            idempotency_key=str(task),
+            typed_input={
+                "task_reference": str(task),
+                "expected_fingerprint": rows[task].fingerprint,
+            },
+        )
+        checked = await batch.execute(request)
+        assert checked.typed_output == rows[task].model_dump(mode="json")
+        with pytest.raises(ValueError, match="WORK_CONTEXT_CHANGED"):
+            await batch.execute(request)

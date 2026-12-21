@@ -49,6 +49,38 @@ class SpecialistRepairRequired(SpecialistLoopStop):
 
 
 @dataclass(frozen=True)
+class ReadBatchBudget:
+    available: int
+    verification_slots: int
+    limit: int | None = None
+
+
+@dataclass(frozen=True)
+class _RejectedBatch:
+    stop: BudgetStop
+    unique_calls: int
+    verification_slots: int
+
+    def feedback(self, proposed: int) -> ToolItem:
+        return ToolItem(
+            kind="message",
+            role="developer",
+            content=json.dumps(
+                {
+                    "status": "REJECTED",
+                    "safe_code": self.stop.code,
+                    "available_slots": self.stop.remaining,
+                    "requested_slots": self.stop.requested,
+                    "verification_slots": self.verification_slots,
+                    "proposed_calls": proposed,
+                    "unique_new_calls": self.unique_calls,
+                    "dispatched": 0,
+                }
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class ToolObservation:
     content: JsonValue
     succeeded: bool
@@ -96,6 +128,9 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         max_steps: int,
         max_tool_calls: int,
         max_repairs: int = 1,
+        parallel_reads: int = MAX_TOOL_CALLS_PER_STEP,
+        finish_reads: Callable[[int, int, int], int] | None = None,
+        read_batch_budget: Callable[[tuple[ToolCall, ...]], ReadBatchBudget] | None = None,
         normalize_arguments: Callable[[ToolCall, dict[str, JsonValue]], JsonValue] | None = None,
     ):
         self.gateway = gateway
@@ -103,6 +138,11 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         self.max_steps = max_steps
         self.max_tool_calls = max_tool_calls
         self.max_repairs = max_repairs
+        if not 1 <= parallel_reads <= MAX_TOOL_CALLS_PER_STEP:
+            raise ValueError("INVALID_READ_CONCURRENCY")
+        self.parallel_reads = parallel_reads
+        self.finish_reads = finish_reads
+        self.read_batch_budget = read_batch_budget
         self.normalize_arguments = normalize_arguments
         self.budget_stop: BudgetStop | None = None
 
@@ -168,20 +208,39 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                         )
                         repairs_used += 1
                     else:
+                        repairing_batch = repair_hint == "TOOL_BATCH"
                         tool_repair_items = ()
                         repair_hint = None
                         candidate = response.final
                         if response.tool_calls:
-                            observed, completed, count = await self._observe_calls(
+                            batch = await self._observe_calls(
                                 step,
                                 request.tools,
                                 response.tool_calls,
                                 successful,
                                 remaining=self.max_tool_calls - tool_calls_used,
                             )
-                            history += observed
-                            successful.extend(completed)
-                            tool_calls_used += count
+                            if isinstance(batch, _RejectedBatch):
+                                stop = batch.stop
+                                if (
+                                    self.read_batch_budget is None
+                                    or repairs_used >= self.max_repairs
+                                    or step >= self.max_steps
+                                    or not stop.remaining
+                                ):
+                                    raise SpecialistLoopStop("BUDGET_EXHAUSTED", budget_stop=stop)
+                                # No calls ran. Keep the rejected proposal out of provider
+                                # history and pass only trusted counts to the next decision.
+                                repairs_used += 1
+                                repair_hint = stop.code
+                                tool_repair_items = (batch.feedback(len(response.tool_calls)),)
+                            else:
+                                observed, completed, count = batch
+                                if repairing_batch and not count:
+                                    raise SpecialistLoopStop("NO_PROGRESS")
+                                history += observed
+                                successful.extend(completed)
+                                tool_calls_used += count
                     step += 1
                     attempt = 1
         except SpecialistLoopStop as error:
@@ -286,7 +345,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         successful: list[ToolCall],
         *,
         remaining: int,
-    ) -> tuple[tuple[ToolItem, ...], tuple[ToolCall, ...], int]:
+    ) -> tuple[tuple[ToolItem, ...], tuple[ToolCall, ...], int] | _RejectedBatch:
         declarations = {tool.wire_name: tool for tool in tools}
         seen = {
             self._call_key(call, declarations) for call in successful if call.name in declarations
@@ -297,17 +356,32 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
             if key not in seen:
                 pending.append(call)
                 seen.add(key)
-        if len(pending) > remaining:
-            raise SpecialistLoopStop(
-                "BUDGET_EXHAUSTED",
-                budget_stop=BudgetStop(
+        limit = self.max_tool_calls
+        verification_slots = 0
+        if self.read_batch_budget is not None:
+            budget = self.read_batch_budget(tuple(pending))
+            remaining = min(remaining, budget.available)
+            verification_slots = budget.verification_slots
+            if budget.limit is not None:
+                limit = min(limit, budget.limit)
+        requested = len(pending) + verification_slots
+        if requested > remaining:
+            return _RejectedBatch(
+                BudgetStop(
                     code="TOOL_BATCH",
-                    limit=self.max_tool_calls,
-                    used=self.max_tool_calls - remaining,
-                    requested=len(pending),
+                    limit=limit,
+                    used=limit - remaining,
+                    requested=requested,
                 ),
+                len(pending),
+                verification_slots,
             )
         executed = await self._execute_calls(step, tuple(pending))
+        charged = len(pending)
+        if self.finish_reads is not None:
+            charged = self.finish_reads(step, len(calls), len(pending))
+            if not 0 <= charged <= len(pending):
+                raise SpecialistLoopStop("INVALID_READ_ACCOUNTING")
         observations = {
             call.call_id: outcome for call, outcome in zip(pending, executed, strict=True)
         }
@@ -332,7 +406,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                 ),
             ),
             tuple(call for call, observation in paired if observation.succeeded),
-            len(pending),
+            charged,
         )
 
     async def _execute_calls(
@@ -345,8 +419,11 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
             return (await self.hooks.execute_tool(calls[0]),)
         try:
             # As in the Orchestrator, retain submission order and drain siblings on failure.
-            async with asyncio.TaskGroup() as group:
-                tasks = [group.create_task(self.hooks.execute_tool(call)) for call in calls]
+            tasks: list[asyncio.Task[ToolObservation]] = []
+            for start in range(0, len(calls), self.parallel_reads):
+                async with asyncio.TaskGroup() as group:
+                    for call in calls[start : start + self.parallel_reads]:
+                        tasks.append(group.create_task(self.hooks.execute_tool(call)))
         except ExceptionGroup as errors:
             # Surface a hard execution failure ahead of any sibling's fallback signal.
             failure = next(

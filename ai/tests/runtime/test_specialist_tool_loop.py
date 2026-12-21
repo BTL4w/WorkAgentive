@@ -20,6 +20,7 @@ from work_management_ai.model_gateway.tool_contracts import (
 )
 from work_management_ai.runtime.contracts import JsonValue
 from work_management_ai.runtime.specialist_tool_loop import (
+    ReadBatchBudget,
     SpecialistLoopStop,
     SpecialistRepairRequired,
     SpecialistToolLoop,
@@ -453,3 +454,50 @@ async def test_step_limit_is_distinct_from_tool_limit():
     stop = loop.budget_stop
     assert stop and stop.code == "MODEL_STEPS"
     assert (stop.step, stop.limit, stop.used, stop.remaining, stop.requested) == (2, 1, 1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_spent_repair_and_read_slots_after_provider_retry():
+    hooks = Hooks()
+    gateway = Gateway(
+        ModelRateLimitError("temporary"), calls(lookup("a", "one"), lookup("b", "two"))
+    )
+    loop = SpecialistToolLoop(
+        gateway,
+        hooks,
+        max_steps=5,
+        max_tool_calls=4,
+        read_batch_budget=lambda _: ReadBatchBudget(available=4, verification_slots=0),
+    )
+    result = await loop.run(timeout_seconds=2, start_step=3, tool_calls_used=3, repairs_used=1)
+    assert result == "fallback:BUDGET_EXHAUSTED"
+    assert loop.budget_stop and loop.budget_stop.remaining == 1
+    assert hooks.staged == hooks.executed == []
+    assert [record[0] for record in hooks.recorded] == [(3, 1), (3, 2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [1, 2, 4])
+async def test_read_concurrency_preserves_batch_order_and_count(parallel: int):
+    class Measured(Hooks):
+        active = 0
+        peak = 0
+
+        async def execute_tool(self, call: ToolCall) -> ToolObservation:
+            self.active += 1
+            self.peak = max(self.active, self.peak)
+            try:
+                await asyncio.sleep(0)
+                return await super().execute_tool(call)
+            finally:
+                self.active -= 1
+
+    hooks = Measured()
+    gateway = Gateway(calls(*(lookup(str(i), str(i)) for i in range(4))), final())
+    loop = SpecialistToolLoop(
+        gateway, hooks, max_steps=2, max_tool_calls=4, parallel_reads=parallel
+    )
+    assert await loop.run(timeout_seconds=2) == "grounded"
+    assert hooks.peak == parallel and hooks.active == 0
+    assert hooks.executed == ["0", "1", "2", "3"]
+    assert len(hooks.staged) == 1

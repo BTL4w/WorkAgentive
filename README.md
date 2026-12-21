@@ -444,9 +444,20 @@ On conflict, inspect the latest state before deciding whether to change it.
   the answer. Trial turns have no streaming preview. Revocation cannot
   undo an action that already committed.
 
+### Adaptive Work trial
+
+Apply migration `0063_work_adaptive_recovery` before admitting
+`work-investigation-v3` through the tenant Skill policy. Keep the demo setting
+unset for this release. Work 1.6 can use more of the remaining run budget
+after a productive read group. The run limit and per-item Risk charges stay
+in force. The migration extends the existing Work recovery guard to 1.6
+and retains 1.4 support. To roll back, stop new v3 admissions and let pinned
+v3 jobs finish before removing the worker package or downgrading the guard.
+See the [trial results](ai/evaluations/skills/work-t5x-results.md).
+
 ### Work Skill recovery and diagnostics
 
-For Work 1.4, the worker records one decision per organization, child run,
+For Work 1.4 and 1.6, the worker records one decision per organization, child run,
 operation and catalog fingerprint in `skill_decisions`. The forced release
 selects the pinned investigation Skill. The auto release records an empty
 selection with `SELECTION_DISABLED` until the selector is enabled. Neither
@@ -659,7 +670,8 @@ The backend owns authentication, authorization, business invariants, transaction
 boundaries, tenant-scoped APIs, audit/outbox records, reporting and feedback.
 SQLAlchemy and Alembic manage PostgreSQL persistence and row-level security.
 Migration `0061_specialist_skill_policy` adds tenant policy and audit history.
-`0062_skill_decisions` adds trial decisions and worker recovery. Run
+`0062_skill_decisions` adds trial decisions and worker recovery.
+`0063_work_adaptive_recovery` extends recovery to Work 1.6. Run
 `uv run alembic heads` from `backend/` to see the current head.
 
 Prerequisite: install [uv](https://docs.astral.sh/uv/).

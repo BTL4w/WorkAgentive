@@ -19,6 +19,8 @@ from work_management_ai.agents.work_intelligence.evaluators.grounding import (
 )
 from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
 from work_management_ai.agents.work_intelligence.investigation_skill import (
+    ADAPTIVE_WORK_MANIFEST,
+    ADAPTIVE_WORK_VERSION,
     SKILL_WORK_MANIFEST,
     SKILL_WORK_VERSION,
     WorkSkillContext,
@@ -38,6 +40,7 @@ from work_management_ai.agents.work_intelligence.tool_loop import (
     RECALL_WORK_VERSION,
     WORK_TOOL_LOOP_MANIFEST,
     WORK_TOOL_LOOP_VERSION,
+    RiskCheckFactory,
     WorkInvestigation,
     authorize_work_action,
     resolved_read_action,
@@ -75,6 +78,7 @@ _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _WORK_MANIFESTS = {
     WORK_TOOL_LOOP_VERSION: WORK_TOOL_LOOP_MANIFEST,
     INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    ADAPTIVE_WORK_VERSION: ADAPTIVE_WORK_MANIFEST,
     LIVE_WORK_VERSION: LIVE_WORK_MANIFEST,
     RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
     SKILL_WORK_VERSION: SKILL_WORK_MANIFEST,
@@ -95,6 +99,7 @@ class WorkIntelligenceHarness:
         actor_resolver: ActorContextResolverPort | None = None,
         goal_access: GoalActionAccessPort | None = None,
         native_gateway: NativeToolGateway | None = None,
+        risk_checks: RiskCheckFactory | None = None,
         skill_context: WorkSkillContext | None = None,
         trial_factory: WorkTrialFactory | None = None,
     ) -> None:
@@ -107,6 +112,7 @@ class WorkIntelligenceHarness:
         self._actor_resolver = actor_resolver
         self._goal_access = goal_access
         self._native_gateway = native_gateway
+        self._risk_checks = risk_checks
         self._skill_context = skill_context
         self._trial_factory = trial_factory
         self._skill_loader = AnswerWorkQuestionSkillLoader()
@@ -124,11 +130,14 @@ class WorkIntelligenceHarness:
                 self._tool_executor,
                 self._actor_resolver,
                 self._goal_access,
+                risk_checks=self._risk_checks,
                 trial_factory=self._trial_factory
-                if handoff.target_agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
+                if handoff.target_agent_version
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
                 else None,
                 skill_context=self._skill_context
-                if handoff.target_agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
+                if handoff.target_agent_version
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
                 else None,
             ).run(self._native_gateway)
         return await self._graph.run(

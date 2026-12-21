@@ -30,6 +30,7 @@ from app.modules.assistant.adapters.session_repository import (
 from app.modules.assistant.adapters.session_usage import PostgreSQLRunBudget
 from app.modules.assistant.adapters.skill_policy import read_snapshot
 from app.modules.assistant.adapters.skill_release import (
+    WORK_ADAPTIVE_RELEASE,
     WORK_AGENT_RESOURCE,
     WORK_LIVE_RELEASE,
     approved_release,
@@ -93,6 +94,7 @@ from work_management_ai.agents.retrieve.versions import (
     RETRIEVE_TOOL_LOOP_MANIFESTS,
 )
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
+from work_management_ai.agents.work_intelligence.investigation_skill import ADAPTIVE_WORK_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
@@ -282,6 +284,14 @@ def register_candidate_specialists(
             except SessionError:
                 continue
         registry.register_resource("work_management_ai.agents.work_intelligence", work_resource)
+    try:
+        resolve_release(WORK_ADAPTIVE_RELEASE)
+    except SessionError:
+        pass
+    else:
+        registry.register_resource(
+            "work_management_ai.agents.work_intelligence", ADAPTIVE_WORK_MANIFEST
+        )
     if work_skill_candidate:
         registry.register_resource(*WORK_AGENT_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
@@ -362,7 +372,10 @@ class DriverAdmission:
         release = None
         if release_id is not None:
             if (
-                (release_id != WORK_LIVE_RELEASE and self._settings.environment != "test")
+                (
+                    release_id not in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
+                    and self._settings.environment != "test"
+                )
                 or prompt_version != INVESTIGATION_PROMPT_VERSION
                 or investigation_work
                 or any(
@@ -478,11 +491,14 @@ class DriverAdmission:
             else:
                 if (
                     policy is not None
-                    and policy.release_id == WORK_LIVE_RELEASE
+                    and policy.release_id in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
                     and policy.admit_new
                 ):
-                    release_id = WORK_LIVE_RELEASE
-        if release_id not in (None, WORK_LIVE_RELEASE) and settings.environment != "test":
+                    release_id = policy.release_id
+        if (
+            release_id not in (None, WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
+            and settings.environment != "test"
+        ):
             raise SessionError("DRIVER_PIN_MISMATCH")
         if (
             release_id is not None

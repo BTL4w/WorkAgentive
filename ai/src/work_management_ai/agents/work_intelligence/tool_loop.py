@@ -2,7 +2,9 @@
 
 import asyncio
 import json
-from contextlib import nullcontext
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from itertools import batched
@@ -40,16 +42,17 @@ from work_management_ai.agents.work_intelligence.evidence import (
     select_fallback_records as select_fallback_records,
 )
 from work_management_ai.agents.work_intelligence.investigation_skill import (
-    LIVE_WORK_MANIFEST as LIVE_WORK_MANIFEST,
-)
-from work_management_ai.agents.work_intelligence.investigation_skill import (
-    LIVE_WORK_VERSION as LIVE_WORK_VERSION,
-)
-from work_management_ai.agents.work_intelligence.investigation_skill import (
+    ADAPTIVE_WORK_VERSION,
     SKILL_WORK_VERSION,
     WorkSkillContext,
     WorkSkillTrial,
     WorkTrialFactory,
+)
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    LIVE_WORK_MANIFEST as LIVE_WORK_MANIFEST,
+)
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    LIVE_WORK_VERSION as LIVE_WORK_VERSION,
 )
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import (
@@ -61,6 +64,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolSchema,
 )
 from work_management_ai.runtime.contracts import (
+    ActorReference,
     AgentHandoffV2,
     AgentId,
     AgentRunStatus,
@@ -89,6 +93,7 @@ from work_management_ai.runtime.run_budget import (
 )
 from work_management_ai.runtime.specialist_skills import render_skill_blocks
 from work_management_ai.runtime.specialist_tool_loop import (
+    ReadBatchBudget,
     SpecialistLoopStop,
     SpecialistRepairRequired,
     SpecialistToolLoop,
@@ -116,6 +121,7 @@ WORK_TOOL_LOOP_MANIFEST = "agent.v1_2.yaml"
 
 def is_investigation_version(version: str) -> bool:
     return version in (
+        ADAPTIVE_WORK_VERSION,
         LIVE_WORK_VERSION,
         INVESTIGATION_WORK_VERSION,
         RECALL_WORK_VERSION,
@@ -276,12 +282,18 @@ async def authorize_work_action(
     )
     # A trial can lose its Skill permission even with no inherited evidence.
     if handoff.context_references or manifest.agent.version in (
+        ADAPTIVE_WORK_VERSION,
         LIVE_WORK_VERSION,
         SKILL_WORK_VERSION,
     ):
         if goal_access is None:
             raise ValueError("WORK_CONTEXT_UNAVAILABLE")
         await goal_access.verify(handoff)
+
+
+RiskCheckFactory = Callable[
+    [ActorReference, dict[UUID, tuple[int, str]]], Awaitable[ToolExecutorPort]
+]
 
 
 class WorkInvestigation:
@@ -293,6 +305,7 @@ class WorkInvestigation:
         actor_resolver: ActorContextResolverPort | None,
         goal_access: GoalActionAccessPort | None,
         *,
+        risk_checks: RiskCheckFactory | None = None,
         skill_context: WorkSkillContext | None = None,
         trial_factory: WorkTrialFactory | None = None,
     ) -> None:
@@ -303,7 +316,9 @@ class WorkInvestigation:
         self.sent_skill_refs: list[tuple[str, ...]] = []
         self._prepared_refs: tuple[str, ...] = ()
         self.handoff, self.manifest = handoff, manifest
-        self.live = manifest.agent.version == LIVE_WORK_VERSION
+        self.live = manifest.agent.version in (LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+        self.policy = manifest.runtime.work_reads
+        self.risk_checks = risk_checks
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         self.max_steps = min(handoff.budget.max_model_attempts, handoff.budget.max_iterations)
@@ -340,6 +355,17 @@ class WorkInvestigation:
         self.actions: set[str] = set()
         self.next_task_ids: set[str] = set()
         self.declarations: dict[str, ToolSchema] = {}
+        # The inline ledger has already held the full allowance. Only open
+        # additional capacity after an observed advance in this investigation.
+        self.read_window = (
+            min(self.max_calls, self.policy.initial) if self.policy else self.max_calls
+        )
+        self.stalled_batches = 0
+        self.progress = False
+        self.last_calls = 0
+        self.verified_scopes: set[tuple[str, str]] = set()
+        self.read_ids: set[tuple[str, UUID, int | None]] = set()
+        self.staged_reads = 0
         self.excess_calls: set[str] = set()
         self.empty_blocker_refs: tuple[ContextReference, ...] = ()
 
@@ -354,6 +380,7 @@ class WorkInvestigation:
         if self._trial_factory is not None:
             if budget is None or self.manifest.agent.version not in (
                 SKILL_WORK_VERSION,
+                ADAPTIVE_WORK_VERSION,
                 LIVE_WORK_VERSION,
             ):
                 raise ValueError("SKILL_SCOPE_MISMATCH")
@@ -411,7 +438,13 @@ class WorkInvestigation:
             else nullcontext()
         )
         loop = SpecialistToolLoop(
-            gateway, self, max_steps=self.max_steps, max_tool_calls=self.max_calls
+            gateway,
+            self,
+            max_steps=self.max_steps,
+            max_tool_calls=self.max_calls,
+            read_batch_budget=self._read_batch_budget if self.live else None,
+            parallel_reads=self.policy.parallel if self.policy else MAX_TOOL_CALLS_PER_STEP,
+            finish_reads=self._finish_reads if self.policy else None,
         )
         seconds = self.handoff.budget.timeout_seconds
         timer = asyncio.timeout(seconds)
@@ -611,6 +644,11 @@ class WorkInvestigation:
                     requested=1,
                 ),
             )
+        if repair_hint == "TOOL_BATCH":
+            repair_hint += (
+                " No reads ran. Choose a smaller group within the available slots if tools "
+                "are offered, finish from verified observations, or ask for clarification."
+            )
         if repair_hint == "WORK_EVIDENCE_INCOMPLETE" and self.evidence_gap:
             repair_hint += " " + " ".join(self.evidence_gap)
         repair = (
@@ -638,13 +676,23 @@ class WorkInvestigation:
                 + ". A null next_page ends that scope. Include all necessary sources in the "
                 "assessment, even if missing. Use limitations for data unavailable in the records."
             )
+        guidance = (
+            f"Read slots remaining: {remaining if tools else 0}. "
+            "Each risk read uses two slots including verification."
+        )
+        if self.policy:
+            guidance = (
+                "Choose the smallest independent reads that close outstanding gaps. "
+                "The runtime reserves verification capacity."
+                if tools
+                else "Finish using only verified observations or ask for clarification."
+            )
+            if self.stalled_batches:
+                guidance += " The last batch added no evidence or coverage. Change scope or finish."
         budget = ToolItem(
             kind="message",
             role="developer",
-            content=(
-                f"Read slots remaining: {remaining if tools else 0}. "
-                "Each risk read uses two slots including verification." + continuation
-            ),
+            content=guidance + continuation,
         )
         request = ToolModelRequest[WorkLoopFinal | InvestigationFinal](
             invocation_key=f"work_intelligence.{self.handoff.locale}.step:{step}",
@@ -1029,7 +1077,72 @@ class WorkInvestigation:
         if stop is not None:
             raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED", budget_stop=stop)
 
+    def _read_limit(self) -> int:
+        if not self.policy or self.progress:
+            return self.max_calls
+        return min(self.max_calls, self.read_window)
+
+    def _finish_reads(self, step: int, proposed: int, pending: int) -> int:
+        """Account only actual reads. The ledger still authorizes each dispatch."""
+        charged = self.calls - self.last_calls
+        # observe() has already checked versions and fingerprints. Alternate evidence
+        # IDs for the same resource snapshot are not independent progress.
+        seen = {
+            (item.resource_type, item.resource_id, item.resource_version)
+            for item in self.evidence.values()
+        }
+        new_ids = seen - self.read_ids
+        self.read_ids.update(new_ids)
+        pages = [page for page, _ in self.pages]
+        scopes: set[tuple[str, str]] = set()
+        for page in pages:
+            filters = {k: v for k, v in page.filters.items() if k not in ("page", "limit")}
+            # A real page transition can close a gap even when every row was
+            # observed via another tool. A changed page size alone cannot.
+            if not page.scope_covered(pages):
+                if not page.read or page.coverage_gap(pages) != "WORK_UNREAD_PAGE":
+                    continue
+                filters["next_page"] = page.next_page
+            scopes.add((page.tool, json.dumps(filters, sort_keys=True)))
+        completed = scopes - self.verified_scopes
+        self.verified_scopes.update(completed)
+        self.progress = bool(new_ids or completed)
+        self.stalled_batches = 0 if self.progress else self.stalled_batches + 1
+        self.read_window = max(self.read_window, self.calls + self._verification_slots())
+        logging.getLogger(__name__).info(
+            "Work read batch run=%s step=%d proposed=%d new=%d charged=%d evidence=%d "
+            "scopes=%d stalled=%d window=%d allocation=%d",
+            self.run_id,
+            step,
+            proposed,
+            pending,
+            charged,
+            len(new_ids),
+            len(completed),
+            self.stalled_batches,
+            self.read_window,
+            self.max_calls,
+        )
+        if self.policy and self.stalled_batches >= self.policy.stall_limit:
+            raise SpecialistLoopStop("NO_PROGRESS")
+        return charged
+
+    def _read_batch_budget(self, calls: tuple[ToolCall, ...]) -> ReadBatchBudget:
+        self.last_calls = self.calls
+        return ReadBatchBudget(
+            available=self.remaining_read_slots(),
+            limit=self._read_limit(),
+            verification_slots=sum(
+                self.declarations[call.name].reference == "risk.read@1" for call in calls
+            ),
+        )
+
     async def stage_calls(self, step: int, calls: tuple[ToolCall, ...]) -> None:
+        if self.live:
+            # Count logical proposals separately. Only legacy Work uses the
+            # staged count as a budget charge for pre-dispatch rejections.
+            self.staged_reads += len(calls)
+            return
         remaining = self.remaining_read_slots()
         for call in calls:
             cost = 2 if self.declarations[call.name].reference == "risk.read@1" else 1
@@ -1038,9 +1151,12 @@ class WorkInvestigation:
             else:
                 remaining -= cost
 
+    def _verification_slots(self) -> int:
+        return sum(item.resource_type == "RISK_CONTEXT" for item in self.evidence.values())
+
     def remaining_read_slots(self) -> int:
-        verifications = sum(item.resource_type == "RISK_CONTEXT" for item in self.evidence.values())
-        return max(0, self.max_calls - self.calls - verifications)
+        used = self.calls if self.policy else max(self.calls, self.staged_reads)
+        return max(0, self._read_limit() - used - self._verification_slots())
 
     def _blockers_already_read(self, query: dict[str, JsonValue]) -> bool:
         """A complete project read covers narrower status and visible task filters."""
@@ -1390,8 +1506,7 @@ class WorkInvestigation:
                 raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
             if len(self.evidence) > WORK_EVIDENCE_LIMIT:
                 raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
-            for item in self.evidence.values():
-                await self.revalidate_risk(item)
+            await self._verify_risks(tuple(self.evidence.values()))
             output = WorkIntelligenceOutput(
                 question_kind=candidate.question_kind,
                 claims=(),
@@ -1414,8 +1529,7 @@ class WorkInvestigation:
         records = tuple(self.evidence.values())
         if len(records) > WORK_EVIDENCE_LIMIT:
             raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
-        for item in records:
-            await self.revalidate_risk(item)
+        await self._verify_risks(records)
         for note in candidate.limitations:
             if len(note) > 600:
                 raise SpecialistRepairRequired("WORK_LIMITATION_TOO_LONG")
@@ -1439,10 +1553,6 @@ class WorkInvestigation:
             AgentRunStatus.COMPLETED,
             "WORK_INVESTIGATION_VERIFIED",
         )
-        from work_management_ai.runtime.delegation import work_records_fit
-
-        if not work_records_fit(self.run_id, result):
-            raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
         return result
 
     async def verify_final(
@@ -1457,7 +1567,13 @@ class WorkInvestigation:
         if isinstance(candidate, InvestigationFinal):
             if not self.live:
                 raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
-            return await self._verify_investigation(candidate, requested)
+            result = await self._verify_investigation(candidate, requested)
+            if result.status == AgentRunStatus.COMPLETED:
+                from work_management_ai.runtime.delegation import work_records_fit
+
+                if not work_records_fit(self.run_id, result):
+                    raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
+            return result
         if self.live:
             raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
         evidence_ids = dict.fromkeys(
@@ -1518,6 +1634,71 @@ class WorkInvestigation:
             requested=requested,
         )
 
+    async def _verify_risks(self, records: tuple[EvidenceItem, ...]) -> None:
+        risks = tuple(item for item in records if item.resource_type == "RISK_CONTEXT")
+        if not (
+            self.policy and self.policy.verify_together and self.risk_checks and len(risks) > 1
+        ):
+            for item in risks:
+                await self.revalidate_risk(item)
+            return
+        from work_management_ai.runtime.run_budget import specialist_tool_budget
+
+        expected: dict[UUID, tuple[int, str]] = {}
+        for item in risks:
+            if item.resource_id in expected or item.resource_version is None:
+                raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+            expected[item.resource_id] = (item.resource_version, item.evidence_id.rsplit(":", 1)[1])
+        await self.authorize(tool="risk.read@1")
+        if self.calls + len(risks) > self.max_calls:
+            raise SpecialistLoopStop(
+                "WORK_TOOL_BUDGET_EXHAUSTED",
+                budget_stop=BudgetStop(
+                    code="TOOL_CALLS", limit=self.max_calls, used=self.calls, requested=len(risks)
+                ),
+            )
+        # Hold one receipt per logical read before the shared transaction starts.
+        # Recording each result must not reserve those same slots a second time.
+        try:
+            async with AsyncExitStack() as stack:
+                for item in risks:
+                    await stack.enter_async_context(
+                        specialist_tool_budget(
+                            self.handoff.actor,
+                            operation_id=uuid5(self.run_id, f"verify:{item.evidence_id}"),
+                        )
+                    )
+                    self.calls += 1
+                checked = await self.risk_checks(self.handoff.actor, expected)
+                for item in risks:
+                    request = self._risk_request(item)
+                    result = await checked.execute(request)
+                    if result.status != "SUCCEEDED":
+                        raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        except BudgetError as error:
+            raise SpecialistLoopStop(
+                "WORK_TOOL_BUDGET_EXHAUSTED",
+                budget_stop=(error.budget_stop or BudgetStop(code="TOOL_RESERVATION_DENIED")),
+            ) from None
+        except ValueError:
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED") from None
+        await self.authorize()
+
+    def _risk_request(self, item: EvidenceItem) -> ToolExecutionRequest:
+        receipt = str(uuid5(self.run_id, f"revalidate:{item.evidence_id}"))
+        return ToolExecutionRequest(
+            agent_run_id=self.run_id,
+            tool_id="risk.read",
+            tool_version="1.0.0",
+            call_id=receipt,
+            actor=self.handoff.actor,
+            typed_input={
+                "task_reference": str(item.resource_id),
+                "expected_fingerprint": item.evidence_id.rsplit(":", 1)[1],
+            },
+            idempotency_key=f"{self.handoff.idempotency_key}:{receipt}",
+        )
+
     async def revalidate_risk(self, item: EvidenceItem) -> None:
         if item.resource_type != "RISK_CONTEXT":
             return
@@ -1566,8 +1747,7 @@ class WorkInvestigation:
                 else:
                     evidence = recent[:_LEGACY_RECORD_LIMIT]
                     omitted = 0
-                for item in evidence:
-                    await self.revalidate_risk(item)
+                await self._verify_risks(evidence)
             except SpecialistLoopStop as error:
                 safe_code = error.safe_code
             else:

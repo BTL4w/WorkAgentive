@@ -690,3 +690,30 @@ async def test_counter_requires_verified_route_and_isolated_state(
     assert first.disabled_reason == "USAGE_UNAVAILABLE"
     assert second.enabled_for(MODEL)
     assert (second.reserved_output, second.margin) == (8192, 512)
+
+
+def test_adaptive_work_only_on_explicit_policy(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    from app.modules.assistant.adapters.skill_release import (
+        WORK_ADAPTIVE_PIN,
+        WORK_ADAPTIVE_RELEASE,
+        WORK_LIVE_PIN,
+    )
+
+    admission = DriverAdmission(demo_settings, build_candidate_artifacts())
+    policy = _policy(actor, WORK_ADAPTIVE_RELEASE)
+    selected = admission.select(
+        actor, verified_action=False, continuation_source=None, policy=policy
+    )
+    assert selected and selected.skill_release and WORK_ADAPTIVE_PIN in selected.specialist_versions
+    for disabled in (
+        None,
+        replace(policy, admit_new=False),
+        replace(policy, blocked_refs=policy.covered_refs),
+    ):
+        pin = admission.select(
+            actor, verified_action=False, continuation_source=None, policy=disabled
+        )
+        assert pin and WORK_LIVE_PIN in pin.specialist_versions
+        assert admission.resolve_saved(selected) == selected

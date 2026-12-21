@@ -216,12 +216,19 @@ class PostgreSQLRunBudget:
         self, scope: RunScope, allocation: ChildAllocation, *, lease: RunLease
     ) -> ChildAllocation:
         allocation = ChildAllocation.model_validate(allocation)
-        await self.service.allocate(
-            session_scope(scope),
-            session_lease(lease),
-            allocation.allocation_id,
-            _vector(allocation.allowance),
-        )
+        try:
+            await self.service.allocate(
+                session_scope(scope),
+                session_lease(lease),
+                allocation.allocation_id,
+                _vector(allocation.allowance),
+            )
+        except SessionError as error:
+            # Another allocation can win between remaining() and the ledger lock.
+            # Preserve lease, tenant and identity failures without treating them as capacity.
+            if str(error) != "BUDGET_EXHAUSTED":
+                raise
+            raise LedgerBudgetExhausted(str(error)) from None
         return allocation
 
     async def close_child(self, scope: RunScope, allocation_id: UUID, *, lease: RunLease) -> None:

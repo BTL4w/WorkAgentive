@@ -2066,17 +2066,21 @@ async def test_work_budget_stop_is_durable_but_not_replayed_to_model(journal: Jo
     engine, sessions, actor, _, scope, _, _, _ = journal
     registry, _ = build_agent_registry()
     registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v1_5.yaml")
-    recorder = PostgreSQLExecutionRecorder(
-        transaction_factory=PostgreSQLAssistantTransactionFactory(sessions),
-        registry=registry,
-        actor=actor,
-        scope=ExecutionScope(
-            organization_id=scope.organization_id,
-            actor_membership_id=scope.membership_id,
-            orchestration_run_id=scope.orchestration_run_id,
-            trigger=ChatTurnTrigger(turn_id=scope.turn_id),
-        ),
-    )
+
+    def new_recorder() -> PostgreSQLExecutionRecorder:
+        return PostgreSQLExecutionRecorder(
+            transaction_factory=PostgreSQLAssistantTransactionFactory(sessions),
+            registry=registry,
+            actor=actor,
+            scope=ExecutionScope(
+                organization_id=scope.organization_id,
+                actor_membership_id=scope.membership_id,
+                orchestration_run_id=scope.orchestration_run_id,
+                trigger=ChatTurnTrigger(turn_id=scope.turn_id),
+            ),
+        )
+
+    recorder = new_recorder()
     handoff = AgentHandoffV2(
         orchestration_run_id=scope.orchestration_run_id,
         parent_agent_run_id=await recorder.ensure_orchestrator_run(),
@@ -2126,5 +2130,5 @@ async def test_work_budget_stop_is_durable_but_not_replayed_to_model(journal: Jo
         "step": 2,
     }
     assert "budget_stop" not in payload and usage["model_attempts"] == 2
-    replay = await recorder.start_agent_run(handoff)
+    replay = await new_recorder().start_agent_run(handoff)
     assert replay.replayed_result and replay.replayed_result.model_dump(mode="json") == payload

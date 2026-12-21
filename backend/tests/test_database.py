@@ -49,12 +49,14 @@ def test_metadata_has_stable_constraint_naming_convention() -> None:
     assert NAMING_CONVENTION["fk"].startswith("fk_%(table_name)s")
 
 
-def test_alembic_environment_has_one_skill_decisions_head() -> None:
+def test_alembic_environment_has_one_work_adaptive_recovery_head() -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0062_skill_decisions"]
+    assert scripts.get_heads() == ["0063_work_adaptive_recovery"]
+    recovery = scripts.get_revision("0063_work_adaptive_recovery")
+    assert recovery is not None and recovery.down_revision == "0062_skill_decisions"
     decisions = scripts.get_revision("0062_skill_decisions")
     assert decisions is not None and decisions.down_revision == "0061_specialist_skill_policy"
     policy = scripts.get_revision("0061_specialist_skill_policy")

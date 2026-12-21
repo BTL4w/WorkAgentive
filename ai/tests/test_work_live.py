@@ -1,5 +1,6 @@
 """Coverage and token accounting for Work 1.5 without provider traffic."""
 
+import json
 from itertools import pairwise
 from typing import Any, cast
 from unittest.mock import patch
@@ -127,8 +128,9 @@ async def test_project_evidence_is_independent_of_order(reverse: bool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_single_question_can_stop_without_unrelated_reads() -> None:
-    loop, reads = checkout("Liệt kê công việc")
+@pytest.mark.parametrize("manifest", ["agent.v1_5.yaml", "agent.v1_6.yaml"])
+async def test_single_question_can_stop_without_unrelated_reads(manifest: str) -> None:
+    loop, reads = checkout("Liệt kê công việc", resource=manifest)
     name = "work__read_project_tasks"
     call = {
         "name": name,
@@ -310,12 +312,13 @@ async def test_work_budget_records_effective_tool_limit_without_changing_wire_re
         }
         for i, name in enumerate(("work__read_project_tasks", "work__read_project_blockers"))
     ]
-    result = await loop.run(gateway({"tool_calls": calls}))
+    result = await loop.run(gateway({"tool_calls": calls}, {"tool_calls": calls}))
+    assert not reads.requests and result.tool_calls_used == 0
     assert result.status == AgentRunStatus.FAILED and result.stop_reason == "BUDGET_EXHAUSTED"
     stop = result.budget_stop
     assert stop and stop.code == "TOOL_BATCH"
-    assert (stop.limit, stop.used, stop.remaining, stop.requested, stop.step) == (1, 0, 1, 2, 1)
-    assert (stop.charged_input_tokens, stop.charged_output_tokens) == (3900, 4900)
+    assert (stop.limit, stop.used, stop.remaining, stop.requested, stop.step) == (1, 0, 1, 2, 2)
+    assert (stop.charged_input_tokens, stop.charged_output_tokens) == (7800, 9800)
     assert stop.model_attempt_limit == loop.max_steps and stop.tool_call_limit == 1
     assert "budget_stop" not in result.model_dump(mode="json")
 
@@ -576,3 +579,446 @@ async def test_empty_page_cannot_support_recovery_for_missing_source() -> None:
     result = await loop.run(gateway({"tool_call": call}, report, report))
     assert result.status == AgentRunStatus.FAILED and not result.evidence
     assert result.stop_reason == "WORK_EVIDENCE_INCOMPLETE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "used", "requested"), [(8, 5, 4), (4, 3, 2)])
+async def test_work_repairs_whole_batch_before_dispatch(
+    limit: int, used: int, requested: int
+) -> None:
+    loop, reads = checkout("Kiểm tra lại điểm nghẽn và rủi ro tiến độ của dự án vừa đọc")
+    loop.max_calls = limit
+    project = str(reads.records.project.resource_id)
+    tasks = "work__read_project_tasks"
+    resource = "work__read_resource"
+    blockers = "work__read_project_blockers"
+
+    def task_read(index: int) -> dict[str, object]:
+        return {
+            "name": resource,
+            "call_id": f"resource{index}",
+            "arguments": {
+                "resource_type": "TASK",
+                "reference": str(reads.records.tasks[index].resource_id),
+            },
+        }
+
+    chosen = {"name": blockers, "call_id": "chosen", "arguments": {"project_id": project}}
+    prior = [task_read(i) for i in range(used - 1)]
+    rejected = [task_read(i) for i in range(used, used + requested - 1)]
+    rejected.append({**chosen, "call_id": "reject"})
+    model = gateway(
+        {"tool_call": {"name": tasks, "call_id": "project", "arguments": {"project_id": project}}},
+        {"tool_calls": prior},
+        {"tool_calls": rejected},
+        {"tool_call": chosen},
+        final(tasks, resource, blockers),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert result.tool_calls_used == len(reads.requests) == used + 1
+    assert result.model_attempts_used == len(model.step_requests) == 5
+    assert reads.requests[-1].tool_id == "work.read_project_blockers"
+    assert reads.scope_ok
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert {row.evidence_id for row in output.evidence} == {
+        row.evidence_id for row in (*reads.records.tasks, *reads.records.blockers)
+    }
+    assert any(row.fields.get("title") == "Kích hoạt sandbox ngân hàng" for row in output.evidence)
+    repair = model.step_requests[3].items
+    assert [item.call.call_id for item in repair if item.call] == [
+        "project",
+        *(item["call_id"] for item in prior),
+    ]
+    assert json.loads(str(repair[-3].content)) == {
+        "status": "REJECTED",
+        "safe_code": "TOOL_BATCH",
+        "available_slots": limit - used,
+        "requested_slots": requested,
+        "verification_slots": 0,
+        "dispatched": 0,
+        "proposed_calls": requested,
+        "unique_new_calls": requested,
+    }
+
+
+@pytest.mark.asyncio
+async def test_work_risk_verification_prevents_partial_batch_dispatch() -> None:
+    loop, reads = checkout()
+    loop.max_calls = 3
+    tasks = "work__read_project_tasks"
+    risk = {
+        "name": "risk__read",
+        "call_id": "risk",
+        "arguments": {"task_reference": str(reads.records.tasks[0].resource_id)},
+    }
+    blockers = {
+        "name": "work__read_project_blockers",
+        "call_id": "extra",
+        "arguments": {"project_id": str(reads.records.project.resource_id)},
+    }
+    model = gateway(
+        {"tool_call": {**blockers, "name": tasks, "call_id": "tasks"}},
+        {"tool_calls": [blockers, risk, {**risk, "call_id": "duplicate"}]},
+        {"tool_call": {**risk, "call_id": "retry"}},
+        final(tasks, "risk__read"),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert [r.tool_id for r in reads.requests] == [
+        "work.read_project_tasks",
+        "risk.read",
+        "risk.read",
+    ]
+    feedback = json.loads(str(model.step_requests[2].items[-3].content))
+    assert (
+        feedback["proposed_calls"],
+        feedback["unique_new_calls"],
+        feedback["verification_slots"],
+    ) == (3, 2, 1)
+    assert not model.step_requests[3].tools
+
+
+@pytest.mark.asyncio
+async def test_oversized_requested_handoff_fails_before_publication() -> None:
+    loop, reads = checkout()
+    tasks = "work__read_project_tasks"
+    model = gateway(
+        {
+            "tool_call": {
+                "name": tasks,
+                "call_id": "tasks",
+                "arguments": {"project_id": str(reads.records.project.resource_id)},
+            }
+        },
+        {
+            "final": {
+                **cast(dict[str, object], final(tasks)["final"]),
+                "requested_handoff": {
+                    "target_capability": "risk.explain",
+                    "objective": "Explain risk",
+                },
+            }
+        },
+    )
+    with patch(
+        "work_management_ai.runtime.delegation.work_records_fit", return_value=False
+    ) as fits:
+        result = await loop.run(model)
+    fits.assert_called_once()
+    assert result.stop_reason == "TOOL_OUTPUT_LIMIT"
+    assert result.status == AgentRunStatus.FAILED and not result.evidence
+    assert result.budget_stop is None and result.requested_handoff is None
+    assert len(model.step_requests) == 2 and len(reads.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_work_ledger_denial_is_not_batch_repair() -> None:
+    from work_management_ai.runtime.run_budget import BudgetError
+
+    loop, reads = checkout()
+    model = gateway(
+        {
+            "tool_call": {
+                "name": "work__read_project_tasks",
+                "call_id": "tasks",
+                "arguments": {"project_id": str(reads.records.project.resource_id)},
+            }
+        }
+    )
+    with patch.object(reads, "execute", side_effect=BudgetError("TOOL_ATTEMPT_ALREADY_RESERVED")):
+        result = await loop.run(model)
+    assert result.status == AgentRunStatus.FAILED
+    assert result.budget_stop and result.budget_stop.code == "TOOL_RESERVATION_DENIED"
+    assert len(model.step_requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_repair_with_existing_verified_scope(duplicate: bool) -> None:
+    loop, reads = checkout()
+    loop.max_calls = 4
+    tasks = "work__read_project_tasks"
+    risk = "risk__read"
+    task = str(reads.records.tasks[0].resource_id)
+    project = str(reads.records.project.resource_id)
+    read = {"name": risk, "call_id": "initial", "arguments": {"task_reference": task}}
+    first = {"name": tasks, "arguments": {"project_id": project}, "call_id": "project"}
+    model = gateway(
+        {"tool_call": first},
+        {"tool_call": read},
+        {
+            "tool_calls": [
+                {"name": name, "call_id": name, "arguments": {"project_id": project}}
+                for name in ("work__read_project_blockers", "work__read_project_dependencies")
+            ]
+        },
+        {"tool_call": {**first, "call_id": "again"}} if duplicate else final(tasks, risk),
+    )
+    result = await loop.run(model)
+    assert len(model.step_requests) == 4
+    feedback = json.loads(str(model.step_requests[3].items[-3].content))
+    assert feedback["available_slots"] == 1
+    if duplicate:
+        assert result.status == AgentRunStatus.FAILED and result.stop_reason == "NO_PROGRESS"
+        assert not result.evidence and len(reads.requests) == 2
+    else:
+        assert result.status == AgentRunStatus.COMPLETED
+        assert [r.tool_id for r in reads.requests] == [
+            "work.read_project_tasks",
+            "risk.read",
+            "risk.read",
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manifest", "grant"),
+    [
+        ("agent.v1_5.yaml", 8),
+        ("agent.v1_6.yaml", 8),
+        ("agent.v1_6.yaml", 9),
+        ("agent.v1_6.yaml", 11),
+    ],
+)
+async def test_work_expands_after_progress_only_within_held_grant(
+    manifest: str, grant: int
+) -> None:
+    loop, reads = checkout("Kiểm tra tiếp điểm nghẽn của dự án", resource=manifest)
+    loop.max_calls = grant
+    project = str(reads.records.project.resource_id)
+    tasks, edges, blockers = (
+        "work__read_project_tasks",
+        "work__read_project_dependencies",
+        "work__read_project_blockers",
+    )
+    resource = "work__read_resource"
+
+    def project_call(name: str) -> dict[str, object]:
+        return {"name": name, "call_id": name, "arguments": {"project_id": project}}
+
+    def detail(i: int) -> dict[str, object]:
+        return {
+            "name": resource,
+            "call_id": f"t{i}",
+            "arguments": {
+                "resource_type": "TASK",
+                "reference": str(reads.records.tasks[i].resource_id),
+            },
+        }
+
+    proposal = [detail(i) for i in range(3, 6)] + [project_call(blockers)]
+    steps: list[dict[str, object]] = [
+        {"tool_call": project_call(tasks)},
+        {"tool_calls": [detail(0), detail(1), detail(2), project_call(edges)]},
+        {"tool_calls": proposal},
+    ]
+    if grant == 8:
+        steps.append({"tool_call": project_call(blockers)})
+    model = gateway(*steps, final(tasks, edges, resource, blockers))
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED and reads.scope_ok
+    assert len(reads.requests) == result.tool_calls_used == (6 if grant == 8 else 9)
+    assert result.model_attempts_used == (5 if grant == 8 else 4)
+    assert loop.read_window == (8 if grant == 8 else 9)
+    assert ("TOOL_BATCH" in str(model.step_requests[3].items)) == (grant == 8)
+    assert {x.evidence_id for x in reads.records.blockers} <= loop.evidence.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manifest", ["agent.v1_5.yaml", "agent.v1_6.yaml"])
+async def test_work_local_denials_do_not_spend_remaining_ledger_reads(manifest: str) -> None:
+    loop, reads = checkout(resource=manifest)
+    loop.max_calls = 4
+    project = str(reads.records.project.resource_id)
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    blockers = "work__read_project_blockers"
+    steps: list[dict[str, object]] = [
+        {
+            "tool_calls": [
+                {"name": tasks, "call_id": "t", "arguments": {"project_id": project}},
+                *[
+                    {
+                        "name": "work__read_resource",
+                        "call_id": str(i),
+                        "arguments": {
+                            "resource_type": "ACCEPTANCE_CRITERION",
+                            "reference": f"unknown{i}",
+                        },
+                    }
+                    for i in range(2)
+                ],
+            ]
+        },
+        {
+            "tool_calls": [
+                {"name": n, "call_id": n, "arguments": {"project_id": project}}
+                for n in (edges, blockers)
+            ]
+        },
+    ]
+    if not loop.policy:
+        steps.append(
+            {"tool_call": {"name": edges, "call_id": "retry", "arguments": {"project_id": project}}}
+        )
+    model = gateway(*steps, final(tasks, edges, blockers) if loop.policy else final(tasks, edges))
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    if not loop.policy:
+        assert (
+            loop.staged_reads == 4
+            and result.tool_calls_used == 2
+            and result.model_attempts_used == 4
+        )
+        return
+    assert loop.staged_reads == 5 and len(reads.requests) == result.tool_calls_used == 3
+    assert result.model_attempts_used == 3
+
+
+@pytest.mark.asyncio
+async def test_work_alternating_repeated_scopes_stop_without_new_reads() -> None:
+    loop, reads = checkout(resource="agent.v1_6.yaml")
+    project = str(reads.records.project.resource_id)
+    names = ("work__read_project_tasks", "work__read_project_dependencies")
+    steps: list[dict[str, object]] = [
+        {
+            "tool_call": {
+                "name": names[i % 2],
+                "call_id": str(i),
+                "arguments": {"project_id": project},
+            }
+        }
+        for i in range(4)
+    ]
+    model = gateway(*steps)
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.FAILED and result.stop_reason == "NO_PROGRESS"
+    assert len(reads.requests) == 2 and not result.evidence
+    assert "no evidence or coverage" in str(model.step_requests[3].items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_group_risk_verification_charges_each_item_and_fails_closed(revoked: bool) -> None:
+    from uuid import UUID
+
+    from work_management_ai.runtime.contracts import ActorReference, ToolExecutorPort
+
+    loop, reads = checkout(resource="agent.v1_6.yaml")
+    loop.max_calls = 5
+    tasks = "work__read_project_tasks"
+    ids = [task.resource_id for task in reads.records.tasks[:2]]
+    batches: list[int] = []
+
+    async def check(actor: ActorReference, pins: dict[UUID, tuple[int, str]]) -> ToolExecutorPort:
+        assert actor == reads.actor and set(pins) == set(ids)
+        assert all(version == 1 and len(fp) == 64 for version, fp in pins.values())
+        batches.append(len(pins))
+        if revoked:
+            raise ValueError("revoked")
+        return reads
+
+    loop.risk_checks = check
+    model = gateway(
+        {
+            "tool_call": {
+                "name": tasks,
+                "call_id": "tasks",
+                "arguments": {"project_id": str(reads.records.project.resource_id)},
+            }
+        },
+        {
+            "tool_calls": [
+                {
+                    "name": "risk__read",
+                    "call_id": str(i),
+                    "arguments": {"task_reference": str(task)},
+                }
+                for i, task in enumerate(ids)
+            ]
+        },
+        final(tasks, "risk__read"),
+    )
+    result = await loop.run(model)
+    assert batches == [2] and result.tool_calls_used == 5
+    assert not model.step_requests[-1].tools
+    if revoked:
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+    else:
+        assert result.status == AgentRunStatus.COMPLETED and len(reads.requests) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("manifest", "count"), [("agent.v1_5.yaml", 3), ("agent.v1_6.yaml", 5)])
+async def test_risk_coverage_under_same_run_limit(manifest: str, count: int) -> None:
+    loop, reads = checkout("Đối chiếu điểm đã lưu của năm việc đầu", resource=manifest)
+    # One handoff is already charged against the shared pool of twelve.
+    loop.max_calls = min(loop.max_calls, 11)
+    tasks = "work__read_project_tasks"
+    risk = "risk__read"
+
+    def score(index: int, attempt: int) -> dict[str, object]:
+        return {
+            "name": risk,
+            "call_id": f"risk-{attempt}-{index}",
+            "arguments": {"task_reference": str(reads.records.tasks[index].resource_id)},
+        }
+
+    model = gateway(
+        {
+            "tool_call": {
+                "name": tasks,
+                "call_id": "tasks",
+                "arguments": {"project_id": str(reads.records.project.resource_id)},
+            }
+        },
+        {"tool_calls": [score(i, 1) for i in range(4)]},
+        {"tool_calls": [score(i, 2) for i in (range(3) if count == 3 else range(4, 5))]},
+        final(tasks, risk),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED and reads.scope_ok
+    assert result.model_attempts_used == 4 and result.tool_calls_used == 1 + 2 * count
+    records = WorkIntelligenceOutput.model_validate(result.typed_output).evidence
+    contexts = [x for x in records if x.resource_type == "RISK_CONTEXT"]
+    assert {x.resource_id for x in contexts} == {t.resource_id for t in reads.records.tasks[:count]}
+    # These synthetic tasks have no stored score. More reads cannot create one.
+    assert all(x.fields["state"] == "UNAVAILABLE" and x.fields["score"] is None for x in contexts)
+
+
+@pytest.mark.asyncio
+async def test_following_graph_pages_with_known_rows_is_progress() -> None:
+    loop, reads = checkout(resource="agent.v1_6.yaml")
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    graph = "work__read_dependency_graph"
+    project = str(reads.records.project.resource_id)
+    steps: list[dict[str, object]] = [
+        {
+            "tool_calls": [
+                {"name": name, "call_id": name, "arguments": {"project_id": project}}
+                for name in (tasks, edges)
+            ]
+        }
+    ]
+    for page in (1, 2, 3):
+        steps.append(
+            {
+                "tool_call": {
+                    "name": graph,
+                    "call_id": str(page),
+                    "arguments": {
+                        "task_id": str(reads.records.tasks[0].resource_id),
+                        "direction": "BOTH",
+                        "max_depth": 6,
+                        "page": page,
+                        "limit": 5,
+                    },
+                }
+            }
+        )
+    result = await loop.run(gateway(*steps, final(tasks, edges, graph)))
+    assert result.status == AgentRunStatus.COMPLETED and loop.stalled_batches == 0
+    assert [q.page for q in reads.graph_queries] == [1, 2, 3]

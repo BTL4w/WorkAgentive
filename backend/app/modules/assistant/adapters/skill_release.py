@@ -9,6 +9,8 @@ from yaml import YAMLError
 from app.modules.assistant.application.driver_admission import SkillRelease
 from app.modules.assistant.domain.session import SessionError
 from work_management_ai.agents.work_intelligence.investigation_skill import (
+    ADAPTIVE_WORK_MANIFEST,
+    ADAPTIVE_WORK_VERSION,
     LIVE_WORK_MANIFEST,
     LIVE_WORK_VERSION,
     SKILL_WORK_MANIFEST,
@@ -25,6 +27,12 @@ from work_management_ai.runtime.skill_registry import SkillRegistry
 from work_management_ai.runtime.specialist_skills import SkillBinding, SkillPin, bind_skills
 from work_management_ai.runtime.tool_loop_contracts import VersionPin
 
+WORK_ADAPTIVE_RELEASE = "work-investigation-v3"
+WORK_ADAPTIVE_PIN = VersionPin(
+    reference=AgentId.WORK_INTELLIGENCE.value,
+    version=ADAPTIVE_WORK_VERSION,
+    fingerprint="8dd414a5d4ff5c0fce9c3ed310915f48c4e33f35debe96809e2925d7b9fd432b",
+)
 WORK_LIVE_RELEASE = "work-investigation-v2"
 WORK_LIVE_PIN = VersionPin(
     reference=AgentId.WORK_INTELLIGENCE.value,
@@ -50,6 +58,8 @@ _WORK_SKILL = SkillPin(
 
 # Forced and auto differ in selection only. Their approved catalog is identical.
 def release_pin(release_id: str) -> VersionPin:
+    if release_id == WORK_ADAPTIVE_RELEASE:
+        return WORK_ADAPTIVE_PIN
     if release_id == WORK_LIVE_RELEASE:
         return WORK_LIVE_PIN
     if release_id in (WORK_AUTO_RELEASE, WORK_FORCED_RELEASE):
@@ -74,7 +84,7 @@ def _catalog_digest(pin: VersionPin) -> str:
 def approved_release(release_id: str) -> SkillRelease:
     """Return only trusted metadata so policy can be checked before reading package bytes."""
     mode: Literal["forced", "auto"]
-    if release_id in (WORK_FORCED_RELEASE, WORK_LIVE_RELEASE):
+    if release_id in (WORK_FORCED_RELEASE, WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE):
         mode = "forced"
     elif release_id == WORK_AUTO_RELEASE:
         mode = "auto"
@@ -94,7 +104,10 @@ def resolve_release(release_id: str) -> SkillRelease:
     """Verify installed bytes against the release, never paths or hashes from a job."""
     release = approved_release(release_id)
     try:
-        resource = LIVE_WORK_MANIFEST if release_id == WORK_LIVE_RELEASE else SKILL_WORK_MANIFEST
+        resource = {
+            WORK_ADAPTIVE_RELEASE: ADAPTIVE_WORK_MANIFEST,
+            WORK_LIVE_RELEASE: LIVE_WORK_MANIFEST,
+        }.get(release_id, SKILL_WORK_MANIFEST)
         manifest = load_yaml_resource(WORK_AGENT_RESOURCE[0], resource, GoalDirectedAgentManifest)
         binding = bind_skills(
             manifest,

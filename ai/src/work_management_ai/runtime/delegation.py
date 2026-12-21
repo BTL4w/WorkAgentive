@@ -26,6 +26,7 @@ from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
 from work_management_ai.agents.work_intelligence.investigation_skill import (
+    ADAPTIVE_WORK_VERSION,
     LIVE_WORK_VERSION,
     SKILL_WORK_VERSION,
 )
@@ -735,6 +736,13 @@ class _InlineChildBudgetRecovery(Protocol):
     ) -> BudgetReceipt | None: ...
 
 
+@runtime_checkable
+class _ChildBalance(Protocol):
+    async def child_available(
+        self, scope: RunScope, *, lease: RunLease, allocation_id: UUID, interval_id: UUID
+    ) -> ToolLoopUsage: ...
+
+
 @asynccontextmanager
 async def _use_child_interval(
     context: ToolInvocationContext,
@@ -745,21 +753,29 @@ async def _use_child_interval(
     resumable: bool,
     investigation: bool,
     allowance: ToolLoopUsage | None = None,
+    balance: _ChildBalance | None = None,
 ) -> AsyncGenerator[None]:
     allocation_id = interval.reservation.allocation_id
     assert allocation_id is not None
-    child_binding = CandidateBudget(
-        scope=context.scope,
-        lease=context.lease,
-        store=binding.store,
-        interval_id=interval.reservation.operation_id,
-        allocation_id=allocation_id,
-        delegation_brief=brief,
-        investigation_deadline=binding.investigation_deadline if investigation else None,
-        allowance=allowance,
-    )
     interrupted = False
     try:
+        if balance is not None:
+            allowance = await balance.child_available(
+                context.scope,
+                lease=context.lease,
+                allocation_id=allocation_id,
+                interval_id=interval.reservation.operation_id,
+            )
+        child_binding = CandidateBudget(
+            scope=context.scope,
+            lease=context.lease,
+            store=binding.store,
+            interval_id=interval.reservation.operation_id,
+            allocation_id=allocation_id,
+            delegation_brief=brief,
+            investigation_deadline=binding.investigation_deadline if investigation else None,
+            allowance=allowance,
+        )
         with candidate_budget(child_binding):
             yield
     except asyncio.CancelledError:
@@ -1258,10 +1274,10 @@ class GoalSpecialistRunnerPort(Protocol):
 def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
     """Exact version with durable, read-only recovery and verified final publication."""
     target = (handoff.target_agent_id, handoff.target_agent_version)
-    return target in _RESUMABLE_RETRIEVE or target == (
-        AgentId.WORK_INTELLIGENCE,
-        SKILL_WORK_VERSION,
-    )
+    return target in _RESUMABLE_RETRIEVE or target in {
+        (AgentId.WORK_INTELLIGENCE, SKILL_WORK_VERSION),
+        (AgentId.WORK_INTELLIGENCE, ADAPTIVE_WORK_VERSION),
+    }
 
 
 class DelegationReferencesPort(Protocol):
@@ -1621,6 +1637,15 @@ class DelegationAdapterV2:
             raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
         if not isinstance(binding.store, _InlineChildBudgetRecovery):
             return None
+        adaptive = (
+            handoff.target_agent_id is AgentId.WORK_INTELLIGENCE
+            and handoff.target_agent_version == ADAPTIVE_WORK_VERSION
+        )
+        balance = None
+        if adaptive:
+            if not isinstance(binding.store, _ChildBalance):
+                return None
+            balance = binding.store
         allocation_id = _child_allocation_id(
             context.receipt_id, retrieve=handoff.target_agent_id is AgentId.RETRIEVE
         )
@@ -1634,6 +1659,7 @@ class DelegationAdapterV2:
             binding,
             interval,
             handoff.brief,
+            balance=balance,
             resumable=True,
             investigation=handoff.target_agent_id in _INVESTIGATION_READS,
         ):
@@ -1814,7 +1840,8 @@ class DelegationAdapterV2:
                 failure,
                 terminal=terminal,
                 stop_segment=result.agent_id is AgentId.WORK_INTELLIGENCE
-                and result.agent_version in (SKILL_WORK_VERSION, LIVE_WORK_VERSION)
+                and result.agent_version
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
                 and result.stop_reason in {"SKILL_ATTEMPT_UNCERTAIN", "WORK_SKILL_UNAVAILABLE"},
             )
         if wait is not None:
@@ -1841,8 +1868,13 @@ class DelegationAdapterV2:
             and workflow_id is None
             and committed is None
             and not value.proposed_actions
-            and value.requested_handoff is None
         ):
+            if value.requested_handoff is not None:
+                # Keep the requested transition and canonical evidence intact. It
+                # cannot use the terminal settlement for a completed standalone read.
+                return BackendToolResult(
+                    output=_compact_work_references(value), evidence=result.evidence
+                )
             # A committed read cannot be repeated to restore access. Close its reservation
             # on definitive denial, but keep transient and unknown failures reconcilable.
             if recovering and value.evidence:

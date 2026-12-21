@@ -32,6 +32,30 @@ class ActorResolver(Protocol):
     ) -> AuthenticatedActor | None: ...
 
 
+class VerifiedRiskReads:
+    """Single-use recorder input for a single authorized Work verification batch."""
+
+    def __init__(self, actor: ActorReference, rows: dict[UUID, RiskExplanationInput]):
+        self.actor = actor
+        self.rows = rows
+
+    async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+        value = RiskToolInput.model_validate(request.typed_input)
+        task_id = UUID(value.task_reference)
+        row = self.rows.get(task_id)
+        if (
+            request.actor != self.actor
+            or request.tool_id != "risk.read"
+            or row is None
+            or row.fingerprint != value.expected_fingerprint
+        ):
+            raise ValueError("WORK_CONTEXT_CHANGED")
+        del self.rows[task_id]
+        return ToolExecutionResult(
+            status="SUCCEEDED", typed_output=cast(dict[str, JsonValue], row.model_dump(mode="json"))
+        )
+
+
 class RiskToolAdapter:
     def __init__(
         self,
@@ -55,6 +79,32 @@ class RiskToolAdapter:
         ):
             raise ValueError("ACTOR_UNAVAILABLE")
         return actor
+
+    async def verify_many(
+        self, reference: ActorReference, expected: dict[UUID, tuple[int, str]]
+    ) -> VerifiedRiskReads:
+        """Resolve authority again and validate the entire snapshot before recording any row."""
+        from app.modules.progress.domain.blockers import BlockerError
+
+        actor = await self._resolve_actor(reference)
+        try:
+            rows = await self.reads.read_many(
+                actor, {key: pin for key, (_, pin) in expected.items()}
+            )
+        except BlockerError:
+            raise ValueError("WORK_CONTEXT_CHANGED") from None
+        if rows.keys() != expected.keys() or any(
+            (row.task_id, row.task_version, row.fingerprint) != (key, *expected[key])
+            for key, row in rows.items()
+        ):
+            raise ValueError("WORK_CONTEXT_CHANGED")
+        return VerifiedRiskReads(
+            reference,
+            {
+                key: RiskExplanationInput.model_validate(row.model_dump(mode="json"))
+                for key, row in rows.items()
+            },
+        )
 
     async def with_planning_review(
         self, handoff: AgentHandoffV2, result: GoalDirectedAgentResult
