@@ -28,12 +28,14 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
 )
 from work_management_ai.agents.orchestrator.retrieval_projection import project_retrieval_answer
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
+    MarkdownLimitError,
     ModelFinalResponse,
     ObservedArtifactState,
     OrchestratorExecutionResult,
     OrchestratorOutputV2,
     PublishedResponse,
     SuspendedWorkflow,
+    validate_publication_limits,
 )
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
@@ -1331,6 +1333,8 @@ class _GraphHandlers:
                 "Return valid permitted tool calls according to the tool instructions, "
                 "or answer the user directly in Markdown."
             )
+            if isinstance(error, MarkdownLimitError):
+                hint = error.repair_hint
             if isinstance(error, ModelInvalidToolCallsError):
                 code = error.code
                 hint = (
@@ -1703,34 +1707,42 @@ class _GraphHandlers:
                 model_refs=tuple(self._run.model_refs),
                 source_invocation_id=self._run.last_invocation_id,
             )
-        except FinalVerificationError as exc:
+            publication = published.model_dump(mode="json")
+            retrieval_projection = self._orch.retrieval_projection
+            if retrieval_projection is not None:
+                publication["output"]["blocks"] = [
+                    await retrieval_projection.prepare_for_storage(block)
+                    if isinstance(block, RetrievalAnswerResponseBlock)
+                    else block.model_dump(mode="json")
+                    for block in published.output.blocks
+                ]
+            validate_publication_limits(publication["output"]["blocks"])
+        except (FinalVerificationError, MarkdownLimitError) as exc:
             await self._run.abort_preview()
+            if isinstance(exc, MarkdownLimitError):
+                code = stop_reason = "MODEL_INVALID_OUTPUT"
+                hint = exc.repair_hint
+            else:
+                code = exc.code
+                stop_reason = "FINAL_VERIFICATION_FAILED"
+                hint = (
+                    f"Previous answer could not be verified ({code}). "
+                    "Reply in Markdown using only verified tool results and ask a focused "
+                    "question only if essential information is missing."
+                )
             if state["repair_attempts"] < self._orch.limits.repair_per_response:
                 return {
                     "repair_attempts": state["repair_attempts"] + 1,
                     "candidate_final": None,
-                    "repair_hint": (
-                        f"Previous answer could not be verified ({exc.code}). "
-                        "Reply in Markdown using only verified tool results and ask a focused "
-                        "question only if essential information is missing."
-                    ),
+                    "repair_hint": hint,
                     "route": "prepare",
                 }
             return {
-                "fallback_code": exc.code,
-                "fallback_stop_reason": "FINAL_VERIFICATION_FAILED",
+                "fallback_code": code,
+                "fallback_stop_reason": stop_reason,
                 "route": "fallback",
             }
 
-        publication = published.model_dump(mode="json")
-        retrieval_projection = self._orch.retrieval_projection
-        if retrieval_projection is not None:
-            publication["output"]["blocks"] = [
-                await retrieval_projection.prepare_for_storage(block)
-                if isinstance(block, RetrievalAnswerResponseBlock)
-                else block.model_dump(mode="json")
-                for block in published.output.blocks
-            ]
         records = await self._run.journal.refresh()
         seq = records[-1].sequence if records else 0
         msg_ref = await self._orch.store.put_payload(

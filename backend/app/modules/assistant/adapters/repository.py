@@ -58,6 +58,7 @@ from app.modules.assistant.domain.models import (
     OrchestrationRun,
     OrchestrationRunStatus,
     ToolInvocation,
+    validate_message_blocks,
 )
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
@@ -1790,6 +1791,7 @@ class PostgreSQLAssistantRepository:
         if existing is None:
             message_id = uuid4()
             message_sequence = conversation.last_message_sequence + 1
+            validate_message_blocks(MessageRole.ASSISTANT, blocks)
             assistant_event_sequence = conversation.last_event_sequence + 1
             self._session.add(
                 AssistantMessageModel(
@@ -2270,6 +2272,7 @@ class PostgreSQLAssistantRepository:
         unpublished = await self._unpublished_assistant_blocks(job, blocks)
         if not unpublished:
             return
+        validate_message_blocks(MessageRole.ASSISTANT, tuple(unpublished))
         now = datetime.now(UTC)
         sequence = conversation.last_message_sequence + 1
         event_sequence = conversation.last_event_sequence + 1

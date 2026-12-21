@@ -12,6 +12,7 @@ from work_management_ai.agents.orchestrator.contracts import (
     ActiveConversationContext,
     ActivePlanningContext,
     ActiveTeamContext,
+    ConversationExcerpt,
     ExactAssignmentContext,
     ExecutionPlan,
     ExecutionPlanDraft,
@@ -1704,3 +1705,12 @@ async def test_post_project_team_failure_links_to_manual_team_editor() -> None:
     block = output.blocks[0]
     assert isinstance(block, SafeErrorResponseBlock)
     assert block.manual_fallback == "PROJECT_TEAM_EDITOR"
+
+
+def test_long_assistant_excerpt_preserves_both_ends_and_marks_omission() -> None:
+    exact = "x" * 8_000
+    assert ConversationExcerpt.from_assistant(exact).text == exact
+    excerpt = ConversationExcerpt.from_assistant("intro" + "ệ" * 19_980 + "conclusion")
+    assert len(excerpt.text) == 8_000
+    assert excerpt.text.startswith("intro") and excerpt.text.endswith("conclusion")
+    assert "middle omitted" in excerpt.text

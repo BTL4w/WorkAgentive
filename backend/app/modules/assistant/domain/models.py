@@ -1,6 +1,5 @@
 """Pure domain records and lifecycle guards for durable Assistant execution."""
 
-import json
 import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -8,9 +7,17 @@ from enum import StrEnum
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
+from work_management_ai.schemas.chat_limits import (
+    MAX_ASSISTANT_TEXT,
+    message_text_size,
+    public_payload_bytes,
+)
+from work_management_ai.schemas.chat_limits import (
+    MAX_PUBLIC_PAYLOAD_BYTES as MAX_PUBLIC_PAYLOAD_BYTES,
+)
+
 _SAFE_ERROR = re.compile(r"^[A-Z][A-Z0-9_]{0,99}$")
 _MAX_MESSAGE_TEXT = 8_000
-MAX_PUBLIC_PAYLOAD_BYTES = 64 * 1024
 _MAX_PLAN_STEPS = 8
 
 
@@ -111,15 +118,9 @@ def _safe_error(value: str | None) -> str | None:
 
 def json_payload_bytes(value: object) -> int:
     try:
-        return len(
-            json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
-        )
+        return public_payload_bytes(value)
     except (TypeError, ValueError) as error:
         raise AssistantDomainError("JSON_PAYLOAD_INVALID") from error
-
-
-def _message_text_size(blocks: tuple[dict[str, Any], ...]) -> int:
-    return sum(len(str(block.get("text", ""))) for block in blocks if block.get("kind") == "text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,10 +217,15 @@ class AssistantMessage:
     def __post_init__(self) -> None:
         if self.sequence < 1:
             raise AssistantDomainError("MESSAGE_SEQUENCE_INVALID")
-        if not self.content_blocks or _message_text_size(self.content_blocks) > _MAX_MESSAGE_TEXT:
-            raise AssistantDomainError("MESSAGE_TEXT_LIMIT_EXCEEDED")
-        if json_payload_bytes(self.content_blocks) > MAX_PUBLIC_PAYLOAD_BYTES:
-            raise AssistantDomainError("MESSAGE_PAYLOAD_LIMIT_EXCEEDED")
+        validate_message_blocks(self.role, self.content_blocks)
+
+
+def validate_message_blocks(role: MessageRole, blocks: tuple[dict[str, Any], ...]) -> None:
+    limit = MAX_ASSISTANT_TEXT if role is MessageRole.ASSISTANT else _MAX_MESSAGE_TEXT
+    if not blocks or message_text_size(blocks) > limit:
+        raise AssistantDomainError("MESSAGE_TEXT_LIMIT_EXCEEDED")
+    if json_payload_bytes(blocks) > MAX_PUBLIC_PAYLOAD_BYTES:
+        raise AssistantDomainError("MESSAGE_PAYLOAD_LIMIT_EXCEEDED")
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from work_management_ai.agents.retrieve.contracts import PublicURL
+from work_management_ai.schemas.chat_limits import MAX_ASSISTANT_TEXT
 
 type JsonScalar = str | int | float | bool | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
@@ -296,7 +297,7 @@ class PublicEvidenceReference(_StrictFrozenModel):
 
 class TextResponseBlock(_StrictFrozenModel):
     kind: Literal["text"] = "text"
-    text: str = Field(min_length=1, max_length=20_000)
+    text: str = Field(min_length=1, max_length=MAX_ASSISTANT_TEXT)
 
 
 class ActivityResponseBlock(_StrictFrozenModel):

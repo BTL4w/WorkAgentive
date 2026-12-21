@@ -52,6 +52,25 @@ def test_message_rejects_text_over_8000_characters() -> None:
         )
 
 
+def test_assistant_message_limits_apply_to_the_whole_message() -> None:
+    def message(*texts: str) -> AssistantMessage:
+        return AssistantMessage(
+            id=uuid4(),
+            organization_id=uuid4(),
+            conversation_id=uuid4(),
+            sequence=1,
+            role=MessageRole.ASSISTANT,
+            content_blocks=tuple({"kind": "text", "text": text} for text in texts),
+        )
+
+    report = "ệ" * 20_000
+    assert message(report).content_blocks[0]["text"] == report
+    with pytest.raises(AssistantDomainError, match="MESSAGE_TEXT_LIMIT_EXCEEDED"):
+        message(report, "x")
+    with pytest.raises(AssistantDomainError, match="MESSAGE_PAYLOAD_LIMIT_EXCEEDED"):
+        message("😀" * 20_000)
+
+
 def test_event_rejects_payload_over_64_kib() -> None:
     with pytest.raises(AssistantDomainError, match="EVENT_PAYLOAD_LIMIT_EXCEEDED"):
         AssistantEvent(

@@ -1110,9 +1110,14 @@ class Preview:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_selected", [False, True])
-async def test_markdown_stream_stops_preview_at_tool_calls_without_retracting_the_prefix(
-    tool_selected: bool,
+@pytest.mark.parametrize(
+    ("ending", "aborted"),
+    [(None, False), ("\n\nRất vui được gặp bạn.", False), ("ệ" * 10_888, True)],
+    ids=["tool-selected", "short-answer", "answer-longer-than-preview"],
+)
+async def test_markdown_stream_preserves_final_decision_when_preview_stops(
+    ending: str | None,
+    aborted: bool,
 ) -> None:
     from collections.abc import AsyncIterator
 
@@ -1133,7 +1138,7 @@ async def test_markdown_stream_stops_preview_at_tool_calls_without_retracting_th
         async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
             yield AIMessageChunk(content="**Chào Lâm!**")
             assert preview.parts == [(0, "**Chào Lâm!**")]
-            if tool_selected:
+            if ending is None:
                 yield AIMessageChunk(
                     content="",
                     tool_call_chunks=[
@@ -1149,7 +1154,7 @@ async def test_markdown_stream_stops_preview_at_tool_calls_without_retracting_th
                 yield AIMessageChunk(content="Suppressed tool commentary")
             else:
                 yield AIMessageChunk(
-                    content="\n\nRất vui được gặp bạn.",
+                    content=ending,
                     response_metadata={"finish_reason": "stop"},
                 )
 
@@ -1172,18 +1177,17 @@ async def test_markdown_stream_stops_preview_at_tool_calls_without_retracting_th
     )
     with answer_preview_scope(preview, ModelFinalResponse):
         result = await adapter.generate_step(req)
-    if tool_selected:
+    if ending is None:
         assert result.tool_call and result.tool_call.name == "automation__preview"
         assert result.final is None
         assert result.commentary is None
         assert not preview.aborted
         assert preview.parts == [(0, "**Chào Lâm!**")]
     else:
-        assert result.final and result.final.blocks[0].text == (
-            "**Chào Lâm!**\n\nRất vui được gặp bạn."
-        )
-        assert not preview.aborted
-        assert preview.parts == [(0, "**Chào Lâm!**"), (0, "\n\nRất vui được gặp bạn.")]
+        assert result.final and result.final.blocks[0].text == "**Chào Lâm!**" + ending
+        assert preview.aborted is aborted
+        if not aborted:
+            assert preview.parts == [(0, "**Chào Lâm!**"), (0, ending)]
 
 
 @pytest.mark.asyncio

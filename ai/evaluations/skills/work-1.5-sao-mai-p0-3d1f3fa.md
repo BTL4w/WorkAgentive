@@ -88,3 +88,26 @@ chỉ yêu cầu gọi tool hợp lệ hoặc trả lời Markdown. Nên truyề
 độ dài thực tế và giới hạn để model tự rút gọn, giữ nguyên dữ kiện và
 cảnh báo quan trọng. Kiểm thử riêng khả năng đọc đủ điểm từng việc và
 khả năng phục hồi khi nhóm công cụ bị từ chối.
+
+## Cập nhật P1 về giới hạn đầu ra
+
+Orchestrator và backend dùng chung [giới hạn tin nhắn](../../src/work_management_ai/schemas/chat_limits.py).
+Tổng nội dung các khối `text` trong một câu trả lời được phép dài tối đa
+20.000 ký tự Unicode. Toàn bộ danh sách khối sau khi chuyển sang JSON UTF-8,
+kể cả thẻ đính kèm, vẫn phải nằm trong 64 KiB. Ký tự nhiều byte hoặc ký tự
+cần escape có thể khiến tin nhắn chạm trần byte trước trần ký tự.
+
+Khi vượt một trong hai giới hạn, model nhận số đo thực tế, đơn vị và mức
+tối đa trong lượt sửa hiện có. Nếu lần sửa vẫn vượt giới hạn, runtime trả
+`MODEL_INVALID_OUTPUT`. Ngân sách token và số lần sửa giữ nguyên. Bản xem
+trước khi streaming vẫn giới hạn ở 8.000 ký tự và có thể bị hủy trong lúc
+chờ câu trả lời cuối cùng. Tin nhắn hợp lệ được lưu đầy đủ.
+
+Đầu vào người dùng vẫn giới hạn ở 8.000 ký tự. Khi tạo
+`ConversationExcerpt` từ câu trả lời dài, hệ thống giữ phần đầu và cuối,
+đánh dấu phần giữa đã lược bỏ và tính cả dấu này vào 8.000 ký tự.
+Bản tóm tắt nội bộ của tool loop vẫn giới hạn ở 4.000 ký tự.
+
+Các ca kiểm thử tại [tool loop](../../src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py)
+dùng phản hồi mô phỏng để kiểm tra biên ký tự, byte và tổng nhiều khối.
+Kết quả live ở trên là mốc trước P1.

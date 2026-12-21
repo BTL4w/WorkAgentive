@@ -140,18 +140,22 @@ from work_management_ai.tools.delegation.contracts import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("message", "markdown"),
+    ("message", "markdown", "rejected"),
     [
-        ("Xin chào", "**Xin chào!**\n\nTôi có thể giúp gì cho bạn hôm nay?"),
+        ("Xin chào", "**Xin chào!**\n\nTôi có thể giúp gì cho bạn hôm nay?", None),
         (
             "Tôi muốn xây dựng hệ thống quản lý nhân sự",
             "Bạn muốn **trao đổi về phạm vi** hay **lập bản nháp kế hoạch**?",
+            None,
         ),
+        ("Report", "ệ" * 20_000, None),
+        ("Report", "Short report", "x" * 20_001),
+        ("Report", "Short report", "😀" * 20_000),
     ],
-    ids=["greeting", "clarification"],
+    ids=["greeting", "clarification", "long", "character-repair", "byte-repair"],
 )
 async def test_candidate_accepts_markdown_without_sending_a_final_schema(
-    message: str, markdown: str
+    message: str, markdown: str, rejected: str | None
 ) -> None:
     captured: list[dict[str, object]] = []
 
@@ -168,7 +172,10 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema(
                     {
                         "index": 0,
                         "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": markdown},
+                        "message": {
+                            "role": "assistant",
+                            "content": rejected if rejected and len(captured) == 1 else markdown,
+                        },
                     }
                 ],
                 "usage": {"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32},
@@ -216,7 +223,17 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema(
     assert checkpoint is not None
     assert result.wait_ref is checkpoint.pending_wait is None
     assert not any(record.kind == "run.waiting" for record in store.records)
-    assert len(captured) == 1
+    assert len(captured) == (2 if rejected else 1)
+    if rejected:
+        repair = cast(list[dict[str, str]], captured[1]["messages"])[0]["content"]
+        assert rejected not in repair
+        if len(rejected) > 20_000:
+            assert "20001 characters" in repair and "20000 characters" in repair
+        else:
+            size = len(
+                json.dumps([{"kind": "text", "text": rejected}], ensure_ascii=False).encode()
+            )
+            assert f"{size} bytes" in repair and "65536 bytes" in repair
     wire_request = captured[0]
     messages = cast(list[dict[str, str]], wire_request["messages"])
     assert [message["role"] for message in messages] == ["system", "user"]
@@ -561,6 +578,22 @@ async def test_invalid_multi_call_dispatches_zero_tools_repairs_once_then_stops(
     assert isinstance(result, PublishedResponse)
     assert result.output.status is OrchestratorStatus.FAILED
     assert result.output.blocks[0].kind == "safe_error"
+
+
+@pytest.mark.asyncio
+async def test_aggregate_message_limit_stops_after_one_repair() -> None:
+    oversized = _answer_fixture("Report")
+    final = cast(dict[str, object], oversized["final"])
+    final["blocks"] = [{"kind": "text", "text": "x" * 10_001}] * 2
+    orch, value, scope, lease, gateway, _, _, _ = _make_harness(
+        responses=(oversized, oversized),
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    gateway.assert_complete()
+    assert "20002 characters" in str(gateway.step_requests[1].items[0].content)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.FAILED
+    assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
 
 
 @pytest.mark.asyncio

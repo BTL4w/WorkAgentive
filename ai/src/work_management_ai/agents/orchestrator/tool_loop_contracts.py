@@ -6,12 +6,40 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError
 from work_management_ai.runtime.contracts import (
     ActivityResponseBlock,
     ResponseBlock,
     TextResponseBlock,
 )
 from work_management_ai.runtime.tool_loop_contracts import WaitReference
+from work_management_ai.schemas.chat_limits import (
+    MAX_ASSISTANT_TEXT,
+    MAX_PUBLIC_PAYLOAD_BYTES,
+    message_text_size,
+    public_payload_bytes,
+)
+
+
+class MarkdownLimitError(ModelInvalidOutputError):
+    def __init__(self, actual: int, limit: int, unit: Literal["characters", "bytes"]) -> None:
+        super().__init__(
+            "Markdown exceeds publication limit", schema_issues=(("text", f"too_many_{unit}"),)
+        )
+        subject = "Markdown" if unit == "characters" else "Serialized UTF-8 message"
+        self.repair_hint = (
+            f"{subject} measured {actual} {unit}. Maximum allowed is {limit} {unit}. "
+            "Rewrite the answer more concisely in Markdown, preserving key findings and evidence."
+        )
+
+
+def validate_publication_limits(blocks: list[dict[str, object]]) -> None:
+    characters = message_text_size(blocks)
+    if characters > MAX_ASSISTANT_TEXT:
+        raise MarkdownLimitError(characters, MAX_ASSISTANT_TEXT, "characters")
+    size = public_payload_bytes(blocks)
+    if size > MAX_PUBLIC_PAYLOAD_BYTES:
+        raise MarkdownLimitError(size, MAX_PUBLIC_PAYLOAD_BYTES, "bytes")
 
 
 class _Contract(BaseModel):
@@ -48,7 +76,7 @@ class ModelFinalBlock(_Contract):
     )
     text: str | None = Field(
         default=None,
-        max_length=20_000,
+        max_length=MAX_ASSISTANT_TEXT,
         description=(
             "Visible answer text, evidence summary, or clarification question. "
             "Questions may contain at most 4,000 characters."
@@ -131,7 +159,9 @@ class ModelFinalResponse(_Contract):
     @classmethod
     def from_markdown(cls, text: str) -> Self:
         """Wrap a public answer for the existing publication and recovery contracts."""
-        if not text.strip() or len(text) > 8_000:
+        if len(text) > MAX_ASSISTANT_TEXT:
+            raise MarkdownLimitError(len(text), MAX_ASSISTANT_TEXT, "characters")
+        if not text.strip():
             raise ValueError("FINAL_ANSWER_TEXT_INVALID")
         return cls(
             outcome="ANSWER",

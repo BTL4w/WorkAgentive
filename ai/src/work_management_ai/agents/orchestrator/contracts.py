@@ -156,9 +156,21 @@ class ExecutionPlan(_ExecutionPlanFields[ExecutionStep]):
     schema_version: Literal["1.0"] = "1.0"
 
 
+_MAX_EXCERPT = 8_000
+
+
 class ConversationExcerpt(_StrictFrozenModel):
     role: Literal["USER", "ASSISTANT"]
-    text: str = Field(min_length=1, max_length=8_000)
+    text: str = Field(min_length=1, max_length=_MAX_EXCERPT)
+
+    @classmethod
+    def from_assistant(cls, text: str) -> Self:
+        if len(text) > _MAX_EXCERPT:
+            marker = "\n[… middle omitted …]\n"
+            keep = _MAX_EXCERPT - len(marker)
+            head = keep // 2
+            text = text[:head] + marker + text[-(keep - head) :]
+        return cls(role="ASSISTANT", text=text)
 
 
 class ActivePlanningContext(_StrictFrozenModel):

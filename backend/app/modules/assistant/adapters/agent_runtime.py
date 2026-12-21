@@ -1025,7 +1025,7 @@ class AssistantTurnExecutor:
             if text and role == "USER":
                 excerpts.append(ConversationExcerpt(role="USER", text=text))
             elif text and role == "ASSISTANT":
-                excerpts.append(ConversationExcerpt(role="ASSISTANT", text=text))
+                excerpts.append(ConversationExcerpt.from_assistant(text))
             if message.id == turn.user_message_id and role == "USER":
                 for block in message.content_blocks:
                     action = (

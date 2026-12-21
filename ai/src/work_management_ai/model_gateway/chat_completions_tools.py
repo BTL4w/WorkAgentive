@@ -699,6 +699,8 @@ class ChatCompletionsToolGateway:
             self._log_failure("unknown_tool" if error.code == "UNKNOWN_TOOL" else reason, usage)
             raise
         except ModelInvalidOutputError as error:
+            if error.usage is None:
+                error.usage = usage
             error.model_changed = model_changed
             if reason in ("tool_arguments", "final_arguments"):
                 reason = "duplicate_call_id"
