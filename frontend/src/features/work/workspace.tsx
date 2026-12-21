@@ -4,6 +4,9 @@ import { EvaluationStatus } from "@/features/evaluations/evaluation-status";
 import { EvidencePicker } from "@/features/daily-updates/evidence-picker";
 import { DailySummaryView } from "@/features/automations/daily-summary-view";
 import { DailySummarySettings } from "@/features/automations/daily-summary-settings";
+import { OpenRiskTask } from "../risk/open-task";
+import { ProjectViews } from "./project-views";
+import { targets, canMove } from "./project-model";
 import { RiskPanel } from "@/features/risk/risk-panel";
 import { NotificationList } from "@/features/risk/notification-list";
 import { ReportPanel } from "@/features/reports/report-panel";
@@ -39,7 +42,7 @@ import {
   createTask,
   listMyTasks,
   listProjects,
-  listTasks,
+  listProjectTasks,
   transitionTask,
   updateProject,
   updateTask,
@@ -122,7 +125,7 @@ export function WorkWorkspace({
   const [taskForm, setTaskForm] = useState<TaskFormState | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "ALL">("ALL");
   const [projectsPage, setProjectsPage] = useState(1);
-  const [tasksPage, setTasksPage] = useState(1);
+
   const [myTasksPage, setMyTasksPage] = useState(1);
   const [projectSection, setProjectSection] = useState<"tasks" | "plan" | "reports" | "projectTeam" | "automations">(linkedReportId ? "reports" : "tasks");
 
@@ -133,8 +136,8 @@ export function WorkWorkspace({
     enabled: view === "projects",
   });
   const projectTasks = useQuery({
-    queryKey: [...workQueryKey, "tasks", selectedProject?.id, tasksPage],
-    queryFn: () => listTasks(selectedProject?.id, tasksPage),
+    queryKey: [...workQueryKey, "tasks", selectedProject?.id],
+    queryFn: () => listProjectTasks(selectedProject!.id),
     enabled: view === "projects" && selectedProject !== null,
   });
   const myTasks = useQuery({
@@ -182,12 +185,26 @@ export function WorkWorkspace({
   function updateCachedTask(updated: Task) {
     const updatePage = (page: TaskPage | undefined) =>
       page
-        ? { ...page, items: page.items.map((item) => (item.id === updated.id ? updated : item)) }
+        ? { ...page, items: page.items.map((item) => (item.id === updated.id && item.version <= updated.version ? updated : item)) }
         : page;
     queryClient.setQueriesData<TaskPage>({ queryKey: [...workQueryKey, "tasks"] }, updatePage);
     queryClient.setQueriesData<TaskPage>({ queryKey: [...workQueryKey, "myTasks"] }, updatePage);
     void queryClient.invalidateQueries({ queryKey: [...workQueryKey, "myTasks"] });
-    setSelectedTask(updated);
+    void queryClient.invalidateQueries({ queryKey: [...workQueryKey, "risk", updated.id] });
+    setSelectedTask(current => current?.id === updated.id && current.version <= updated.version ? updated : current);
+  }
+
+  async function openRiskTask(id: string) {
+    const task = await getTask(id);
+    if (canManage) {
+      const project = await getProject(task.project_id);
+      setSelectedProject(project.data);
+      setProjectSection("tasks");
+    } else if (task.assignee?.membership_id !== actor.membership.id) {
+      throw new Error("Task no longer assigned");
+    }
+    setSelectedTask(task);
+    navigateWorkspace(canManage ? "projects" : "myTasks");
   }
 
   const pageTitle = assignmentMode
@@ -229,7 +246,7 @@ export function WorkWorkspace({
               setSelectedProject(project);
               setSelectedTask(null);
               setProjectSection("tasks");
-              setTasksPage(1);
+
               if (project && assignmentMode) {
                 navigateWorkspace("projects");
                 setTaskForm({ task: null });
@@ -243,7 +260,6 @@ export function WorkWorkspace({
             onRetryProjects={() => void projects.refetch()}
             onRetryTasks={() => void projectTasks.refetch()}
             onProjectsPage={setProjectsPage}
-            onTasksPage={setTasksPage}
             onTaskUpdated={updateCachedTask}
             onReloadTask={async () => {
               const refreshed = await projectTasks.refetch();
@@ -258,7 +274,7 @@ export function WorkWorkspace({
             initialReportId={linkedReportId ?? undefined}
           referenceVersionId={referenceVersionId ?? undefined}
           projectSection={projectSection}
-            onProjectSection={setProjectSection}
+            onProjectSection={section => { setSelectedTask(null); setProjectSection(section); }}
           />
         ) : (
           <>
@@ -295,6 +311,7 @@ export function WorkWorkspace({
 
   return (
     <>
+      <OpenRiskTask.Provider value={openRiskTask}>
       <AiAssistant
         actor={actor}
         workspaceName={workspaceName}
@@ -304,11 +321,7 @@ export function WorkWorkspace({
         workspaceTitle={pageTitle}
         workspaceListId={selectedProject?.id}
         showingTask={Boolean(selectedTask)}
-        workspaceContent={workspaceContent && <>{canManage && <NotificationList organizationId={actor.membership.organization_id} actorMembershipId={actor.membership.id} onOpenTask={async id => {
-          const task = await getTask(id);
-          const project = await getProject(task.project_id);
-          setSelectedProject(project.data); setSelectedTask(task); navigateWorkspace("projects");
-        }} />}{!canManage && <DailySummaryView organizationId={actor.membership.organization_id} membershipId={actor.membership.id}/>} {workspaceContent}</>}
+        workspaceContent={workspaceContent && <>{canManage && <NotificationList organizationId={actor.membership.organization_id} actorMembershipId={actor.membership.id} onOpenTask={openRiskTask} />}{!canManage && <DailySummaryView organizationId={actor.membership.organization_id} membershipId={actor.membership.id}/>} {workspaceContent}</>}
         onOpenAssistant={openAiAssistant}
         onContinueManually={openProjects}
         onOpenProjects={openProjects}
@@ -320,6 +333,7 @@ export function WorkWorkspace({
         logoutError={logoutError}
         onLogout={onLogout}
       />
+      </OpenRiskTask.Provider>
       {projectForm ? (
         <ProjectForm
           state={projectForm}
@@ -328,7 +342,9 @@ export function WorkWorkspace({
             queryClient.setQueriesData<ProjectPage>({ queryKey: [...workQueryKey, "projects"] }, (page) => page ? { ...page, items: page.items.map((item) => item.id === saved.id ? saved : item) } : page);
             void queryClient.invalidateQueries({ queryKey: [...workQueryKey, "projects"] });
             setSelectedProject(saved);
-            setTasksPage(1);
+            setSelectedTask(null);
+            setProjectSection("tasks");
+
             setProjectForm(null);
           }}
         />
@@ -361,7 +377,7 @@ function ProjectsView(props: {
   onEditTask: (task: Task) => void; onTaskUpdated: (task: Task) => void;
   onReloadTask: () => void | Promise<void>;
   onRetryProjects: () => void; onRetryTasks: () => void;
-  onProjectsPage: (page: number) => void; onTasksPage: (page: number) => void;
+  onProjectsPage: (page: number) => void;
   planningContext: PlanningContext;
   initialReportId?: string;
   referenceVersionId?: string;
@@ -369,10 +385,13 @@ function ProjectsView(props: {
   onProjectSection: (section: "tasks" | "plan" | "reports" | "projectTeam" | "automations") => void;
 }) {
   const t = useTranslations("work");
-  if (props.selectedTask) return <TaskDetail task={props.selectedTask} canEdit={props.canManage} onEdit={() => props.onEditTask(props.selectedTask!)} onUpdated={props.onTaskUpdated} onBack={() => props.onSelectTask(null)} onOpenTeam={() => { props.onSelectTask(null); props.onProjectSection("projectTeam"); }} onReloadTask={props.onReloadTask} planningContext={props.planningContext} tasks={props.tasks.items} />;
+  const move = useTaskTransition(props.planningContext, props.onTaskUpdated);
+  const detail = props.selectedTask ? <TaskDetail key={props.selectedTask.id} task={props.selectedTask} canEdit={props.canManage} onEdit={() => props.onEditTask(props.selectedTask!)} onUpdated={props.onTaskUpdated} onBack={() => props.onSelectTask(null)} onOpenTeam={() => { props.onSelectTask(null); props.onProjectSection("projectTeam"); }} onReloadTask={props.onReloadTask} planningContext={props.planningContext} tasks={props.tasks.items} /> : null;
+  if (detail && props.projectSection !== "tasks") return detail;
   if (props.selectedProject) {
     return (
-      <section className="work-view">
+      <section className="work-view project-page">
+        <div className="project-heading">
         <button className="text-button" type="button" onClick={() => props.onSelectProject(null)}>← {t("action.backToProjects")}</button>
         <div className="work-view-heading mt-5 flex flex-wrap items-start justify-between gap-4">
           <div><p className="eyebrow">{t("project.detailEyebrow")}</p><h2 className="page-title">{props.selectedProject.name}</h2><p className="mt-3 text-[var(--chat-muted)]">{props.selectedProject.description || t("common.noDescription")}</p></div>
@@ -385,7 +404,13 @@ function ProjectsView(props: {
           <button aria-selected={props.projectSection === "projectTeam"} className="secondary-button" role="tab" type="button" onClick={() => props.onProjectSection("projectTeam")}>{t("project.teamTab")}</button>
         {props.canManage ? <button aria-selected={props.projectSection === "automations"} className="secondary-button" role="tab" type="button" onClick={() => props.onProjectSection("automations")}>{t("project.automationTab")}</button> : null}
         </div>
-        {props.projectSection === "automations" && props.canManage ? <><DailySummarySettings projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} membershipId={props.planningContext.actorMembershipId}/><DailySummaryView projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} membershipId={props.planningContext.actorMembershipId}/></> : props.projectSection === "tasks" ? <><div className="mt-8 flex items-center justify-between"><h3 className="text-lg font-semibold">{t("task.sectionTitle")}</h3>{props.canManage ? <button className="primary-button" type="button" onClick={props.onNewTask}>{t("task.create")}</button> : null}</div>{!props.tasksLoading && !props.tasksError && props.tasks.items.length > 0 ? <TaskSummaryStrip tasks={props.tasks} /> : null}<TaskCards tasks={props.tasks} isLoading={props.tasksLoading} error={props.tasksError} onRetry={props.onRetryTasks} onSelect={props.onSelectTask} /><Pagination page={props.tasks} onPage={props.onTasksPage} /></> : props.projectSection === "reports" && props.canManage ? <ReportPanel initialReportId={props.initialReportId} referenceVersionId={props.referenceVersionId} projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} /> : props.projectSection === "plan" ? <><ProjectPlanPanel organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} canManage={props.planningContext.canManage} projectId={props.selectedProject.id} tasks={props.tasks.items} />{props.canManage ? <WeeklyProgressPanel organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} projectId={props.selectedProject.id} /> : null}</> : <div className="mt-8"><TeamPanel projectId={props.selectedProject.id} canManage={props.canManage} onOpenTask={props.onSelectTask} /></div>}
+        </div>
+        {props.projectSection === "automations" && props.canManage ? <><DailySummarySettings projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} membershipId={props.planningContext.actorMembershipId}/><DailySummaryView projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} membershipId={props.planningContext.actorMembershipId}/></> : props.projectSection === "tasks" ? <ProjectViews key={props.selectedProject.id} projectId={props.selectedProject.id}
+          context={props.planningContext} tasks={props.tasks.items} selected={props.selectedTask}
+          detail={detail} onSelect={props.onSelectTask} onCreate={props.onNewTask}
+          onMove={move.transition} busy={move.submitting}
+          notice={props.tasksLoading ? <Status text={t("common.loading")} /> : props.tasksError ? <ErrorState error={props.tasksError} onRetry={props.onRetryTasks}/> : move.error ? <p role="alert" className="error-message">{move.error} <button onClick={props.onRetryTasks}>{t("action.reload")}</button></p> : null}
+        /> : props.projectSection === "reports" && props.canManage ? <ReportPanel initialReportId={props.initialReportId} referenceVersionId={props.referenceVersionId} projectId={props.selectedProject.id} organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} /> : props.projectSection === "plan" ? <><ProjectPlanPanel organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} canManage={props.planningContext.canManage} projectId={props.selectedProject.id} tasks={props.tasks.items} />{props.canManage ? <WeeklyProgressPanel organizationId={props.planningContext.organizationId} actorMembershipId={props.planningContext.actorMembershipId} projectId={props.selectedProject.id} /> : null}</> : <div className="mt-8"><TeamPanel projectId={props.selectedProject.id} canManage={props.canManage} onOpenTask={props.onSelectTask} /></div>}
       </section>
     );
   }
@@ -503,20 +528,14 @@ function TaskForm({ state, projectId, queryScope, onClose, onSaved }: { state: T
   </Dialog>;
 }
 
-function TaskDetail({ task, canEdit, onEdit, onUpdated, onBack, onOpenTeam, onReloadTask, planningContext, tasks }: { task: Task; canEdit: boolean; onEdit: () => void; onUpdated: (task: Task) => void; onBack: () => void; onOpenTeam?: () => void; onReloadTask?: () => void | Promise<void>; planningContext: PlanningContext; tasks: Task[] }) {
+function useTaskTransition(planningContext: PlanningContext, onUpdated: (task: Task) => void) {
   const t = useTranslations("work");
-  const locale = useLocale();
   const attempt = useMutationAttempt();
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showCriteria, setShowCriteria] = useState(false);
-  const transitions: Record<TaskStatus, Array<{ target: TaskStatus; label: string }>> = {
-    TO_DO: [{ target: "IN_PROGRESS", label: t("task.start") }],
-    IN_PROGRESS: [{ target: "TO_DO", label: t("task.returnToDo") }, { target: "DONE", label: t("task.complete") }],
-    DONE: [{ target: "IN_PROGRESS", label: t("task.reopen") }],
-  };
-  async function transition(target: TaskStatus) {
+  async function transition(task: Task, target: TaskStatus) {
+    if (submitting || !canMove(task, planningContext) || !targets[task.status].includes(target) || target === "DONE") return;
     setSubmitting(true); setError(null);
     try {
       const payload = { taskId: task.id, target, version: task.version };
@@ -528,7 +547,15 @@ function TaskDetail({ task, canEdit, onEdit, onUpdated, onBack, onOpenTeam, onRe
       if (isDefinitiveMutationRejection(caught)) attempt.reset();
     } finally { setSubmitting(false); }
   }
-  return <section className="work-view work-detail"><button className="text-button" type="button" onClick={onBack}>← {t("action.back")}</button><div className="work-view-heading mt-6 flex flex-wrap items-start justify-between gap-4"><div><span className={`status-pill status-${task.status.toLowerCase()}`}>{t(`status.${task.status}`)}</span><h2 className="page-title mt-4">{task.title}</h2></div>{canEdit ? <button className="secondary-button" type="button" onClick={onEdit}>{t("task.edit")}</button> : null}</div><dl className="work-detail-grid mt-8 grid gap-5 sm:grid-cols-2"><Detail label={t("task.assignee")} value={task.assignee?.display_name ?? t("task.unassigned")} /><Detail label={t("task.dueDate")} value={task.due_date ? formatCalendarDate(task.due_date, locale) : t("task.noDueDate")} /><Detail label={t("task.description")} value={task.description || t("common.noDescription")} /></dl>{canEdit ? <TaskAssignmentControl task={task} onAssigned={onUpdated} onOpenTeam={onOpenTeam ?? onBack} onReloadTask={onReloadTask ?? onBack} /> : null}<div className="mt-8"><h3 className="font-semibold">{t("task.availableActions")}</h3><div className="mt-3 flex flex-wrap gap-3">{transitions[task.status].filter(item => item.target !== "DONE").map((item) => <button key={item.target} className="primary-button" disabled={submitting} type="button" onClick={() => transition(item.target)}>{item.label}</button>)}{task.status === "IN_PROGRESS" && <CompletionChecklist taskId={task.id} version={task.version} isEmployee={!canEdit} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} onCompleted={onUpdated} />}</div>{error ? <p className="error-message" role="alert">{error}</p> : null}</div><button className="secondary-button mt-8" type="button" aria-expanded={showCriteria} onClick={() => setShowCriteria((value) => !value)}>{t("task.acceptanceCriteria")}</button>{showCriteria ? <ProjectPlanPanel organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} canManage={planningContext.canManage} projectId={task.project_id} taskId={task.id} tasks={tasks.length ? tasks : [task]} /> : null}{canEdit && <RiskPanel key={task.id} taskId={task.id} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId}/>}{(canEdit || task.assignee?.membership_id === planningContext.actorMembershipId) && <BlockerPanel taskId={task.id} taskVersion={task.version} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId}/>}{task.assignee?.membership_id === planningContext.actorMembershipId ? <div id="daily-update-form"><DailyUpdateForm key={task.id} taskId={task.id} taskVersion={task.version} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} /></div> : null}</section>;
+  return {submitting,error,transition};
+}
+
+function TaskDetail({ task, canEdit, onEdit, onUpdated, onBack, onOpenTeam, onReloadTask, planningContext, tasks }: { task: Task; canEdit: boolean; onEdit: () => void; onUpdated: (task: Task) => void; onBack: () => void; onOpenTeam?: () => void; onReloadTask?: () => void | Promise<void>; planningContext: PlanningContext; tasks: Task[] }) {
+  const t = useTranslations("work");
+  const locale = useLocale();
+  const [showCriteria, setShowCriteria] = useState(false);
+  const {submitting,error,transition}=useTaskTransition(planningContext,onUpdated);
+  return <section className="work-view work-detail"><button className="text-button" type="button" onClick={onBack}>← {t("action.back")}</button><div className="work-view-heading mt-6 flex flex-wrap items-start justify-between gap-4"><div><span className={`status-pill status-${task.status.toLowerCase()}`}>{t(`status.${task.status}`)}</span><h2 className="page-title mt-4">{task.title}</h2></div>{canEdit ? <button className="secondary-button" type="button" onClick={onEdit}>{t("task.edit")}</button> : null}</div><dl className="work-detail-grid mt-8 grid gap-5 sm:grid-cols-2"><Detail label={t("task.assignee")} value={task.assignee?.display_name ?? t("task.unassigned")} /><Detail label={t("task.dueDate")} value={task.due_date ? formatCalendarDate(task.due_date, locale) : t("task.noDueDate")} /><Detail label={t("task.description")} value={task.description || t("common.noDescription")} /></dl>{canEdit ? <TaskAssignmentControl task={task} onAssigned={onUpdated} onOpenTeam={onOpenTeam ?? onBack} onReloadTask={onReloadTask ?? onBack} /> : null}{canMove(task,planningContext) && <div className="mt-8"><h3 className="font-semibold">{t("task.availableActions")}</h3><div className="mt-3 flex flex-wrap gap-3">{targets[task.status].filter(target => target !== "DONE").map((target) => <button key={target} className="primary-button" disabled={submitting} type="button" onClick={() => transition(task,target)}>{t(target === "TO_DO" ? "task.returnToDo" : task.status === "DONE" ? "task.reopen" : "task.start")}</button>)}{task.status === "IN_PROGRESS" && <CompletionChecklist taskId={task.id} version={task.version} isEmployee={!canEdit} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} onCompleted={onUpdated} />}</div>{error ? <p className="error-message" role="alert">{error}</p> : null}</div>}<button className="secondary-button mt-8" type="button" aria-expanded={showCriteria} onClick={() => setShowCriteria((value) => !value)}>{t("task.acceptanceCriteria")}</button>{showCriteria ? <ProjectPlanPanel organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} canManage={planningContext.canManage} projectId={task.project_id} taskId={task.id} tasks={tasks.length ? tasks : [task]} /> : null}{canEdit && <RiskPanel key={task.id} taskId={task.id} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId}/>}{(canEdit || task.assignee?.membership_id === planningContext.actorMembershipId) && <BlockerPanel taskId={task.id} taskVersion={task.version} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId}/>}{task.assignee?.membership_id === planningContext.actorMembershipId ? <div id="daily-update-form"><DailyUpdateForm key={task.id} taskId={task.id} taskVersion={task.version} organizationId={planningContext.organizationId} actorMembershipId={planningContext.actorMembershipId} /></div> : null}</section>;
 }
 
 function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {

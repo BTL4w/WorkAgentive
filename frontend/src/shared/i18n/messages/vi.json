@@ -319,6 +319,30 @@
     "logoutError": "Không thể đăng xuất. Vui lòng thử lại."
   },
   "work": {
+    "views": {
+      "search": "Tìm việc…",
+      "everyone": "Tất cả thành viên",
+      "overdue": "Quá hạn",
+      "move": "Chuyển trạng thái · {title}",
+      "wait": "Chờ {count}",
+      "after": "Sau {count}",
+      "links": "Liên kết",
+      "missing": "Chưa đủ dữ liệu phụ thuộc.",
+      "status": "Trạng thái",
+      "range": "Thanh thể hiện đầu tuần kế hoạch đến hạn chót. Số giờ là ước tính riêng.",
+      "noWeeks": "Chưa có dữ liệu tuần kế hoạch",
+      "noResults": "Không có việc phù hợp.",
+      "focus": "Chọn công việc",
+      "open": "Mở chi tiết",
+      "all": "Toàn dự án",
+      "near": "Trước và sau",
+      "summary": "Toàn dự án · {tasks} việc · {links} liên kết từ việc trước đến việc sau",
+      "before": "Việc trước",
+      "next": "Việc sau",
+      "noStart": "Chưa rõ tuần",
+      "noEnd": "Chưa có hạn",
+      "invalid": "Hạn trước tuần kế hoạch"
+    },
     "product": "WorkAgentive",
     "summary": {
       "totalProjects": "Dự án",
@@ -635,12 +659,20 @@
     "bounded": "Tóm tắt số liệu đã chụp. Mở báo cáo để xem toàn bộ số liệu và nguồn.",
     "unknown": "Chưa rõ",
     "metrics": {
-      "tasks.status.total_count": "Tổng công việc",
-      "tasks.status.done_count": "Hoàn thành",
-      "tasks.status.in_progress_count": "Đang thực hiện",
-      "tasks.status.to_do_count": "Chưa thực hiện",
-      "progress.observation_coverage": "Mức bao phủ tiến độ",
-      "blockers.open_count": "Vướng mắc đang mở"
+      "tasks": {
+        "status": {
+          "total_count": "Tổng công việc",
+          "done_count": "Hoàn thành",
+          "in_progress_count": "Đang thực hiện",
+          "to_do_count": "Chưa thực hiện"
+        }
+      },
+      "progress": {
+        "observation_coverage": "Mức bao phủ tiến độ"
+      },
+      "blockers": {
+        "open_count": "Vướng mắc đang mở"
+      }
     },
     "timeBasis": {
       "AT_CAPTURE": "Tại thời điểm chụp",
@@ -1193,9 +1225,9 @@
         "UNAVAILABLE": "Chưa thể đánh giá"
       },
       "bands": {
-        "LOW": "Rủi ro thấp",
-        "MEDIUM": "Rủi ro trung bình",
-        "HIGH": "Rủi ro cao"
+        "LOW": "Ưu tiên thấp",
+        "MEDIUM": "Ưu tiên vừa",
+        "HIGH": "Ưu tiên cao"
       },
       "fields": {
         "title": "Công việc",

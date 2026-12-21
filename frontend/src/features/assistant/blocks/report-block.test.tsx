@@ -9,6 +9,7 @@ const card={kind:"report" as const,context_run_id:id,project_id:id,project_label
 it("shows exact report reference, explicit period, facts, sources and review link",()=>{
  render(<NextIntlClientProvider locale="en" messages={messages}><ReportBlock block={card} canManage/></NextIntlClientProvider>);
  expect(screen.getByText("Conference 2026")).toBeInTheDocument();
+ expect(screen.getByText("Total tasks")).toBeInTheDocument();
  expect(screen.getByText("12")).toBeInTheDocument();
  expect(screen.getByRole("link",{name:"Open report"})).toHaveAttribute("href",card.href);
  expect(screen.getByText(/2026-10-05/)).toBeInTheDocument();

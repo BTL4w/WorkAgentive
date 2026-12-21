@@ -173,3 +173,5 @@
     font-size: 1.5rem;
   }
 }
+.header > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sources small { overflow-wrap: anywhere; }

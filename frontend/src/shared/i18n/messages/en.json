@@ -319,6 +319,30 @@
     "logoutError": "We could not sign you out. Please try again."
   },
   "work": {
+    "views": {
+      "search": "Search tasks…",
+      "everyone": "All members",
+      "overdue": "Overdue",
+      "move": "Move task · {title}",
+      "wait": "Waiting · {count}",
+      "after": "Next · {count}",
+      "links": "Links",
+      "missing": "Dependency data incomplete.",
+      "status": "Status",
+      "range": "Bars run from the start of the planned week to the deadline. Hours are separate effort estimates.",
+      "noWeeks": "Planning week unavailable",
+      "noResults": "No matching tasks.",
+      "focus": "Choose task",
+      "open": "Open details",
+      "all": "Full project",
+      "near": "Direct links",
+      "summary": "Entire project · {tasks} tasks · {links} links from predecessor to successor",
+      "before": "Predecessors",
+      "next": "Successors",
+      "noStart": "Week unknown",
+      "noEnd": "No deadline",
+      "invalid": "Due before planned week"
+    },
     "product": "WorkAgentive",
     "summary": {
       "totalProjects": "Projects",
@@ -635,12 +659,20 @@
     "bounded": "Summary of the captured metrics. Open the report for all metrics and sources.",
     "unknown": "Unknown",
     "metrics": {
-      "tasks.status.total_count": "Total tasks",
-      "tasks.status.done_count": "Done",
-      "tasks.status.in_progress_count": "In progress",
-      "tasks.status.to_do_count": "To do",
-      "progress.observation_coverage": "Progress coverage",
-      "blockers.open_count": "Open blockers"
+      "tasks": {
+        "status": {
+          "total_count": "Total tasks",
+          "done_count": "Done",
+          "in_progress_count": "In progress",
+          "to_do_count": "To do"
+        }
+      },
+      "progress": {
+        "observation_coverage": "Progress coverage"
+      },
+      "blockers": {
+        "open_count": "Open blockers"
+      }
     },
     "timeBasis": {
       "AT_CAPTURE": "At capture",
@@ -1193,9 +1225,9 @@
         "UNAVAILABLE": "Assessment unavailable"
       },
       "bands": {
-        "LOW": "Low risk",
-        "MEDIUM": "Medium risk",
-        "HIGH": "High risk"
+        "LOW": "Low priority",
+        "MEDIUM": "Medium priority",
+        "HIGH": "High priority"
       },
       "fields": {
         "title": "Work",

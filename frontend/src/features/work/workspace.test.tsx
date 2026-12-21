@@ -258,7 +258,7 @@ describe("WorkWorkspace", () => {
     fireEvent.change(screen.getByLabelText("Tuần dự án"), { target: { value: projectWeek.id } });
     fireEvent.click(screen.getByRole("button", { name: "Lưu task" }));
 
-    fireEvent.click(await screen.findByText(task.title));
+    await screen.findByRole("heading", { name: task.title });
     const taskCard = screen.getByRole("heading", { name: task.title }).closest("section")!;
     fireEvent.click(within(taskCard).getByRole("button", { name: "Giao task" }));
     fireEvent.change(await within(taskCard).findByLabelText("Thành viên dự án"), { target: { value: employeeId } });
@@ -582,6 +582,33 @@ describe("WorkWorkspace", () => {
     expect(screen.getByRole("button", { name: "Tạo yêu cầu từ task" })).toBeEnabled();
     expect(requests).toContain(`/api/v1/projects/${project.id}/team-requirements`);
     expect(container.querySelectorAll("aside")).toHaveLength(1);
+  });
+
+  it("uses every task page, preserves filters and distinguishes missing links", async () => {
+    const second = { ...task, id: employeeId, title: "Verify contract", status: "DONE" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return response(page([project]));
+      if (path.startsWith("/api/v1/tasks?")) {
+        const index = Number(new URL(path, "http://test").searchParams.get("page"));
+        return response({items:[index === 1 ? task : second], page:index, page_size:1,total:2});
+      }
+      if (path.startsWith("/api/v1/task-dependencies?")) return response({},403);
+      throw new Error(path);
+    }));
+    renderWithAppProviders(<WorkWorkspace actor={managerActor} />);
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(project.name) }));
+    expect(await screen.findByText(second.title)).toBeVisible();
+    expect(await screen.findByText(/Chưa đủ dữ liệu phụ thuộc/)).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox"),{target:{value:"Verify"}});
+    expect(screen.queryByText(task.title)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"List"}));
+    expect(screen.getByText(second.title)).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Quá hạn"));
+    expect(screen.queryByText(second.title)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Board"}));
+    expect(screen.getByText(second.title)).toBeVisible();
+    expect(screen.getByText("1/2 Done")).toBeVisible();
   });
 
   it("offers the explicit Project Team assignment action from a Manager Task card", async () => {

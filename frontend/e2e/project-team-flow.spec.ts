@@ -32,7 +32,7 @@ test("Team approval leaves Tasks unassigned until an explicit Manager assignment
   await page.getByLabel("Kỹ năng cần thiết, mỗi dòng một mục").fill("Manual Testing");
   await page.getByLabel("Số giờ công ước tính").fill("8");
   await page.getByRole("button", { name: "Lưu task" }).click();
-  await expect(page.getByText("Chưa giao")).toBeVisible();
+  await expect(page.locator(".work-detail").getByText("Chưa giao")).toBeVisible();
   await page.getByRole("button", { name: "← Quay lại" }).click();
 
   const projectResponse = await page.request.get("/api/v1/projects");

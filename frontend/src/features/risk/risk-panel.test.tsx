@@ -14,8 +14,8 @@ it("shows the exact AI score, cited facts, advice and separate human disposition
  expect(await screen.findByText("83 / 100")).toBeInTheDocument();
  expect(screen.getByText("Delivery needs review")).toBeInTheDocument();
  expect(screen.getByText("Discuss delivery date")).toBeInTheDocument();
- fireEvent.click(screen.getByText("task:1"));
- expect(screen.getByText(/Prepare shipment/)).toBeInTheDocument();
+ fireEvent.click(screen.getByText("Task · Prepare shipment"));
+ expect(screen.getByText("task:1")).toBeVisible();
  fireEvent.change(screen.getByLabelText("Review reason"), { target: { value: "Supplier confirmed" } });
  fireEvent.change(screen.getByLabelText("Manager disposition"), { target: { value: "ACCEPTED_EXPLANATION" } });
  fireEvent.click(screen.getByRole("button", { name: "Record review" }));

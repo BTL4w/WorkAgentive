@@ -129,7 +129,7 @@ export async function getProjectPlanBundle(projectId: string): Promise<ProjectPl
     allPages("goals", { project_id: projectId }, goalPageSchema),
     allPages("milestones", { project_id: projectId }, milestonePageSchema),
     allPages(`projects/${projectId}/weeks`, {}, projectWeekPageSchema).catch(() => []),
-    allPages("task-dependencies", { project_id: projectId }, dependencyPageSchema),
+    listProjectDependencies(projectId),
     allPages<Task>("tasks", { project_id: projectId }, taskPageSchema),
   ]);
   const criteriaByTask = await Promise.all(
@@ -145,6 +145,10 @@ export async function getProjectPlanBundle(projectId: string): Promise<ProjectPl
     },
     tasks,
   };
+}
+
+export function listProjectDependencies(projectId: string) {
+  return allPages("task-dependencies", { project_id: projectId }, dependencyPageSchema);
 }
 
 export function listProjectWeeks(projectId: string): Promise<ProjectWeek[]> {

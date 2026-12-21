@@ -31,3 +31,14 @@ it("shows own-work scope and unknown score without fabricating zero",()=>{
  expect(screen.queryByText("92")).not.toBeInTheDocument();
  expect(screen.getByText("Unknown")).toBeInTheDocument();
 });
+
+it("keeps a real zero and hides an obsolete score with an explicit stale label",()=>{
+ const card=(state:"READY"|"STALE")=><NextIntlClientProvider locale="en" messages={messages}>
+  <RiskBlock block={{...block,content:{...block.content,score:"0",band:"LOW",state}}}/>
+ </NextIntlClientProvider>;
+ const {rerender}=render(card("READY"));
+ expect(screen.getByText("0")).toBeInTheDocument();
+ rerender(card("STALE"));
+ expect(screen.queryByText("0")).not.toBeInTheDocument();
+ expect(screen.getByText(messages.risk.chat.states.STALE)).toBeVisible();
+});

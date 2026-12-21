@@ -39,5 +39,10 @@ test("Manager asks about saved risk and receives a grounded card without changin
  const after=await (await page.request.get(`/api/v1/risks?task_id=${task.id}`)).json();
  expect(after.id).toBe(before.id);
  expect(after.judgment.score).toBe(before.judgment.score);
+ await card.getByRole("button", {name:"Mở công việc"}).click();
+ await expect(page.locator(".work-detail").getByRole("heading", {name:task.title})).toBeVisible();
+ await expect(page.getByText("83 / 100", {exact:true})).toBeVisible();
+ await page.goBack();
+ await expect(card).toBeVisible();
  expect((await (await page.request.get(`/api/v1/tasks/${task.id}`)).json()).version).toBe(task.version);
 });

@@ -158,3 +158,17 @@ export function assignTask(
 export function getTask(taskId: string) {
   return requestJson(`/api/v1/tasks/${taskId}`, { schema: taskSchema });
 }
+
+export async function listProjectTasks(projectId: string) {
+  const first = await listTasks(projectId);
+  const items = [...first.items];
+  for (let page = 2; items.length < first.total; page++) {
+    const next = await listTasks(projectId, page);
+    if (next.page !== page || !next.items.length || next.total !== first.total)
+      throw new Error("Project task list changed during pagination");
+    items.push(...next.items);
+  }
+  if (new Set(items.map(task => task.id)).size !== first.total)
+    throw new Error("Inconsistent project task pages");
+  return { ...first, items, page_size: items.length };
+}
