@@ -2,6 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { reportChatCases } from "./e2e/fixtures/report-chat";
 
+// API, worker and seed scripts must compute the same Risk snapshot across restarts.
+process.env.APP_REPORTING_TIMEZONE ??= "Asia/Ho_Chi_Minh";
+
 const run = (process.env.REPORT_CHAT_RUN ??= crypto.randomUUID());
 const responses = Object.fromEntries(reportChatCases(run).flatMap((item) => Object.entries(item.responses)));
 
@@ -35,7 +38,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "cd ../backend && APP_DATABASE_URL=postgresql+psycopg://work_management:work_management@localhost:5432/work_management_e2e uv run fastapi run app/main.py --host 127.0.0.1 --port 8100 --no-proxy-headers",
+      command: "cd ../backend && APP_DATABASE_URL=postgresql+psycopg://work_management:work_management@localhost:5432/work_management_e2e uv run python -m fastapi run app/main.py --host 127.0.0.1 --port 8100 --no-proxy-headers",
       url: "http://127.0.0.1:8100/openapi.json",
       reuseExistingServer: false,
       timeout: 120_000,

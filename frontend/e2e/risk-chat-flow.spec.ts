@@ -36,6 +36,9 @@ test("Manager asks about saved risk and receives a grounded card without changin
  const snapshot=await (await page.request.get(`/api/v1/ai/conversations/${conversationId}`)).json();
  const blocks=snapshot.messages.flatMap((message:{content_blocks:Array<{kind:string;content?:{score:string}}>})=>message.content_blocks);
  expect(blocks.filter((block:{kind:string})=>block.kind==="risk")).toHaveLength(1);
+ const risk = blocks.find((block:{kind:string})=>block.kind==="risk");
+ expect(risk.content.permitted_sources.find((fact:{kind:string})=>fact.kind==="TASK").values.timezone)
+   .toBe(process.env.APP_REPORTING_TIMEZONE);
  const after=await (await page.request.get(`/api/v1/risks?task_id=${task.id}`)).json();
  expect(after.id).toBe(before.id);
  expect(after.judgment.score).toBe(before.judgment.score);
