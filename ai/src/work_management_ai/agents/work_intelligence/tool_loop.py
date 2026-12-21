@@ -96,6 +96,7 @@ from work_management_ai.runtime.run_budget import (
 from work_management_ai.runtime.specialist_skills import render_skill_blocks
 from work_management_ai.runtime.specialist_tool_loop import (
     ReadBatchBudget,
+    ReadBatchRepair,
     SpecialistLoopStop,
     SpecialistRepairRequired,
     SpecialistToolLoop,
@@ -148,7 +149,9 @@ class InvestigationUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     assessment: Literal["START", "ADVANCED", "NO_GAIN"]
-    source_call_id: str | None = Field(max_length=128)
+    source_call_id: str | None = Field(
+        max_length=128, description="Copy a current source_ref for ADVANCED. Otherwise use null."
+    )
     unresolved: str = Field(min_length=1, max_length=240)
     expected_gain: str = Field(min_length=1, max_length=240)
 
@@ -349,8 +352,11 @@ class WorkInvestigation:
             GOAL_WORK_VERSION,
         )
         self.goal_reads = manifest.agent.version == GOAL_WORK_VERSION
-        self.latest_sources: set[str] = set()
-        self.batch_sources: set[str] = set()
+        # Scoped to this child. Only successful observations are offered on the next step.
+        self.latest_sources: dict[str, str] = {}
+        self.batch_sources: dict[str, str] = {}
+        self.pending_refs: dict[str, str] = {}
+        self.had_success = False
         self.batches = 0
         self.unproductive = 0
         self.policy = manifest.runtime.work_reads
@@ -684,6 +690,11 @@ class WorkInvestigation:
                     requested=1,
                 ),
             )
+        if repair_hint == "WORK_SOURCE_INVALID":
+            repair_hint += (
+                " No reads ran for the rejected group. Follow the current assessment options "
+                "and source_ref list. Resubmit only needed reads or finish from verified data."
+            )
         if repair_hint == "TOOL_BATCH":
             repair_hint += (
                 " No reads ran. Choose a smaller group within the available slots if tools "
@@ -738,11 +749,9 @@ class WorkInvestigation:
                     if t.input_contract is not None
                 )
                 guidance += (
-                    " For each read, supply investigation with a brief unresolved question "
-                    "and expected_gain for the user's objective. Use START only before any "
-                    "reads, NO_GAIN if the last batch did not advance the objective, or "
-                    "ADVANCED with source_call_id of a successful relevant last-batch read. "
-                    "Otherwise set source_call_id to null. New rows alone are insufficient. "
+                    " For each read, give the unresolved question and expected_gain. "
+                    + self._assessment_guidance()
+                    + " New rows alone are insufficient. "
                     "Finish if further reads would not change the answer."
                     f" Soft limit {self.policy.initial}, available slots: {remaining}."
                     " Crossing the soft limit requires ADVANCED and verified progress."
@@ -1137,6 +1146,18 @@ class WorkInvestigation:
         if stop is not None:
             raise SpecialistLoopStop("WORK_MODEL_BUDGET_EXHAUSTED", budget_stop=stop)
 
+    def _assessment_guidance(self) -> str:
+        if not self.had_success:
+            return "No successful reads yet. Use START with source_call_id=null."
+        if not self.latest_sources:
+            return "Last group had no successful reads. Use NO_GAIN with source_call_id=null."
+        refs = ", ".join(sorted(self.latest_sources))
+        return (
+            "If the last group advanced the objective, use ADVANCED and copy one relevant "
+            f"source_ref into source_call_id. Allowed source_ref values: {refs}. "
+            "Otherwise use NO_GAIN with source_call_id=null."
+        )
+
     def _read_limit(self) -> int:
         if not self.policy or self.progress:
             return self.max_calls
@@ -1167,7 +1188,10 @@ class WorkInvestigation:
         completed = scopes - self.verified_scopes
         self.verified_scopes.update(completed)
         self.batches += 1
-        self.latest_sources, self.batch_sources = self.batch_sources, set()
+        if self.goal_reads:
+            self.latest_sources, self.batch_sources = self.batch_sources, {}
+            self.had_success |= bool(self.latest_sources)
+            self.pending_refs.clear()
         self.progress = bool(new_ids or completed)
         self.stalled_batches = 0 if self.progress else self.stalled_batches + 1
         self.read_window = max(self.read_window, self.calls + self._verification_slots())
@@ -1189,7 +1213,7 @@ class WorkInvestigation:
             raise SpecialistLoopStop("NO_PROGRESS")
         return charged
 
-    def _read_batch_budget(self, calls: tuple[ToolCall, ...]) -> ReadBatchBudget:
+    def _read_batch_budget(self, calls: tuple[ToolCall, ...]) -> ReadBatchBudget | ReadBatchRepair:
         self.last_calls = self.calls
         if self.goal_reads and calls and self.policy:
             updates = [
@@ -1197,12 +1221,16 @@ class WorkInvestigation:
             ]
             advanced = all(u.assessment == "ADVANCED" for u in updates)
             for update in updates:
-                if (update.assessment == "START") != (self.batches == 0) or (
-                    update.source_call_id not in self.latest_sources
-                    if update.assessment == "ADVANCED"
-                    else update.source_call_id is not None
-                ):
-                    raise SpecialistLoopStop("WORK_EVIDENCE_INCOMPLETE")
+                if update.assessment == "ADVANCED":
+                    valid = update.source_call_id in self.latest_sources
+                else:
+                    expected = "NO_GAIN" if self.had_success else "START"
+                    valid = update.assessment == expected and update.source_call_id is None
+                if not valid:
+                    # A corrected read still needs a separate final model step.
+                    if self.attempts + 1 >= self.max_steps:
+                        raise SpecialistLoopStop("WORK_SOURCE_INVALID")
+                    return ReadBatchRepair("WORK_SOURCE_INVALID")
             if self.batches and (not advanced or not self.progress):
                 if self.unproductive + 1 >= self.policy.stall_limit:
                     raise SpecialistLoopStop("NO_PROGRESS")
@@ -1218,8 +1246,13 @@ class WorkInvestigation:
         )
 
     async def stage_calls(self, step: int, calls: tuple[ToolCall, ...]) -> None:
-        if self.goal_reads and self.batches:
-            self.unproductive = 0 if self.progress else self.unproductive + 1
+        if self.goal_reads:
+            # Allocate by proposal order before concurrent execution, never completion order.
+            self.pending_refs = {
+                call.call_id: f"R{self.batches + 1}.{index}" for index, call in enumerate(calls, 1)
+            }
+            if self.batches:
+                self.unproductive = 0 if self.progress else self.unproductive + 1
         if self.live:
             # Count logical proposals separately. Only legacy Work uses the
             # staged count as a budget charge for pre-dispatch rejections.
@@ -1414,12 +1447,15 @@ class WorkInvestigation:
                 or (tool_id == "work.read_my_tasks" and len(ids) == filters.get("limit")),
             )
             self.pages.append((page, ids))
+        content: dict[str, JsonValue] = {
+            "status": "SUCCEEDED",
+            "untrusted_data": envelope.model_dump(mode="json"),
+        }
         if self.goal_reads:
-            self.batch_sources.add(call.call_id)
-        return ToolObservation(
-            content={"status": "SUCCEEDED", "untrusted_data": envelope.model_dump(mode="json")},
-            succeeded=True,
-        )
+            ref = self.pending_refs[call.call_id]
+            self.batch_sources[ref] = call.call_id
+            content["source_ref"] = ref
+        return ToolObservation(content=content, succeeded=True)
 
     def _recall_targets(self) -> set[tuple[str, str]]:
         # Never widen a task-specific handoff to all observations of its project.
@@ -1990,6 +2026,7 @@ class WorkInvestigation:
             and stop
             in {
                 "WORK_EVIDENCE_INCOMPLETE",
+                "WORK_SOURCE_INVALID",
                 "WORK_MODEL_BUDGET_EXHAUSTED",
                 "BUDGET_EXHAUSTED",
                 "WORK_TOOL_BUDGET_EXHAUSTED",

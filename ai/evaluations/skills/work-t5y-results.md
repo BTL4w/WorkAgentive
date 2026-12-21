@@ -8,11 +8,18 @@ Mốc so sánh là commit `8645463` trên `main` với [T5.x](work-t5x-results.m
 - Cho phép tối đa 7 lượt model của Work 1.7, gồm tối đa 6 lượt đề xuất và một lượt kết luận. Mỗi lượt đề xuất tối đa 4 lệnh, chạy tối đa 2 đồng thời. Giới hạn thời gian 90 giây, token và tổng số lượt model của run giữ nguyên. Lỗi, sửa đề xuất và retry có thể làm giảm số lần đọc thực tế.
 - Ngưỡng mềm tính cả lượt xác minh đã dự phòng. Với 2 lượt đọc dự án và 9 lượt đọc Risk, chi phí đã cam kết là 20 vì còn 9 lượt xác minh. Đọc và xác minh task thứ 10 cần thêm 2 lượt.
 
-## Quyết định tiếp tục
+## T5.y.1 · Sửa tham chiếu khi đọc tiếp
 
-Trong [vòng lặp Work](../../src/work_management_ai/agents/work_intelligence/tool_loop.py), mỗi lệnh đọc của 1.7 kèm trường `investigation`. Model nêu câu hỏi chưa giải quyết, thông tin dự kiến thu được và đánh giá nhóm trước. `START` chỉ dùng ở nhóm đầu. `ADVANCED` cần ID của lệnh thành công trong nhóm gần nhất. `NO_GAIN` cho phép đổi hướng trong ngưỡng. Khi đã chạm 20, muốn đọc thêm phải có cả đánh giá tích cực và tiến triển do runtime quan sát qua tài nguyên, phiên bản hoặc độ phủ. Model có thể kết luận sớm ở bất kỳ lượt nào.
+[Lần chạy live trước sửa](work-1.7-sao-mai-live-563f65c.md) ghi nhận 14 nhóm bị chặn ở bước kiểm tra tham chiếu trong 9 run có log chi tiết. Trong 12 nhóm, runtime đã xác nhận có tiến triển ở nhóm trước. Bản sửa áp dụng cho Work 1.7 trong release v4. Khi đối chiếu phiên bản, cần ghi cả commit vì manifest và trần ngân sách giữ nguyên.
 
-Runtime bỏ metadata đánh giá trước khi nhận diện lệnh trùng và gọi backend. Thay đổi lý do đọc không tạo lệnh mới. Hai nhóm không có tiến triển dữ liệu liên tiếp hoặc hai đánh giá không tiến triển liên tiếp sẽ dừng. Nguồn viện dẫn không hợp lệ bị từ chối. Runtime kiểm tra được nguồn thành công và tiến triển của cả nhóm. Model vẫn có thể đánh giá sai mức độ liên quan của một nguồn có thật. Chưa có đánh giá chất lượng bằng model live.
+[Work](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) cấp mã ngắn theo nhóm và thứ tự lệnh sau khi loại trùng. Ví dụ `R1.2` là lệnh thứ hai trong nhóm đầu. Runtime gán thứ tự trước khi chạy song song. Chỉ kết quả thành công có `source_ref` bên cạnh `untrusted_data`. Runtime giữ ánh xạ mã sang ID lệnh trong child hiện tại. Mã chỉ dùng để đánh giá nhóm gần nhất, không cấp quyền truy cập tài nguyên và không thay thế ID bằng chứng khi trả lời.
+
+- Khi chưa có lần đọc thành công, dùng `START` với `source_call_id=null`. Trạng thái này vẫn hợp lệ sau nhóm đầu bị chặn cục bộ.
+- Khi nhóm vừa rồi giúp giải quyết mục tiêu, dùng `ADVANCED` và chép một mã `source_ref` từ danh sách runtime cung cấp vào trường `source_call_id`. Không dùng ID của nhà cung cấp. Khi không có tiến triển sau khi đã đọc thành công, dùng `NO_GAIN` với giá trị null. Nếu nhóm gần nhất không có kết quả thành công, không được dẫn nguồn của nhóm cũ.
+- Trước khi thực thi, runtime kiểm tra mọi lệnh mới. Một tham chiếu sai chặn cả nhóm. [Vòng lặp](../../src/work_management_ai/runtime/specialist_tool_loop.py) cho phép sửa một lần nếu còn ngân sách sửa và còn đủ lượt để đọc rồi kết luận. Đề xuất sai không tạo lượt đọc, không thay nhóm nguồn đang có và không được thêm vào lịch sử. Lượt model vẫn tính phí. Quyền được kiểm tra lại khi chuẩn bị lượt sửa. Hết lượt sửa hoặc không còn đủ lượt model sẽ dừng với `WORK_SOURCE_INVALID`.
+- Runtime bỏ thông tin đánh giá trước khi phát hiện lệnh trùng và gọi backend. Ngưỡng 20 vẫn cần cả đánh giá tích cực và tiến triển thực về tài nguyên, phiên bản hoặc độ phủ. Mã hợp lệ không chứng minh model đánh giá đúng mức độ liên quan của dữ liệu.
+
+[Kiểm thử ngoại tuyến](../../tests/test_work_live.py) bao gồm nhóm có một lệnh sai, thiếu mã, dùng ID gốc, mã hết hạn, lặp START, nhóm chỉ bị từ chối tại chỗ, nhóm thành công một phần, quyền bị thu hồi và giới hạn sửa dùng chung. Kết quả live của commit `563f65c` chỉ là mốc trước sửa. Chưa chạy lại với nhà cung cấp cho T5.y.1.
 
 ## Đối chứng
 

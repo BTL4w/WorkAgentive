@@ -4,7 +4,7 @@ import json
 from itertools import pairwise
 from typing import Any, cast
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 
@@ -1061,9 +1061,8 @@ async def test_goal_reads_soft_limit_and_verified_extension(scenario: str) -> No
     steps: list[dict[str, object]] = [
         {"tool_calls": [goal_call(t, t, project, None, "START") for t in sources]}
     ]
-    previous = tasks
-    for group in ((0, 1), (2, 3), (4, 5), (6, 7, 8), (9,)):
-        source: str | None = previous
+    for batch, group in enumerate(((0, 1), (2, 3), (4, 5), (6, 7, 8), (9,)), 1):
+        source: str | None = f"R{batch}.1"
         assessment = "ADVANCED"
         if group == (9,):
             if scenario == "limited":
@@ -1087,12 +1086,11 @@ async def test_goal_reads_soft_limit_and_verified_extension(scenario: str) -> No
                 ]
             }
         )
-        previous = f"r{group[0]}"
     model = gateway(*steps, final(*sources, risk))
     result = await loop.run(model)
     if scenario in ("invented", "unrelated"):
         assert result.stop_reason == (
-            "WORK_EVIDENCE_INCOMPLETE" if scenario == "invented" else "NO_PROGRESS"
+            "WORK_SOURCE_INVALID" if scenario == "invented" else "NO_PROGRESS"
         ), result.stop_reason
         assert len(reads.requests) == 11 and not result.evidence
     else:
@@ -1144,3 +1142,166 @@ async def test_goal_reads_can_finish_after_one_useful_read() -> None:
     result = await loop.run(model)
     assert result.status == AgentRunStatus.COMPLETED
     assert (result.model_attempts_used, result.tool_calls_used) == (2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("assessment", "source"),
+    [("ADVANCED", "provider-id"), ("ADVANCED", None), ("ADVANCED", "R1.3"), ("START", None)],
+)
+async def test_goal_reads_repair_invalid_reference_before_dispatch(
+    assessment: str, source: str | None
+) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks, edges, blockers = (
+        "work__read_project_tasks",
+        "work__read_project_dependencies",
+        "work__read_project_blockers",
+    )
+    project = {"project_id": str(reads.records.project.resource_id)}
+    model = gateway(
+        {"tool_call": goal_call(tasks, "provider-id", project, None, "START")},
+        {
+            "tool_calls": [
+                goal_call(edges, "rejected-edge", project, "R1.1"),
+                goal_call(blockers, "rejected-blocker", project, source, assessment),
+            ]
+        },
+        {
+            "tool_calls": [
+                goal_call(edges, "edge", project, "R1.1"),
+                goal_call(blockers, "blocker", project, "R1.1"),
+            ]
+        },
+        final(tasks, edges, blockers),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+    assert (result.model_attempts_used, result.tool_calls_used) == (4, 3)
+    assert sorted(x.call_id for x in reads.requests) == sorted(
+        str(uuid5(loop.run_id, name)) for name in ("provider-id", "edge", "blocker")
+    )
+    assert loop.latest_sources == {"R2.1": "edge", "R2.2": "blocker"}
+    repair = model.step_requests[2]
+    assert "WORK_SOURCE_INVALID" in str(repair.items)
+    assert "Allowed source_ref values: R1.1." in str(repair.items)
+    assert "rejected-edge" not in str(repair.items)
+    results = [item.content for item in repair.items if item.kind == "tool_result"]
+    assert len(results) == 1 and isinstance(results[0], dict) and results[0]["source_ref"] == "R1.1"
+    assert all("investigation" not in x.typed_input for x in reads.requests)
+
+
+@pytest.mark.asyncio
+async def test_goal_reads_expire_previous_refs_and_stop_after_one_repair() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    project = {"project_id": str(reads.records.project.resource_id)}
+    tasks, edges, blockers = (
+        "work__read_project_tasks",
+        "work__read_project_dependencies",
+        "work__read_project_blockers",
+    )
+    model = gateway(
+        {"tool_call": goal_call(tasks, "a", project, None, "START")},
+        {"tool_call": goal_call(edges, "b", project, "R1.1")},
+        {"tool_call": goal_call(blockers, "c", project, "R1.1")},
+        {"tool_call": goal_call(blockers, "d", project, "R1.1")},
+        final(tasks, edges),
+    )
+    result = await loop.run(model)
+    assert result.stop_reason == result.safe_error_code == "WORK_SOURCE_INVALID"
+    assert result.status == AgentRunStatus.FAILED and not result.evidence
+    assert [x.tool_id for x in reads.requests] == [
+        "work.read_project_tasks",
+        "work.read_project_dependencies",
+    ]
+    assert len(model.step_requests) == 4
+    assert "Allowed source_ref values: R2.1." in str(model.step_requests[-1].items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_goal_reads_local_denial_never_creates_a_source(mixed: bool) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks, edges = "work__read_project_tasks", "work__read_project_dependencies"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    denied = goal_call(
+        "work__read_resource",
+        "x",
+        {"resource_type": "ACCEPTANCE_CRITERION", "reference": "unknown"},
+        None,
+        "START",
+    )
+    first = [denied]
+    if mixed:
+        first.append(goal_call(tasks, "a", project, None, "START"))
+    model = gateway(
+        {"tool_calls": first},
+        {"tool_call": goal_call(edges, "bad", project, "R1.1")},
+        {
+            "tool_call": goal_call(
+                edges, "b", project, "R1.2" if mixed else None, "ADVANCED" if mixed else "START"
+            )
+        },
+        final(tasks, edges) if mixed else final(edges),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+    assert [x.tool_id for x in reads.requests] == (
+        ["work.read_project_tasks", "work.read_project_dependencies"]
+        if mixed
+        else ["work.read_project_dependencies"]
+    )
+    assert "R1.1" not in str(model.step_requests[2].items)
+    expected = "Allowed source_ref values: R1.2." if mixed else "No successful reads yet."
+    assert expected in str(model.step_requests[2].items)
+
+
+@pytest.mark.asyncio
+async def test_goal_reads_revoked_before_repair_cannot_reuse_sources() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks, edges = "work__read_project_tasks", "work__read_project_dependencies"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    model = gateway(
+        {"tool_call": goal_call(tasks, "a", project, None, "START")},
+        {"tool_call": goal_call(edges, "bad", project, "unknown")},
+        {"tool_call": goal_call(edges, "b", project, "R1.1")},
+    )
+
+    class Revoked:
+        async def verify(self, handoff: Any) -> None:
+            if len(model.step_requests) >= 2:
+                raise ValueError("revoked")
+            await reads.verify(handoff)
+
+    loop.goal_access = Revoked()
+    result = await loop.run(model)
+    assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+    assert not result.evidence and len(model.step_requests) == 2
+    assert [x.tool_id for x in reads.requests] == ["work.read_project_tasks"]
+
+
+@pytest.mark.asyncio
+async def test_goal_reads_source_repair_shares_batch_repair_budget() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 2
+    tasks, edges, blockers = (
+        "work__read_project_tasks",
+        "work__read_project_dependencies",
+        "work__read_project_blockers",
+    )
+    project = {"project_id": str(reads.records.project.resource_id)}
+    model = gateway(
+        {"tool_call": goal_call(tasks, "a", project, None, "START")},
+        {
+            "tool_calls": [
+                goal_call(edges, "b", project, "R1.1"),
+                goal_call(blockers, "c", project, "R1.1"),
+            ]
+        },
+        {"tool_call": goal_call(edges, "d", project, "R1.2")},
+        {"tool_call": goal_call(edges, "e", project, "R1.1")},
+    )
+    result = await loop.run(model)
+    assert result.stop_reason == "WORK_SOURCE_INVALID" and not result.evidence
+    assert len(model.step_requests) == 3 and "TOOL_BATCH" in str(model.step_requests[2].items)
+    assert len(reads.requests) == 1

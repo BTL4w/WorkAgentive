@@ -56,6 +56,13 @@ class ReadBatchBudget:
 
 
 @dataclass(frozen=True)
+class ReadBatchRepair:
+    """Pre-dispatch rejection. No calls or observations from this proposal are retained."""
+
+    safe_code: str
+
+
+@dataclass(frozen=True)
 class _RejectedBatch:
     stop: BudgetStop
     unique_calls: int
@@ -130,7 +137,8 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         max_repairs: int = 1,
         parallel_reads: int = MAX_TOOL_CALLS_PER_STEP,
         finish_reads: Callable[[int, int, int], int] | None = None,
-        read_batch_budget: Callable[[tuple[ToolCall, ...]], ReadBatchBudget] | None = None,
+        read_batch_budget: Callable[[tuple[ToolCall, ...]], ReadBatchBudget | ReadBatchRepair]
+        | None = None,
         normalize_arguments: Callable[[ToolCall, dict[str, JsonValue]], JsonValue] | None = None,
     ):
         self.gateway = gateway
@@ -220,7 +228,12 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                                 successful,
                                 remaining=self.max_tool_calls - tool_calls_used,
                             )
-                            if isinstance(batch, _RejectedBatch):
+                            if isinstance(batch, ReadBatchRepair):
+                                if repairs_used >= self.max_repairs or step >= self.max_steps:
+                                    raise SpecialistLoopStop(batch.safe_code)
+                                repairs_used += 1
+                                repair_hint = batch.safe_code
+                            elif isinstance(batch, _RejectedBatch):
                                 stop = batch.stop
                                 if (
                                     self.read_batch_budget is None
@@ -345,7 +358,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         successful: list[ToolCall],
         *,
         remaining: int,
-    ) -> tuple[tuple[ToolItem, ...], tuple[ToolCall, ...], int] | _RejectedBatch:
+    ) -> tuple[tuple[ToolItem, ...], tuple[ToolCall, ...], int] | _RejectedBatch | ReadBatchRepair:
         declarations = {tool.wire_name: tool for tool in tools}
         seen = {
             self._call_key(call, declarations) for call in successful if call.name in declarations
@@ -360,6 +373,8 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         verification_slots = 0
         if self.read_batch_budget is not None:
             budget = self.read_batch_budget(tuple(pending))
+            if isinstance(budget, ReadBatchRepair):
+                return budget
             remaining = min(remaining, budget.available)
             verification_slots = budget.verification_slots
             if budget.limit is not None:
