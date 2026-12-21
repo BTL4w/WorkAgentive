@@ -6,7 +6,7 @@ function bottom(viewport: HTMLElement) {
   return Math.max(0, viewport.scrollHeight - viewport.clientHeight);
 }
 
-export function useStickyTranscriptScroll() {
+export function useStickyTranscriptScroll(enabled = true) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -26,6 +26,12 @@ export function useStickyTranscriptScroll() {
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
+    if (!enabled) {
+      viewport.scrollTop = 0;
+      previousTop.current = 0;
+      follow.current = true;
+      return;
+    }
 
     function syncScroll() {
       if (!viewport) return;
@@ -60,7 +66,7 @@ export function useStickyTranscriptScroll() {
       observer?.disconnect();
       viewport.removeEventListener("scroll", syncScroll);
     };
-  }, [jumpToBottom]);
+  }, [enabled, jumpToBottom]);
 
-  return { viewportRef, contentRef, showJump, jumpToBottom };
+  return { viewportRef, contentRef, showJump: enabled && showJump, jumpToBottom };
 }

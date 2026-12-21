@@ -63,11 +63,12 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
   onSelectPrompt?: (prompt: string) => void;
 }) {
   const t = useTranslations("assistant");
-  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll();
   const ordered = messages.toSorted((left, right) => left.sequence - right.sequence);
   const seenDrafts=new Set<string>();
   const deduped=ordered.map(message=>({...message,content_blocks:message.content_blocks.filter(block=>{if(block.kind!=="planning_draft")return true;const key=`${block.draft_id}:${block.draft_version}`;if(seenDrafts.has(key))return false;seenDrafts.add(key);return true;})})).filter(message=>message.content_blocks.length);
   const visibleMessages = collapseProposalBlocks(deduped);
+  const showStarter = visibleMessages.length === 0 && !draft;
+  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll(!showStarter);
   const entries = groupConsecutiveActivities(visibleMessages);
   const turnStarts = resolveTurnStartTimes(entries);
   const latestTeamVersions = latestRecommendationVersions(visibleMessages);
@@ -90,7 +91,7 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
     <div className="sr-only" role="status">
       {latestCanonicalMessageId ? <span key={latestCanonicalMessageId}>{t("markdown.responseReady")}</span> : null}
     </div>
-    {visibleMessages.length === 0 && !draft ? <div className="assistant-empty">
+    {showStarter ? <div className="assistant-empty">
       <div className="assistant-empty-mark" aria-hidden="true">
         <WorkAgentiveMark size={28} />
       </div>

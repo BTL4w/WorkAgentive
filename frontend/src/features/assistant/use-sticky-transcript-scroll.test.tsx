@@ -3,8 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { useStickyTranscriptScroll } from "./use-sticky-transcript-scroll";
 
-function TranscriptFixture() {
-  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll();
+function TranscriptFixture({ enabled = true }: { enabled?: boolean }) {
+  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll(enabled);
   return <>
     <div ref={viewportRef} data-testid="viewport"><div ref={contentRef} /></div>
     {showJump ? <button onClick={jumpToBottom}>Jump to latest message</button> : null}
@@ -50,4 +50,21 @@ it("follows growth within 64px, pauses on upward scroll, and resumes at the bott
   height = 520;
   act(resize);
   expect(viewport.scrollTop).toBe(420);
+});
+
+it("starts the starter panel at the top and follows the first response", () => {
+  const { rerender } = render(<TranscriptFixture />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 300 },
+    scrollHeight: { value: 810 },
+  });
+  viewport.scrollTop = 510;
+  rerender(<TranscriptFixture enabled={false} />);
+  expect(viewport.scrollTop).toBe(0);
+  viewport.scrollTop = 100;
+  fireEvent.scroll(viewport);
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(<TranscriptFixture />);
+  expect(viewport.scrollTop).toBe(510);
 });

@@ -319,6 +319,31 @@ describe("AssistantShell", () => {
     expect(connectEvents).toHaveBeenCalledTimes(1);
   });
 
+  it("restores the list scroll only when returning to the same workspace", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => response({ items: [] })));
+    function Workspace() {
+      const [detail, setDetail] = useState(false);
+      const [project, setProject] = useState("first");
+      return <AssistantShell actor={managerActor} activeSection="projects"
+        workspaceListId={project} showingTask={detail}
+        workspaceContent={<>
+          <button onClick={() => setDetail(!detail)}>Toggle detail</button>
+          <button onClick={() => setProject("second")}>Switch project</button>
+        </>} />;
+    }
+    renderWithAppProviders(<Workspace />);
+    const toggle = screen.getByText("Toggle detail");
+    const pane = toggle.closest(".assistant-workspace-content")!;
+    fireEvent.scroll(pane, { target: { scrollTop: 700 } });
+    fireEvent.click(toggle);
+    expect(pane.scrollTop).toBe(0);
+    fireEvent.scroll(pane, { target: { scrollTop: 250 } });
+    fireEvent.click(toggle);
+    expect(pane.scrollTop).toBe(700);
+    fireEvent.click(screen.getByText("Switch project"));
+    expect(pane.scrollTop).toBe(0);
+  });
+
   it("focuses the fixed composer in the empty state", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ items: [] })));
 

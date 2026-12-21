@@ -302,6 +302,8 @@ export function WorkWorkspace({
         conversationId={initialConversationId}
         activeSection={assignmentMode ? "assignTask" : view === "aiAssistant" ? "assistant" : view}
         workspaceTitle={pageTitle}
+        workspaceListId={selectedProject?.id}
+        showingTask={Boolean(selectedTask)}
         workspaceContent={workspaceContent && <>{canManage && <NotificationList organizationId={actor.membership.organization_id} actorMembershipId={actor.membership.id} onOpenTask={async id => {
           const task = await getTask(id);
           const project = await getProject(task.project_id);

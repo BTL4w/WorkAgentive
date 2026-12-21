@@ -10,6 +10,8 @@ import { ConversationRow, type ManageConversation } from "./conversation-row";
 import type { AssistantConversation } from "./contracts";
 import { AssistantIcon as SidebarIcon, type AssistantIconName } from "./assistant-icon";
 
+export const mobileNavigationQuery = "(max-width: 767px)";
+
 export type AssistantNavigationSection = "assistant" | "projects" | "myTasks" | "peopleCapacity" | "evaluations" | "assignTask";
 
 type IconName = AssistantIconName;
@@ -72,9 +74,13 @@ export function ConversationList({
     onToggle();
     toggleRef.current?.focus();
   }
+  function navigate(action: () => void) {
+    if (!collapsed && window.matchMedia?.(mobileNavigationQuery).matches) dismiss();
+    action();
+  }
   useEffect(() => {
     if (collapsed || !window.matchMedia) return;
-    const media = window.matchMedia("(max-width: 767px)");
+    const media = window.matchMedia(mobileNavigationQuery);
     const sidebar = sidebarRef.current;
     const pane = sidebar?.parentElement?.querySelector<HTMLElement>(".assistant-main-pane, .assistant-workspace-pane");
     if (!sidebar || !pane) return;
@@ -128,12 +134,12 @@ export function ConversationList({
     </div>
 
     <nav className="assistant-sidebar-navigation" aria-label={t("navigation.label")}>
-      <SidebarAction icon="new" label={t("conversations.new")} collapsed={collapsed} active={activeSection === "assistant" && selectedId === null} onClick={onNew} />
-      {onOpenProjects ? <SidebarAction icon="projects" label={t("navigation.projects")} collapsed={collapsed} active={activeSection === "projects"} onClick={onOpenProjects} /> : null}
-      {onOpenMyTasks ? <SidebarAction icon="tasks" label={t("navigation.myTasks")} collapsed={collapsed} active={activeSection === "myTasks"} onClick={onOpenMyTasks} /> : null}
-      {onOpenEvaluations ? <SidebarAction icon="evaluation" label={t("navigation.evaluations")} collapsed={collapsed} active={activeSection === "evaluations"} onClick={onOpenEvaluations} /> : null}
-      {onOpenPeopleCapacity ? <SidebarAction icon="people" label={t("navigation.peopleCapacity")} collapsed={collapsed} active={activeSection === "peopleCapacity"} onClick={onOpenPeopleCapacity} /> : null}
-      {onAssignTask ? <SidebarAction icon="assign" label={t("navigation.assignTask")} collapsed={collapsed} active={activeSection === "assignTask"} onClick={onAssignTask} /> : null}
+      <SidebarAction icon="new" label={t("conversations.new")} collapsed={collapsed} active={activeSection === "assistant" && selectedId === null} onClick={() => navigate(onNew)} />
+      {onOpenProjects ? <SidebarAction icon="projects" label={t("navigation.projects")} collapsed={collapsed} active={activeSection === "projects"} onClick={() => navigate(onOpenProjects)} /> : null}
+      {onOpenMyTasks ? <SidebarAction icon="tasks" label={t("navigation.myTasks")} collapsed={collapsed} active={activeSection === "myTasks"} onClick={() => navigate(onOpenMyTasks)} /> : null}
+      {onOpenEvaluations ? <SidebarAction icon="evaluation" label={t("navigation.evaluations")} collapsed={collapsed} active={activeSection === "evaluations"} onClick={() => navigate(onOpenEvaluations)} /> : null}
+      {onOpenPeopleCapacity ? <SidebarAction icon="people" label={t("navigation.peopleCapacity")} collapsed={collapsed} active={activeSection === "peopleCapacity"} onClick={() => navigate(onOpenPeopleCapacity)} /> : null}
+      {onAssignTask ? <SidebarAction icon="assign" label={t("navigation.assignTask")} collapsed={collapsed} active={activeSection === "assignTask"} onClick={() => navigate(onAssignTask)} /> : null}
     </nav>
 
     {!collapsed ? <section className="assistant-history" aria-labelledby={hasPinned ? "assistant-pinned-title" : "assistant-history-title"}>
@@ -155,7 +161,7 @@ export function ConversationList({
               className="assistant-history-heading">{t(conversation.is_pinned ? "conversations.pinned" : "conversations.recent")}</h2>,
           ] : []),
           <ConversationRow key={conversation.id} conversation={conversation}
-            active={activeSection === "assistant" && conversation.id === selectedId} onSelect={onSelect}
+            active={activeSection === "assistant" && conversation.id === selectedId} onSelect={(id) => navigate(() => onSelect(id))}
             onManage={onManage ? async (item, change) => {
               await onManage(item, change);
               if (change === "delete") sidebarRef.current?.querySelector<HTMLButtonElement>(".assistant-sidebar-navigation button")?.focus();
@@ -174,7 +180,7 @@ export function ConversationList({
         </div>
         {!collapsed ? <>
           <p className="assistant-account-context">{work(`role.${actor.membership.role}`)} · {actor.membership.organization_name}</p>
-          {workspaceName && <p className="assistant-account-context break-words">{workspaceName}</p>}
+          {workspaceName && workspaceName !== actor.membership.organization_name && <p className="assistant-account-context break-words">{workspaceName}</p>}
           {accountAction}
           <div className="assistant-account-actions">
             <LocaleSwitcher />

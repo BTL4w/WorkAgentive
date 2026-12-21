@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { decideApproval, editProposal } from "@/features/ai-proposals/api";
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
@@ -15,7 +15,7 @@ import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
 import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { Composer } from "./composer";
-import { ConversationList, type AssistantNavigationSection } from "./conversation-list";
+import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
 import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PlanningDraftAction, PostMessageInput } from "./contracts";
 import { connectAssistantEvents } from "./event-source";
 import { Transcript } from "./transcript";
@@ -54,6 +54,8 @@ export function AssistantShell({
   workspaceName,
   workspaceTitle,
   workspaceContent,
+  workspaceListId,
+  showingTask = false,
   accountAction,
   onOpenAssistant,
   onContinueManually,
@@ -74,6 +76,8 @@ export function AssistantShell({
   workspaceName?: string;
   workspaceTitle?: string;
   workspaceContent?: ReactNode;
+  workspaceListId?: string;
+  showingTask?: boolean;
   accountAction?: ReactNode;
   onOpenAssistant?: () => void;
   onContinueManually?: () => void;
@@ -97,8 +101,36 @@ export function AssistantShell({
   const assistantActive = activeSection === "assistant";
   const [selectedId, setSelectedId] = useState<string | null>(initialConversationId);
   const [newConversation, setNewConversation] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
-  const toggleSidebar = useCallback(() => setCollapsed((value) => !value), []);
+  const [mobile, setMobile] = useState(() =>
+    typeof window !== "undefined" && Boolean(window.matchMedia?.(mobileNavigationQuery).matches),
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [railOnly, setRailOnly] = useState(false);
+  const collapsed = mobile ? !drawerOpen : railOnly;
+  const toggleSidebar = useCallback(() => {
+    if (mobile) setDrawerOpen((open) => !open);
+    else setRailOnly((value) => !value);
+  }, [mobile]);
+  useEffect(() => {
+    const media = window.matchMedia?.(mobileNavigationQuery);
+    if (!media) return;
+    function resize(event: MediaQueryListEvent) {
+      setDrawerOpen(false);
+      setMobile(event.matches);
+    }
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+
+  const workspaceViewport = useRef<HTMLDivElement>(null);
+  const listPosition = useRef(0);
+  useLayoutEffect(() => {
+    listPosition.current = 0;
+  }, [activeSection, workspaceListId]);
+  useLayoutEffect(() => {
+    const viewport = workspaceViewport.current;
+    if (viewport) viewport.scrollTop = showingTask ? 0 : listPosition.current;
+  }, [activeSection, workspaceListId, showingTask]);
   const [message, setMessage] = useState("");
   const [focusSignal, setFocusSignal] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -410,7 +442,7 @@ export function AssistantShell({
         <Composer
           value={message}
           disabled={submitting}
-          autoFocus={!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0}
+          autoFocus={!mobile && (!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0)}
           focusSignal={focusSignal}
           contextUsage={snapshot.data?.context_usage}
           onChange={setMessage}
@@ -425,7 +457,13 @@ export function AssistantShell({
           </div>
           <ThemeToggle />
         </header>
-        <main className="assistant-workspace-content">{workspaceContent}</main>
+        <div
+          ref={workspaceViewport}
+          className="assistant-workspace-content"
+          onScroll={(event) => {
+            if (!showingTask) listPosition.current = event.currentTarget.scrollTop;
+          }}
+        >{workspaceContent}</div>
       </div>}
   </section>;
 }

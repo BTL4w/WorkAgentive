@@ -8,7 +8,7 @@ test("Assistant Markdown stays within the transcript and respects paused scrolli
   await page.getByLabel("Email").fill("employee@example.test");
   await page.getByLabel("Mật khẩu").fill("WorkDemo123!");
   await page.getByRole("button", { name: "Đăng nhập" }).click();
-  await expect(page.getByRole("button", { name: "Đăng xuất" })).toBeVisible();
+  await expect(page.getByLabel("Nhắn cho Trợ lý AI")).toBeVisible();
 
   const id = "11111111-1111-4111-8111-111111111111";
   const conversation = {
@@ -69,7 +69,7 @@ test("Assistant Markdown stays within the transcript and respects paused scrolli
     },
   }));
   await page.goto(`/?view=assistant&conversation=${id}`);
-  await page.getByRole("button", { name: "Ẩn hoặc hiện danh sách cuộc trò chuyện" }).click();
+  await expect(page.getByRole("button", { name: "Ẩn hoặc hiện danh sách cuộc trò chuyện" })).toHaveAttribute("aria-expanded", "false");
   const viewport = page.locator(".assistant-transcript");
   const table = viewport.getByRole("table");
   await expect(table).toBeVisible();
