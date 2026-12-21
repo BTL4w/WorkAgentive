@@ -11,6 +11,8 @@ from app.modules.assistant.domain.session import SessionError
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_MANIFEST,
     ADAPTIVE_WORK_VERSION,
+    GOAL_WORK_MANIFEST,
+    GOAL_WORK_VERSION,
     LIVE_WORK_MANIFEST,
     LIVE_WORK_VERSION,
     SKILL_WORK_MANIFEST,
@@ -27,6 +29,12 @@ from work_management_ai.runtime.skill_registry import SkillRegistry
 from work_management_ai.runtime.specialist_skills import SkillBinding, SkillPin, bind_skills
 from work_management_ai.runtime.tool_loop_contracts import VersionPin
 
+WORK_GOAL_RELEASE = "work-investigation-v4"
+WORK_GOAL_PIN = VersionPin(
+    reference=AgentId.WORK_INTELLIGENCE.value,
+    version=GOAL_WORK_VERSION,
+    fingerprint="570b464e630797e88917473d21eb63b1891234bd07d75c4cf6021c25d6c3d3b5",
+)
 WORK_ADAPTIVE_RELEASE = "work-investigation-v3"
 WORK_ADAPTIVE_PIN = VersionPin(
     reference=AgentId.WORK_INTELLIGENCE.value,
@@ -58,6 +66,8 @@ _WORK_SKILL = SkillPin(
 
 # Forced and auto differ in selection only. Their approved catalog is identical.
 def release_pin(release_id: str) -> VersionPin:
+    if release_id == WORK_GOAL_RELEASE:
+        return WORK_GOAL_PIN
     if release_id == WORK_ADAPTIVE_RELEASE:
         return WORK_ADAPTIVE_PIN
     if release_id == WORK_LIVE_RELEASE:
@@ -84,7 +94,12 @@ def _catalog_digest(pin: VersionPin) -> str:
 def approved_release(release_id: str) -> SkillRelease:
     """Return only trusted metadata so policy can be checked before reading package bytes."""
     mode: Literal["forced", "auto"]
-    if release_id in (WORK_FORCED_RELEASE, WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE):
+    if release_id in (
+        WORK_FORCED_RELEASE,
+        WORK_LIVE_RELEASE,
+        WORK_ADAPTIVE_RELEASE,
+        WORK_GOAL_RELEASE,
+    ):
         mode = "forced"
     elif release_id == WORK_AUTO_RELEASE:
         mode = "auto"
@@ -106,6 +121,7 @@ def resolve_release(release_id: str) -> SkillRelease:
     try:
         resource = {
             WORK_ADAPTIVE_RELEASE: ADAPTIVE_WORK_MANIFEST,
+            WORK_GOAL_RELEASE: GOAL_WORK_MANIFEST,
             WORK_LIVE_RELEASE: LIVE_WORK_MANIFEST,
         }.get(release_id, SKILL_WORK_MANIFEST)
         manifest = load_yaml_resource(WORK_AGENT_RESOURCE[0], resource, GoalDirectedAgentManifest)

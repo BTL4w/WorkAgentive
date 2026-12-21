@@ -7,12 +7,13 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
+from functools import cache
 from itertools import batched
 from typing import Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.shared import agent_system_prompt
@@ -43,6 +44,7 @@ from work_management_ai.agents.work_intelligence.evidence import (
 )
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_VERSION,
+    GOAL_WORK_VERSION,
     SKILL_WORK_VERSION,
     WorkSkillContext,
     WorkSkillTrial,
@@ -122,6 +124,7 @@ WORK_TOOL_LOOP_MANIFEST = "agent.v1_2.yaml"
 def is_investigation_version(version: str) -> bool:
     return version in (
         ADAPTIVE_WORK_VERSION,
+        GOAL_WORK_VERSION,
         LIVE_WORK_VERSION,
         INVESTIGATION_WORK_VERSION,
         RECALL_WORK_VERSION,
@@ -138,6 +141,29 @@ class _ResourceRead(BaseModel):
 
 class _MyTasksRead(ReadMyTasksInput):
     limit: int = Field(ge=1, le=20)
+
+
+class InvestigationUpdate(BaseModel):
+    """A task-level assessment, never authority to spend or access records."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    assessment: Literal["START", "ADVANCED", "NO_GAIN"]
+    source_call_id: str | None = Field(max_length=128)
+    unresolved: str = Field(min_length=1, max_length=240)
+    expected_gain: str = Field(min_length=1, max_length=240)
+
+
+@cache
+def _goal_input(contract: type[BaseModel]) -> type[BaseModel]:
+    return create_model(
+        f"Investigate{contract.__name__}",
+        __base__=contract,
+        investigation=(InvestigationUpdate, ...),
+    )
+
+
+def _read_arguments(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    return {key: value for key, value in arguments.items() if key != "investigation"}
 
 
 _READS = (
@@ -283,6 +309,7 @@ async def authorize_work_action(
     # A trial can lose its Skill permission even with no inherited evidence.
     if handoff.context_references or manifest.agent.version in (
         ADAPTIVE_WORK_VERSION,
+        GOAL_WORK_VERSION,
         LIVE_WORK_VERSION,
         SKILL_WORK_VERSION,
     ):
@@ -316,7 +343,16 @@ class WorkInvestigation:
         self.sent_skill_refs: list[tuple[str, ...]] = []
         self._prepared_refs: tuple[str, ...] = ()
         self.handoff, self.manifest = handoff, manifest
-        self.live = manifest.agent.version in (LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+        self.live = manifest.agent.version in (
+            LIVE_WORK_VERSION,
+            ADAPTIVE_WORK_VERSION,
+            GOAL_WORK_VERSION,
+        )
+        self.goal_reads = manifest.agent.version == GOAL_WORK_VERSION
+        self.latest_sources: set[str] = set()
+        self.batch_sources: set[str] = set()
+        self.batches = 0
+        self.unproductive = 0
         self.policy = manifest.runtime.work_reads
         self.risk_checks = risk_checks
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
@@ -381,6 +417,7 @@ class WorkInvestigation:
             if budget is None or self.manifest.agent.version not in (
                 SKILL_WORK_VERSION,
                 ADAPTIVE_WORK_VERSION,
+                GOAL_WORK_VERSION,
                 LIVE_WORK_VERSION,
             ):
                 raise ValueError("SKILL_SCOPE_MISMATCH")
@@ -445,6 +482,9 @@ class WorkInvestigation:
             read_batch_budget=self._read_batch_budget if self.live else None,
             parallel_reads=self.policy.parallel if self.policy else MAX_TOOL_CALLS_PER_STEP,
             finish_reads=self._finish_reads if self.policy else None,
+            normalize_arguments=(lambda _, args: _read_arguments(args))
+            if self.goal_reads
+            else None,
         )
         seconds = self.handoff.budget.timeout_seconds
         timer = asyncio.timeout(seconds)
@@ -687,6 +727,26 @@ class WorkInvestigation:
                 if tools
                 else "Finish using only verified observations or ask for clarification."
             )
+            if self.goal_reads and tools:
+                tools = tuple(
+                    ToolSchema(
+                        reference=t.reference,
+                        description=t.description,
+                        input_contract=_goal_input(t.input_contract),
+                    )
+                    for t in tools
+                    if t.input_contract is not None
+                )
+                guidance += (
+                    " For each read, supply investigation with a brief unresolved question "
+                    "and expected_gain for the user's objective. Use START only before any "
+                    "reads, NO_GAIN if the last batch did not advance the objective, or "
+                    "ADVANCED with source_call_id of a successful relevant last-batch read. "
+                    "Otherwise set source_call_id to null. New rows alone are insufficient. "
+                    "Finish if further reads would not change the answer."
+                    f" Soft limit {self.policy.initial}, available slots: {remaining}."
+                    " Crossing the soft limit requires ADVANCED and verified progress."
+                )
             if self.stalled_batches:
                 guidance += " The last batch added no evidence or coverage. Change scope or finish."
         budget = ToolItem(
@@ -1106,6 +1166,8 @@ class WorkInvestigation:
             scopes.add((page.tool, json.dumps(filters, sort_keys=True)))
         completed = scopes - self.verified_scopes
         self.verified_scopes.update(completed)
+        self.batches += 1
+        self.latest_sources, self.batch_sources = self.batch_sources, set()
         self.progress = bool(new_ids or completed)
         self.stalled_batches = 0 if self.progress else self.stalled_batches + 1
         self.read_window = max(self.read_window, self.calls + self._verification_slots())
@@ -1129,6 +1191,24 @@ class WorkInvestigation:
 
     def _read_batch_budget(self, calls: tuple[ToolCall, ...]) -> ReadBatchBudget:
         self.last_calls = self.calls
+        if self.goal_reads and calls and self.policy:
+            updates = [
+                InvestigationUpdate.model_validate(c.arguments["investigation"]) for c in calls
+            ]
+            advanced = all(u.assessment == "ADVANCED" for u in updates)
+            for update in updates:
+                if (update.assessment == "START") != (self.batches == 0) or (
+                    update.source_call_id not in self.latest_sources
+                    if update.assessment == "ADVANCED"
+                    else update.source_call_id is not None
+                ):
+                    raise SpecialistLoopStop("WORK_EVIDENCE_INCOMPLETE")
+            if self.batches and (not advanced or not self.progress):
+                if self.unproductive + 1 >= self.policy.stall_limit:
+                    raise SpecialistLoopStop("NO_PROGRESS")
+                if self.calls + self._verification_slots() >= self.policy.initial:
+                    raise SpecialistLoopStop("NO_PROGRESS")
+                self.progress = False
         return ReadBatchBudget(
             available=self.remaining_read_slots(),
             limit=self._read_limit(),
@@ -1138,6 +1218,8 @@ class WorkInvestigation:
         )
 
     async def stage_calls(self, step: int, calls: tuple[ToolCall, ...]) -> None:
+        if self.goal_reads and self.batches:
+            self.unproductive = 0 if self.progress else self.unproductive + 1
         if self.live:
             # Count logical proposals separately. Only legacy Work uses the
             # staged count as a budget charge for pre-dispatch rejections.
@@ -1188,6 +1270,8 @@ class WorkInvestigation:
                 succeeded=False,
                 expose_arguments=False,
             )
+        if self.goal_reads:
+            call = call.model_copy(update={"arguments": _read_arguments(call.arguments)})
         schema = self.declarations[call.name]
         tool_id = schema.reference.split("@")[0]
         action = resolved_read_action(tool_id, call.arguments)
@@ -1330,6 +1414,8 @@ class WorkInvestigation:
                 or (tool_id == "work.read_my_tasks" and len(ids) == filters.get("limit")),
             )
             self.pages.append((page, ids))
+        if self.goal_reads:
+            self.batch_sources.add(call.call_id)
         return ToolObservation(
             content={"status": "SUCCEEDED", "untrusted_data": envelope.model_dump(mode="json")},
             succeeded=True,

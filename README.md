@@ -455,9 +455,18 @@ and retains 1.4 support. To roll back, stop new v3 admissions and let pinned
 v3 jobs finish before removing the worker package or downgrading the guard.
 See the [trial results](ai/evaluations/skills/work-t5x-results.md).
 
+### Goal progress trial
+
+Work 1.7 is opt-in through the tenant release `work-investigation-v4`.
+Apply `0064_work_goal_recovery` before granting admission. The run pool
+is 24 tool calls for v4 and remains 12 for earlier releases. Work checks
+goal progress against the last successful reads before crossing 20,
+including reserved Risk verification. A handoff consumes one run slot.
+See the [trial checks and rollback](ai/evaluations/skills/work-t5y-results.md).
+
 ### Work Skill recovery and diagnostics
 
-For Work 1.4 and 1.6, the worker records one decision per organization, child run,
+For Work 1.4, 1.6 and 1.7, the worker records one decision per organization, child run,
 operation and catalog fingerprint in `skill_decisions`. The forced release
 selects the pinned investigation Skill. The auto release records an empty
 selection with `SELECTION_DISABLED` until the selector is enabled. Neither
@@ -671,7 +680,8 @@ boundaries, tenant-scoped APIs, audit/outbox records, reporting and feedback.
 SQLAlchemy and Alembic manage PostgreSQL persistence and row-level security.
 Migration `0061_specialist_skill_policy` adds tenant policy and audit history.
 `0062_skill_decisions` adds trial decisions and worker recovery.
-`0063_work_adaptive_recovery` extends recovery to Work 1.6. Run
+`0063_work_adaptive_recovery` extends recovery to Work 1.6.
+`0064_work_goal_recovery` adds Work 1.7 to the same guard. Run
 `uv run alembic heads` from `backend/` to see the current head.
 
 Prerequisite: install [uv](https://docs.astral.sh/uv/).

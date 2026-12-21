@@ -249,6 +249,30 @@ class PostgreSQLSessionRepository:
     async def initialize_budget(self, scope: SessionScope, limits: dict[str, int]) -> None:
         from app.modules.assistant.application.session_service import fingerprint
 
+        if limits["total_tool_calls"] > 12:
+            # The caller holds the authorized run lock. Trust only its saved release.
+            from app.modules.assistant.adapters.skill_release import (
+                WORK_GOAL_PIN,
+                WORK_GOAL_RELEASE,
+                approved_release,
+            )
+            from app.modules.assistant.application.driver_admission import PinnedDriver
+            from app.modules.assistant.domain.session import SessionError
+
+            run = OrchestrationRunModel
+            raw = await self.session.scalar(
+                select(run.execution_plan["driver_pin"]).where(
+                    run.organization_id == scope.organization_id,
+                    run.id == scope.orchestration_run_id,
+                )
+            )
+            pin = PinnedDriver.from_saved(raw)
+            if (
+                pin.skill_release != approved_release(WORK_GOAL_RELEASE)
+                or WORK_GOAL_PIN not in pin.specialist_versions
+            ):
+                raise SessionError("BUDGET_LIMITS_INVALID")
+
         self.session.add(
             OrchestrationUsageModel(
                 organization_id=scope.organization_id,

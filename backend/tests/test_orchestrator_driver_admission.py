@@ -692,21 +692,28 @@ async def test_counter_requires_verified_route_and_isolated_state(
     assert (second.reserved_output, second.margin) == (8192, 512)
 
 
+@pytest.mark.parametrize("goal", [False, True])
 def test_adaptive_work_only_on_explicit_policy(
-    demo_settings: Settings, actor: AuthenticatedActor
+    demo_settings: Settings, actor: AuthenticatedActor, goal: bool
 ) -> None:
     from app.modules.assistant.adapters.skill_release import (
         WORK_ADAPTIVE_PIN,
         WORK_ADAPTIVE_RELEASE,
+        WORK_GOAL_PIN,
+        WORK_GOAL_RELEASE,
         WORK_LIVE_PIN,
     )
 
     admission = DriverAdmission(demo_settings, build_candidate_artifacts())
-    policy = _policy(actor, WORK_ADAPTIVE_RELEASE)
+    policy = _policy(actor, WORK_GOAL_RELEASE if goal else WORK_ADAPTIVE_RELEASE)
     selected = admission.select(
         actor, verified_action=False, continuation_source=None, policy=policy
     )
-    assert selected and selected.skill_release and WORK_ADAPTIVE_PIN in selected.specialist_versions
+    assert (
+        selected
+        and selected.skill_release
+        and (WORK_GOAL_PIN if goal else WORK_ADAPTIVE_PIN) in selected.specialist_versions
+    )
     for disabled in (
         None,
         replace(policy, admit_new=False),

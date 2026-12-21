@@ -19,6 +19,8 @@ from work_management_ai.runtime.specialist_skills import (
 )
 from work_management_ai.runtime.specialist_tool_loop import SpecialistLoopStop
 
+GOAL_WORK_VERSION = "1.7.0"
+GOAL_WORK_MANIFEST = "agent.v1_7.yaml"
 ADAPTIVE_WORK_VERSION = "1.6.0"
 ADAPTIVE_WORK_MANIFEST = "agent.v1_6.yaml"
 LIVE_WORK_VERSION = "1.5.0"
@@ -48,6 +50,7 @@ class WorkSkillContext(BaseModel):
             SKILL_WORK_VERSION,
             LIVE_WORK_VERSION,
             ADAPTIVE_WORK_VERSION,
+            GOAL_WORK_VERSION,
         ):
             raise ValueError("SKILL_NOT_AVAILABLE")
         registry = work_skill_registry()

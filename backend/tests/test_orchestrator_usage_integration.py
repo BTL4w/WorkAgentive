@@ -1151,3 +1151,18 @@ async def test_exclusive_inline_work_grant_conserves_held_and_spent_slots(journa
     balance = await store.remaining(scope)
     assert (balance.usage.total_tool_calls, balance.available.total_tool_calls) == (10, 2)
     await store.settle(scope, root, None)
+
+
+@pytest.mark.asyncio
+async def test_legacy_run_cannot_initialize_expanded_tool_pool(journal: Journal) -> None:
+    from app.modules.assistant.adapters.session_repository import PostgreSQLSessionRepository
+    from app.modules.assistant.domain.session_usage import limits_from_checkpoint
+
+    _, sessions, actor, _, scope, _, checkpoint, _ = journal
+    limits = limits_from_checkpoint(checkpoint.model_dump(mode="json"))
+    limits["total_tool_calls"] = 24
+    async with sessions() as session:
+        repo = PostgreSQLSessionRepository(session)
+        assert await repo.authorize(session_scope(scope), actor, lock=True)
+        with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+            await repo.initialize_budget(session_scope(scope), limits)

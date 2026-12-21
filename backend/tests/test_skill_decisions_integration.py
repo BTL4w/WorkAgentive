@@ -20,6 +20,7 @@ from app.modules.assistant.adapters.skill_release import (
     WORK_AGENT_PIN,
     WORK_AUTO_RELEASE,
     WORK_FORCED_RELEASE,
+    WORK_GOAL_RELEASE,
     approved_release,
 )
 from app.modules.assistant.adapters.tool_loop_runtime import (
@@ -246,6 +247,8 @@ async def test_revoked_after_read(
         "auto",
         "adaptive",
         "adaptive_response",
+        "goal",
+        "goal_response",
         "settled",
         "loading",
         "loaded",
@@ -259,12 +262,13 @@ async def test_worker_restart_at_skill_boundary(
     pilot: Pilot, stage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second worker runs the actual pinned Work harness, never a second selection."""
-    adaptive = stage in ("adaptive", "adaptive_response")
+    goal = stage in ("goal", "goal_response")
+    adaptive = goal or stage in ("adaptive", "adaptive_response")
     if adaptive:
-        stage = "loaded" if stage == "adaptive" else "response"
+        stage = "loaded" if stage in ("adaptive", "goal") else "response"
     release_id = WORK_AUTO_RELEASE if stage == "auto" else WORK_FORCED_RELEASE
     if adaptive:
-        release_id = WORK_ADAPTIVE_RELEASE
+        release_id = WORK_GOAL_RELEASE if goal else WORK_ADAPTIVE_RELEASE
     await pilot.policy.configure(
         pilot.operator,
         ref=REF,
@@ -387,6 +391,13 @@ async def test_worker_restart_at_skill_boundary(
             )
     assert len(native.step_requests) == int(stage == "response")
     async with pilot.engine.begin() as conn:
+        assert await conn.scalar(
+            text(
+                "SELECT amount->>'total_tool_calls' FROM orchestration_usage "
+                "WHERE orchestration_run_id=:run AND kind='POOL'"
+            ),
+            {"run": run},
+        ) == ("24" if goal else "12")
         for table in ("assistant_jobs", "orchestration_runtime_states"):
             await conn.execute(
                 text(

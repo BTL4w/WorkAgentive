@@ -59,7 +59,7 @@ MAX_AGENT_INPUT_TOKENS = 512_000
 
 
 class AgentBudget(_StrictFrozenModel):
-    max_model_attempts: int = Field(default=3, ge=0, le=5)
+    max_model_attempts: int = Field(default=3, ge=0, le=7)
     # Pooled runs charge both directions and use max_output_tokens per request.
     max_total_tokens: int | None = Field(
         default=None, ge=1, le=512_000, exclude_if=lambda value: value is None
@@ -126,6 +126,13 @@ class AgentHandoff(_StrictFrozenModel):
     step_id: str = Field(min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=1, max_length=255)
 
+    @field_validator("budget")
+    @classmethod
+    def legacy_attempts(cls, value: AgentBudget) -> AgentBudget:
+        if value.max_model_attempts > 5:
+            raise ValueError("agent model attempt limit exceeded")
+        return value
+
 
 class AgentHandoffV2(_StrictFrozenModel):
     """Goal and references bound by the runtime for one Specialist run."""
@@ -144,6 +151,15 @@ class AgentHandoffV2(_StrictFrozenModel):
     budget: AgentBudget
     step_id: str = Field(min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def bounded_attempts(self) -> "AgentHandoffV2":
+        if self.budget.max_model_attempts > 5 and (
+            self.target_agent_id != AgentId.WORK_INTELLIGENCE
+            or self.target_agent_version != "1.7.0"
+        ):
+            raise ValueError("agent model attempt limit exceeded")
+        return self
 
     @field_validator("timezone")
     @classmethod
@@ -250,6 +266,16 @@ class BudgetStop(_StrictFrozenModel):
 
 
 class GoalDirectedAgentResult(AgentResult):
+    model_attempts_used: int = Field(default=0, ge=0, le=7)
+
+    @model_validator(mode="after")
+    def bounded_attempts(self) -> "GoalDirectedAgentResult":
+        if self.model_attempts_used > 5 and (
+            self.agent_id != AgentId.WORK_INTELLIGENCE or self.agent_version != "1.7.0"
+        ):
+            raise ValueError("agent model attempt limit exceeded")
+        return self
+
     # For the recorder only. Never part of a handoff, tool payload or replay contract.
     budget_stop: BudgetStop | None = Field(default=None, exclude=True)
     resolved_action: str | None = Field(default=None, min_length=1, max_length=100)

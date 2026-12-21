@@ -21,6 +21,8 @@ from work_management_ai.agents.work_intelligence.evidence import context_referen
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_MANIFEST,
     ADAPTIVE_WORK_VERSION,
+    GOAL_WORK_MANIFEST,
+    GOAL_WORK_VERSION,
     SKILL_WORK_MANIFEST,
     SKILL_WORK_VERSION,
     WorkSkillContext,
@@ -78,6 +80,7 @@ _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _WORK_MANIFESTS = {
     WORK_TOOL_LOOP_VERSION: WORK_TOOL_LOOP_MANIFEST,
     INVESTIGATION_WORK_VERSION: INVESTIGATION_WORK_MANIFEST,
+    GOAL_WORK_VERSION: GOAL_WORK_MANIFEST,
     ADAPTIVE_WORK_VERSION: ADAPTIVE_WORK_MANIFEST,
     LIVE_WORK_VERSION: LIVE_WORK_MANIFEST,
     RECALL_WORK_VERSION: RECALL_WORK_MANIFEST,
@@ -133,11 +136,11 @@ class WorkIntelligenceHarness:
                 risk_checks=self._risk_checks,
                 trial_factory=self._trial_factory
                 if handoff.target_agent_version
-                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
                 else None,
                 skill_context=self._skill_context
                 if handoff.target_agent_version
-                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
                 else None,
             ).run(self._native_gateway)
         return await self._graph.run(

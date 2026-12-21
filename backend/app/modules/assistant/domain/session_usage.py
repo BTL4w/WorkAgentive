@@ -21,7 +21,7 @@ DIMENSIONS = (
 BUDGET_CAPS = {
     "root_model_requests": 8,
     "total_model_requests": 24,
-    "total_tool_calls": 12,
+    "total_tool_calls": 24,
     "handoffs": 6,
     "segments": 4,
     "active_milliseconds": 720000,

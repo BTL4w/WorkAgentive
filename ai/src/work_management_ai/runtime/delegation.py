@@ -27,6 +27,7 @@ from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIF
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_VERSION,
+    GOAL_WORK_VERSION,
     LIVE_WORK_VERSION,
     SKILL_WORK_VERSION,
 )
@@ -1277,6 +1278,7 @@ def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
     return target in _RESUMABLE_RETRIEVE or target in {
         (AgentId.WORK_INTELLIGENCE, SKILL_WORK_VERSION),
         (AgentId.WORK_INTELLIGENCE, ADAPTIVE_WORK_VERSION),
+        (AgentId.WORK_INTELLIGENCE, GOAL_WORK_VERSION),
     }
 
 
@@ -1639,7 +1641,7 @@ class DelegationAdapterV2:
             return None
         adaptive = (
             handoff.target_agent_id is AgentId.WORK_INTELLIGENCE
-            and handoff.target_agent_version == ADAPTIVE_WORK_VERSION
+            and handoff.target_agent_version in (ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
         )
         balance = None
         if adaptive:
@@ -1841,7 +1843,7 @@ class DelegationAdapterV2:
                 terminal=terminal,
                 stop_segment=result.agent_id is AgentId.WORK_INTELLIGENCE
                 and result.agent_version
-                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION)
+                in (SKILL_WORK_VERSION, LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
                 and result.stop_reason in {"SKILL_ATTEMPT_UNCERTAIN", "WORK_SKILL_UNAVAILABLE"},
             )
         if wait is not None:

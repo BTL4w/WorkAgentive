@@ -1022,3 +1022,125 @@ async def test_following_graph_pages_with_known_rows_is_progress() -> None:
     result = await loop.run(gateway(*steps, final(tasks, edges, graph)))
     assert result.status == AgentRunStatus.COMPLETED and loop.stalled_batches == 0
     assert [q.page for q in reads.graph_queries] == [1, 2, 3]
+
+
+def goal_call(
+    name: str,
+    identifier: str,
+    args: dict[str, str],
+    source: str | None,
+    assessment: str = "ADVANCED",
+) -> dict[str, object]:
+    return {
+        "name": name,
+        "call_id": identifier,
+        "arguments": {
+            **args,
+            "investigation": {
+                "assessment": assessment,
+                "source_call_id": source,
+                "unresolved": "Which tasks lack a verified risk score?",
+                "expected_gain": f"Check risk coverage for {identifier}",
+            },
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["progress", "full", "invented", "unrelated", "limited"])
+async def test_goal_reads_soft_limit_and_verified_extension(scenario: str) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 20 if scenario == "limited" else 23
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    risk = "risk__read"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    sources = (
+        (tasks, edges, "work__read_project_blockers") if scenario == "full" else (tasks, edges)
+    )
+    steps: list[dict[str, object]] = [
+        {"tool_calls": [goal_call(t, t, project, None, "START") for t in sources]}
+    ]
+    previous = tasks
+    for group in ((0, 1), (2, 3), (4, 5), (6, 7, 8), (9,)):
+        source: str | None = previous
+        assessment = "ADVANCED"
+        if group == (9,):
+            if scenario == "limited":
+                break
+            if scenario == "invented":
+                source = "unknown"
+            if scenario == "unrelated":
+                source = None
+                assessment = "NO_GAIN"
+        steps.append(
+            {
+                "tool_calls": [
+                    goal_call(
+                        risk,
+                        f"r{i}",
+                        {"task_reference": str(reads.records.tasks[i].resource_id)},
+                        source,
+                        assessment,
+                    )
+                    for i in group
+                ]
+            }
+        )
+        previous = f"r{group[0]}"
+    model = gateway(*steps, final(*sources, risk))
+    result = await loop.run(model)
+    if scenario in ("invented", "unrelated"):
+        assert result.stop_reason == (
+            "WORK_EVIDENCE_INCOMPLETE" if scenario == "invented" else "NO_PROGRESS"
+        ), result.stop_reason
+        assert len(reads.requests) == 11 and not result.evidence
+    else:
+        assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+        assert result.tool_calls_used == {"limited": 20, "progress": 22, "full": 23}[scenario]
+        assert result.model_attempts_used == len(steps) + 1
+        assert not model.step_requests[-1].tools
+    assert all("investigation" not in read.typed_input for read in reads.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_goal_reads_stop_when_explanations_change_without_goal_progress(
+    duplicate: bool,
+) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks = "work__read_project_tasks"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    steps = [goal_call(tasks, "a", project, None, "START")]
+    if duplicate:
+        steps.extend(goal_call(tasks, i, project, "a") for i in ("b", "c"))
+    else:
+        steps.append(goal_call("work__read_project_dependencies", "b", project, None, "NO_GAIN"))
+        steps.append(goal_call("work__read_project_blockers", "c", project, None, "NO_GAIN"))
+    responses: list[dict[str, object]] = [{"tool_call": c} for c in steps]
+    result = await loop.run(gateway(*responses))
+    assert result.stop_reason == "NO_PROGRESS", result.stop_reason
+    assert len(reads.requests) == (1 if duplicate else 2)
+    assert not result.evidence
+
+
+def test_goal_reads_run_budget_bounds() -> None:
+    from pydantic import ValidationError
+
+    from work_management_ai.runtime.tool_loop_contracts import ToolLoopLimits
+
+    assert ToolLoopLimits().total_tool_calls == 12
+    assert ToolLoopLimits(total_tool_calls=24).total_tool_calls == 24
+    with pytest.raises(ValidationError):
+        ToolLoopLimits(total_tool_calls=25)
+
+
+@pytest.mark.asyncio
+async def test_goal_reads_can_finish_after_one_useful_read() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks = "work__read_project_tasks"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    model = gateway({"tool_call": goal_call(tasks, "tasks", project, None, "START")}, final(tasks))
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert (result.model_attempts_used, result.tool_calls_used) == (2, 1)

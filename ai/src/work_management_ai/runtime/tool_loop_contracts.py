@@ -37,7 +37,7 @@ class RunLease(_Contract):
 class ToolLoopLimits(_Contract):
     root_model_requests: int = Field(default=8, ge=1, le=8, strict=True)
     total_model_requests: int = Field(default=24, ge=1, le=24, strict=True)
-    total_tool_calls: int = Field(default=12, ge=0, le=12, strict=True)
+    total_tool_calls: int = Field(default=12, ge=0, le=24, strict=True)
     handoffs: int = Field(default=6, ge=0, le=6, strict=True)
     # Preserve the wire values for pinned v2 manifests and historical checkpoints.
     input_tokens: int = Field(default=48000, ge=1, le=48000, strict=True)

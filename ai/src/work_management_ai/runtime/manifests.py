@@ -83,7 +83,7 @@ class AgentPermissionManifest(_ManifestModel):
 
 
 class WorkReadPolicy(_ManifestModel):
-    initial: int = Field(ge=1, le=12)
+    initial: int = Field(ge=1, le=20)
     parallel: int = Field(ge=1, le=4)
     stall_limit: int = Field(ge=1, le=5)
     verify_together: bool
@@ -91,7 +91,7 @@ class WorkReadPolicy(_ManifestModel):
 
 class AgentRuntimeManifest(_ManifestModel):
     work_reads: WorkReadPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
-    max_model_attempts: int = Field(default=3, ge=0, le=5)
+    max_model_attempts: int = Field(default=3, ge=0, le=7)
     # Pooled runs charge both directions and use max_output_tokens per request.
     max_total_tokens: int | None = Field(
         default=None, ge=1, le=512_000, exclude_if=lambda value: value is None
@@ -147,12 +147,18 @@ class _AgentManifestFields(_ManifestModel):
         )
         if any(len(values) != len(set(values)) for values in declarations):
             raise ValueError("manifest declarations must be unique")
-        adaptive = self.agent.id == AgentId.WORK_INTELLIGENCE and self.agent.version == "1.6.0"
+        adaptive = self.agent.id == AgentId.WORK_INTELLIGENCE and self.agent.version in (
+            "1.6.0",
+            "1.7.0",
+        )
+        goal_reads = adaptive and self.agent.version == "1.7.0"
+        if not goal_reads and self.runtime.max_model_attempts > 5:
+            raise ValueError("agent model attempt limit exceeded")
         policy = self.runtime.work_reads
         if adaptive != (policy is not None) or (
             policy is not None
             and (
-                not policy.initial <= self.runtime.max_tool_calls <= 12
+                not policy.initial <= self.runtime.max_tool_calls <= (24 if goal_reads else 12)
                 or self.permissions.risk_ceiling != RiskLevel.READ_ONLY
                 or self.approval.produced_writes != "NEVER"
             )
@@ -167,13 +173,14 @@ class _AgentManifestFields(_ManifestModel):
             (AgentId.WORK_INTELLIGENCE, "1.2.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.3.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.3.1", "work_intelligence.tool_loop.v1"),
+            (AgentId.WORK_INTELLIGENCE, "1.7.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.6.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.5.0", "work_intelligence.tool_loop.v1"),
             (AgentId.WORK_INTELLIGENCE, "1.4.0", "work_intelligence.tool_loop.v1"),
         }
         if self.runtime.max_total_tokens is not None and (
             self.agent.id != AgentId.WORK_INTELLIGENCE
-            or self.agent.version not in ("1.5.0", "1.6.0")
+            or self.agent.version not in ("1.5.0", "1.6.0", "1.7.0")
         ):
             raise ValueError("unsupported pooled agent budget")
         if self.runtime.max_model_attempts > 3:

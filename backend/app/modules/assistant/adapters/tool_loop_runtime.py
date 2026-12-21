@@ -32,6 +32,7 @@ from app.modules.assistant.adapters.skill_policy import read_snapshot
 from app.modules.assistant.adapters.skill_release import (
     WORK_ADAPTIVE_RELEASE,
     WORK_AGENT_RESOURCE,
+    WORK_GOAL_RELEASE,
     WORK_LIVE_RELEASE,
     approved_release,
     release_pin,
@@ -94,7 +95,10 @@ from work_management_ai.agents.retrieve.versions import (
     RETRIEVE_TOOL_LOOP_MANIFESTS,
 )
 from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
-from work_management_ai.agents.work_intelligence.investigation_skill import ADAPTIVE_WORK_MANIFEST
+from work_management_ai.agents.work_intelligence.investigation_skill import (
+    ADAPTIVE_WORK_MANIFEST,
+    GOAL_WORK_MANIFEST,
+)
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
     INVESTIGATION_WORK_VERSION,
@@ -156,6 +160,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     RunLease,
     RunScope,
     ToolLoopCheckpoint,
+    ToolLoopLimits,
     VersionPin,
     WaitReference,
 )
@@ -284,14 +289,15 @@ def register_candidate_specialists(
             except SessionError:
                 continue
         registry.register_resource("work_management_ai.agents.work_intelligence", work_resource)
-    try:
-        resolve_release(WORK_ADAPTIVE_RELEASE)
-    except SessionError:
-        pass
-    else:
-        registry.register_resource(
-            "work_management_ai.agents.work_intelligence", ADAPTIVE_WORK_MANIFEST
-        )
+    for release_id, resource_name in (
+        (WORK_ADAPTIVE_RELEASE, ADAPTIVE_WORK_MANIFEST),
+        (WORK_GOAL_RELEASE, GOAL_WORK_MANIFEST),
+    ):
+        try:
+            resolve_release(release_id)
+        except SessionError:
+            continue
+        registry.register_resource("work_management_ai.agents.work_intelligence", resource_name)
     if work_skill_candidate:
         registry.register_resource(*WORK_AGENT_RESOURCE)
     for resource in ADAPTIVE_PLANNING_MANIFESTS.values():
@@ -373,7 +379,7 @@ class DriverAdmission:
         if release_id is not None:
             if (
                 (
-                    release_id not in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
+                    release_id not in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE, WORK_GOAL_RELEASE)
                     and self._settings.environment != "test"
                 )
                 or prompt_version != INVESTIGATION_PROMPT_VERSION
@@ -491,12 +497,13 @@ class DriverAdmission:
             else:
                 if (
                     policy is not None
-                    and policy.release_id in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
+                    and policy.release_id
+                    in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE, WORK_GOAL_RELEASE)
                     and policy.admit_new
                 ):
                     release_id = policy.release_id
         if (
-            release_id not in (None, WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE)
+            release_id not in (None, WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE, WORK_GOAL_RELEASE)
             and settings.environment != "test"
         ):
             raise SessionError("DRIVER_PIN_MISMATCH")
@@ -924,7 +931,7 @@ class ToolLoopTurnExecutor:
                 store=log,
                 policy=access,
                 backends=backends,
-                limits=self._artifacts.agent.manifest.runtime.limits,
+                limits=checkpoint.limits,
             ),
             store=log,
             history=SessionHistory(log),
@@ -1407,6 +1414,12 @@ class ToolLoopTurnExecutor:
             return tuple(await self._block_projector.prepare_for_storage(actor, blocks))
         return blocks
 
+    def _run_limits(self, pin: PinnedDriver) -> ToolLoopLimits:
+        limits = self._artifacts.agent.manifest.runtime.limits
+        if pin.skill_release and pin.skill_release.release_id == WORK_GOAL_RELEASE:
+            return limits.model_copy(update={"total_tool_calls": 24})
+        return limits
+
     async def _prepare_history(
         self,
         scope: RunScope,
@@ -1428,7 +1441,7 @@ class ToolLoopTurnExecutor:
                 manifest_fingerprint=pin.manifest_fingerprint,
                 model_ref=pin.model_ref,
                 tool_versions=pin.tool_versions,
-                limits=self._artifacts.agent.manifest.runtime.limits,
+                limits=self._run_limits(pin),
             )
             admitted.close()
             await log.initialize(scope, state)
