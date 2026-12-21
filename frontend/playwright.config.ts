@@ -1,5 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { reportChatCases } from "./e2e/fixtures/report-chat";
+
+const run = (process.env.REPORT_CHAT_RUN ??= crypto.randomUUID());
+const responses = Object.fromEntries(reportChatCases(run).flatMap((item) => Object.entries(item.responses)));
+
 export default defineConfig({
   testDir: "./e2e",
   // Optional test lanes have separate flag-enabled configurations.
@@ -45,7 +50,8 @@ export default defineConfig({
         "export APP_DATABASE_URL=postgresql+psycopg://work_management:work_management@localhost:5432/work_management_e2e; " +
         "export APP_AI_PROVIDER=${APP_AI_PROVIDER:-mock}; " +
         "export APP_WORKER_ORGANIZATION_IDS=\"[\\\"$org_id\\\"]\"; " +
-        "exec uv run python -m app.worker'",
+        "exec uv run python -m tests.e2e_worker'",
+      env: { E2E_REPORT_REPLAYS: JSON.stringify(responses) },
       reuseExistingServer: false,
       timeout: 120_000,
       wait: { stderr: /Worker .* started/ },

@@ -1,6 +1,8 @@
 import { expect,test } from "@playwright/test";
 
-for(const locale of ["vi","en"] as const) {
+import { reportChatCases } from "./fixtures/report-chat";
+
+for(const {locale,name,previousWeek,status:statusQuestion} of reportChatCases(process.env.REPORT_CHAT_RUN!)) {
  test(`report and read-only status through the same conversation in ${locale}`,async({page})=>{
   await page.goto("/login");
   await page.getByLabel("Email").fill("manager@example.test");
@@ -8,12 +10,11 @@ for(const locale of ["vi","en"] as const) {
   await page.getByRole("button",{name:"Đăng nhập"}).click();
   await expect(page.getByRole("button",{name:"Đăng xuất"})).toBeVisible();
   if(locale==="en") await page.getByRole("button",{name:"en",exact:true}).click();
-  const name=`Conference 2026 ${locale} ${Date.now()}`;
   const created=await page.request.post("/api/v1/projects",{data:{name},headers:{"Idempotency-Key":crypto.randomUUID()}});
   expect(created.status()).toBe(201);const project=await created.json();
   await page.getByRole("navigation").getByRole("button",{name:locale==="vi"?"Cuộc trò chuyện mới":"New conversation"}).click();
   const composer=page.getByLabel(locale==="vi"?"Nhắn cho Trợ lý AI":"Message the AI Assistant");
-  await composer.fill(locale==="vi"?`Tạo báo cáo tuần trước cho dự án "${name}"`:`Generate a report for last week for project "${name}"`);
+  await composer.fill(previousWeek);
   await page.getByRole("button",{name:locale==="vi"?"Gửi":"Send",exact:true}).click();
   const card=page.getByRole("region",{name:locale==="vi"?"Báo cáo dự án":"Project report",exact:true});
   await expect(card).toBeVisible();
@@ -22,9 +23,17 @@ for(const locale of ["vi","en"] as const) {
   const block=snapshot.messages.flatMap((m:{content_blocks:Array<{kind:string}>})=>m.content_blocks).find((b:{kind:string})=>b.kind==="report");
   expect(block.project_id).toBe(project.id);
   const report=await (await page.request.get(`/api/v1/reports/${block.report_id}`)).json();
+  const period=report.snapshot.period;
+  expect(period.kind).toBe("WEEKLY");
+  const capturedDay=new Date(report.snapshot.captured_at).toLocaleDateString("en-CA",{timeZone:period.timezone});
+  const monday=new Date(capturedDay+"T00:00:00Z");
+  monday.setUTCDate(monday.getUTCDate()-(monday.getUTCDay()+6)%7);
+  expect(period.local_end).toBe(monday.toISOString().slice(0,10));
+  monday.setUTCDate(monday.getUTCDate()-7);
+  expect(period.local_start).toBe(monday.toISOString().slice(0,10));
   expect(report.publications).toHaveLength(0);
   expect(report.snapshot.snapshot_hash).toBe(block.snapshot_hash);
-  await composer.fill(locale==="vi"?`Trạng thái dự án "${name}" có gì cần chú ý?`:`Project status for "${name}"?`);
+  await composer.fill(statusQuestion);
   await page.getByRole("button",{name:locale==="vi"?"Gửi":"Send",exact:true}).click();
   const status=page.getByRole("region",{name:locale==="vi"?"Trạng thái dự án":"Project status",exact:true});
   await expect(status).toBeVisible();

@@ -2,6 +2,11 @@
 
 import re
 
+from work_management_ai.agents.orchestrator.contracts import ReportIntent
+
+# Populated by the browser test process only. No natural-language matching.
+REPORT_REPLAYS: dict[str, ReportIntent] = {}
+
 
 def mock_request_key(message: str) -> str:
     return " ".join(message.casefold().strip(" .?!").split())

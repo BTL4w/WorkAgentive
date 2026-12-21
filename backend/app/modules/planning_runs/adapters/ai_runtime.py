@@ -30,6 +30,7 @@ from app.modules.planning_runs.adapters.mock_requests import (
     MOCK_REPORT_REQUESTS,
     MOCK_RISK_REQUESTS,
     MOCK_TEAM_REVISIONS,
+    REPORT_REPLAYS,
     browser_fixture_request,
     mock_request_key,
     web_fixture,
@@ -718,7 +719,10 @@ class _Phase2MockModelGateway:
                 planning_intent="START_NEW" if research_and_plan else None,
             )
 
-        report_operation = MOCK_REPORT_REQUESTS.get(scenario)
+        replay = REPORT_REPLAYS.get(original)
+        report_operation = replay.operation if replay else MOCK_REPORT_REQUESTS.get(scenario)
+        if replay:
+            reference = replay.project_reference
         if report_operation and reference:
             create = report_operation == "PREPARE_REPORT"
             capability = "reporting.prepare_report" if create else "reporting.explain_snapshot"
@@ -736,8 +740,8 @@ class _Phase2MockModelGateway:
                         inputs={
                             "operation": report_operation,
                             "project_reference": reference,
-                            "kind": "DAILY",
-                            "relative_period": "CURRENT",
+                            "kind": replay.kind if replay else "DAILY",
+                            "relative_period": replay.relative_period if replay else "CURRENT",
                             "locale": locale,
                         },
                     )
@@ -761,6 +765,7 @@ class _Phase2MockModelGateway:
                         },
                     )
                 ],
+                planning_intent="REVISE" if MOCK_RISK_REQUESTS[scenario] else "OTHER",
             )
 
         if scenario in MOCK_ASSIGNMENT_REQUESTS and len(values) == 2:

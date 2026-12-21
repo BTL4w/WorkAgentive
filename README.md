@@ -647,6 +647,12 @@ The command recreates a dedicated `work_management_e2e` database, then uses
 isolated ports `3100` and `8100` plus `.next-e2e`. It neither mutates the normal
 local database nor stops/reuses a development server on ports `3000`/`8000`.
 
+The default Playwright worker starts through `tests.e2e_worker`. With mock AI,
+`frontend/e2e/fixtures/report-chat.ts` supplies the browser and worker with the
+same per-run project names, messages and typed report intents. The tests check
+the previous calendar week, read-only status and access controls against the
+real services. Evaluating language understanding requires a separate live run.
+
 ## Backend development
 
 The backend owns authentication, authorization, business invariants, transaction

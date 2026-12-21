@@ -67,3 +67,62 @@ async def test_mock_assignment_scenario_accepts_two_delimited_fixture_values() -
     assert response.parsed.command is not None
     assert response.parsed.command.task_title == "Prepare the notes"
     assert response.parsed.command.assignee_name == "An Nguyễn"
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        ("Giải thích rủi ro công việc", "OTHER"),
+        ("Điều chỉnh kế hoạch tuần do rủi ro công việc", "REVISE"),
+    ],
+)
+def test_risk_plan_declares_intent_but_starts_with_read_only_explanation(
+    question: str, intent: str
+) -> None:
+    task_id = "e8601c0b-02d9-46f7-b607-77b24aa01799"
+    plan = _Phase2MockModelGateway._orchestrator_plan(
+        {
+            "message": f"{question} {task_id}",
+            "specialist_catalog": [
+                {"agent_id": "risk", "capabilities": ["risk.explain"]},
+                {"agent_id": "planning", "capabilities": ["planning.revise"]},
+            ],
+        },
+        "vi",
+    )
+    assert plan["planning_intent"] == intent
+    steps = cast(list[dict[str, object]], plan["steps"])
+    assert [(s["capability"], s["mode"]) for s in steps] == [("risk.explain", "READ_ONLY")]
+
+
+def test_report_replay_preserves_period_and_respects_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.planning_runs.adapters.mock_requests import REPORT_REPLAYS
+    from work_management_ai.agents.orchestrator.contracts import ReportIntent
+
+    message = "synthetic-turn-7"
+    intent = ReportIntent(
+        operation="PREPARE_REPORT",
+        project_reference="Conference",
+        kind="WEEKLY",
+        relative_period="PREVIOUS",
+        locale="en",
+    )
+    monkeypatch.setitem(REPORT_REPLAYS, message, intent)
+    restricted = _Phase2MockModelGateway._orchestrator_plan({"message": message}, "en")
+    assert restricted["steps"] == []
+    assert restricted["unavailable_capabilities"] == ["reporting.prepare_report"]
+    plan = _Phase2MockModelGateway._orchestrator_plan(
+        {
+            "message": message,
+            "specialist_catalog": [
+                {"agent_id": "reporting", "capabilities": ["reporting.prepare_report"]},
+            ],
+        },
+        "en",
+    )
+    steps = cast(list[dict[str, object]], plan["steps"])
+    assert len(steps) == 1
+    assert steps[0]["mode"] == "PROPOSAL"
+    assert ReportIntent.model_validate(steps[0]["typed_input"]) == intent
