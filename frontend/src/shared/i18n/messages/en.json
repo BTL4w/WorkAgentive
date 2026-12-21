@@ -282,13 +282,15 @@
   },
   "auth": {
     "login": {
+      "reveal": "Show",
+      "conceal": "Hide",
       "product": "WorkAgentive",
-      "heroTitle": "A clear sign-in boundary before every business action.",
-      "heroDescription": "Identity, organization, and role are always verified by the backend session. The UI never stores tokens or decides permissions.",
-      "localOnly": "Local authentication is for learning and the Phase 1 portfolio demo only.",
-      "eyebrow": "WorkAgentive · Session authentication",
+      "heroTitle": "From the first plan to delivery.",
+      "heroDescription": "Plan work, track progress and review risks with your team and AI assistant.",
+      "localOnly": "Demo workspace · Use test data only.",
+      "eyebrow": "Workspace",
       "title": "Sign in",
-      "description": "Use one of the three demo accounts seeded in PostgreSQL.",
+      "description": "Enter your credentials or choose a demo account below.",
       "email": "Email",
       "password": "Password",
       "submit": "Sign in",
@@ -424,6 +426,11 @@
     }
   },
   "people": {
+    "searchMembers": "Search members by name",
+    "memberCount": "{shown}/{total} members",
+    "noMatches": "No members match your search.",
+    "profiles": "Member profiles",
+    "goProfiles": "View profiles",
     "eyebrow": "Organization",
     "title": "People & skills",
     "description": "Verified skills and provenance-linked work evidence.",
@@ -1398,6 +1405,10 @@
   }
 },
   "reports": {
+    "jump": "Jump to",
+    "figures": "Metrics",
+    "technical": "Technical details",
+    "withNarrative": "With narrative",
     "includedScopeNotice": "Included digest items only; these are not Project totals. Create a fresh report for a full capture.",
   "openCurrentDraft": "Open current draft",
   "referencedVersion": "Referenced immutable version: {version}",

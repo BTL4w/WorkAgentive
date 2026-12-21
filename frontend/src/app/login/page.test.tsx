@@ -41,6 +41,23 @@ describe("LoginPage", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("quick-fills only the email and returns focus to a masked password", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(authError("AUTHENTICATION_REQUIRED"), 401));
+    vi.stubGlobal("fetch", fetchMock);
+    renderWithAppProviders(<LoginPage />);
+    const password = await screen.findByLabelText("Mật khẩu");
+    fireEvent.click(screen.getByRole("button", {name: "Hiện"}));
+    expect(password).toHaveAttribute("type", "text");
+    const employee = screen.getByRole("button", {name: /employee@example.test/});
+    fireEvent.click(employee);
+    expect(screen.getByLabelText("Email")).toHaveValue("employee@example.test");
+    expect(employee).toHaveAttribute("aria-pressed", "true");
+    expect(password).toHaveAttribute("type", "password");
+    expect(password).toHaveValue("");
+    expect(password).toHaveFocus();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the generic invalid-credentials message", async () => {
     const fetchMock = vi
       .fn()

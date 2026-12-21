@@ -113,3 +113,11 @@
 
 .tag button:hover { background: var(--surface-hover); color: var(--foreground); }
 .tag button:focus-visible { outline: 2px solid var(--accent); }
+
+.formFields, .formFields > *, .formFields label, .formFields :global(.form-input) { min-width: 0; }
+.formFields { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .formFields :global(.grid-cols-2) { grid-template-columns: minmax(0,1fr); }
+  .weekdays { gap: 3px; }
+  .weekdays .chip { font-size: 12px; }
+}

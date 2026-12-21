@@ -240,3 +240,58 @@
     grid-template-columns: 1fr 1fr;
   }
 }
+
+.panel {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.panel :is(button, summary, select):focus-visible,
+.destination:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.panel :is(button, fieldset, label, .header > *, .catalog > *) { min-width: 0; }
+.panel :is(button, summary) { cursor: pointer; }
+.panel button:disabled { cursor: default; }
+.panel .header { align-items: center; flex-wrap: wrap; }
+.panel > .header > div { flex: 1 1 260px; }
+.form { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); border-color: var(--accent-border); }
+.formGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.form .actions, .form .description { margin: 0; }
+.history { display: block; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.history summary { padding: 12px 16px; color: var(--fg-secondary); }
+.historyList { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding: 4px 12px 12px; }
+.historyItem { padding: 10px 12px; font-size: 13px; background: var(--surface-2); }
+.history .actions { margin: 0 12px 12px; justify-content: space-between; }
+.technical { color: var(--chat-muted); font-size: 12px; margin: 10px 0; }
+.meta { margin-top: 12px; }
+.jump { display: flex; flex-wrap: wrap; gap: 6px; border-block: 1px solid var(--border); padding-block: 10px; }
+.jump button { color: var(--accent); border-radius: 8px; background: var(--accent-soft); font-size: 13px; padding: 8px 12px; font-weight: 550; }
+.jump button:hover { background: var(--surface-hover); }
+.destination { scroll-margin-top: 14px; border-radius: 8px; }
+.catalog { grid-template-columns: minmax(0,1fr); gap: 20px; }
+.catalog .header { gap: 4px 16px; }
+.catalog .description { font-size: 13px; }
+.metrics { margin: 10px 0 0; }
+.metric { display: flex; flex-direction: column; gap: 6px; padding: 14px; }
+.metricValue, .metricUnknown { margin: auto 0 0; }
+.detail :is(h4, summary) { font-weight: 600; }
+.detail :is(ul, dl, section, .sourceFacts, .publications) { min-width: 0; }
+.detail .notice { margin-block: 12px; }
+.detail .sourceRows { grid-template-columns: minmax(0, 1fr); }
+.sourceFacts dt { flex: 1; }
+.sourceFacts dd { max-width: 58%; }
+@container (max-width: 600px) {
+  .panel .header { flex-direction: row; gap: 8px; }
+  .panel .formGrid { grid-template-columns: minmax(0,1fr); }
+  .panel .form, .panel .detail { padding: 14px; }
+  .panel .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .metric { padding: 10px; }
+  .metricValue { font-size: 20px; }
+  .jump { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .jump button { padding: 9px 3px; }
+  .sourceFacts dl > div { flex-direction: column; gap: 2px; }
+  .sourceFacts dd { text-align: left; max-width: 100%; }
+}

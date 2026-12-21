@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { loginInputSchema } from "@/features/auth/api";
 import { useAuth } from "@/features/auth/auth-provider";
@@ -28,16 +28,10 @@ export default function LoginPage() {
   const common = useTranslations("common");
   const assistant = useTranslations("assistant");
   const router = useRouter();
-  const {
-    actor,
-    reason,
-    isBootstrapping,
-    bootstrapError,
-    isLoggingIn,
-    login,
-    retrySession,
-  } = useAuth();
+  const { actor, reason, isBootstrapping, bootstrapError, isLoggingIn, login, retrySession } = useAuth();
   const [email, setEmail] = useState("manager@example.test");
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const [revealed, setRevealed] = useState(false);
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -56,6 +50,8 @@ export default function LoginPage() {
     const parsed = loginInputSchema.safeParse({ email: email.trim(), password });
     if (!parsed.success) {
       const flattened = parsed.error.flatten().fieldErrors;
+      const invalid = flattened.email ? "email" : "password";
+      document.getElementById(invalid)?.focus();
       setFieldErrors({
         email: flattened.email ? t("validation.email") : undefined,
         password: flattened.password ? t("validation.password") : undefined,
@@ -69,7 +65,9 @@ export default function LoginPage() {
     } catch (error) {
       if (error instanceof ApiError && error.code === "LOGIN_RATE_LIMITED" && error.status === 429) {
         const parsedDetails = admissionRetryDetailsSchema.safeParse(error.details);
-        setFormError(t("rateLimited", { seconds: parsedDetails.success ? parsedDetails.data.retry_after_seconds : 60 }));
+        setFormError(
+          t("rateLimited", { seconds: parsedDetails.success ? parsedDetails.data.retry_after_seconds : 60 }),
+        );
         return;
       }
       if (error instanceof ApiError && error.code === "INVALID_CREDENTIALS") {
@@ -83,7 +81,10 @@ export default function LoginPage() {
   if (isBootstrapping) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[var(--background)] px-6 text-[var(--foreground)]">
-        <p className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-sm font-medium text-[var(--accent)]" role="status">
+        <p
+          className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-sm font-medium text-[var(--accent)]"
+          role="status"
+        >
           {common("loadingSession")}
         </p>
       </main>
@@ -101,17 +102,40 @@ export default function LoginPage() {
         <div>
           <div className="login-hero-brand">
             <span className="login-hero-mark" aria-hidden="true">
-              <WorkAgentiveMark size={24} />
+              <WorkAgentiveMark size={34} />
             </span>
             <WorkAgentiveWordmark brand={t("product")} className="login-hero-wordmark" />
           </div>
-          <h1 className="hero-title mt-10 max-w-xl text-4xl leading-tight font-semibold tracking-tight text-[#f4f4f6]">
-            {t("heroTitle")}
-          </h1>
-          <p className="mt-5 max-w-lg text-base leading-7 text-[#9a9dac]">
-            {t("heroDescription")}
-          </p>
+          <h1 className="hero-title">{t("heroTitle")}</h1>
+          <p className="mt-5 max-w-lg text-base leading-7 text-[#bcbfd0]">{t("heroDescription")}</p>
 
+          <svg className="login-diagram" viewBox="0 0 470 135" fill="none" aria-hidden="true">
+            <path
+              d="M14 68H84Q110 68 110 42T136 16H330Q356 16 356 42T382 68H456M84 68H386M84 68Q110 68 110 94T136 120H330Q356 120 356 94T382 68"
+              stroke="#8277c7"
+              strokeWidth="1.5"
+            />
+            {[14, 456].map((x) => (
+              <circle key={x} cx={x} cy="68" r="8" stroke="#bfb4ff" strokeWidth="2" fill="#201c38" />
+            ))}
+            {[
+              [142, 4, 108],
+              [185, 56, 132],
+              [169, 108, 86],
+            ].map(([x, y, width], i) => (
+              <g key={x} transform={`translate(${x} ${y})`}>
+                <rect width={width} height="24" rx="8" fill={["#296758", "#a497ff", "#38394b"][i]} />
+                <circle cx="13" cy="12" r="4" fill={["#82eac5", "#342963", "#b3b4cf"][i]} />
+                <path
+                  d={`M25 12h${width - 40}`}
+                  stroke={i === 1 ? "#6355b7" : "#ffffff"}
+                  strokeOpacity=".4"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+              </g>
+            ))}
+          </svg>
           <div className="login-pillars">
             <div className="login-pillar">
               <span className="login-pillar-dot" aria-hidden="true" />
@@ -123,12 +147,12 @@ export default function LoginPage() {
             </div>
           </div>
         </div>
-        <p className="max-w-md text-xs leading-6 text-[#737685]">{t("localOnly")}</p>
+        <p className="max-w-md text-xs leading-6 text-[#a8a9bc]">{t("localOnly")}</p>
       </section>
 
-      <section className="flex items-center justify-center px-6 py-12 sm:px-12">
-        <div className="w-full max-w-md">
-          <div className="mb-6 flex items-center gap-2.5 lg:hidden">
+      <section className="login-entry">
+        <div className="login-card">
+          <div className="login-mobile-brand lg:hidden">
             <span className="assistant-brand-icon" aria-hidden="true">
               <WorkAgentiveMark size={20} />
             </span>
@@ -189,17 +213,23 @@ export default function LoginPage() {
               <label className="text-sm font-medium text-[var(--fg-secondary)]" htmlFor="password">
                 {t("password")}
               </label>
-              <input
-                aria-describedby={fieldErrors.password ? "password-error" : undefined}
-                aria-invalid={Boolean(fieldErrors.password)}
-                autoComplete="current-password"
-                className="form-input mt-2"
-                id="password"
-                name="password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
+              <div className="login-password">
+                <input
+                  ref={passwordInput}
+                  aria-describedby={fieldErrors.password ? "password-error" : undefined}
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  autoComplete="current-password"
+                  className="form-input mt-2"
+                  id="password"
+                  name="password"
+                  type={revealed ? "text" : "password"}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                <button type="button" aria-controls="password" onClick={() => setRevealed((value) => !value)}>
+                  {t(revealed ? "conceal" : "reveal")}
+                </button>
+              </div>
               {fieldErrors.password ? (
                 <p className="mt-2 text-sm text-[var(--danger-fg)]" id="password-error">
                   {fieldErrors.password}
@@ -230,7 +260,15 @@ export default function LoginPage() {
                   key={account.email}
                   type="button"
                   className="login-demo-account"
-                  onClick={() => setEmail(account.email)}
+                  aria-pressed={email === account.email}
+                  disabled={isLoggingIn}
+                  onClick={() => {
+                    setEmail(account.email);
+                    setRevealed(false);
+                    setFieldErrors({});
+                    setFormError(null);
+                    passwordInput.current?.focus();
+                  }}
                 >
                   <span>{account.email}</span>
                   <span className="text-[10px] font-sans font-semibold tracking-wider text-[var(--accent)]">

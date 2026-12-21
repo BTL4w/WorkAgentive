@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
@@ -50,6 +50,7 @@ it("opens the exact immutable version read only, then updates the current draft 
   vi.stubGlobal("fetch",fetch);
   render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><AppLocaleProvider initialLocale="en"><ReportPanel projectId={id} organizationId={id} actorMembershipId={id} initialReportId={id} referenceVersionId={historical}/></AppLocaleProvider></QueryClientProvider>);
   await waitFor(()=>expect(fetch.mock.calls.some(([path])=>path.includes(`version_id=${historical}`))).toBe(true));
+  expect(within(await screen.findByRole("article")).getByText(`Referenced immutable version: ${historical}`)).toBeVisible();
   expect(screen.queryByRole("button",{name:"Publish metrics only"})).not.toBeInTheDocument();
   expect(screen.queryByRole("button",{name:"Retry AI narrative"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button",{name:"Open current draft"}));

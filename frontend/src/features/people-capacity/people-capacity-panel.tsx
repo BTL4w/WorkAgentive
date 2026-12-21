@@ -133,10 +133,14 @@ export function PeopleCapacityPanel({
     }
   }
 
+  const [search, setSearch] = useState("");
+  const profiles = useRef<HTMLHeadingElement>(null);
   if (people.isPending) return <section className="people-capacity-panel" aria-busy="true"><p role="status">{t("loading")}</p></section>;
   if (people.error) return <section className="people-capacity-panel"><p role="alert">{t("error.load")}</p><button className="secondary-button" type="button" onClick={() => void people.refetch()}>{t("action.reload")}</button></section>;
   const data = people.data;
   if (!data) return null;
+  const term = search.trim().toLocaleLowerCase();
+  const matches = data.people.filter(person => person.display_name.toLocaleLowerCase().includes(term));
 
   return <section className="people-capacity-panel work-view" aria-labelledby="people-capacity-title">
     <div className="work-view-heading flex flex-wrap items-center justify-between gap-4">
@@ -144,13 +148,24 @@ export function PeopleCapacityPanel({
       {canManage ? <button className="primary-button" disabled={data.people.length === 0 || !data.skills.some((skill) => skill.active)} type="button" onClick={(event) => openEditor({ memberId: data.people[0]?.membership_id ?? actorMembershipId }, event.currentTarget)}>{t("action.add")}</button> : null}
     </div>
     {error ? <div className="people-safe-error" role="alert"><p>{error instanceof ApiError && error.code === "RESOURCE_VERSION_MISMATCH" ? t("error.stale") : t("error.mutation")}</p>{error instanceof ApiError && error.code === "RESOURCE_VERSION_MISMATCH" ? <button className="text-button" type="button" onClick={() => void people.refetch()}>{t("action.reload")}</button> : null}</div> : null}
+    {canManage && data.people.length > 0 && <div className="people-tools">
+      <input type="search" aria-label={t("searchMembers")} placeholder={t("searchMembers")}
+        value={search} onChange={event => setSearch(event.target.value)} />
+      <span role="status">{t("memberCount", { shown: matches.length, total: data.people.length })}</span>
+      <button className="text-button" onClick={() => {
+        profiles.current?.focus();
+        profiles.current?.scrollIntoView({ block: "start" });
+      }}>{t("goProfiles")} ↓</button>
+    </div>}
     {data.people.length > 0 ? <AvailabilityPanel
+      visibleIds={term ? new Set(matches.map(person => person.membership_id)) : undefined}
       actorMembershipId={actorMembershipId}
       canManage={canManage}
       members={data.people}
       organizationId={organizationId}
     /> : null}
-    {data.people.length === 0 ? <p className="people-empty">{t("empty")}</p> : <div className="people-list">{data.people.map((person) => <PersonCard
+    <h3 tabIndex={-1} ref={profiles} className="people-profiles">{t("profiles")}</h3>
+    {matches.length === 0 ? <p className="people-empty">{t(term ? "noMatches" : "empty")}</p> : <div className="people-list">{matches.map((person) => <PersonCard
       canManage={canManage}
       key={person.membership_id}
       person={person}

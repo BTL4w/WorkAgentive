@@ -85,6 +85,21 @@ function stubPeopleApi() {
 describe("PeopleCapacityPanel", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("filters both weekly workload and profiles while preserving the assignment list", async () => {
+    stubPeopleApi();
+    renderPeopleCapacity();
+    await screen.findByText("12 / 40 giờ");
+    const search = screen.getByRole("searchbox", { name: "Tìm theo tên thành viên" });
+    fireEvent.change(search, { target: { value: "EMPLOYEE" } });
+    expect(screen.getByText("Demo Employee")).toBeVisible();
+    expect(screen.queryByText("Demo Manager")).not.toBeInTheDocument();
+    expect(screen.queryByText("12 / 40 giờ")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("Không tìm thấy thành viên phù hợp.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name: "Thêm skill"}));
+    expect(within(screen.getByLabelText("Thành viên")).getByText("Demo Manager")).toBeInTheDocument();
+  });
+
   it("lets a Manager verify a level-5 skill with evidence", async () => {
     stubPeopleApi();
     renderPeopleCapacity();

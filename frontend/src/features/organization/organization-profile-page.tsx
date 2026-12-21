@@ -10,6 +10,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { ApiError } from "@/shared/api/client";
 import type { MeResponse } from "@/shared/api/contracts";
 import { WorkAgentiveMark, WorkAgentiveWordmark } from "@/shared/brand/workagentive-logo";
+import { LocaleSwitcher } from "@/shared/i18n/locale-switcher";
 import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
 import { getOrganizationSetup, updateOrganizationSetup } from "./api";
@@ -63,13 +64,14 @@ export function OrganizationProfilePage({ actor }: { actor: MeResponse }) {
           <Link href="/" className={styles.brand}><WorkAgentiveMark size={24} /><WorkAgentiveWordmark /></Link>
           <div className={styles.topActions}>
             <Link href="/" className="text-button">{t("back")}</Link>
+            <LocaleSwitcher />
             <ThemeToggle />
           </div>
         </div>
       </header>
       <div className={styles.layout}>
         <nav className={styles.navigation} aria-label={t("settings")}>
-          <p>{t("organization")}</p>
+          <p>{t("settings")}</p>
           {sections.map((value) => (
             <Link key={value} href={sectionUrl(value)} aria-current={value === section ? "page" : undefined}>
               {t(`sections.${value}`)}
@@ -108,6 +110,12 @@ function ProfileEditor({ initial, section, onSnapshot }: {
   const [conflict, setConflict] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLFormElement>(null);
+  function startEditing() {
+    setEditingProfile(true);
+    requestAnimationFrame(() => editor.current?.querySelector("input")?.focus());
+  }
   const scheduled = snapshot.setup_status === "COMPLETED";
   const profile = snapshot.organization;
 
@@ -219,6 +227,7 @@ function ProfileEditor({ initial, section, onSnapshot }: {
     const base = setupDraft(snapshot, defaults);
     setDraft(draftAfterSave(base, draft, base, buildPatch()));
     setEditingProfile(false);
+    requestAnimationFrame(() => editButton.current?.focus());
     setErrors({});
     setMessage("");
   }
@@ -228,6 +237,7 @@ function ProfileEditor({ initial, section, onSnapshot }: {
     <>
       <div className={styles.pageHeading}>
         <div className={styles.headingIdentity}>
+          {section === "profile" && !profile.logo_url && <span className={styles.initial} aria-hidden="true">{Array.from(profile.name)[0]}</span>}
           {section === "profile" && profile.logo_url && (
             <Image
               key={profile.logo_url}
@@ -249,7 +259,7 @@ function ProfileEditor({ initial, section, onSnapshot }: {
           </div>
         </div>
         {section === "profile" && !editingProfile && (
-          <button type="button" className="secondary-button" onClick={() => setEditingProfile(true)}>{t("editProfile")}</button>
+          <button type="button" className="secondary-button" ref={editButton} onClick={startEditing}>{t("editProfile")}</button>
         )}
       </div>
       {message && <p className={styles.notice} role="status">{message}</p>}
@@ -260,7 +270,7 @@ function ProfileEditor({ initial, section, onSnapshot }: {
         </div>
       )}
       {section === "profile" && !editingProfile ? <ProfileOverview snapshot={snapshot} /> : (
-        <form className={styles.editor} onSubmit={save}>
+        <form ref={editor} className={styles.editor} onSubmit={save}>
           {!scheduled && (section === "region" || section === "calendar") && (
             <div className={styles.notice}>
               <p>{t(section === "region" ? "suggestedRegion" : "suggestedCalendar")}</p>

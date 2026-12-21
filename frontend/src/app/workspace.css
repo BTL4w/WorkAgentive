@@ -222,3 +222,62 @@ html[data-theme="dark"] :is(.assistant-workspace-content, .assistant-transcript,
 .risk-review li { margin-block: 8px; }
 .risk-review summary { cursor: pointer; color: var(--accent); margin-top: 6px; }
 .risk-review button { border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px; }
+
+.people-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--chat-muted);
+}
+.assistant-workspace-content .people-tools input { width: min(100%, 340px); }
+.people-tools button { margin-left: auto; }
+.people-profiles { margin-top: 28px; font-size: 18px; font-weight: 600; scroll-margin-top: 16px; }
+.people-capacity-panel .people-list { margin-top: 12px; }
+.people-capacity-panel .people-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.people-card > header { grid-column: 1 / -1; }
+.people-capacity-panel :is(.people-card,.availability-card,.availability-panel,.people-list,.people-card section) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.people-capacity-panel .availability-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%,270px),1fr)); }
+.availability-week-nav button { min-height: 36px; border-radius: 10px; background: var(--surface-2); }
+@container (max-width: 680px) {
+  .people-capacity-panel .people-card { grid-template-columns: minmax(0, 1fr); }
+  .people-capacity-panel :is(.people-card,.availability-panel,.availability-card) { padding: 14px; }
+  .people-capacity-panel .availability-header { flex-direction: column; gap: 12px; }
+  .people-capacity-panel .availability-actions { justify-content: flex-start; }
+  .people-capacity-panel .availability-week-nav { gap: 8px; text-align: center; }
+  .people-tools input { flex-basis: 100%; }
+}
+
+.evaluation-page {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.evaluation-page > :not(form) { grid-column: 1 / -1; }
+.evaluation-page > form { max-width: none; min-width: 0; padding: clamp(16px, 2vw, 24px); }
+.evaluation-page > form label { min-width: 0; }
+.evaluation-page > div[aria-live] {
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.evaluation-page > div h3 { font-size: 18px; font-weight: 600; }
+.evaluation-page > div dl { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); margin-block: 16px; }
+.work-resource-list .resource-card :is(h3,h4,p), .work-detail-grid dd { overflow-wrap: anywhere; }
+.work-resource-list .resource-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+@container (max-width: 700px) {
+  .work-view .task-resource-list .resource-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+  }
+  .task-resource-list .resource-card :is(.status-pill,h4) { grid-column: 1 / -1; }
+  .task-resource-list .resource-card p:last-child { text-align: right; }
+}

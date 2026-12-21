@@ -282,13 +282,15 @@
   },
   "auth": {
     "login": {
+      "reveal": "Hiện",
+      "conceal": "Ẩn",
       "product": "WorkAgentive",
-      "heroTitle": "Một phiên đăng nhập rõ ràng trước mọi hành động nghiệp vụ.",
-      "heroDescription": "Danh tính, organization và role luôn được backend xác minh từ session. Giao diện không lưu token và không tự quyết định quyền.",
-      "localOnly": "Local authentication chỉ phục vụ học tập và portfolio demo trong Phase 1.",
-      "eyebrow": "WorkAgentive · Xác thực phiên",
+      "heroTitle": "Từ kế hoạch đến ngày bàn giao.",
+      "heroDescription": "Cùng đội ngũ sắp xếp công việc, theo dõi tiến độ và xem xét rủi ro với trợ lý AI.",
+      "localOnly": "Môi trường demo · Chỉ sử dụng dữ liệu thử nghiệm.",
+      "eyebrow": "Không gian làm việc",
       "title": "Đăng nhập",
-      "description": "Dùng một trong ba tài khoản demo đã được seed vào PostgreSQL.",
+      "description": "Nhập thông tin của bạn hoặc chọn tài khoản demo bên dưới.",
       "email": "Email",
       "password": "Mật khẩu",
       "submit": "Đăng nhập",
@@ -424,6 +426,11 @@
     }
   },
   "people": {
+    "searchMembers": "Tìm theo tên thành viên",
+    "memberCount": "{shown}/{total} thành viên",
+    "noMatches": "Không tìm thấy thành viên phù hợp.",
+    "profiles": "Hồ sơ thành viên",
+    "goProfiles": "Xem hồ sơ",
     "eyebrow": "Tổ chức",
     "title": "Con người & kỹ năng",
     "description": "Kỹ năng đã xác minh và bằng chứng công việc có nguồn gốc rõ ràng.",
@@ -1398,6 +1405,10 @@
   }
 },
   "reports": {
+    "jump": "Đến mục",
+    "figures": "Số liệu",
+    "technical": "Thông tin kỹ thuật",
+    "withNarrative": "Có diễn giải",
     "includedScopeNotice": "Chỉ các mục được đưa vào tổng hợp; không phải tổng toàn Project. Mở report mới để chụp đầy đủ.",
   "openCurrentDraft": "Mở bản nháp hiện tại",
   "referencedVersion": "Phiên bản bất biến được tham chiếu: {version}",

@@ -116,12 +116,14 @@ export function AvailabilityPanel({
   members,
   canManage,
   initialWeekStart,
+  visibleIds,
 }: {
   organizationId: string;
   actorMembershipId: string;
   members: Member[];
   canManage: boolean;
   initialWeekStart?: string;
+  visibleIds?: ReadonlySet<string>;
 }) {
   const t = useTranslations("people.availability");
   const [weekStart, setWeekStart] = useState(initialWeekStart ?? localWeekStart);
@@ -181,6 +183,7 @@ export function AvailabilityPanel({
       <button aria-label={t("nextWeek")} className="text-button" type="button" onClick={() => setWeekStart(addDays(weekStart, 7))}>→</button>
     </div>
     {isPending ? <p role="status">{t("loading")}</p> : loadError ? <div className="people-safe-error" role="alert"><p>{t("error.load")}</p><button className="text-button" type="button" onClick={() => void refresh()}>{t("action.reload")}</button></div> : <AvailabilityRows
+      visibleIds={visibleIds}
       capacityEntries={availability.data?.capacity ?? []}
       canManage={canManage}
       leaveEntries={availability.data?.leave ?? []}
@@ -209,7 +212,8 @@ export function AvailabilityPanel({
   </section>;
 }
 
-function AvailabilityRows({ capacityEntries, leaveEntries, workloads, members, weekStart, canManage, onEditCapacity, onEditLeave }: {
+function AvailabilityRows({ visibleIds, capacityEntries, leaveEntries, workloads, members, weekStart, canManage, onEditCapacity, onEditLeave }: {
+  visibleIds?: ReadonlySet<string>;
   capacityEntries: CapacityEntry[];
   leaveEntries: LeaveEntry[];
   workloads: WeeklyWorkload[];
@@ -230,7 +234,7 @@ function AvailabilityRows({ capacityEntries, leaveEntries, workloads, members, w
     ...relevantCapacityEntries.map((entry) => entry.membership_id),
     ...leaveEntries.map((entry) => entry.membership_id),
     ...workloads.map((entry) => entry.membership_id),
-  ]));
+  ])).filter(id => !visibleIds || visibleIds.has(id));
   if (memberIds.length === 0) return <p className="people-empty">{t("empty")}</p>;
 
   return <div className="availability-grid">{memberIds.map((membershipId) => {
