@@ -116,7 +116,7 @@ describe("AssistantShell", () => {
       return noEvents();
     }} />);
 
-    const counter = screen.getByLabelText("Context window · Chưa có số liệu token");
+    const counter = await screen.findByLabelText("Context window · Chưa có số liệu token");
     expect(counter.textContent).toBe("");
     expect(counter.querySelector("circle[stroke-dasharray]")).toBeNull();
     await waitFor(() => expect(fetchSnapshot).toHaveBeenCalledWith(
@@ -311,7 +311,7 @@ describe("AssistantShell", () => {
     }));
 
     renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={connectEvents} />);
-    await screen.findByText("Kế hoạch ra mắt");
+    await screen.findByRole("button", { name: conversation.title });
     await waitFor(() => expect(connectEvents).toHaveBeenCalledTimes(1));
 
     poll?.();
@@ -342,6 +342,26 @@ describe("AssistantShell", () => {
     expect(pane.scrollTop).toBe(700);
     fireEvent.click(screen.getByText("Switch project"));
     expect(pane.scrollTop).toBe(0);
+  });
+
+  it("keeps unsent text separate when switching between history and a new chat", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/v1/ai/conversations"
+      ? response({ items: [conversation] })
+      : response({ conversation, messages: [] }));
+    vi.stubGlobal("fetch", fetch);
+    renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={noEvents} />);
+    const composer = await screen.findByLabelText("Nhắn cho Trợ lý AI");
+    fireEvent.change(composer, { target: { value: "Dự án" } });
+    fireEvent.keyDown(composer, { key: "Enter", isComposing: true });
+    expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/messages"))).toBe(false);
+    const start = screen.getByRole("button", { name: "Cuộc trò chuyện mới" });
+    fireEvent.click(start);
+    expect(composer).toHaveValue("");
+    fireEvent.change(composer, { target: { value: "Chủ đề mới" } });
+    fireEvent.click(screen.getByRole("button", { name: conversation.title }));
+    expect(composer).toHaveValue("Dự án");
+    fireEvent.click(start);
+    expect(composer).toHaveValue("Chủ đề mới");
   });
 
   it("focuses the fixed composer in the empty state", async () => {

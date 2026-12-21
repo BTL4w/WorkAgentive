@@ -18,6 +18,7 @@ import { Composer } from "./composer";
 import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
 import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PlanningDraftAction, PostMessageInput } from "./contracts";
 import { connectAssistantEvents } from "./event-source";
+import type { ReadingPosition } from "./use-sticky-transcript-scroll";
 import { Transcript } from "./transcript";
 import { answerPreviewKey, useAnswerPreview, type AnswerPreviewDraft } from "./use-answer-preview";
 
@@ -131,11 +132,11 @@ export function AssistantShell({
     const viewport = workspaceViewport.current;
     if (viewport) viewport.scrollTop = showingTask ? 0 : listPosition.current;
   }, [activeSection, workspaceListId, showingTask]);
-  const [message, setMessage] = useState("");
+  const [positions] = useState(() => new Map<string, ReadingPosition>());
+  const [drafts, setDrafts] = useState<Record<string, { text: string; target?: TeamRecommendationBlock }>>({});
   const [focusSignal, setFocusSignal] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [teamRevisionTarget, setTeamRevisionTarget] = useState<TeamRecommendationBlock | null>(null);
   const [teamFeedbackWarning, setTeamFeedbackWarning] = useState(false);
   const createAttempt = useAttempt();
   const messageAttempt = useAttempt();
@@ -157,7 +158,16 @@ export function AssistantShell({
   });
   const activeConversationId = conversationId !== undefined ? conversationId
     : newConversation ? null : selectedId ?? conversations.data?.[0]?.id ?? null;
-  const conversationScope = JSON.stringify([organizationId, membershipId, activeConversationId]);
+  const resolvingSelection = conversationId === undefined && !newConversation && !selectedId && conversations.isPending;
+  const scopeFor = (id: string | null) => JSON.stringify([organizationId, membershipId, id]);
+  const conversationScope = scopeFor(activeConversationId);
+  const composerDraft = drafts[conversationScope];
+  const message = composerDraft?.text ?? "";
+  const teamRevisionTarget = composerDraft?.target;
+  function setMessage(text: string, target = teamRevisionTarget) {
+    setDrafts((previous) => ({ ...previous, [conversationScope]: { text, target } }));
+  }
+  const currentTitle = conversations.data?.find((item) => item.id === activeConversationId)?.title;
   const { draft, ingest: ingestPreview, clear: clearPreview } = useAnswerPreview(
     conversationScope, assistantActive ? activeConversationId : null,
   );
@@ -212,7 +222,7 @@ export function AssistantShell({
     (block): block is Extract<AssistantBlock, { kind: "question" }> => block.kind === "question",
   );
 
-  async function send(input: PostMessageInput, version?: number) {
+  async function send(input: PostMessageInput, version?: number, fromComposer = false) {
     if (submitting) return false;
     setSubmitting(true); setError(null);
     try {
@@ -221,12 +231,28 @@ export function AssistantShell({
         const created = await createConversation({ locale, title: null }, createAttempt.key({ locale, title: null }));
         createAttempt.reset();
         conversationId = created.data.id;
+        const createdScope = scopeFor(conversationId);
+        setDrafts((previous) => {
+          if (!previous[conversationScope]) return previous;
+          const next = { ...previous, [createdScope]: previous[conversationScope] };
+          delete next[conversationScope];
+          return next;
+        });
         setSelectedId(conversationId); setNewConversation(false);
         syncConversationLocation(conversationId);
         await queryClient.invalidateQueries({ queryKey: conversationsKey });
       }
       await postAssistantMessage(conversationId, input, messageAttempt.key({ conversationId, input, version }), version);
-      messageAttempt.reset(); setMessage("");
+      messageAttempt.reset();
+      if (fromComposer) {
+        const sentScope = scopeFor(conversationId);
+        setDrafts((previous) => {
+          if (previous[sentScope] !== composerDraft) return previous;
+          const next = { ...previous };
+          delete next[sentScope];
+          return next;
+        });
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: assistantKeys.conversation(organizationId, membershipId, conversationId) }),
         queryClient.invalidateQueries({ queryKey: conversationsKey }),
@@ -255,7 +281,7 @@ export function AssistantShell({
         kind: "TEAM_REVISE",
         recommendation_id: target.recommendation_id,
         recommendation_version: target.recommendation_version,
-      } }, target.recommendation_version).then((sent) => { if (sent) setTeamRevisionTarget(null); });
+      } }, target.recommendation_version, true);
       return;
     }
     const workflowRunId = latestQuestion?.response_context.workflow_run_id;
@@ -265,11 +291,11 @@ export function AssistantShell({
         message: normalized,
         locale,
         card_action: { kind: "PLANNING_INPUT", schema_version: "2.0", workflow_run_id: workflowRunId },
-      }, workflowRunVersion);
+      }, workflowRunVersion, true);
       return;
     }
     const cardAction = typeof workflowRunId === "string" && latestQuestion?.response_context.progressive !== true ? { kind: "PLANNING_INPUT" as const, workflow_run_id: workflowRunId } : undefined;
-    void send({ message: normalized, locale, ...(cardAction ? { card_action: cardAction } : {}) });
+    void send({ message: normalized, locale, ...(cardAction ? { card_action: cardAction } : {}) }, undefined, true);
   }
 
   async function saveEdit(block: ProposalBlock, content: ProposalContent): Promise<boolean> {
@@ -376,8 +402,13 @@ export function AssistantShell({
           if (change === "delete") {
             queryClient.setQueryData<AssistantConversation[]>(conversationsKey, (items) => items?.filter((item) => item.id !== conversation.id));
             queryClient.removeQueries({ queryKey: assistantKeys.conversation(organizationId, membershipId, conversation.id) });
+            setDrafts((previous) => {
+              const next = { ...previous };
+              delete next[scopeFor(conversation.id)];
+              return next;
+            });
             if (activeConversationId === conversation.id) {
-              setSelectedId(null); setNewConversation(true); setMessage(""); setError(null); navigateWorkspace(null, null, true);
+              setSelectedId(null); setNewConversation(true); setError(null); navigateWorkspace(null, null, true);
             }
           }
         } catch (error) {
@@ -391,7 +422,7 @@ export function AssistantShell({
       activeSection={activeSection}
       collapsed={collapsed}
       onSelect={(id) => { setSelectedId(id); setNewConversation(false); setError(null); syncConversationLocation(id); onOpenAssistant?.(); }}
-      onNew={() => { setSelectedId(null); setNewConversation(true); setMessage(""); setError(null); syncConversationLocation(null); onOpenAssistant?.(); }}
+      onNew={() => { setSelectedId(null); setNewConversation(true); setError(null); syncConversationLocation(null); onOpenAssistant?.(); }}
       onToggle={toggleSidebar}
       onOpenProjects={onOpenProjects}
       onOpenMyTasks={onOpenMyTasks}
@@ -407,8 +438,8 @@ export function AssistantShell({
     {assistantActive ? <div className="assistant-main-pane">
         <header className="assistant-header">
           <div className="assistant-header-left">
-            <div><p>{t("eyebrow")}</p><h1 id="assistant-title">{t("title")}</h1></div>
-            <span className="assistant-header-badge">{t("orchestratorBadge")}</span>
+            <h1 id="assistant-title">{t("title")}</h1>
+            {currentTitle ? <span className="assistant-thread-title" title={currentTitle}>{currentTitle}</span> : null}
           </div>
           <div className="assistant-header-right">
             <span className="assistant-governance-pill">
@@ -420,8 +451,10 @@ export function AssistantShell({
         </header>
         {visibleError ? <div className="assistant-safe-notice" role="alert"><p>{admissionErrorMessage(visibleError, admissionText) ?? t("error.safe")}</p>{visibleError instanceof ApiError && visibleError.requestId ? <p>{t("error.reference", { requestId: visibleError.requestId })}</p> : null}</div> : null}
         {teamFeedbackWarning ? <div className="assistant-safe-notice" role="status"><p>{t("teamRecommendation.feedbackWarning")}</p></div> : null}
-        {snapshot.isPending && activeConversationId ? <p className="px-6 py-4 text-sm text-[var(--chat-muted)]" role="status">{t("loading")}</p> : <ConversationTranscript
+        {resolvingSelection || (snapshot.isPending && activeConversationId) ? <p className="px-6 py-4 text-sm text-[var(--chat-muted)]" role="status">{t("loading")}</p> : <ConversationTranscript
           key={conversationScope}
+          positions={positions}
+          scope={conversationScope}
           snapshot={snapshot.data}
           draft={draft}
           clearPreview={clearPreview}
@@ -432,14 +465,14 @@ export function AssistantShell({
           onRevise={revise}
           onApprove={(block) => void decide(block, "APPROVE")}
           onReject={(block) => void decide(block, "REJECT")}
-          onTeamRevise={(block) => { setTeamRevisionTarget(block); setMessage(""); setError(null); }}
+          onTeamRevise={(block) => { setMessage("", block); setError(null); }}
           onTeamManualRevise={reviseTeam}
           onTeamDecide={decideTeam}
           onContinueManually={onContinueManually}
           onSelectPrompt={(prompt) => { setMessage(prompt); setFocusSignal((n) => n + 1); }}
         />}
-        {teamRevisionTarget ? <div className="assistant-revision-context" role="status"><span>{t("teamRecommendation.revisionContext", { version: teamRevisionTarget.recommendation_version })}</span><button type="button" onClick={() => setTeamRevisionTarget(null)}>{t("teamRecommendation.cancelRevision")}</button></div> : null}
-        <Composer
+        {teamRevisionTarget ? <div className="assistant-revision-context" role="status"><span>{t("teamRecommendation.revisionContext", { version: teamRevisionTarget.recommendation_version })}</span><button type="button" onClick={() => setDrafts({ ...drafts, [conversationScope]: { text: message } })}>{t("teamRecommendation.cancelRevision")}</button></div> : null}
+        {!resolvingSelection && <Composer
           value={message}
           disabled={submitting}
           autoFocus={!mobile && (!activeConversationId || (snapshot.data?.messages.length ?? 0) === 0)}
@@ -447,7 +480,7 @@ export function AssistantShell({
           contextUsage={snapshot.data?.context_usage}
           onChange={setMessage}
           onSubmit={submitComposer}
-        />
+        />}
       </div> : <div className="assistant-workspace-pane">
         <header className="assistant-workspace-header">
           <div className="assistant-workspace-breadcrumb">

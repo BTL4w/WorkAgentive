@@ -6,7 +6,17 @@ function bottom(viewport: HTMLElement) {
   return Math.max(0, viewport.scrollHeight - viewport.clientHeight);
 }
 
-export function useStickyTranscriptScroll(enabled = true) {
+export type ReadingPosition = { top: number; follow: boolean; openSources: string[] };
+
+function sources(content: HTMLElement) {
+  return Array.from(content.querySelectorAll<HTMLDetailsElement>("details[data-risk-sources]"));
+}
+
+function sourceKey(detail: HTMLDetailsElement) {
+  return JSON.stringify([detail.closest<HTMLElement>("[data-message-id]")?.dataset.messageId, detail.dataset.riskSources]);
+}
+
+export function useStickyTranscriptScroll(enabled = true, positions?: Map<string, ReadingPosition>, scope = "") {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -56,6 +66,19 @@ export function useStickyTranscriptScroll(enabled = true) {
       if (follow.current || bottom(viewport) <= viewport.scrollTop) jumpToBottom();
     }
 
+    const saved = positions?.get(scope);
+    if (saved) {
+      for (const detail of sources(content)) {
+        if (saved.openSources.includes(sourceKey(detail))) detail.open = true;
+      }
+      if (!saved.follow) {
+        follow.current = false;
+        viewport.scrollTop = saved.top;
+        previousTop.current = viewport.scrollTop;
+        syncScroll();
+      }
+    }
+
     viewport.addEventListener("scroll", syncScroll, { passive: true });
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(onResize);
     observer?.observe(viewport);
@@ -63,10 +86,15 @@ export function useStickyTranscriptScroll(enabled = true) {
     onResize();
 
     return () => {
+      positions?.set(scope, {
+        top: viewport.scrollTop,
+        follow: follow.current,
+        openSources: sources(content).filter((detail) => detail.open).map(sourceKey),
+      });
       observer?.disconnect();
       viewport.removeEventListener("scroll", syncScroll);
     };
-  }, [enabled, jumpToBottom]);
+  }, [enabled, jumpToBottom, positions, scope]);
 
   return { viewportRef, contentRef, showJump: enabled && showJump, jumpToBottom };
 }

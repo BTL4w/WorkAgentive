@@ -18,7 +18,7 @@ describe("AiAssistant compatibility boundary", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Trợ lý AI" })).toBeVisible();
-    expect(screen.getByRole("textbox", { name: "Nhắn cho Trợ lý AI" })).toBeVisible();
+    expect(await screen.findByRole("textbox", { name: "Nhắn cho Trợ lý AI" })).toBeVisible();
     expect(screen.queryByText("Hiểu mục tiêu")).not.toBeInTheDocument();
     expect(screen.queryByText("Review và quyết định")).not.toBeInTheDocument();
   });

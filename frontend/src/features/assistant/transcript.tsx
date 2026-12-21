@@ -22,7 +22,8 @@ import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
 import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
-import { useStickyTranscriptScroll } from "./use-sticky-transcript-scroll";
+import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
+import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
 import type { AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
 import {
   computeDurationMs,
@@ -45,7 +46,9 @@ type TranscriptEntry =
     endedAt: string;
   };
 
-export function Transcript({ messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+export function Transcript({ positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+  positions?: Map<string, ReadingPosition>;
+  scope?: string;
   messages: AssistantMessage[];
   latestCanonicalMessageId?: string;
   draft?: AnswerPreviewDraft | null;
@@ -68,22 +71,22 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
   const deduped=ordered.map(message=>({...message,content_blocks:message.content_blocks.filter(block=>{if(block.kind!=="planning_draft")return true;const key=`${block.draft_id}:${block.draft_version}`;if(seenDrafts.has(key))return false;seenDrafts.add(key);return true;})})).filter(message=>message.content_blocks.length);
   const visibleMessages = collapseProposalBlocks(deduped);
   const showStarter = visibleMessages.length === 0 && !draft;
-  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll(!showStarter);
+  const { viewportRef, contentRef, showJump, jumpToBottom } = useStickyTranscriptScroll(!showStarter, positions, scope);
   const entries = groupConsecutiveActivities(visibleMessages);
   const turnStarts = resolveTurnStartTimes(entries);
   const latestTeamVersions = latestRecommendationVersions(visibleMessages);
-  const starterCards = canManage
+  const starterCards: { icon: AssistantIconName; tone: string; tag: string; title: string; desc: string; prompt: string }[] = canManage
     ? [
-      { key: "plan", tone: "info", tag: t("starter.manager.planTag"), title: t("starter.manager.planTitle"), desc: t("starter.manager.planDesc"), prompt: t("starter.manager.planPrompt") },
-      { key: "team", tone: "success", tag: t("starter.manager.teamTag"), title: t("starter.manager.teamTitle"), desc: t("starter.manager.teamDesc"), prompt: t("starter.manager.teamPrompt") },
-      { key: "risk", tone: "warn", tag: t("starter.manager.riskTag"), title: t("starter.manager.riskTitle"), desc: t("starter.manager.riskDesc"), prompt: t("starter.manager.riskPrompt") },
-      { key: "report", tone: "neutral", tag: t("starter.manager.reportTag"), title: t("starter.manager.reportTitle"), desc: t("starter.manager.reportDesc"), prompt: t("starter.manager.reportPrompt") },
+      { icon: "projects", tone: "info", tag: t("starter.manager.planTag"), title: t("starter.manager.planTitle"), desc: t("starter.manager.planDesc"), prompt: t("starter.manager.planPrompt") },
+      { icon: "people", tone: "success", tag: t("starter.manager.teamTag"), title: t("starter.manager.teamTitle"), desc: t("starter.manager.teamDesc"), prompt: t("starter.manager.teamPrompt") },
+      { icon: "warning", tone: "warn", tag: t("starter.manager.riskTag"), title: t("starter.manager.riskTitle"), desc: t("starter.manager.riskDesc"), prompt: t("starter.manager.riskPrompt") },
+      { icon: "evaluation", tone: "neutral", tag: t("starter.manager.reportTag"), title: t("starter.manager.reportTitle"), desc: t("starter.manager.reportDesc"), prompt: t("starter.manager.reportPrompt") },
     ]
     : [
-      { key: "tasks", tone: "info", tag: t("starter.employee.tasksTag"), title: t("starter.employee.tasksTitle"), desc: t("starter.employee.tasksDesc"), prompt: t("starter.employee.tasksPrompt") },
-      { key: "update", tone: "success", tag: t("starter.employee.updateTag"), title: t("starter.employee.updateTitle"), desc: t("starter.employee.updateDesc"), prompt: t("starter.employee.updatePrompt") },
-      { key: "blocker", tone: "warn", tag: t("starter.employee.blockerTag"), title: t("starter.employee.blockerTitle"), desc: t("starter.employee.blockerDesc"), prompt: t("starter.employee.blockerPrompt") },
-      { key: "research", tone: "neutral", tag: t("starter.employee.researchTag"), title: t("starter.employee.researchTitle"), desc: t("starter.employee.researchDesc"), prompt: t("starter.employee.researchPrompt") },
+      { icon: "tasks", tone: "info", tag: t("starter.employee.tasksTag"), title: t("starter.employee.tasksTitle"), desc: t("starter.employee.tasksDesc"), prompt: t("starter.employee.tasksPrompt") },
+      { icon: "edit", tone: "success", tag: t("starter.employee.updateTag"), title: t("starter.employee.updateTitle"), desc: t("starter.employee.updateDesc"), prompt: t("starter.employee.updatePrompt") },
+      { icon: "warning", tone: "warn", tag: t("starter.employee.blockerTag"), title: t("starter.employee.blockerTitle"), desc: t("starter.employee.blockerDesc"), prompt: t("starter.employee.blockerPrompt") },
+      { icon: "search", tone: "neutral", tag: t("starter.employee.researchTag"), title: t("starter.employee.researchTitle"), desc: t("starter.employee.researchDesc"), prompt: t("starter.employee.researchPrompt") },
     ];
   return <div className="assistant-transcript-region">
     <div className="assistant-transcript" ref={viewportRef}>
@@ -100,14 +103,14 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
       {onSelectPrompt ? <div className="assistant-starter-grid">
         {starterCards.map((card) => (
           <button
-            key={card.key}
+            key={card.icon}
             type="button"
             className="assistant-starter-card"
             onClick={() => onSelectPrompt(card.prompt)}
           >
             <span className="assistant-starter-top">
-              <span className={`assistant-starter-tag tone-${card.tone}`}>{card.tag}</span>
-              <span className="assistant-starter-arrow" aria-hidden="true">→</span>
+              <span className={`assistant-starter-tag tone-${card.tone}`}><AssistantIcon name={card.icon} />{card.tag}</span>
+              <span className="assistant-starter-arrow" aria-hidden="true">↗</span>
             </span>
             <strong>{card.title}</strong>
             <span className="assistant-starter-desc">{card.desc}</span>
@@ -140,7 +143,7 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
       const isUser = entry.message.role === "USER";
       const turnStartIso = turnStarts[index];
       const durationMs = isUser ? null : computeDurationMs(turnStartIso, entry.message.created_at);
-      return <article className={`assistant-message role-${entry.message.role.toLowerCase()}`} data-side={isUser ? "right" : "left"} key={responseKeys?.get(entry.message.id) ?? entry.message.id}>
+      return <article className={`assistant-message role-${entry.message.role.toLowerCase()}`} data-message-id={entry.message.id} data-side={isUser ? "right" : "left"} key={responseKeys?.get(entry.message.id) ?? entry.message.id}>
         <MessageHeader
           role={entry.message.role}
           roleLabel={isUser ? t("role.you") : t("role.assistant")}
@@ -176,7 +179,7 @@ export function Transcript({ messages, latestCanonicalMessageId, draft, response
     draft ? (
       <article className="assistant-message role-assistant" data-side="left" key={answerPreviewKey(draft)}>
         <header className="assistant-message-header">
-          <p className="assistant-message-role">{t("role.assistant")}</p>
+          <p className="assistant-message-role"><WorkAgentiveMark size={19} />{t("role.assistant")}</p>
           <span className="assistant-message-meta" role="status">{t("markdown.verifyingDraft")}</span>
         </header>
         <div className="assistant-message-content">
@@ -234,7 +237,7 @@ function MessageHeader({
 
   return (
     <div className="assistant-message-header">
-      <p className="assistant-message-role">{roleLabel}</p>
+      <p className="assistant-message-role">{role === "ASSISTANT" && <WorkAgentiveMark size={19} />}{roleLabel}</p>
       {workedText || clock ? (
         <span className={`assistant-message-meta ${live ? "is-live" : ""}`}>
           {workedText ? <span className="assistant-worked-duration">{workedText}</span> : null}

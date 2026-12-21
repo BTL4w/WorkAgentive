@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 export type AssistantIconName =
+  | "warning"
   | "new"
   | "projects"
   | "tasks"
@@ -18,6 +19,7 @@ export type AssistantIconName =
   | "search";
 
 const paths: Record<AssistantIconName, ReactNode> = {
+  warning: <path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z M12 9v5m0 3v.1" />,
   new: <path d="M12 5v14M5 12h14" />,
   projects: (
     <>

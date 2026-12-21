@@ -37,7 +37,7 @@ test("Assistant Markdown stays within the transcript and respects paused scrolli
   const history = Array.from({ length: 23 }, (_, index) => message(
     index + 1, `## Phản hồi ${index + 1}\n\nMột đoạn văn để kiểm tra cuộn tin nhắn.`,
   ));
-  history.push(message(24, wideTable));
+  history.push(message(24, wideTable + "\n\n```js\n" + "const longLine = 1; ".repeat(50) + "\n```"));
 
   await page.addInitScript(() => {
     let durable: EventListener | undefined;
@@ -78,6 +78,10 @@ test("Assistant Markdown stays within the transcript and respects paused scrolli
     return { client: scrollContainer.clientWidth, scroll: scrollContainer.scrollWidth };
   });
   expect(widths.scroll).toBeGreaterThan(widths.client);
+  const code = viewport.locator("pre").first();
+  await expect(code).toBeVisible();
+  expect(await code.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await viewport.evaluate((el) => el.scrollWidth)).toBe(await viewport.evaluate((el) => el.clientWidth));
   const background = await table.evaluate((node) => getComputedStyle(node.parentElement!).backgroundColor);
   await page.getByRole("button", { name: "Chuyển sang giao diện sáng" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -91,6 +95,14 @@ test("Assistant Markdown stays within the transcript and respects paused scrolli
   await page.evaluate(() => window.dispatchEvent(new Event("assistant-fixture-response")));
   await page.getByRole("textbox", { name: "Nhắn cho Trợ lý AI" }).fill("Tiếp tục soạn");
   await expect(viewport.getByRole("heading", { name: "Kết quả mới" })).toBeAttached();
+  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBe(paused);
+  const toggle = page.locator(".assistant-sidebar-toggle");
+  await toggle.click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await expect(page.locator(".assistant-workspace-content")).toBeVisible();
+  await toggle.click();
+  await page.getByRole("button", { name: conversation.title }).click();
+  await expect(jump).toBeVisible();
   await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBe(paused);
   await jump.click();
   await expect.poll(() => viewport.evaluate((el) =>

@@ -91,6 +91,7 @@ test("unpinning an old chat restores its position below more recent chats", asyn
     const recentTitles = () => history.locator(".assistant-conversation-select").allTextContents();
     await expect(history.getByRole("button", { name: titles[1], exact: true })).toBeVisible();
     expect((await recentTitles()).indexOf(titles[1])).toBeLessThan((await recentTitles()).indexOf(titles[0]));
+    await old.hover();
     await old.getByRole("button", { name: "Ghim chat", exact: true }).click();
     await expect(old.getByRole("button", { name: "Bỏ ghim chat", exact: true })).toBeEnabled();
     expect((await recentTitles()).indexOf(titles[0])).toBeLessThan((await recentTitles()).indexOf(titles[1]));

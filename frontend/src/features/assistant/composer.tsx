@@ -38,7 +38,7 @@ export function Composer({ value, disabled, autoFocus, focusSignal = 0, contextU
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey) {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             if (value.trim() && !disabled) onSubmit();
           }
