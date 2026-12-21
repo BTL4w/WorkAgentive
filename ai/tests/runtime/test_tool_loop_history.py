@@ -364,7 +364,8 @@ async def test_expiry_tombstone_preserves_audit() -> None:
     _, result = f.pair("expired confidential workload")
     f.payloads.expired.add(result.payload_id)
     history = await f.project()
-    assert history.status == "CONTEXT_EXPIRED"
+    assert history.status == history.diagnostics.status == "CONTEXT_EXPIRED"
+    assert history.diagnostics.current is None
     assert "expired confidential workload" not in history.model_dump_json()
     assert len(f.records) == 3
     assert history.gaps[0].payload_ref == result
@@ -441,7 +442,12 @@ async def test_long_conversation_keeps_newest_pairs_within_history_bytes() -> No
     )
     assert history.status == "READY"
     assert [item.content for item in history.items if item.role == "user"] == ["Question 7", "Now"]
-    assert history.omitted_prior_turns == 7
+    assert history.omitted_prior_turns == history.diagnostics.omitted_prior_turns == 7
+    assert history.diagnostics.stage == "prior"
+    assert history.diagnostics.prior is not None and history.diagnostics.prior.reasons == (
+        "history_bytes",
+    )
+    assert history.diagnostics.current is not None and not history.diagnostics.current.reasons
     assert history.references[-2:] == (prior[-1].request_ref, prior[-1].response_ref)
 
 
@@ -747,6 +753,7 @@ async def test_prior_turns_replay_whole_pairs_within_shared_limits(expired: bool
     if not expired:
         assert history.items[1].content == "Prior answer\nVerified detail"
     assert [gap.reason for gap in history.gaps] == (["CONTEXT_EXPIRED"] if expired else [])
+    assert history.diagnostics.prior_gaps == (("CONTEXT_EXPIRED",) if expired else ())
 
 
 @pytest.mark.asyncio
@@ -801,7 +808,9 @@ async def test_out_of_order_result_is_invalid() -> None:
     f = Fixture()
     f.pair()
     f.records[0], f.records[1] = f.records[1], f.records[0]
-    assert (await f.project()).status == "HISTORY_INVALID"
+    history = await f.project()
+    assert history.status == history.diagnostics.status == "HISTORY_INVALID"
+    assert history.diagnostics.current is None
 
 
 @pytest.mark.asyncio
@@ -1101,3 +1110,121 @@ async def test_replayed_reply_keeps_dependencies_separate_from_direct_evidence()
     assert replay.evidence == replay.prior_read_refs == ()
     assert replay.prior_evidence == (ref,)
     assert (await f.project(limits=HistoryLimits(max_references=1))).status == "HISTORY_LIMIT"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "axis", ["records", "items", "references", "history_bytes", "input_bytes", "combined"]
+)
+async def test_history_diagnostic_boundary(axis: str) -> None:
+    f = Fixture()
+    f.context_pair("private title")
+    full = await f.project()
+    size = model_history_bytes(full.items)
+    assert len(f.records) == 3 and len(full.items) == 2
+    assert len(full.references) == 2 and len(full.evidence) == 1
+    for delta in (0, 1):
+
+        def cap(key: str, n: int, delta: int = delta) -> int:
+            return n - delta if axis == key or (axis == "combined" and key != "records") else n
+
+        limits = HistoryLimits(
+            max_records=cap("records", 3),
+            max_items=cap("items", 2),
+            max_references=cap("references", 3),
+            max_bytes=cap("history_bytes", size),
+        )
+        result = await f.project(limits=limits, available_input_bytes=cap("input_bytes", size))
+        assert result.status == ("HISTORY_LIMIT" if delta else "READY")
+        report = result.diagnostics
+        assert report.records == 3
+        assert "private title" not in report.model_dump_json()
+        assert "diagnostics" not in result.model_dump()
+        if axis == "records" and delta:
+            assert report.stage == "scan" and report.current is None
+            assert report.records > report.limits.max_records
+            continue
+        check = report.current
+        assert check is not None
+        assert (check.items, check.payload_refs, check.evidence_refs, check.history_bytes) == (
+            2,
+            2,
+            1,
+            size,
+        )
+        assert check.capacity is None
+        expected = (
+            {"items", "references", "history_bytes", "input_bytes"}
+            if axis == "combined"
+            else {axis}
+        )
+        assert set(check.reasons) == (expected if delta else set())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("per_request", "balance", "expected"),
+    [
+        (1000, 1000, ()),
+        (999, 1000, ("request_tokens",)),
+        (1000, 999, ("run_tokens",)),
+        (999, 999, ("request_tokens", "run_tokens")),
+    ],
+)
+async def test_token_fit_reports_independent_limits(
+    per_request: int, balance: int, expected: tuple[str, ...]
+) -> None:
+    from work_management_ai.runtime.request_budget import request_capacity
+    from work_management_ai.runtime.run_budget import RemainingBudget
+    from work_management_ai.runtime.tool_loop_contracts import ToolLoopUsage
+
+    f = Fixture()
+    f.pair()
+    capacity = request_capacity(
+        1000,
+        remaining=RemainingBudget(
+            usage=ToolLoopUsage(),
+            available=ToolLoopUsage(input_tokens=balance),
+            input_tokens_limited=True,
+        ),
+        window=2000,
+        reserved_output=800,
+        margin=100,
+        request_limit=per_request,
+    )
+    assert capacity is not None
+    result = await f.project(request_fits=lambda _items, _compact, _prior: capacity)
+    check = result.diagnostics.current
+    assert check is not None and check.capacity is not None
+    assert check.capacity.effective_limit_tokens == min(per_request, balance)
+    assert check.capacity.input_tokens == 1000
+    assert check.reasons == expected
+    assert result.status == ("HISTORY_LIMIT" if expected else "READY")
+
+
+@pytest.mark.asyncio
+async def test_prior_preflight_reports_only_known_counts() -> None:
+    f = Fixture()
+    f.pair()
+    current = await f.project()
+    size = model_history_bytes(current.items)
+    prior = PriorTurn(
+        scope=f.scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()}),
+        request_ref=f.payload({"kind": "MESSAGE", "role": "user", "text": "Earlier"}),
+        response_ref=f.payload({"kind": "MESSAGE", "role": "assistant", "text": "Answer"}),
+    )
+    result = await SessionHistory(f.payloads, now=lambda: f.now).project(
+        f.scope,
+        tuple(f.records),
+        checkpoint=f.checkpoint,
+        access=f.access,
+        limits=HistoryLimits(max_items=3, max_references=3, max_bytes=size),
+        available_input_bytes=size,
+        prior_turns=(prior,),
+    )
+    report = result.diagnostics
+    assert result.status == "READY" and result.items == current.items
+    assert report.stage == "prior" and report.omitted_prior_turns == 1
+    assert report.prior is not None and report.prior.preflight
+    assert set(report.prior.reasons) == {"items", "references", "history_bytes", "input_bytes"}
+    assert report.prior.history_bytes is None and report.prior.capacity is None

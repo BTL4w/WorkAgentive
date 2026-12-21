@@ -1,8 +1,8 @@
 """T0 characterization at the actual v16 projection boundary."""
 
 import pytest
+from fixtures.checkout_history import CASES, CheckoutTurn, observe_projection
 
-from tests.fixtures.checkout_history import CASES, CheckoutTurn, observe_projection
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     INVESTIGATION_PROMPT_VERSION,
 )

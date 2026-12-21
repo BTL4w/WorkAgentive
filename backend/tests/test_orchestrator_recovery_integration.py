@@ -162,7 +162,7 @@ async def test_verified_response_survives_interruption_before_publication(
             async def stop(*args: Any, **kwargs: Any) -> Any:
                 raise WorkerInterrupted
 
-            patch.setattr(PostgreSQLExecutionRecorder, "finish_orchestrator_run", stop)
+            patch.setattr(PostgreSQLExecutionRecorder, "record_orchestrator_output", stop)
             with pytest.raises(WorkerInterrupted):
                 await worker.run_once(worker_id="crashed-resume", organization_id=organization_id)
         async with engine.begin() as connection:

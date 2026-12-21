@@ -83,10 +83,15 @@ from work_management_ai.runtime.delegation import (
     can_offer_specialist,
     filtered_delegate_v2_tool_schema,
 )
-from work_management_ai.runtime.request_budget import MeasurementUnavailable, RequestBudget
+from work_management_ai.runtime.request_budget import (
+    MeasurementUnavailable,
+    RequestBudget,
+    RequestCapacity,
+)
 from work_management_ai.runtime.run_budget import (
     BudgetedToolLoopGateway,
     BudgetError,
+    BudgetReceipt,
     CandidateBudget,
     RemainingBudget,
     RunBudgetPort,
@@ -96,6 +101,7 @@ from work_management_ai.runtime.run_budget import (
 from work_management_ai.runtime.session_history import (
     ContextAccessPort,
     ContextPayload,
+    HistoryDiagnostics,
     HistoryLimits,
     MessagePayload,
     PriorTurn,
@@ -238,6 +244,7 @@ class _SegmentRun:
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
     measured_history: bool = False
+    diagnostics: HistoryDiagnostics | None = None
     step_tools: tuple[ToolSchema, ...] = ()
     tool_repair_items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
@@ -446,6 +453,7 @@ class OrchestratorRunner:
         driver_version: str = "tool_loop.v2",
         prompt_version: str = PROMPT_VERSION,
         history_limits: HistoryLimits | None = None,
+        history_sink: Callable[[RunScope, HistoryDiagnostics], None] | None = None,
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
@@ -467,6 +475,7 @@ class OrchestratorRunner:
         self.observation_sink = observation_sink
         self.driver_version = driver_version
         self.prompt_version = prompt_version
+        self.history_sink = history_sink
         self.history_limits = history_limits or HistoryLimits()
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
@@ -487,6 +496,7 @@ class OrchestratorRunner:
         prior_turns: tuple[PriorTurn, ...] = (),
         resume_wait: WaitReference | None = None,
         interval_id: UUID | None = None,
+        settle_failure_on_publication: Callable[[BudgetReceipt], None] | None = None,
     ) -> OrchestratorExecutionResult:
         """Execute a segment with optional turn-scoped references bound by the caller."""
 
@@ -543,7 +553,7 @@ class OrchestratorRunner:
             interval_id=interval_id,
             reserve_final_request=self.prompt_version == INVESTIGATION_PROMPT_VERSION,
         )
-        interrupted = False
+        settle_here = True
         try:
             with candidate_budget(binding):
                 run = await self._initialize_or_recover(
@@ -559,7 +569,7 @@ class OrchestratorRunner:
                 run.resume_wait = resume_wait
                 try:
                     graph = ToolLoopGraph(_GraphHandlers(self, run))
-                    return await graph.run(
+                    result = await graph.run(
                         ToolLoopGraphState(
                             step=0,
                             repair_attempts=0,
@@ -576,6 +586,23 @@ class OrchestratorRunner:
                         ),
                         recursion_limit=max(32, self.limits.root_model_requests * 6 + 16),
                     )
+                    if self.history_sink is not None and run.diagnostics is not None:
+                        self.history_sink(scope, run.diagnostics)
+                    # A fallback has no turn.completed journal receipt. Closing its interval
+                    # before publication would make a reclaimed job fail budget admission.
+                    if (
+                        settle_failure_on_publication is not None
+                        and isinstance(result, PublishedResponse)
+                        and result.output.status == OrchestratorStatus.FAILED
+                        and run.diagnostics is not None
+                        and (
+                            run.diagnostics.status not in ("READY", "WAITING", "RECONCILE")
+                            or run.diagnostics.stage == "dispatch"
+                        )
+                    ):
+                        settle_failure_on_publication(interval_receipt)
+                        settle_here = False
+                    return result
                 finally:
                     run.close_admitted()
                     await run.abort_preview()
@@ -585,10 +612,10 @@ class OrchestratorRunner:
             )
         except asyncio.CancelledError:
             # The next job claim recovers the original interval and any started handoff.
-            interrupted = True
+            settle_here = False
             raise
         finally:
-            if not interrupted:
+            if settle_here:
                 await self.budget.settle(scope, interval_receipt, None)
 
     async def _initialize_or_recover(
@@ -984,17 +1011,21 @@ class _GraphHandlers:
         )
         policy = self._orch.request_budget
         use_counter = policy is not None and policy.enabled_for(self._orch.model_ref)
-        run_limited = False
+        schema_bytes = sum(
+            len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas
+        )
+        repair_bytes = model_history_bytes(self._run.tool_repair_items)
+        prompt_bytes = None
+        input_limit = None
 
-        def fits(items: tuple[ToolItem, ...], compacted: bool, omitted: bool) -> bool:
-            nonlocal run_limited
+        def fits(items: tuple[ToolItem, ...], compacted: bool, omitted: bool) -> RequestCapacity:
+            nonlocal prompt_bytes
             assert policy is not None
             system = prompt(has_compacted_observations=compacted, has_omitted_prior_turns=omitted)
             request = self._model_request((system, *items, *self._run.tool_repair_items), remaining)
             count = policy.measure(request)
-            capacity = policy.capacity(count, remaining, self._orch.limits.input_tokens)
-            run_limited = capacity.run_exhausted
-            return capacity.fits
+            prompt_bytes = model_history_bytes((system,))
+            return policy.capacity(count, remaining, self._orch.limits.input_tokens)
 
         def work_view() -> WorkEvidenceProjection | None:
             return (
@@ -1017,16 +1048,10 @@ class _GraphHandlers:
         if projected is None:
             # A UTF-8 byte bound keeps this provider-independent. Reserve the tool
             # schemas, system prompt, repair items, and native request framing.
-            input_overhead = (
-                model_history_bytes(
-                    (
-                        prompt(has_compacted_observations=True, has_omitted_prior_turns=True),
-                        *self._run.tool_repair_items,
-                    )
-                )
-                + sum(len(schema.model_dump_json(exclude_none=True).encode()) for schema in schemas)
-                + 512
+            prompt_bytes = model_history_bytes(
+                (prompt(has_compacted_observations=True, has_omitted_prior_turns=True),)
             )
+            input_overhead = prompt_bytes + repair_bytes + schema_bytes + 512
             input_limit = (
                 remaining.available.input_tokens
                 if remaining.input_tokens_limited
@@ -1038,10 +1063,22 @@ class _GraphHandlers:
                 delegation_view=view,
                 reduce_delegations=view.reduce if view else None,
             )
+        report = projected.diagnostics
+        self._run.diagnostics = report
+        report.schema_bytes = schema_bytes
+        report.repair_bytes = repair_bytes
+        report.prompt_bytes = prompt_bytes
+        if use_counter:
+            report.method = "token_counter"
+        else:
+            report.framing_bytes = 512
+            report.budget_bytes = input_limit
         if self._orch.prior_read_sink is not None:
             self._orch.prior_read_sink(self._run.scope, projected.prior_read_refs)
         self._run.measured_history = use_counter
-        if use_counter and run_limited and projected.status == "HISTORY_LIMIT":
+        capacity = report.current.capacity if report.current else None
+        if capacity and capacity.run_exhausted and projected.status == "HISTORY_LIMIT":
+            report.status = "BUDGET_EXHAUSTED"
             return {
                 "fallback_code": "BUDGET_EXHAUSTED",
                 "fallback_stop_reason": "BUDGET_EXHAUSTED",
@@ -1230,6 +1267,15 @@ class _GraphHandlers:
                 # No reservation yet. Rebuild once under the conservative projection.
                 return {"route": "prepare"}
             capacity = policy.capacity(measured, rem, self._orch.limits.input_tokens)
+            report = self._run.diagnostics
+            if report is not None:
+                report.dispatch = capacity
+                report.prompt_bytes = model_history_bytes(req.items[:1])
+                if not capacity.fits:
+                    report.stage = "dispatch"
+                    report.status = (
+                        "BUDGET_EXHAUSTED" if capacity.run_exhausted else "HISTORY_LIMIT"
+                    )
             if not capacity.fits:
                 code = "BUDGET_EXHAUSTED" if capacity.run_exhausted else "HISTORY_LIMIT"
                 return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}

@@ -7,13 +7,19 @@ from uuid import UUID, uuid5
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.adapters.session_usage_repository import (
+    PostgreSQLUsageRepository,
     PostgreSQLUsageTransactionFactory,
 )
 from app.modules.assistant.adapters.tool_loop_recorder import session_lease, session_scope
 from app.modules.assistant.application.session_service import fingerprint
 from app.modules.assistant.application.session_usage_service import RunUsageService
 from app.modules.assistant.domain.session import SessionError, SessionLease
-from app.modules.assistant.domain.session_usage import DIMENSIONS, JobClaim, UsageDenied
+from app.modules.assistant.domain.session_usage import (
+    DIMENSIONS,
+    JobClaim,
+    UsageDenied,
+    assistant_job_interval,
+)
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.runtime.contracts import BudgetStop
@@ -276,14 +282,9 @@ class PostgreSQLRunBudget:
             raise SessionError("BUDGET_SCOPE_MISMATCH")
         await self._settle(scope, _claim(receipt.claim), receipt.reservation, usage)
 
-    async def _settle(
-        self,
-        scope: RunScope,
-        authority: SessionLease | JobClaim,
-        request: UsageReservation,
-        usage: ModelUsage | None,
-    ) -> None:
-        identity = fingerprint(
+    @staticmethod
+    def _reservation_fingerprint(request: UsageReservation) -> str:
+        return fingerprint(
             dict(
                 kind=request.kind,
                 allocation_id=request.allocation_id,
@@ -294,6 +295,33 @@ class PostgreSQLRunBudget:
                 repair_of=request.repair_of,
             )
         )
+
+    async def settle_failed_projection(
+        self, session: AsyncSession, scope: RunScope, receipt: BudgetReceipt
+    ) -> None:
+        request = receipt.reservation
+        if (
+            receipt.scope != scope
+            or request.kind != "INTERVAL"
+            or request.allocation_id is not None
+            or request.operation_id != assistant_job_interval(receipt.lease.job_id)
+        ):
+            raise SessionError("BUDGET_SCOPE_MISMATCH")
+        await self.service.settle_root_interval(
+            PostgreSQLUsageRepository(session),
+            session_scope(scope),
+            session_lease(receipt.lease),
+            self._reservation_fingerprint(request),
+        )
+
+    async def _settle(
+        self,
+        scope: RunScope,
+        authority: SessionLease | JobClaim,
+        request: UsageReservation,
+        usage: ModelUsage | None,
+    ) -> None:
+        identity = self._reservation_fingerprint(request)
         await self.service.settle(
             session_scope(scope),
             authority,

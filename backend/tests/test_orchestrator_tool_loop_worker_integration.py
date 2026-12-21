@@ -2113,6 +2113,23 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         turn.objective_ref = uuid5(NAMESPACE_URL, f"candidate-objective:{submitted.turn.id}")
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: turn.responses()})
         registry, _ = build_agent_registry()
+        if case == "board23":
+            from work_management_ai.runtime.session_history import HistoryDiagnostics, HistoryLimits
+
+            recorder = PostgreSQLExecutionRecorder(
+                transaction_factory=transactions, registry=registry, job=submitted.job
+            )
+            foreign = RunScope(
+                organization_id=uuid4(),
+                membership_id=actor.membership_id,
+                conversation_id=cid,
+                turn_id=submitted.turn.id,
+                orchestration_run_id=submitted.run.id,
+            )
+            with pytest.raises(RuntimeError, match="ORCHESTRATOR_AGENT_RUN_SCOPE_MISMATCH"):
+                recorder.observe_history(
+                    foreign, HistoryDiagnostics(limits=HistoryLimits(), records=0)
+                )
         register_candidate_specialists(registry, retrieval_enabled=False)
         pin = admission.select(actor, verified_action=False, continuation_source=None)
         assert pin is not None
@@ -2131,23 +2148,114 @@ async def test_checkout_history_publication(case: str, monkeypatch: pytest.Monke
         async def verify(current: AuthenticatedActor, ref: ContextReference) -> bool:
             return current.membership_id == actor.membership_id and ref in turn.allowed
 
-        executor = ToolLoopTurnExecutor(
-            sessions=sessions,
-            transactions=transactions,
-            actors=actors,
-            admission=admission,
-            artifacts=artifacts,
-            gateway=gateway,
-            backend_factory=backends,
-            specialist_registry=registry,
-            reference_check=verify,
-        )
-        execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+        def new_worker() -> AssistantJobService:
+            executor = ToolLoopTurnExecutor(
+                sessions=sessions,
+                transactions=transactions,
+                actors=actors,
+                admission=admission,
+                artifacts=artifacts,
+                gateway=gateway,
+                backend_factory=backends,
+                specialist_registry=registry,
+                reference_check=verify,
+            )
+            execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+            return AssistantJobService(
+                transaction_factory=transactions,
+                handler=execution.execute,
+                organization_scopes={org},
+            )
+
         check = observe_projection(monkeypatch, gateway, case)
-        worker = AssistantJobService(
-            transaction_factory=transactions, handler=execution.execute, organization_scopes={org}
+        params = {"org": org, "run": submitted.run.id, "job": submitted.job.id}
+        root_query = text(
+            "SELECT organization_id,status,usage,manifest_fingerprint FROM agent_runs "
+            "WHERE orchestration_run_id=:run AND organization_id=:org AND agent_id='orchestrator'"
         )
-        assert await worker.run_once(worker_id="checkout", organization_id=org)
+        events_query = text(
+            "SELECT e.event_id,e.fingerprint,p.fingerprint FROM orchestration_session_events e "
+            "JOIN orchestration_session_payloads p ON e.payload_id=p.id "
+            "AND p.organization_id=e.organization_id "
+            "AND p.orchestration_run_id=e.orchestration_run_id "
+            "WHERE e.orchestration_run_id=:run AND e.organization_id=:org ORDER BY e.sequence"
+        )
+        before = events = None
+        intervals = text(
+            "SELECT closed FROM orchestration_usage WHERE organization_id=:org "
+            "AND orchestration_run_id=:run AND kind='INTERVAL' AND allocation_id IS NULL"
+        )
+        if case in ("board24", "scores"):
+            import asyncio
+
+            from app.modules.assistant.adapters.repository import PostgreSQLAssistantRepository
+
+            async def interrupt(*args: object, **kwargs: object) -> None:
+                raise asyncio.CancelledError
+
+            with monkeypatch.context() as patch:
+                if case == "board24":
+                    # The root update ran, but the public message has not been inserted.
+                    patch.setattr(
+                        PostgreSQLAssistantRepository, "append_assistant_blocks", interrupt
+                    )
+                else:
+                    # The transaction committed, but the job has not been acknowledged.
+                    patch.setattr(AssistantJobService, "_settle", interrupt)
+                with pytest.raises(asyncio.CancelledError):
+                    await new_worker().run_once(worker_id="lost", organization_id=org)
+            async with engine.begin() as conn:
+                before = (await conn.execute(root_query, params)).one()
+                assert (await conn.execute(intervals, params)).scalar_one() == (case == "scores")
+                assert before.status == ("RUNNING" if case == "board24" else "FAILED")
+                assert ("history_projection" in before.usage) == (case == "scores")
+                events = (await conn.execute(events_query, params)).all()
+                assert events
+                await conn.execute(
+                    text(
+                        "UPDATE assistant_jobs SET lease_until=now()-interval '1 second' "
+                        "WHERE organization_id=:org AND id=:job"
+                    ),
+                    params,
+                )
+                await conn.execute(
+                    text(
+                        "UPDATE orchestration_runtime_states "
+                        "SET lease_until=now()-interval '1 second' "
+                        "WHERE organization_id=:org AND orchestration_run_id=:run"
+                    ),
+                    params,
+                )
+
+        assert await new_worker().run_once(worker_id="checkout", organization_id=org)
+        async with engine.connect() as conn:
+            root = (await conn.execute(root_query, params)).one()
+            assert root.organization_id == org
+            assert root.status == ("COMPLETED" if case in ("work", "utf8") else "FAILED")
+            assert (await conn.execute(intervals, params)).scalar_one() is True
+            if before is not None:
+                assert before.manifest_fingerprint == root.manifest_fingerprint
+                assert events == (await conn.execute(events_query, params)).all()
+                if case == "scores":
+                    assert root.usage == before.usage
+            report = root.usage["history_projection"]
+            assert report["method"] == "byte_bound"
+            assert report["work_bytes"] > 0
+            assert (report["risk_bytes"] > 0) == case.startswith("board")
+            assert report["effective_limit_bytes"] == 48000 - sum(
+                report[key]
+                for key in ("prompt_bytes", "schema_bytes", "repair_bytes", "framing_bytes")
+            )
+            if case not in ("work", "utf8"):
+                assert report["current"]["reasons"] == ["input_bytes"]
+                assert report["compacted_calls"] == 1
+                assert report["current"]["history_bytes"] > report["effective_limit_bytes"]
+                assert report["status"] == "HISTORY_LIMIT"
+            assert "Sao Mai" not in str(report) and str(org) not in str(report)
+            assert all(
+                "history_projection" not in request.model_dump_json()
+                for request in gateway.step_requests
+            )
         snapshot = await service.get_conversation(actor=actor, conversation_id=cid)
         (run,) = snapshot.orchestration_runs
         check()

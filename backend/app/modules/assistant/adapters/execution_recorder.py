@@ -46,6 +46,7 @@ from work_management_ai.runtime.execution_engine import (
     ExecutionRecorderPort,
     RecordedAgentRun,
 )
+from work_management_ai.runtime.session_history import HistoryDiagnostics
 from work_management_ai.runtime.specialist_retrieval import (
     PLANNING_RESEARCH_MANIFESTS,
     RetrieveEvidenceRequest,
@@ -53,6 +54,7 @@ from work_management_ai.runtime.specialist_retrieval import (
     specialist_evidence_input,
     specialist_retrieve_version,
 )
+from work_management_ai.runtime.tool_loop_contracts import RunScope
 from work_management_ai.runtime.triggers import ChatTurnTrigger, ExecutionScope
 
 GOAL_HANDOFF_CAPABILITY = "orchestration.goal"
@@ -109,6 +111,8 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             raise ValueError("EXECUTION_ACTOR_SCOPE_MISMATCH")
         self._scope = scope
         self._identity = scope.identity
+        self._history: HistoryDiagnostics | None = None
+
         self._context: AuthenticatedActor | UUID = (
             actor
             if actor is not None
@@ -117,6 +121,18 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
         )
         self._block_projector = block_projector
         self._actor = actor
+
+    def observe_history(self, scope: RunScope, report: HistoryDiagnostics) -> None:
+        if (
+            scope.organization_id != self._scope.organization_id
+            or scope.membership_id != self._scope.actor_membership_id
+            or scope.orchestration_run_id != self._scope.orchestration_run_id
+            or scope.turn_id != self._identity
+            or self._job is None
+            or scope.conversation_id != self._job.conversation_id
+        ):
+            raise RuntimeError("ORCHESTRATOR_AGENT_RUN_SCOPE_MISMATCH")
+        self._history = report
 
     async def check_claim(self, repository: AssistantRepository) -> None:
         await repository.load_orchestration_checkpoint(
@@ -230,6 +246,14 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
             )
         else:
             updated = run.mark_completed(typed_output=stored_output, stop_reason=output.stop_reason)
+        if self._history is not None and updated.status.is_terminal:
+            updated = replace(
+                updated,
+                usage={
+                    **updated.usage,
+                    "history_projection": self._history.model_dump(mode="json", exclude_none=True),
+                },
+            )
         await repository.finish_agent_run(run=updated)
 
     async def load_checkpoint(self, orchestration_run_id: UUID) -> ExecutionCheckpoint | None:

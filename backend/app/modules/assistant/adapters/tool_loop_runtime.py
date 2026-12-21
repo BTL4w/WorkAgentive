@@ -133,7 +133,7 @@ from work_management_ai.runtime.manifests import (
     canonical_manifest_fingerprint,
     load_agent_manifest_resource,
 )
-from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway
+from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway, BudgetReceipt
 from work_management_ai.runtime.session_history import (
     ContextPayload,
     MessagePayload,
@@ -873,6 +873,13 @@ class ToolLoopTurnExecutor:
         if preview_port is not None and pin.skill_release is None:
             preview_factory = partial(BufferedAnswerPreview, preview_port, lease)
 
+        budget = PostgreSQLRunBudget(self._sessions, actor)
+        deferred_interval: BudgetReceipt | None = None
+
+        def defer_interval(receipt: BudgetReceipt) -> None:
+            nonlocal deferred_interval
+            deferred_interval = receipt
+
         orchestrator = OrchestratorRunner(
             gateway=_CandidateGateway(_AuthorizedGateway(self._gateway, access, scope)),
             catalog=catalog,
@@ -884,8 +891,9 @@ class ToolLoopTurnExecutor:
             ),
             store=log,
             history=SessionHistory(log),
+            history_sink=recorder.observe_history,
             access=access,
-            budget=PostgreSQLRunBudget(self._sessions, actor),
+            budget=budget,
             model_ref=pin.model_ref,
             skill_loader=loader,
             projector=projector,
@@ -998,16 +1006,14 @@ class ToolLoopTurnExecutor:
                                 else None
                             ),
                             interval_id=assistant_job_interval(job.id),
+                            settle_failure_on_publication=defer_interval,
                         )
                     finally:
                         heartbeat.cancel()
         workflow_result = proposal is not None or planning_block is not None
-        record_with_message = workflow_result or pin.skill_release is not None
         if isinstance(result, PublishedResponse):
             message_kind = "result"
             blocks = await self._public_blocks(actor, result)
-            if not record_with_message:
-                await recorder.finish_orchestrator_run(root_id, result.output)
         else:
             message_kind = "progress"
             blocks = (result.progress_note.model_dump(mode="json"),) if result.progress_note else ()
@@ -1029,7 +1035,10 @@ class ToolLoopTurnExecutor:
                 current = await PostgreSQLContinuations(transaction.session).load_wake(actor, job)
                 if current != wake:
                     raise SessionError("CONTINUATION_OUTCOME_STALE")
-            if record_with_message and isinstance(result, PublishedResponse):
+            if deferred_interval is not None:
+                await budget.settle_failed_projection(transaction.session, scope, deferred_interval)
+            # The root receipt, including a failed projection, commits with the message.
+            if isinstance(result, PublishedResponse):
                 await recorder.record_orchestrator_output(
                     transaction.repository,
                     root_id,

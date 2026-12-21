@@ -95,6 +95,7 @@ from work_management_ai.runtime.run_budget import (
     UsageReservation,
 )
 from work_management_ai.runtime.session_history import (
+    HistoryDiagnostics,
     HistoryLimits,
     MessagePayload,
     PriorTurn,
@@ -3383,23 +3384,38 @@ async def test_work_replay_under_same_history_budget(version: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["request_cap", "balance", "unlimited", "byte_cap", "changed"])
+@pytest.mark.parametrize(
+    "case", ["request_cap", "run_cap", "both_caps", "balance", "unlimited", "byte_cap", "changed"]
+)
 async def test_request_check_precedes_model_reservation(case: str) -> None:
     from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
     from work_management_ai.runtime.run_budget import RemainingBudget
 
     orch, value, scope, lease, gateway, *_ = _make_harness(responses=(_answer_fixture("OK"),))
+    reports: list[HistoryDiagnostics] = []
+
+    def capture(current: RunScope, report: HistoryDiagnostics) -> None:
+        assert current == scope
+        reports.append(report)
+
+    orch.history_sink = capture
     counted: list[int] = []
 
     class Balance(InMemoryBudget):
         async def remaining(self, scope: RunScope) -> RemainingBudget:
             rem = await super().remaining(scope)
-            if case in {"balance", "unlimited"}:
+            if case in {"balance", "run_cap", "both_caps", "unlimited"}:
                 return rem.model_copy(
                     update={
-                        "input_tokens_limited": case == "balance",
+                        "input_tokens_limited": case != "unlimited",
                         "available": rem.available.model_copy(
-                            update={"input_tokens": 0 if counted else 1000}
+                            update={
+                                "input_tokens": 999
+                                if case in ("run_cap", "both_caps")
+                                else 0
+                                if counted
+                                else 1000
+                            }
                         ),
                     }
                 )
@@ -3407,7 +3423,11 @@ async def test_request_check_precedes_model_reservation(case: str) -> None:
 
     def counter(req: ToolModelRequest[ModelFinalResponse]) -> int:
         counted.append(len(req.items))
-        return 1001 if case == "request_cap" or (case == "changed" and len(counted) > 1) else 1000
+        return (
+            1001
+            if case in ("request_cap", "both_caps") or (case == "changed" and len(counted) > 1)
+            else 1000
+        )
 
     budget = Balance(orch.limits)
     orch.budget = budget
@@ -3418,10 +3438,32 @@ async def test_request_check_precedes_model_reservation(case: str) -> None:
     assert isinstance(result, PublishedResponse)
     assert result.output.stop_reason == {
         "balance": "BUDGET_EXHAUSTED",
+        "run_cap": "BUDGET_EXHAUSTED",
         "unlimited": "ANSWER_READY",
     }.get(case, "HISTORY_LIMIT")
     assert budget.root_calls == len(gateway.step_requests) == int(case == "unlimited")
+    (report,) = reports
+    assert report.current is not None
+    if case == "request_cap":
+        assert report.current.reasons == ("request_tokens",)
+        assert report.dispatch is None
+    elif case in ("run_cap", "both_caps"):
+        assert report.current.reasons == (
+            ("run_tokens",) if case == "run_cap" else ("request_tokens", "run_tokens")
+        )
+        assert report.status == result.output.stop_reason and report.dispatch is None
+    elif case in ("balance", "changed"):
+        assert report.stage == "dispatch" and report.status == result.output.stop_reason
+        assert report.dispatch is not None
+        assert report.dispatch.reasons == (
+            ("run_tokens",) if case == "balance" else ("request_tokens",)
+        )
+    elif case == "unlimited":
+        assert report.dispatch is not None and report.dispatch.fits
+        assert report.dispatch.run_remaining_tokens is None
     if case == "byte_cap":
+        assert report.current.reasons == ("history_bytes",)
+        assert report.current.capacity is None
         assert not counted
 
 

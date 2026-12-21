@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -9,12 +10,19 @@ from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import ToolModelRequest
 from work_management_ai.runtime.run_budget import RemainingBudget
 
+type TokenLimit = Literal["request_tokens", "run_tokens"]
+
 
 @dataclass(frozen=True)
 class RequestCapacity:
     fits: bool
     headroom: int
     run_exhausted: bool
+    input_tokens: int
+    request_limit_tokens: int
+    run_remaining_tokens: int | None
+    effective_limit_tokens: int
+    reasons: tuple[TokenLimit, ...]
 
 
 def request_capacity(
@@ -30,10 +38,23 @@ def request_capacity(
     if count is None:
         return None
     request_cap = max(0, min(request_limit, window - reserved_output - margin))
-    cap = request_cap
-    if remaining.input_tokens_limited:
-        cap = min(cap, remaining.available.input_tokens)
-    return RequestCapacity(count <= cap, max(0, cap - count), cap < count <= request_cap)
+    balance = remaining.available.input_tokens if remaining.input_tokens_limited else None
+    cap = min(request_cap, balance) if balance is not None else request_cap
+    reasons: list[TokenLimit] = []
+    if count > request_cap:
+        reasons.append("request_tokens")
+    if balance is not None and count > balance:
+        reasons.append("run_tokens")
+    return RequestCapacity(
+        fits=not reasons,
+        headroom=max(0, cap - count),
+        run_exhausted=reasons == ["run_tokens"],
+        input_tokens=count,
+        request_limit_tokens=request_cap,
+        run_remaining_tokens=balance,
+        effective_limit_tokens=cap,
+        reasons=tuple(reasons),
+    )
 
 
 class MeasurementUnavailable(RuntimeError):

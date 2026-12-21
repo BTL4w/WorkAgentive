@@ -446,42 +446,79 @@ class RunUsageService:
         claim = (allocation_id, lease) if isinstance(lease, JobClaim) and allocation_id else None
         parent = lease if isinstance(lease, SessionLease) else None
         async with self.transaction(scope, parent, job=claim) as repo:
-            entries = await repo.usage_entries(scope)
-            entry = self.entry(entries, operation_id)
-            if entry.fingerprint != request_fingerprint or entry.kind in {"POOL", "ALLOCATION"}:
-                raise SessionError("RESERVATION_CONFLICT")
-            if entry.job_owned != isinstance(lease, JobClaim) or (
-                isinstance(lease, JobClaim)
-                and (entry.allocation_id != allocation_id or entry.fence != lease.attempt)
-            ):
-                raise SessionError("WORKFLOW_LEASE_LOST")
-            if entry.kind != "MODEL" and usage is not None:
-                raise SessionError("BUDGET_SETTLEMENT_INVALID")
-            identity = fingerprint(usage)
-            if entry.closed:
-                if entry.settlement_fingerprint != identity:
-                    raise SessionError("SETTLEMENT_CONFLICT")
-                return
-            if entry.kind == "INTERVAL" and any(
-                e.interval_id == operation_id and not e.closed for e in entries
-            ):
-                raise SessionError("INTERVAL_OPERATIONS_PENDING")
-            charged = dict(entry.amount)
-            if entry.kind == "MODEL" and usage is not None:
-                inputs, outputs = usage
-                if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
-                    raise SessionError("BUDGET_SETTLEMENT_INVALID")
-                charged.update(input_tokens=inputs, output_tokens=outputs)
-            elif entry.kind == "INTERVAL" and entry.fence == lease.fencing_token:
-                elapsed = math.ceil(((await repo.now()) - entry.started_at).total_seconds() * 1000)
-                charged["active_milliseconds"] = min(
-                    charged["active_milliseconds"], max(0, elapsed)
-                )
-            elif usage is not None:
-                raise SessionError("BUDGET_SETTLEMENT_INVALID")
-            await repo.settle_usage(
-                scope, replace(entry, settled=charged, settlement_fingerprint=identity, closed=True)
+            await self._settle_locked(
+                repo, scope, lease, operation_id, request_fingerprint, usage, allocation_id
             )
+
+    async def settle_root_interval(
+        self,
+        repo: UsageRepository,
+        scope: SessionScope,
+        lease: SessionLease,
+        request_fingerprint: str,
+    ) -> None:
+        """Close the job interval under the publication transaction's lease and locks."""
+        if (scope.organization_id, scope.membership_id) != (
+            self.actor.organization_id,
+            self.actor.membership_id,
+        ) or not await repo.authorize(scope, self.actor):
+            raise SessionError("SESSION_NOT_FOUND")
+        await SessionService.locked(repo, scope, lease)
+        await self._settle_locked(
+            repo,
+            scope,
+            lease,
+            assistant_job_interval(lease.job_id),
+            request_fingerprint,
+            None,
+            None,
+        )
+        await SessionService.locked(repo, scope, lease)
+
+    async def _settle_locked(
+        self,
+        repo: UsageRepository,
+        scope: SessionScope,
+        lease: SessionLease | JobClaim,
+        operation_id: UUID,
+        request_fingerprint: str,
+        usage: tuple[int, int] | None,
+        allocation_id: UUID | None,
+    ) -> None:
+        entries = await repo.usage_entries(scope)
+        entry = self.entry(entries, operation_id)
+        if entry.fingerprint != request_fingerprint or entry.kind in {"POOL", "ALLOCATION"}:
+            raise SessionError("RESERVATION_CONFLICT")
+        if entry.job_owned != isinstance(lease, JobClaim) or (
+            isinstance(lease, JobClaim)
+            and (entry.allocation_id != allocation_id or entry.fence != lease.attempt)
+        ):
+            raise SessionError("WORKFLOW_LEASE_LOST")
+        if entry.kind != "MODEL" and usage is not None:
+            raise SessionError("BUDGET_SETTLEMENT_INVALID")
+        identity = fingerprint(usage)
+        if entry.closed:
+            if entry.settlement_fingerprint != identity:
+                raise SessionError("SETTLEMENT_CONFLICT")
+            return
+        if entry.kind == "INTERVAL" and any(
+            e.interval_id == operation_id and not e.closed for e in entries
+        ):
+            raise SessionError("INTERVAL_OPERATIONS_PENDING")
+        charged = dict(entry.amount)
+        if entry.kind == "MODEL" and usage is not None:
+            inputs, outputs = usage
+            if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
+                raise SessionError("BUDGET_SETTLEMENT_INVALID")
+            charged.update(input_tokens=inputs, output_tokens=outputs)
+        elif entry.kind == "INTERVAL" and entry.fence == lease.fencing_token:
+            elapsed = math.ceil(((await repo.now()) - entry.started_at).total_seconds() * 1000)
+            charged["active_milliseconds"] = min(charged["active_milliseconds"], max(0, elapsed))
+        elif usage is not None:
+            raise SessionError("BUDGET_SETTLEMENT_INVALID")
+        await repo.settle_usage(
+            scope, replace(entry, settled=charged, settlement_fingerprint=identity, closed=True)
+        )
 
     @staticmethod
     async def guard_effect(

@@ -26,6 +26,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     validate_history,
 )
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
+from work_management_ai.runtime.request_budget import RequestCapacity
 from work_management_ai.runtime.session_log import InvocationDescriptor, SessionRecord
 from work_management_ai.runtime.tool_loop_contracts import (
     PayloadReference,
@@ -46,7 +47,7 @@ class _Contract(BaseModel):
 
 
 # Arguments are the complete retained history and the two system prompt flags.
-type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool]
+type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool | RequestCapacity]
 type HistoryReducer = Callable[
     [tuple[ToolItem, ...], int], tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]
 ]
@@ -154,7 +155,101 @@ class HistoryGap(_Contract):
     payload_ref: PayloadReference | None = None
 
 
+type FitReason = Literal[
+    "items",
+    "references",
+    "history_bytes",
+    "input_bytes",
+    "request_tokens",
+    "run_tokens",
+    "request_rejected",
+]
+
+
+class HistoryCheck(_Contract):
+    items: int
+    payload_refs: int
+    evidence_refs: int
+    history_bytes: int | None
+    preflight: bool = False
+    reasons: tuple[FitReason, ...]
+    capacity: RequestCapacity | None = None
+
+
+class HistoryDiagnostics(BaseModel):
+    """One projection only. Numeric measurements and closed labels, never payloads or IDs."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    limits: HistoryLimits
+    records: int
+    stage: Literal["scan", "validate", "current", "prior", "dispatch"] = "scan"
+    method: Literal["history_only", "byte_bound", "token_counter", "callback"] = "history_only"
+    status: HistoryStatus | Literal["BUDGET_EXHAUSTED"] | None = None
+    budget_bytes: int | None = None
+    input_limit_bytes: int | None = None
+    effective_limit_bytes: int | None = None
+    prompt_bytes: int | None = None
+    schema_bytes: int | None = None
+    repair_bytes: int | None = None
+    framing_bytes: int | None = None
+    work_bytes: int | None = None
+    risk_bytes: int | None = None
+    compacted_calls: int = 0
+    omitted_evidence: int = 0
+    omitted_prior_turns: int = 0
+    prior_gaps: tuple[HistoryStatus, ...] = ()
+    current: HistoryCheck | None = None
+    prior: HistoryCheck | None = None
+    dispatch: RequestCapacity | None = None
+
+    def check(
+        self,
+        *,
+        items: int,
+        payload_refs: int,
+        evidence_refs: int,
+        history_bytes: int | None,
+        preflight: bool = False,
+        measure: Callable[[], bool | RequestCapacity] | None = None,
+    ) -> HistoryCheck:
+        reasons: list[FitReason] = []
+        if items > self.limits.max_items:
+            reasons.append("items")
+        if payload_refs + evidence_refs > self.limits.max_references:
+            reasons.append("references")
+        if preflight and history_bytes is not None:
+            # A nonempty pair cannot fit if even the retained items use all available bytes.
+            if history_bytes == self.limits.max_bytes:
+                reasons.append("history_bytes")
+            if history_bytes == self.input_limit_bytes:
+                reasons.append("input_bytes")
+        if history_bytes is not None:
+            if history_bytes > self.limits.max_bytes:
+                reasons.append("history_bytes")
+            if self.input_limit_bytes is not None and history_bytes > self.input_limit_bytes:
+                reasons.append("input_bytes")
+        capacity = None
+        # Never call the provider counter on a structurally rejected candidate.
+        if not reasons and measure is not None:
+            result = measure()
+            if isinstance(result, RequestCapacity):
+                capacity = result
+                reasons.extend(result.reasons)
+            elif not result:
+                reasons.append("request_rejected")
+        return HistoryCheck(
+            items=items,
+            payload_refs=payload_refs,
+            evidence_refs=evidence_refs,
+            history_bytes=None if preflight else history_bytes,
+            preflight=preflight,
+            capacity=capacity,
+            reasons=tuple(reasons),
+        )
+
+
 class ModelHistory(_Contract):
+    diagnostics: HistoryDiagnostics = Field(exclude=True, repr=False)
     status: HistoryStatus
     items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
@@ -173,6 +268,7 @@ class ModelHistory(_Contract):
 
 
 class _HistoryPins(TypedDict):
+    diagnostics: HistoryDiagnostics
     catalog_fingerprint: str
     prompt_version: str
     tool_versions: tuple[VersionPin, ...]
@@ -379,11 +475,37 @@ def _canonical_evidence(evidence: list[ContextReference]) -> tuple[ContextRefere
     return tuple(unique_evidence.values())
 
 
+def _summarize_current(
+    diagnostics: HistoryDiagnostics, history: _CurrentHistory, original_refs: int
+) -> None:
+    diagnostics.compacted_calls = len(history.compacted_ids)
+    assert diagnostics.current is not None
+    diagnostics.omitted_evidence = original_refs - diagnostics.current.evidence_refs
+    work = risk = 0
+    delegated = {
+        item.call.call_id
+        for item in history.items
+        if item.call and item.call.name == "delegate_agent"
+    }
+    for item in history.items:
+        if (
+            item.kind == "tool_result"
+            and item.call_id in delegated
+            and isinstance(item.content, dict)
+        ):
+            if item.content.get("agent_id") == "work_intelligence":
+                work += model_history_bytes((item,))
+            elif item.content.get("agent_id") == "risk":
+                risk += model_history_bytes((item,))
+    diagnostics.work_bytes = work
+    diagnostics.risk_bytes = risk
+
+
 def _history_items(
     units: list[tuple[int, tuple[ToolItem, ...]]],
     *,
     limits: HistoryLimits,
-    max_bytes: int,
+    diagnostics: HistoryDiagnostics,
     compactable: dict[str, _CompactRead],
     refs: list[PayloadReference],
     evidence: list[ContextReference],
@@ -419,15 +541,18 @@ def _history_items(
         )
 
     def fits(history: _CurrentHistory) -> bool:
-        return (
-            len(history.items) <= limits.max_items
-            and len(history.refs) + len(history.evidence) <= limits.max_references
-            and model_history_bytes(history.items) <= max_bytes
-            and (
-                request_fits is None
-                or request_fits(history.items, bool(history.compacted_ids), has_prior)
-            )
+        def measure() -> bool | RequestCapacity:
+            assert request_fits is not None
+            return request_fits(history.items, bool(history.compacted_ids), has_prior)
+
+        diagnostics.current = diagnostics.check(
+            items=len(history.items),
+            payload_refs=len(history.refs),
+            evidence_refs=len(history.evidence),
+            history_bytes=model_history_bytes(history.items),
+            measure=measure if request_fits else None,
         )
+        return not diagnostics.current.reasons
 
     history = render()
     if fits(history):
@@ -444,6 +569,7 @@ def _history_items(
         history = render()
         if fits(history):
             return history
+    last = history
     if reduce_delegations is not None and len(history.items) <= limits.max_items:
         # Retry only the ephemeral view. Never reload payloads or repeat a tool.
         low, high = 1, min(len(evidence), limits.max_references)
@@ -462,13 +588,16 @@ def _history_items(
                 history.refs,
                 tuple(ref for ref in history.evidence if counts[ref.reference_id] > 0),
             )
+            last = candidate
             if fits(candidate):
-                best = candidate
+                best = (candidate, diagnostics.current)
                 low = limit + 1
             else:
                 high = limit - 1
         if best is not None:
-            return best
+            candidate, diagnostics.current = best
+            return candidate
+    _summarize_current(diagnostics, last, len(evidence_counts))
     raise _Stop("HISTORY_LIMIT")
 
 
@@ -497,6 +626,31 @@ def _prior_read_refs(message: MessagePayload) -> tuple[ContextReference, ...]:
             continue
         result.append(next((ref for ref in matches if ref.resource_type == kind), matches[0]))
     return tuple(result)
+
+
+def _root_records(
+    scope: RunScope, records: tuple[SessionRecord, ...], checkpoint: ToolLoopCheckpoint
+) -> list[SessionRecord]:
+    ordered: list[SessionRecord] = []
+    seen_events: dict[UUID, SessionRecord] = {}
+    for record in records:
+        record = SessionRecord.model_validate(record)
+        if record.scope != scope:
+            raise _Stop("HISTORY_INVALID")
+        previous = seen_events.get(record.event_id)
+        if previous is not None:
+            if previous != record:
+                raise _Stop("HISTORY_INVALID")
+            continue
+        if record.sequence != len(ordered) + 1:
+            raise _Stop("HISTORY_INVALID")
+        ordered.append(record)
+        seen_events[record.event_id] = record
+    if checkpoint.sequence > len(ordered):
+        raise _Stop("HISTORY_INVALID")
+    # Child headers remain in the ordered recovery stream, but child
+    # transcript bodies must never become the root model conversation.
+    return [record for record in ordered if record.agent_run_id is None]
 
 
 class SessionHistory:
@@ -573,6 +727,7 @@ class SessionHistory:
         current: _CurrentHistory,
         limits: HistoryLimits,
         max_bytes: int,
+        diagnostics: HistoryDiagnostics,
         access: ContextAccessPort,
         gaps: list[HistoryGap],
         request_fits: HistoryFit | None,
@@ -592,13 +747,25 @@ class SessionHistory:
                 raise _Stop("HISTORY_INVALID")
         remaining_items = limits.max_items - len(current.items)
         remaining_refs = limits.max_references - len(current.refs) - len(current.evidence)
-        remaining_bytes = max_bytes - model_history_bytes(current.items)
+        assert diagnostics.current is not None and diagnostics.current.history_bytes is not None
+        remaining_bytes = max_bytes - diagnostics.current.history_bytes
         retained: list[tuple[tuple[ToolItem, ToolItem], tuple[PayloadReference, ...]]] = []
         evidence: dict[UUID, ContextReference] = {}
         read_refs: tuple[ContextReference, ...] = ()
         omitted = 0
         for index, prior in enumerate(reversed(prior_turns)):
+            # Preflight before reading prior payloads. Only lower bounds are known.
+            total_items = limits.max_items - remaining_items + 2
+            payload_count = len(current.refs) + 2 * (len(retained) + 1)
+            evidence_count = len(current.evidence) + len(evidence)
             if remaining_items < 2 or remaining_refs < 2 or remaining_bytes <= 0:
+                diagnostics.prior = diagnostics.check(
+                    items=total_items,
+                    payload_refs=payload_count,
+                    evidence_refs=evidence_count,
+                    history_bytes=max_bytes - remaining_bytes,
+                    preflight=True,
+                )
                 omitted = len(prior_turns) - index
                 break
             try:
@@ -627,6 +794,13 @@ class SessionHistory:
             targets = _prior_read_refs(final) if offer_prior_reads and index == 0 else ()
             cost = len(payloads) + len(new_sources)
             if cost > remaining_refs:
+                diagnostics.prior = diagnostics.check(
+                    items=total_items,
+                    payload_refs=payload_count,
+                    evidence_refs=evidence_count + len(new_sources),
+                    history_bytes=None,
+                    preflight=True,
+                )
                 omitted = len(prior_turns) - index
                 break
             text = _prior_response_text(final)
@@ -646,17 +820,27 @@ class SessionHistory:
                     ToolItem(kind="message", role="assistant", content=content),
                 )
                 size = model_history_bytes(pair)
-                if size > remaining_bytes:
-                    continue
-                if request_fits is None or request_fits(
-                    (
-                        *pair,
-                        *(item for group, _ in reversed(retained) for item in group),
-                        *current.items,
-                    ),
-                    bool(current.compacted_ids),
-                    len(retained) + 1 < len(prior_turns),
-                ):
+
+                def measure(pair: tuple[ToolItem, ToolItem] = pair) -> bool | RequestCapacity:
+                    assert request_fits is not None
+                    return request_fits(
+                        (
+                            *pair,
+                            *(item for group, _ in reversed(retained) for item in group),
+                            *current.items,
+                        ),
+                        bool(current.compacted_ids),
+                        len(retained) + 1 < len(prior_turns),
+                    )
+
+                diagnostics.prior = diagnostics.check(
+                    items=total_items,
+                    payload_refs=payload_count,
+                    evidence_refs=evidence_count + len(new_sources),
+                    history_bytes=max_bytes - remaining_bytes + size,
+                    measure=measure if request_fits else None,
+                )
+                if not diagnostics.prior.reasons:
                     if offered:
                         read_refs = offered
                     break
@@ -706,7 +890,9 @@ class SessionHistory:
         gaps: list[HistoryGap] = []
         pending_call: InvocationDescriptor | None = None
         pending_wait = checkpoint.pending_wait
+        diagnostics = HistoryDiagnostics(limits=limits, records=len(records))
         common = _HistoryPins(
+            diagnostics=diagnostics,
             catalog_fingerprint=checkpoint.catalog_fingerprint,
             prompt_version=checkpoint.prompt_version,
             tool_versions=checkpoint.tool_versions,
@@ -716,26 +902,8 @@ class SessionHistory:
         try:
             if checkpoint.scope != scope or len(records) > limits.max_records:
                 raise _Stop("HISTORY_INVALID" if checkpoint.scope != scope else "HISTORY_LIMIT")
-            ordered: list[SessionRecord] = []
-            seen_events: dict[UUID, SessionRecord] = {}
-            for record in records:
-                record = SessionRecord.model_validate(record)
-                if record.scope != scope:
-                    raise _Stop("HISTORY_INVALID")
-                previous = seen_events.get(record.event_id)
-                if previous is not None:
-                    if previous != record:
-                        raise _Stop("HISTORY_INVALID")
-                    continue
-                if record.sequence != len(ordered) + 1:
-                    raise _Stop("HISTORY_INVALID")
-                ordered.append(record)
-                seen_events[record.event_id] = record
-            if checkpoint.sequence > len(ordered):
-                raise _Stop("HISTORY_INVALID")
-            # Child headers remain in the ordered recovery stream, but child
-            # transcript bodies must never become the root model conversation.
-            ordered = [record for record in ordered if record.agent_run_id is None]
+            diagnostics.stage = "validate"
+            ordered = _root_records(scope, records, checkpoint)
             requests: dict[UUID, SessionRecord] = {}
             terminals: dict[UUID, SessionRecord] = {}
             waits: dict[UUID, SessionRecord] = {}
@@ -1013,13 +1181,18 @@ class SessionHistory:
                 request_fits = None
                 reduce_delegations = None
             elif available_input_bytes is not None:
-                max_bytes = min(max_bytes, max(0, available_input_bytes))
+                diagnostics.input_limit_bytes = max(0, available_input_bytes)
+                diagnostics.method = "byte_bound"
+                max_bytes = min(max_bytes, diagnostics.input_limit_bytes)
+            diagnostics.effective_limit_bytes = max_bytes
             if request_fits is not None:
+                diagnostics.method = "callback"
                 await self._access(scope, (*current_refs, *current_evidence), access)
+            diagnostics.stage = "current"
             current = _history_items(
                 units,
                 limits=limits,
-                max_bytes=max_bytes,
+                diagnostics=diagnostics,
                 compactable=compactable_calls,
                 request_fits=request_fits,
                 has_prior=bool(prior_turns),
@@ -1028,6 +1201,7 @@ class SessionHistory:
                 evidence=evidence,
             )
             await self._access(scope, (*current_refs, *current_evidence), access)
+            _summarize_current(diagnostics, current, len(current_evidence))
             # Same-conversation pairs share the budget. Prefer the current turn and
             # then the newest complete prior turns.
             prior = await self._prior_history(
@@ -1035,12 +1209,17 @@ class SessionHistory:
                 prior_turns,
                 offer_prior_reads=offer_prior_reads,
                 current=current,
+                diagnostics=diagnostics,
                 request_fits=request_fits,
                 limits=limits,
                 max_bytes=max_bytes,
                 access=access,
                 gaps=gaps,
             )
+            diagnostics.omitted_prior_turns = prior.omitted
+            diagnostics.prior_gaps = tuple(dict.fromkeys(gap.reason for gap in gaps))
+            if prior.omitted:
+                diagnostics.stage = "prior"
             refs = [*current.refs, *prior.payloads]
             evidence = [ref for ref in current.evidence if ref.reference_id in direct_ids]
             items = (*prior.items, *current.items)
@@ -1055,12 +1234,12 @@ class SessionHistory:
             validate_history(items)
             if pending_wait is not None and pending_wait.source_invocation_id in terminals:
                 pending_wait = None
+            status: HistoryStatus = (
+                "WAITING" if pending_wait is not None else "RECONCILE" if pending_call else "READY"
+            )
+            diagnostics.status = status
             return ModelHistory(
-                status="WAITING"
-                if pending_wait is not None
-                else "RECONCILE"
-                if pending_call
-                else "READY",
+                status=status,
                 items=items,
                 compacted_call_ids=current.compacted_ids,
                 omitted_prior_turns=prior.omitted,
@@ -1075,6 +1254,7 @@ class SessionHistory:
                 **common,
             )
         except _Stop as stop:
+            diagnostics.status = stop.code
             gaps.append(HistoryGap(reason=stop.code, payload_ref=stop.ref))
             return ModelHistory(
                 status=stop.code,
@@ -1085,6 +1265,7 @@ class SessionHistory:
                 **common,
             )
         except (ValidationError, ValueError, AssertionError):
+            diagnostics.status = "HISTORY_INVALID"
             return ModelHistory(
                 status="HISTORY_INVALID",
                 gaps=(HistoryGap(reason="HISTORY_INVALID"),),

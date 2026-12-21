@@ -426,8 +426,11 @@ def observe_projection(
     project = history._history_items  # pyright: ignore[reportPrivateUsage]
 
     def record(items: tuple[ToolItem, ...]) -> int:
-        sizes.append(measure(items))
-        return sizes[-1]
+        size = measure(items)
+        # Component measurements (one tool result) are not complete fit attempts.
+        if items and items[0].kind == "message":
+            sizes.append(size)
+        return size
 
     def system(items: tuple[ToolItem, ...]) -> int:
         prompts.append(measure(items))
@@ -439,7 +442,7 @@ def observe_projection(
         results.clear()
         items = tuple(item for _, group in units for item in group)
         measures.update(
-            limit=kw["max_bytes"],
+            limit=kw["diagnostics"].effective_limit_bytes,
             refs=len(set(kw["refs"])) + len(set(kw["evidence"])),
             items=len(items),
             raw=measure(items),

@@ -86,3 +86,39 @@ Chạy từ gốc repo. Cấu hình `APP_DATABASE_URL` trỏ tới PostgreSQL th
 Khi sửa phần tổng hợp, đổi kỳ vọng của các ca đang dừng để kiểm tra
 bằng chứng trong request cuối và kết quả đã công bố. Giữ nguyên dữ liệu
 đối chứng và các giới hạn khi so sánh.
+
+## T1 · Chẩn đoán lần kiểm tra cuối
+
+Đọc `agent_runs.usage.history_projection` của Orchestrator gốc theo tổ chức
+và mã lượt. Khóa của bản ghi là ID root đã có của lượt. Worker chỉ cập nhật
+root đang chạy. Kết quả công khai, journal và checkpoint không chứa trường
+chẩn đoán. Lượt cũ có thể thiếu trường này. Khi đọc lại kết quả đã công bố,
+worker giữ nguyên số đo cũ và không chạy lại model để tạo số đo mới.
+
+| Trường | Cách đọc |
+|---|---|
+| `stage`, `status` | `scan` kiểm tra số event, `validate` kiểm tra dữ liệu, `current` là lượt hiện tại, `prior` là kiểm tra lịch sử trước, `dispatch` là lần kiểm tra token ngay trước khi gọi model. Status mô tả bước dựng request. |
+| `records`, `limits` | Số event trước lọc và giới hạn lần lượt cho event, item, reference, byte. |
+| `current`, `prior` | Số item, payload ref, evidence ref và byte của ứng viên đã chọn hoặc lần thử cuối bị từ chối. Cộng hai loại ref khi đối chiếu với `max_references`. Ở bước `preflight`, chỉ có cận dưới trước khi đọc thêm nguồn. |
+| `reasons` | Tất cả điều kiện đã đo và vượt trần. Hai điều kiện cùng vượt vẫn được ghi riêng. Khi cấu trúc đã vượt trần, runtime bỏ qua bộ đếm token. |
+| `compacted_calls`, `omitted_evidence`, `omitted_prior_turns`, `prior_gaps` | Số lần gọi đã rút gọn, số nguồn và lượt trước bị lược cùng mã nguyên nhân. Lượt hiện tại vẫn có thể `READY`. |
+| `method=byte_bound` | `budget_bytes` trừ `prompt_bytes`, `schema_bytes`, `repair_bytes` và `framing_bytes` cho ra `input_limit_bytes` (tối thiểu 0). `effective_limit_bytes` còn chịu trần byte riêng của lịch sử. |
+| `method=token_counter` | `capacity` ghi số token đầu vào, trần request, ngân sách run nếu có và trần hiệu lực. `dispatch` lưu phép đo lại trước khi gọi model. `run_tokens` vượt riêng dẫn đến `BUDGET_EXHAUSTED`. Nếu cả trần request và run đều vượt, mã công khai vẫn là `HISTORY_LIMIT`. |
+| `work_bytes`, `risk_bytes` | Byte các kết quả ủy quyền trong phần lịch sử hiện tại sau rút gọn. Điểm Risk nằm trong Work được tính một lần vào Work. |
+
+Trường chưa đo được bỏ trống. Bản ghi chỉ chứa số, cờ và nhãn định sẵn.
+Không cần xem nội dung hội thoại để xác định nguyên nhân.
+
+Trong cả ba fixture lỗi, `current.reasons` chỉ có `input_bytes`. Với
+Work 24 + Risk, worker đã quét 16 event. Sau khi rút gọn một lần tìm dự án,
+còn 6 item, 5 payload ref và 26 evidence ref. Lịch sử 34.628 byte vượt
+trần hiệu lực 26.014 byte. Chưa có phép đo token provider cho lượt này.
+
+Trước T1, nếu worker bị ngắt ngay trước khi ghi thông báo lỗi, khoảng thực
+thi đã đóng khiến lần nhận lại job trả `BUDGET_EXHAUSTED`. Với lỗi dựng
+lịch sử, worker nay đóng khoảng thực thi cùng giao dịch ghi root, tin nhắn
+và trạng thái lượt. Test ngắt trước commit xác minh giao dịch rollback rồi
+worker mới dựng lại từ các sự kiện đã ghi trong thời gian còn hiệu lực.
+Test ngắt sau commit xác minh lần nhận lại job giữ nguyên kết quả. Cả hai
+đối chiếu fingerprint và số lần gọi gateway. Quy tắc hết hạn, kiểm tra
+quyền và ngân sách của run vẫn áp dụng.
