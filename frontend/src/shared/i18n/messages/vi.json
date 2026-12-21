@@ -1174,7 +1174,7 @@
   "risk": {
     "chat": {
       "title": "Đánh giá rủi ro",
-      "scoreOrigin": "Điểm từ đánh giá AI đã lưu",
+      "scoreOrigin": "Mức ưu tiên rà soát theo đánh giá AI đã lưu",
       "unknown": "Chưa xác định",
       "ownScope": "Chỉ công việc của bạn",
       "managerScope": "Góc nhìn quản lý",
@@ -1238,6 +1238,7 @@
       "limitationCodes": {
         "MANAGER_ASSESSMENT_RESTRICTED": "Đánh giá rủi ro đầy đủ dành cho Manager. Chỉ hiển thị dữ liệu công việc của bạn.",
         "RISK_UNAVAILABLE": "Chưa có đánh giá rủi ro hiện tại.",
+        "RISK_INVALID_ASSESSMENT": "Không thể xác minh đánh giá. Hãy kiểm tra dữ liệu nguồn.",
         "MODEL_UNAVAILABLE": "Model chưa thể đưa ra đánh giá.",
         "CONTEXT_CHANGED": "Dữ liệu nguồn đã thay đổi sau khi đánh giá.",
         "RISK_CONTEXT_LIMIT": "Dữ liệu vượt giới hạn đánh giá. Xem chi tiết trong Công việc.",
@@ -1268,7 +1269,7 @@
   "weeklyTitle": "Rủi ro tuần (điểm Task cao nhất)",
   "weeklyCoverage": "{known}/{total} công việc có đánh giá hiện hành",
   "title": "Đánh giá rủi ro bằng AI",
-  "origin": "AI đánh giá rủi ro hoàn thành trên thang 0–100 từ dữ liệu đã ghi nhận. Thấp: dưới 30; vừa: 30–59; cao: 60–100.",
+  "origin": "Điểm AI từ 0 đến 100 cho biết mức ưu tiên rà soát công việc. Dưới 30 là thấp, từ 30 đến dưới 60 là vừa, từ 60 là cao. Điểm này không biểu thị xác suất trễ hạn.",
   "loading": "Đang tải đánh giá…",
   "error": "Không thể tải hoặc lưu. Thử lại hoặc kiểm tra công việc thủ công.",
   "reload": "Tải lại",
@@ -1313,6 +1314,7 @@
   },
   "limitation": {
     "RISK_CONTEXT_LIMIT": "Dữ liệu vượt giới hạn một lần đánh giá. Hãy kiểm tra thủ công.",
+    "RISK_INVALID_ASSESSMENT": "Không thể xác minh đánh giá. Hãy kiểm tra dữ liệu nguồn.",
     "MODEL_UNAVAILABLE": "Model chưa thể đánh giá. Hãy kiểm tra thủ công.",
     "INSUFFICIENT_CONTEXT": "AI không đưa ra điểm vì dữ liệu chưa đủ.",
     "CONTEXT_CHANGED": "Dữ liệu đã thay đổi từ lần đánh giá.",

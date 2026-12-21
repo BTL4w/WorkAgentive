@@ -113,12 +113,6 @@ class RiskToolAdapter:
             ):
                 raise ValueError("RISK_CONTEXT_MISMATCH")
             actor = await self._resolve_actor(reference)
-            current = await self.reads.read(actor, card.task_id, card.fingerprint)
-            saved = RiskExplanationInput.model_validate(
-                card.model_dump(exclude={"explanation", "fallback", "upstream_findings"})
-            )
-            if saved != RiskExplanationInput.model_validate(current.model_dump()):
-                raise ValueError("RISK_CONTEXT_MISMATCH")
             upstream_ids: set[UUID] = set()
             for finding in card.upstream_findings:
                 if finding.task_path[0] != card.task_id:
@@ -130,7 +124,7 @@ class RiskToolAdapter:
                 or {ref.resource_id for ref in upstream_refs} != upstream_ids
             ):
                 raise ValueError("RISK_CONTEXT_MISMATCH")
-            contexts = {card.task_id: saved}
+            expected: dict[UUID, str | None] = {card.task_id: card.fingerprint}
             for ref in upstream_refs:
                 if (
                     ref.organization_id != actor.organization_id
@@ -138,14 +132,25 @@ class RiskToolAdapter:
                     or not ref.freshness_required
                 ):
                     raise ValueError("RISK_CONTEXT_MISMATCH")
-                read = await self.reads.read(actor, ref.resource_id, ref.fingerprint)
+                expected[ref.resource_id] = ref.fingerprint
+            verified = await self.reads.read_many(actor, expected)
+            contexts = {
+                key: RiskExplanationInput.model_validate(value.model_dump())
+                for key, value in verified.items()
+            }
+            saved = RiskExplanationInput.model_validate(
+                card.model_dump(exclude={"explanation", "fallback", "upstream_findings"})
+            )
+            if saved != contexts[card.task_id]:
+                raise ValueError("RISK_CONTEXT_MISMATCH")
+            for ref in upstream_refs:
+                read = verified[ref.resource_id]
                 if (read.task_id, read.task_version, read.fingerprint) != (
                     ref.resource_id,
                     ref.version,
                     ref.fingerprint,
                 ):
                     raise ValueError("RISK_CONTEXT_MISMATCH")
-                contexts[ref.resource_id] = RiskExplanationInput.model_validate(read.model_dump())
             if any(
                 materialize_upstream_finding(contexts, finding.task_path) != finding
                 for finding in card.upstream_findings

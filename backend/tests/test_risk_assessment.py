@@ -172,26 +172,28 @@ async def test_gateway_bilingual_structured_judgment_and_source_validation(local
     from work_management_ai.model_gateway.mock import MockModelGateway
 
     inputs = context()
-    rationale = "Cần kiểm tra hạn hoàn thành." if locale == "vi" else "Review the deadline."
+    expected = "Quá hạn có" if locale == "vi" else "Overdue yes"
     gateway = MockModelGateway(
         fixtures={
             "risk.assess": {
                 "score": "83",
-                "rationale": rationale,
-                "observations": [{"text": rationale, "source_ids": [inputs.facts[0].id]}],
-                "limitations": ["Capacity unknown"],
+                "factors": [{"relevance": "concern", "source_id": inputs.facts[0].id}],
                 "recommendations": ["Discuss the date"],
             }
         }
     )
     result, model_ref = await GatewayRiskAssessment(gateway, locale).assess(inputs)
-    assert result.score == 83 and result.rationale == rationale and model_ref.startswith("mock:")
+    assert (
+        result.score == 83
+        and expected in result.observations[0].text
+        and model_ref.startswith("mock:")
+    )
     invalid = MockModelGateway(
         fixtures={
             "risk.assess": {
                 "score": "83",
-                "rationale": "Invalid source",
-                "observations": [{"text": "Unauthorized", "source_ids": ["foreign"]}],
+                "factors": [{"relevance": "concern", "source_id": "foreign"}],
+                "recommendations": [],
             }
         }
     )

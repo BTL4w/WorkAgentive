@@ -101,7 +101,6 @@ from app.modules.reporting.adapters.summary_repository import (
 )
 from app.modules.reporting.application.job_service import ReportJobService
 from app.modules.reporting.application.summary_report_service import SummaryReportService
-from app.modules.risk.adapters.model_assessment import GatewayRiskAssessment
 from app.modules.risk.adapters.outbox_consumer import RiskOutboxPublisher, RiskWorker
 from app.modules.risk.adapters.repository import RiskTransactions
 from app.modules.risk.application.risk_service import RiskService
@@ -129,6 +128,7 @@ from app.modules.work.planning.assignment.application.recommendation_service imp
 from app.modules.work.planning.assignment.application.requirement_service import (
     TeamRequirementService,
 )
+from work_management_ai.agents.risk.assessment import RiskAssessmentAgent
 from work_management_ai.observability.langsmith_adapter import LangSmithTraceAdapter
 from work_management_ai.runtime.activation import ActivationContext, capability_enabled
 from work_management_ai.runtime.agent_registry import AgentRegistry
@@ -416,7 +416,7 @@ async def _run_worker_with_tracing(
         session_factory,
         RiskService(
             RiskTransactions(session_factory, settings.reporting_timezone),
-            GatewayRiskAssessment(build_model_gateway(settings)),
+            RiskAssessmentAgent(build_model_gateway(settings)),
         ),
         actor_resolver,
     )

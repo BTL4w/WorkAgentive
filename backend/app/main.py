@@ -387,11 +387,11 @@ def create_app(
     from app.modules.assistant.adapters.risk_tools import RiskBlockProjector
     from app.modules.planning_runs.adapters.review_signals import PlanningRiskReviewSignals
     from app.modules.progress.adapters.blocker_repository import SqlAlchemyBlockerTransactions
-    from app.modules.risk.adapters.model_assessment import GatewayRiskAssessment
     from app.modules.risk.adapters.repository import RiskTransactions
     from app.modules.risk.api.routes import router as risk_router
     from app.modules.risk.application.read_service import RiskReadService
     from app.modules.risk.application.risk_service import RiskService
+    from work_management_ai.agents.risk.assessment import RiskAssessmentAgent
 
     risk_projector = RiskBlockProjector(
         RiskReadService(
@@ -412,7 +412,7 @@ def create_app(
         RiskTransactions(
             create_session_factory(database_engine), resolved_settings.reporting_timezone
         ),
-        GatewayRiskAssessment(build_model_gateway(resolved_settings)),
+        RiskAssessmentAgent(build_model_gateway(resolved_settings)),
         admission=ai_admission,
     )
     app.include_router(risk_router, prefix="/api/v1")

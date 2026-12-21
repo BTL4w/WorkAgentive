@@ -20,6 +20,8 @@ def ground_explanation(
 ) -> RiskExplanation:
     sources = {s.id: s.values for s in context.permitted_sources}
     observations = {o.id: o for o in context.observations}
+    if len(observations) != len(context.observations):
+        raise ValueError("DUPLICATE_OBSERVATIONS")
     if len(sources) != len(context.permitted_sources):
         raise ValueError("DUPLICATE_SOURCES")
     if context.observations and not result.observation_explanations:

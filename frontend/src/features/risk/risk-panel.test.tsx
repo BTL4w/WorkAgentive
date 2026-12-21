@@ -66,3 +66,13 @@ it.each(["UNAVAILABLE", "READY"])("shows confirmed report warnings independently
  expect(screen.getByText("Evidence support below 70/100")).toBeVisible();
  expect(screen.getByText("These warnings apply to the confirmed report, which may cover several tasks.")).toBeVisible();
 });
+
+it("renders the worker's new assessment version without losing the stored evidence", async () => {
+ const result = { ...ready, prompt_version: "risk-assessment.v2" };
+ vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+   new Response(JSON.stringify(path.endsWith("/reviews") ? [] : result), { status: 200, headers: { "Content-Type": "application/json" } })
+ ));
+ mount();
+ expect(await screen.findByText("83 / 100")).toBeInTheDocument();
+ expect(screen.getByText("Deadline passed")).toBeInTheDocument();
+});

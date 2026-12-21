@@ -546,9 +546,7 @@ class _Phase2MockModelGateway:
         if key == "risk.assess":
             return {
                 "score": None,
-                "rationale": "Mock provider does not assess real delivery risk.",
-                "observations": [],
-                "limitations": ["Use a hosted provider for contextual assessment."],
+                "factors": [],
                 "recommendations": [],
             }
         if key == "daily_update.compare":

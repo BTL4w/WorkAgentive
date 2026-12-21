@@ -97,6 +97,20 @@ To exercise the specialist with synthetic project records and a configured
 provider, run `python -m pytest -m live_provider tests/test_work_live_provider.py`
 from `backend` in its environment. This opt-in test makes paid model calls.
 
+Risk has two execution paths. The worker calls
+[RiskAssessmentAgent](ai/src/work_management_ai/agents/risk/assessment.py)
+once per claimed assessment job. The model proposes a task review priority
+from 0 to 100 or abstains, ranks source IDs and suggests next steps. The
+application renders observations from the selected facts, validates the
+judgment, assigns the band and checks the snapshot again before storage.
+The score measures review priority. No probability of delay is estimated.
+The assessment request still has a 12,000-byte input limit, 1,500 output
+tokens and a 20-second timeout. Stored judgments keep their v1 public shape.
+Deploy readers accepting both prompt versions before enabling the v2 worker.
+Existing assessments stay in place until refreshed or invalidated.
+
+Chat delegates only read-only explanations. Asking for an explanation
+cannot enqueue an assessment. Managers can use Refresh on the task panel.
 New Orchestrator tool-loop turns pin Risk `1.2.0`. Risk can follow up to
 three links from a Task to its predecessors in the same delegation. It
 rechecks the root assessment and every cited predecessor before returning the

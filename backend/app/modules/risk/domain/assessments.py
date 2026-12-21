@@ -5,7 +5,31 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from work_management_ai.schemas.risk import (
+    RiskFact,
+    RiskInputs,
+    RiskJudgment,
+    RiskObservation,
+    validate_risk_judgment,
+)
+
+__all__ = [
+    "Contract",
+    "RiskAssessment",
+    "RiskFact",
+    "RiskInputs",
+    "RiskJudgment",
+    "RiskObservation",
+    "RiskReviewCommand",
+    "RiskReviewEvent",
+    "Text",
+    "WeeklyRisk",
+    "risk_band",
+    "validate_risk_judgment",
+    "weekly_risk",
+]
 
 
 class Contract(BaseModel):
@@ -13,67 +37,6 @@ class Contract(BaseModel):
 
 
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
-
-
-class RiskFact(Contract):
-    id: str
-    kind: Literal["TASK", "PROGRESS", "BLOCKER", "DEPENDENCY", "CAPACITY", "WARNING", "BASELINE"]
-    values: dict[str, JsonValue]
-
-
-class RiskInputs(Contract):
-    task_id: UUID
-    task_version: int
-    facts: tuple[RiskFact, ...] = Field(max_length=100)
-    missing: tuple[str, ...] = ()
-
-
-class RiskObservation(Contract):
-    text: Text
-    source_ids: tuple[str, ...] = Field(min_length=1, max_length=20)
-
-
-class RiskJudgment(Contract):
-    # Decimal's generated validation regex uses lookaround, which is not portable
-    # to structured-output providers. Emit exact decimal strings with a plain
-    # range pattern; the Decimal validators still enforce range/finite values.
-    score: Decimal | None = Field(
-        ge=0,
-        le=100,
-        allow_inf_nan=False,
-        json_schema_extra={
-            "anyOf": [
-                {
-                    "type": "string",
-                    "pattern": r"^(?:100(?:\.0+)?|(?:[0-9]|[1-9][0-9])(?:\.[0-9]+)?)$",
-                },
-                {"type": "null"},
-            ]
-        },
-    )
-    rationale: Text
-    observations: tuple[RiskObservation, ...] = Field(default=(), max_length=10)
-    limitations: tuple[Text, ...] = Field(default=(), max_length=10)
-    recommendations: tuple[Text, ...] = Field(default=(), max_length=5)
-
-    @field_validator("rationale")
-    @classmethod
-    def nonblank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Rationale required")
-        return value.strip()
-
-
-def validate_risk_judgment(inputs: RiskInputs, judgment: RiskJudgment) -> RiskJudgment:
-    judgment = RiskJudgment.model_validate(judgment.model_dump())
-    sources = {f.id for f in inputs.facts}
-    if len(sources) != len(inputs.facts):
-        raise ValueError("Duplicate sources")
-    if judgment.score is not None and not judgment.observations:
-        raise ValueError("Score needs sources")
-    if any(not set(o.source_ids).issubset(sources) for o in judgment.observations):
-        raise ValueError("Unauthorized sources")
-    return judgment
 
 
 def risk_band(score: Decimal | None) -> Literal["LOW", "MEDIUM", "HIGH"] | None:
@@ -96,8 +59,40 @@ class RiskAssessment(Contract):
     limitation: str = ""
     policy_version: Literal["risk.ai.v1"] = "risk.ai.v1"
     model_ref: str | None = None
-    prompt_version: Literal["risk-assessment.v1"] = "risk-assessment.v1"
+    prompt_version: Literal["risk-assessment.v1", "risk-assessment.v2"] = "risk-assessment.v1"
     schema_version: Literal["risk-judgment.v1"] = "risk-judgment.v1"
+
+    def with_judgment(self, proposed: RiskJudgment, model_ref: str) -> "RiskAssessment":
+        """Bind a candidate to the original job snapshot before deriving state or severity."""
+        inputs = self.input_snapshot
+        if (
+            inputs is None
+            or inputs.task_id != self.task_id
+            or inputs.task_version != self.task_version
+        ):
+            raise ValueError("RISK_CONTEXT_MISMATCH")
+        judgment = validate_risk_judgment(inputs, proposed)
+        return self.model_copy(
+            update={
+                "judgment": judgment,
+                "band": risk_band(judgment.score),
+                "state": "READY" if judgment.score is not None else "UNAVAILABLE",
+                "limitation": "" if judgment.score is not None else "INSUFFICIENT_CONTEXT",
+                "model_ref": model_ref,
+            }
+        )
+
+    def invalidated(self, *, limited: bool) -> "RiskAssessment":
+        """Apply the same freshness policy when finishing a job and reading its result."""
+        return self.model_copy(
+            update={
+                "state": "UNAVAILABLE" if limited else "STALE",
+                "judgment": None,
+                "band": None,
+                "input_snapshot": None if limited else self.input_snapshot,
+                "limitation": "RISK_CONTEXT_LIMIT" if limited else "CONTEXT_CHANGED",
+            }
+        )
 
 
 class RiskReviewCommand(Contract):

@@ -81,6 +81,49 @@ async def severe_blocker(h: Harness, manager: AuthenticatedActor, task: UUID) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("timezone", "expected"), [("Asia/Ho_Chi_Minh", 0), ("UTC", 1)])
+async def test_blocker_age_uses_reporting_date_for_both_endpoints(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, timezone: str, expected: int
+):
+    from datetime import UTC, datetime, tzinfo
+
+    from app.modules.risk.adapters import repository
+    from app.modules.risk.application.read_service import RiskReadService
+
+    task = UUID(await seed_task(harness))
+    _, _, _, manager = await setup(harness)
+    await harness.sql("SET LOCAL TIME ZONE 'UTC'")
+    # Sunday in UTC, Monday 00:30 in Vietnam. The opening day is excluded.
+    await harness.sql(
+        "INSERT INTO blockers(id,organization_id,task_id,created_by_membership_id,"
+        "version,severity,status,archived,payload,created_at,updated_at) "
+        "VALUES (:id,:org,:task,:member,1,'HIGH','OPEN',false,:payload,:opened,:opened)",
+        {
+            "id": uuid4(),
+            "org": manager.organization_id,
+            "member": manager.membership_id,
+            "task": task,
+            "payload": '{"text":"Awaiting materials"}',
+            "opened": datetime(2026, 12, 20, 17, 30, tzinfo=UTC),
+        },
+    )
+
+    class Monday(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None):
+            instant = datetime(2026, 12, 21, 5, tzinfo=UTC)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(repository, "datetime", Monday)
+    sessions = async_sessionmaker(
+        bind=harness.connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    )
+    context = await RiskReadService(RiskTransactions(sessions, timezone)).read(manager, task)
+    (blocker,) = (fact for fact in context.permitted_sources if fact.kind == "BLOCKER")
+    assert blocker.values["working_days_open"] == expected
+
+
+@pytest.mark.asyncio
 async def test_ai_risk_score_preserved_and_notification_permission(harness: Harness):
     task = await seed_task(harness)
     app, service, model, manager = await setup(harness)
@@ -561,3 +604,48 @@ async def test_confirmed_severe_blocker_alert_without_model_score(harness: Harne
     )
     notices = await NotificationService(service.transactions).list(manager)
     assert len(notices) == 1 and notices[0].kind == "SEVERE_BLOCKER"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_worker_uses_risk_agent_and_revalidates_stored_scores(
+    harness: Harness, invalid: bool
+):
+    from app.modules.progress.domain.blockers import BlockerError
+    from app.modules.risk.application.read_service import RiskReadService
+    from work_management_ai.agents.risk.assessment import RiskAssessmentAgent
+    from work_management_ai.model_gateway.mock import MockModelGateway
+
+    first, second = UUID(await seed_task(harness)), UUID(await seed_task(harness))
+    app, service, _, manager = await setup(harness)
+    async with service.transactions(manager) as repo:
+        source = (await repo.read_context(first)).permitted_sources[0].id
+    decision = {
+        "score": "78",
+        "factors": [{"source_id": "foreign" if invalid else source, "relevance": "concern"}],
+        "recommendations": [],
+    }
+    gateway = MockModelGateway(fixtures={}, sequence_fixtures={"risk.assess": (decision,)})
+    service.model = RiskAssessmentAgent(gateway)
+    await service.refresh(manager, first, uuid4())
+    assert await service.run_once(manager)
+    reader = RiskReadService(service.transactions)
+    values = await reader.read_many(manager, {first: None, second: None})
+    assert values[first] == await reader.read(manager, first)
+    assert values[second].score is None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        result = (await client.get(f"/api/v1/risks?task_id={first}")).json()
+    assert result["prompt_version"] == "risk-assessment.v2"
+    if invalid:
+        assert result["limitation"] == "RISK_INVALID_ASSESSMENT"
+        assert values[first].score is None and result["judgment"] is None
+    else:
+        assert values[first].score == "78" and values[first].band == "HIGH"
+        assert result["judgment"]["observations"][0]["source_ids"] == [source]
+    with pytest.raises(BlockerError, match="RISK_CONTEXT_CHANGED"):
+        await reader.read_many(manager, {first: values[first].fingerprint, second: "bad"})
+    with pytest.raises(BlockerError):
+        await reader.read_many(harness.foreign, {first: None, second: None})
+    with pytest.raises(BlockerError, match="RISK_CONTEXT_LIMIT"):
+        await reader.read_many(manager, {uuid4(): None for _ in range(21)})
+    gateway.assert_complete()

@@ -49,7 +49,7 @@ from app.modules.risk.domain.assessments import (
     weekly_risk,
 )
 from app.modules.risk.domain.notifications import RiskNotification, notification_state
-from app.modules.risk.domain.read_context import ReadObservation, RiskReadContext
+from app.modules.risk.domain.read_context import RiskReadContext, build_read_context
 from app.modules.work.adapters.database_models import TaskModel
 from app.modules.work.domain.tasks import TaskStatus
 from app.modules.work.planning.adapters.database_models import ProjectWeekModel, TaskDependencyModel
@@ -188,56 +188,15 @@ class RiskRepository(SqlAlchemyBlockerRepository):
                     )
                 )
             facts = tuple(facts_list)
-        judgment = result.judgment if result and result.state == "READY" else None
-        sources = {f.id for f in facts}
-        observations = (
-            tuple(
-                ReadObservation(id=f"observation:{i}", text=o.text, source_ids=o.source_ids)
-                for i, o in enumerate(judgment.observations)
-                if set(o.source_ids).issubset(sources)
-            )
-            if judgment
-            else ()
-        )
-        if not observations:
-            observations = tuple(
-                ReadObservation(
-                    id=f"fact:{fact.id}",
-                    text=json.dumps(fact.values, ensure_ascii=False, sort_keys=True),
-                    source_ids=(fact.id,),
-                )
-                for fact in facts[:10]
-            )
-        state = result.state if result else "UNAVAILABLE"
-        value = RiskReadContext(
+        context = build_read_context(
             task_id=task.id,
             task_version=task.version,
-            risk_assessment_id=result.id if result else None,
-            fingerprint="",
-            state=state,
-            score=str(judgment.score) if judgment and judgment.score is not None else None,
-            band=result.band if judgment and result else None,
-            scope="MANAGER" if manager else "OWN_WORK",
-            permitted_sources=facts,
-            observations=observations,
-            rationale=judgment.rationale if judgment else "",
-            limitations=judgment.limitations
-            if judgment
-            else (
-                (result.limitation or "RISK_UNAVAILABLE",)
-                if result
-                else ("RISK_UNAVAILABLE" if manager else "MANAGER_ASSESSMENT_RESTRICTED",)
-            ),
-            recommendations=judgment.recommendations if judgment else (),
-            affected_week_ids=(task.project_week_id,) if task.project_week_id else (),
+            week_id=task.project_week_id,
+            manager=manager,
+            facts=facts,
+            result=result,
         )
-        fingerprint = hashlib.sha256(
-            json.dumps(value.model_dump(mode="json"), sort_keys=True).encode()
-        ).hexdigest()
-        return (
-            value.model_copy(update={"fingerprint": fingerprint}),
-            result.evaluated_at if result is not None else None,
-        )
+        return context, result.evaluated_at if result else None
 
     async def audit(
         self,
@@ -370,7 +329,8 @@ class RiskRepository(SqlAlchemyBlockerRepository):
 
     async def inputs(self, task_id: UUID) -> RiskInputs:
         task = await self.permitted_task(task_id)
-        today = datetime.now(ZoneInfo(self.timezone)).date()
+        reporting_zone = ZoneInfo(self.timezone)
+        today = datetime.now(reporting_zone).date()
         facts = [
             RiskFact(
                 id=f"task:{task.id}:v{task.version}",
@@ -428,9 +388,10 @@ class RiskRepository(SqlAlchemyBlockerRepository):
             )
         ).all()
         for blocker in blockers:
+            opened_on = blocker.created_at.astimezone(reporting_zone).date()
             age = sum(
-                (blocker.created_at.date() + timedelta(days=i)).weekday() < 5
-                for i in range(1, max(0, (today - blocker.created_at.date()).days) + 1)
+                (opened_on + timedelta(days=i)).weekday() < 5
+                for i in range(1, max(0, (today - opened_on).days) + 1)
             )
             facts.append(
                 RiskFact(
@@ -723,25 +684,8 @@ class RiskRepository(SqlAlchemyBlockerRepository):
         if not row:
             return None
         result = RiskAssessment.model_validate(row.payload)
-        if limited:
-            return result.model_copy(
-                update={
-                    "state": "UNAVAILABLE",
-                    "judgment": None,
-                    "band": None,
-                    "input_snapshot": None,
-                    "limitation": "RISK_CONTEXT_LIMIT",
-                }
-            )
-        if row.input_hash != input_hash(inputs):
-            return result.model_copy(
-                update={
-                    "state": "STALE",
-                    "judgment": None,
-                    "band": None,
-                    "limitation": "CONTEXT_CHANGED",
-                }
-            )
+        if limited or row.input_hash != input_hash(inputs):
+            return result.invalidated(limited=limited)
         return result
 
     async def weekly(self, week_id: UUID) -> WeeklyRisk:
@@ -912,14 +856,7 @@ class RiskRepository(SqlAlchemyBlockerRepository):
                 raise
             current = None
         if current is None or input_hash(current) != input_hash(lease.inputs):
-            result = result.model_copy(
-                update={
-                    "state": "STALE" if current else "UNAVAILABLE",
-                    "judgment": None,
-                    "band": None,
-                    "limitation": "CONTEXT_CHANGED" if current else "RISK_CONTEXT_LIMIT",
-                }
-            )
+            result = result.invalidated(limited=current is None)
         self.session.add(
             RiskAssessmentModel(
                 id=result.id,

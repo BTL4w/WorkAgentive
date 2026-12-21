@@ -8,7 +8,9 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.optimization.application.admission import AIAdmissionService
 from app.modules.progress.domain.blockers import BlockerError
 from app.modules.risk.application.ports import RiskAssessmentPort, RiskTransactionPort
-from app.modules.risk.domain.assessments import RiskAssessment, risk_band, validate_risk_judgment
+from app.modules.risk.domain.assessments import RiskAssessment
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError
+from work_management_ai.schemas.risk import RiskContextLimit
 
 
 def validate_key(key: str) -> None:
@@ -71,23 +73,19 @@ class RiskService:
             evaluated_at=datetime.now(UTC),
             input_snapshot=lease.inputs,
             limitation="MODEL_UNAVAILABLE",
+            prompt_version="risk-assessment.v2",
         )
         try:
             judgment, model_ref = await asyncio.wait_for(
                 self.model.assess(lease.inputs), timeout=20
             )
-            judgment = validate_risk_judgment(lease.inputs, judgment)
-            result = result.model_copy(
-                update={
-                    "judgment": judgment,
-                    "band": risk_band(judgment.score),
-                    "state": "READY" if judgment.score is not None else "UNAVAILABLE",
-                    "limitation": "" if judgment.score is not None else "INSUFFICIENT_CONTEXT",
-                    "model_ref": model_ref,
-                }
-            )
+            result = result.with_judgment(judgment, model_ref)
+        except RiskContextLimit:
+            result = result.model_copy(update={"limitation": "RISK_CONTEXT_LIMIT"})
+        except (ValueError, ModelInvalidOutputError):
+            result = result.model_copy(update={"limitation": "RISK_INVALID_ASSESSMENT"})
         except Exception:
-            pass  # Safe public failure; no provider traces or invented numeric fallback.
+            pass  # No provider traces or invented numeric fallback.
         async with self.transactions(actor) as repo:
             await repo.authenticate()
             await repo.finish(lease, result)

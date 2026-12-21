@@ -5,7 +5,7 @@ export const riskSchema = z.object({
  id: z.uuid(), task_id: z.uuid(), task_version: z.number().int(), state: z.enum(["PENDING", "READY", "UNAVAILABLE", "STALE"]), evaluated_at: z.string(),
  input_snapshot: z.object({ task_id: z.uuid(), task_version: z.number().int(), facts: z.array(fact), missing: z.array(z.string()) }).nullable(),
  judgment: z.object({ score: score.nullable(), rationale: z.string(), observations: z.array(z.object({ text: z.string(), source_ids: z.array(z.string()) })), limitations: z.array(z.string()), recommendations: z.array(z.string()) }).nullable(),
- band: z.enum(["LOW", "MEDIUM", "HIGH"]).nullable(), limitation: z.string(), model_ref: z.string().nullable(), policy_version: z.literal("risk.ai.v1"), prompt_version: z.literal("risk-assessment.v1"), schema_version: z.literal("risk-judgment.v1"),
+ band: z.enum(["LOW", "MEDIUM", "HIGH"]).nullable(), limitation: z.string(), model_ref: z.string().nullable(), policy_version: z.literal("risk.ai.v1"), prompt_version: z.enum(["risk-assessment.v1", "risk-assessment.v2"]), schema_version: z.literal("risk-judgment.v1"),
 });
 export const reviewSchema = z.object({ id: z.uuid(), risk_id: z.uuid(), actor_membership_id: z.uuid(), at: z.string(), disposition: z.enum(["NEEDS_FOLLOWUP", "ACCEPTED_EXPLANATION", "RESOLVED"]), reason: z.string() });
 export const notificationSchema = z.object({ id: z.uuid(), task_id: z.uuid(), risk_id: z.uuid(), kind: z.enum(["HIGH_RISK", "SEVERE_BLOCKER", "EVIDENCE_REVIEW"]), created_at: z.string(), read: z.boolean() });

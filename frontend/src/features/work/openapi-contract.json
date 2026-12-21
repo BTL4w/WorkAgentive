@@ -2229,7 +2229,7 @@
           "limitation": "string",
           "policy_version": "literal:risk.ai.v1",
           "model_ref": "null|string",
-          "prompt_version": "literal:risk-assessment.v1",
+          "prompt_version": "literal:risk-assessment.v1|risk-assessment.v2",
           "schema_version": "literal:risk-judgment.v1"
         }
       },

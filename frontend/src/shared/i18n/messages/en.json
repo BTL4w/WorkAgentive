@@ -1174,7 +1174,7 @@
   "risk": {
     "chat": {
       "title": "Risk assessment",
-      "scoreOrigin": "Score from the saved AI assessment",
+      "scoreOrigin": "Review priority from the saved AI assessment",
       "unknown": "Unknown",
       "ownScope": "Your work only",
       "managerScope": "Management view",
@@ -1238,6 +1238,7 @@
       "limitationCodes": {
         "MANAGER_ASSESSMENT_RESTRICTED": "The full risk assessment is available to Managers. Only your own work is shown.",
         "RISK_UNAVAILABLE": "No current risk assessment is available.",
+        "RISK_INVALID_ASSESSMENT": "The assessment could not be verified. Review the source data.",
         "MODEL_UNAVAILABLE": "The model could not provide an assessment.",
         "CONTEXT_CHANGED": "Source data changed after assessment.",
         "RISK_CONTEXT_LIMIT": "The context exceeds the permitted limit. Inspect details in Work.",
@@ -1268,7 +1269,7 @@
   "weeklyTitle": "Weekly risk (highest task score)",
   "weeklyCoverage": "{known}/{total} tasks have current assessments",
   "title": "AI risk assessment",
-  "origin": "AI evaluates delivery risk on a 0–100 scale from the recorded context. Low: below 30; moderate: 30–59; high: 60–100.",
+  "origin": "AI scores review priority from 0 to 100. Low is below 30, moderate is 30 to under 60, and high starts at 60. The score does not estimate the probability of delay.",
   "loading": "Loading assessment…",
   "error": "Could not load or save. Retry or review the task manually.",
   "reload": "Reload",
@@ -1313,6 +1314,7 @@
   },
   "limitation": {
     "RISK_CONTEXT_LIMIT": "Too much context for one bounded assessment. Review manually.",
+    "RISK_INVALID_ASSESSMENT": "The assessment could not be verified. Review the source data.",
     "MODEL_UNAVAILABLE": "The model could not assess this context. Review manually.",
     "INSUFFICIENT_CONTEXT": "The AI returned no score because context is insufficient.",
     "CONTEXT_CHANGED": "Recorded facts changed since evaluation.",
