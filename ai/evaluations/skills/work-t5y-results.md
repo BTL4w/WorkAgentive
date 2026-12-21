@@ -43,6 +43,20 @@ Trong ba run `9886e615`, `370801a1` và `66e81065`, phản hồi thứ 8 bị t�
 
 Vẫn giới hạn 8 lượt Orchestrator. Ở v16, nếu chỉ còn một lượt để sửa, model chỉ được kết luận từ thông tin đã có. [Kiểm thử](../../src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py) bao gồm sửa thành công, sửa sai lần nữa và từ chối ngay ở lượt cuối. Chưa đo lại tỷ lệ trả lời thành công với nhà cung cấp live.
 
+### Khôi phục câu trả lời bọc trong JSON
+
+Sau commit `942b36a`, [bộ đọc câu trả lời](../../src/work_management_ai/model_gateway/answer_text.py) xử lý văn bản bắt đầu bằng `{` sau khoảng trắng như một object JSON. Chỉ áp dụng cho câu trả lời Markdown của Orchestrator. JSON minh họa trong khối mã Markdown được giữ nguyên.
+
+| Phản hồi | Kết quả |
+|---|---|
+| `{"answer":"Đã đọc"}`, `{"text":"Đã đọc"}` hoặc `{"result":"Đã đọc"}` | Chuyển văn bản sang bước xác minh hiện có |
+| `{"result":"Đã đọc","confidence":0.95}` | Chỉ lấy văn bản. Điểm phải nằm trong [0, 1] và không được dùng làm bằng chứng |
+| `{"type":"answer","value":"Đã đọc"}` | Chấp nhận cả dạng văn bản JSON và một khối nội dung duy nhất có đúng hai trường này |
+| `{"answer":"Đã đọc",}` | Chỉ bỏ dấu phẩy ở cuối object khi bộ đọc JSON báo lỗi tại dấu đó, rồi kiểm tra lại toàn bộ |
+| Thiếu nội dung, khóa trùng, trường lạ, dữ liệu bị cắt hoặc cấu trúc chưa hỗ trợ | Từ chối và áp dụng giới hạn sửa của T5.y.3 |
+
+Khi nhận luồng JSON, gateway ngừng xem trước để tránh hiển thị dữ liệu chưa kiểm tra. Ký hiệu DSML bị chặn cả sau khi giải mã chuỗi. Các nhánh gọi tool và đầu ra có schema riêng vẫn dùng hợp đồng ban đầu. [Kiểm thử gateway](../../tests/test_openai_tool_gateway.py) dùng phản hồi giả lập. Chưa có dữ liệu xác nhận ba run live trước đây thuộc các mẫu khôi phục này.
+
 ## Đối chứng
 
 | Ca giả lập | Kết quả |

@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from work_management_ai.agents.orchestrator.contracts import OrchestratorStatus
+from work_management_ai.model_gateway.answer_text import answer_markdown
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError
 from work_management_ai.runtime.contracts import (
     ActivityResponseBlock,
@@ -161,6 +162,7 @@ class ModelFinalResponse(_Contract):
         """Wrap a public answer for the existing publication and recovery contracts."""
         if len(text) > MAX_ASSISTANT_TEXT:
             raise MarkdownLimitError(len(text), MAX_ASSISTANT_TEXT, "characters")
+        text = answer_markdown(text)
         if not text.strip():
             raise ValueError("FINAL_ANSWER_TEXT_INVALID")
         return cls(

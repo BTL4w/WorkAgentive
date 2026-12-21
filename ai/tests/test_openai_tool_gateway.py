@@ -1622,3 +1622,112 @@ async def test_invalid_content_block_is_distinct_from_tool_markup(
     assert error.value.usage == ModelUsage(5, 7)
     assert "reason=content_shape" in caplog.text
     assert "private-payload" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        AIMessage(content='{"answer":"Đã đọc"}'),
+        AIMessage(content='{"text":"Đã đọc",  }'),
+        AIMessage(content='{"result":"Đã đọc","confidence":0.9}'),
+        AIMessage(content='{"type":"answer","value":"Đã đọc"}'),
+        AIMessage(content=[{"type": "answer", "value": "Đã đọc"}]),
+    ],
+)
+async def test_answer_envelope_uses_one_request(raw: AIMessage) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, stub, _ = gateway(raw)
+    result = await adapter.generate_step(
+        ToolModelRequest[ModelFinalResponse](
+            invocation_key="answer",
+            items=request().items,
+            tools=(),
+            response_schema=ModelFinalResponse,
+            text_to_final=ModelFinalResponse.from_markdown,
+        )
+    )
+    assert result.final == ModelFinalResponse.from_markdown("Đã đọc")
+    assert stub.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"answer":"private","answer":"other"}',
+        '{"answer":"private","tool_calls":[]}',
+        '{"answer":"private","citations":[]}',
+        '{"result":"private","confidence":true}',
+        '{"result":"private","confidence":NaN}',
+        '{"answer":"private"',
+        '{"answer":null}',
+        '{"answer":"  "}',
+        '{"answer":"private"} trailing',
+        '{"unsupported":"private"}',
+        r'{"answer":"\ud800"}',
+        r'{"answer":"\u003c\uff5cDSML\uff5c private"}',
+    ],
+)
+async def test_invalid_envelope_is_rejected_without_leaking_content(
+    body: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, _, _ = gateway(
+        AIMessage(
+            content=body, usage_metadata={"input_tokens": 5, "output_tokens": 7, "total_tokens": 12}
+        )
+    )
+    with pytest.raises(ModelInvalidOutputError) as error:
+        await adapter.generate_step(
+            ToolModelRequest[ModelFinalResponse](
+                invocation_key="answer",
+                items=request().items,
+                tools=(),
+                response_schema=ModelFinalResponse,
+                text_to_final=ModelFinalResponse.from_markdown,
+            )
+        )
+    assert error.value.content_error == ("tool_markup" if "DSML" in body else "content_shape")
+    assert error.value.usage == ModelUsage(5, 7)
+    assert "private" not in caplog.text + str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_streamed_envelope_waits_for_validation() -> None:
+    from collections.abc import AsyncIterator
+
+    from langchain_core.messages import AIMessageChunk
+
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.model_gateway.answer_preview import answer_preview_scope
+
+    class StreamingChat(StubChat):
+        async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
+            for part in ["  {", '"answer":"Đã đọc', '",}']:
+                yield AIMessageChunk(content=part)
+
+    def factory(**_: object) -> StreamingChat:
+        return StreamingChat(None)
+
+    adapter = ChatCompletionsToolGateway(
+        model_name="configured-model",
+        api_key=SecretStr("fake-key"),
+        chat_model_factory=factory,
+    )
+    preview = Preview()
+    with answer_preview_scope(preview, ModelFinalResponse):
+        result = await adapter.generate_step(
+            ToolModelRequest[ModelFinalResponse](
+                invocation_key="answer",
+                items=request().items,
+                tools=(),
+                response_schema=ModelFinalResponse,
+                text_to_final=ModelFinalResponse.from_markdown,
+            )
+        )
+    assert result.final and result.final.summary == "Đã đọc"
+    assert preview.aborted and not preview.parts

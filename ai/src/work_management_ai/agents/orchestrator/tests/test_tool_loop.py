@@ -4047,3 +4047,26 @@ async def test_last_repair_is_text_only_and_retains_first_error(
     else:
         assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
         assert "first_output_error=content_shape stop_reason=MODEL_INVALID_OUTPUT" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('{"result":"Đã đọc","confidence":0.95,}', "Đã đọc"),
+        ('```json\n{"answer":"example"}\n```', '```json\n{"answer":"example"}\n```'),
+    ],
+)
+async def test_final_request_preserves_markdown_or_normalizes_answer(
+    raw: str, expected: str
+) -> None:
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=({"final": raw},),
+        limits=ToolLoopLimits(root_model_requests=1),
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    assert result.output.blocks[0].model_dump()["text"] == expected
+    assert len(gateway.step_requests) == 1

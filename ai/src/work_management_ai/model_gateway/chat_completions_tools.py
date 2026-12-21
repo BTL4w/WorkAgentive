@@ -31,6 +31,7 @@ from work_management_ai.model_gateway.answer_preview import (
     AnswerTextExtractor,
     current_answer_preview,
 )
+from work_management_ai.model_gateway.answer_text import DSML_MARKER
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
 from work_management_ai.model_gateway.errors import (
     ModelEmptyResponseError,
@@ -246,9 +247,20 @@ def _confirmed_empty_completion(raw: AIMessage, usage: ModelUsage | None) -> boo
     )
 
 
-def _visible_text(raw: AIMessage) -> str:
+def _visible_text(raw: AIMessage, *, plain_answer: bool) -> str:
     if isinstance(raw.content, str):
         return raw.content
+    if plain_answer and len(raw.content) == 1:
+        block = raw.content[0]
+        if (
+            isinstance(block, dict)
+            and block.keys() == {"type", "value"}
+            and block.get("type") == "answer"
+        ):
+            value = block["value"]
+            if not isinstance(value, str):
+                raise ValueError("invalid answer block")
+            return value
     text: list[str] = []
     for block in raw.content:
         if isinstance(block, str):
@@ -263,11 +275,6 @@ def _visible_text(raw: AIMessage) -> str:
     return "\n".join(text)
 
 
-# A provider may emit its native tool protocol as plain text when tools
-# are unavailable. Only structured tool calls may enter the tool pipeline.
-_DSML_MARKER = "<\uff5cDSML\uff5c"
-
-
 async def _stream_final(
     runnable: _Runnable,
     messages: list[BaseMessage],
@@ -280,6 +287,7 @@ async def _stream_final(
     finish_reason: object = None
     extractor = None if plain_text else AnswerTextExtractor()
     preview_active = True
+    at_start = True
     preview_characters = 0
     pending = ""
     async with aclosing(runnable.astream(messages)) as stream:
@@ -313,13 +321,20 @@ async def _stream_final(
                     preview_characters += len(chunk.content)
                     if preview_characters > MAX_PREVIEW_CHARACTERS:
                         raise ValueError("preview exceeds output limit")
+                    if at_start and chunk.content.strip():
+                        at_start = False
+                        # Envelopes must be decoded and validated before any field is visible.
+                        if chunk.content.lstrip().startswith("{"):
+                            await preview.abort()
+                            preview_active = False
+                            continue
                     text = pending + chunk.content
-                    if _DSML_MARKER in text:
+                    if DSML_MARKER in text:
                         raise ValueError("unexpected tool markup")
                     # Hold only a possible marker prefix across stream boundaries.
                     start = text.rfind("<")
                     pending = (
-                        text[start:] if start >= 0 and _DSML_MARKER.startswith(text[start:]) else ""
+                        text[start:] if start >= 0 and DSML_MARKER.startswith(text[start:]) else ""
                     )
                     visible = text.removesuffix(pending)
                     parts = ((0, visible),) if visible else ()
@@ -624,8 +639,8 @@ class ChatCompletionsToolGateway:
                 reason = "finish_mismatch"
                 raise ValueError("native finish state contradicts response")
             reason = "content_shape"
-            text = _visible_text(raw)
-            if text_to_final is not None and _DSML_MARKER in text:
+            text = _visible_text(raw, plain_answer=text_to_final is not None and not raw.tool_calls)
+            if text_to_final is not None and DSML_MARKER in text:
                 reason = "tool_markup"
                 raise ValueError("unexpected tool markup")
             if raw.tool_calls:
@@ -702,7 +717,9 @@ class ChatCompletionsToolGateway:
             if error.usage is None:
                 error.usage = usage
             error.model_changed = model_changed
-            if reason in ("tool_arguments", "final_arguments"):
+            if error.content_error is not None:
+                reason = "tool_markup" if error.content_error == "tool_markup" else "content_shape"
+            elif reason in ("tool_arguments", "final_arguments"):
                 reason = "duplicate_call_id"
             self._log_failure(reason, usage)
             raise
