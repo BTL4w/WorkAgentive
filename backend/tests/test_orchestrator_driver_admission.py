@@ -639,6 +639,7 @@ async def test_counter_requires_verified_route_and_isolated_state(
     from pydantic import SecretStr
 
     from app.modules.assistant.adapters import tool_loop_runtime as runtime
+    from work_management_ai.model_gateway import deepseek_counter
     from work_management_ai.model_gateway.deepseek_counter import ENDPOINT, MODEL
 
     route = f"openrouter:{MODEL}"
@@ -666,7 +667,7 @@ async def test_counter_requires_verified_route_and_isolated_state(
         assert directory == tmp_path
         return object()
 
-    monkeypatch.setattr(runtime, "DeepSeekCounter", fake_counter)
+    monkeypatch.setattr(deepseek_counter, "DeepSeekCounter", fake_counter)
     variants: tuple[dict[str, object], ...] = (
         {"ai_model_context_windows": {}},
         {"ai_model_context_windows": {MODEL: 1_048_576}},

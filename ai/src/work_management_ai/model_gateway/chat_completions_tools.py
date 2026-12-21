@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
 from functools import partial
+from pathlib import Path
 from typing import Literal, LiteralString, Protocol, TypedDict, cast
 
 from langchain_core.messages import (
@@ -23,6 +24,7 @@ from langchain_openai import ChatOpenAI
 from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from work_management_ai.model_gateway import deepseek_counter
 from work_management_ai.model_gateway.answer_preview import (
     MAX_PREVIEW_CHARACTERS,
     AnswerPreviewSink,
@@ -30,8 +32,6 @@ from work_management_ai.model_gateway.answer_preview import (
     current_answer_preview,
 )
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
-from work_management_ai.model_gateway.deepseek_counter import ENDPOINT as DEEPSEEK_ENDPOINT
-from work_management_ai.model_gateway.deepseek_counter import MODEL as DEEPSEEK_MODEL
 from work_management_ai.model_gateway.errors import (
     ModelEmptyResponseError,
     ModelInvalidInputError,
@@ -52,6 +52,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     validate_response_call_ids,
     validate_response_calls,
 )
+from work_management_ai.runtime.request_budget import RequestBudget
 
 logger = logging.getLogger(__name__)
 
@@ -353,22 +354,19 @@ class ChatCompletionsToolGateway:
         openrouter_endpoint: str = "",
         openrouter_reasoning_by_policy: Mapping[str, ReasoningEffort] | None = None,
         chat_model_factory: Callable[..., object] | None = None,
+        tokenizer_assets: Path | None = None,
     ) -> None:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
         self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
+        self._tokenizer_assets = tokenizer_assets if chat_model_factory is None else None
         # This pinned route accepts replayed tool history with reasoning excluded.
-        self._supports_reasoning_with_tool_history = (
+        self._is_deepseek_1017_route = (
+            provider,
             model_name,
             openrouter_endpoint.strip(),
-        ) == (DEEPSEEK_MODEL, DEEPSEEK_ENDPOINT)
-        self._calibrated_route = (
-            provider == "openrouter"
-            and self._supports_reasoning_with_tool_history
-            and self._reasoning_by_policy.get("native_tool_calling") == "low"
-            and chat_model_factory is None
-        )
+        ) == (deepseek_counter.PROVIDER, deepseek_counter.MODEL, deepseek_counter.ENDPOINT)
         self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
             if provider == "openrouter"
@@ -379,10 +377,44 @@ class ChatCompletionsToolGateway:
     def model_name(self) -> str:
         return self._model_name
 
-    @property
-    def calibrated_route(self) -> bool:
-        """Only the native OpenRouter transport pinned to the calibrated endpoint."""
-        return self._calibrated_route
+    async def request_budget[T: BaseModel](
+        self, response_schema: type[T], *, model_ref: str, window: int | None
+    ) -> RequestBudget[T] | None:
+        """Bind a fresh counter to the actual transport and the run's qualified model pin."""
+        if (
+            model_ref != f"{self._provider}:{self._model_name}"
+            or self._tokenizer_assets is None
+            or not self._is_deepseek_1017_route
+            or self._reasoning_by_policy.get(deepseek_counter.POLICY) != deepseek_counter.EFFORT
+            or window != deepseek_counter.WINDOW
+        ):
+            return None
+        try:
+            counter = await asyncio.to_thread(
+                deepseek_counter.DeepSeekCounter, self._tokenizer_assets
+            )
+        except (OSError, ValueError):
+            return None
+
+        def count(request: ToolModelRequest[T]) -> int | None:
+            if (
+                request.response_schema is not response_schema
+                or request.model_policy != deepseek_counter.POLICY
+                or request.text_to_final is None
+                or request.max_output_tokens is not None
+                or request.parallel_tool_calls
+            ):
+                return None
+            return counter.count(self.input_payload(request))
+
+        return RequestBudget(
+            model_ref=self._model_name,
+            response_model_ref=model_ref,
+            window=window,
+            reserved_output=deepseek_counter.RESERVED_OUTPUT,
+            margin=deepseek_counter.MARGIN,
+            count_input=count,
+        )
 
     def _prepare_input[T: BaseModel](
         self, request: ToolModelRequest[T]
@@ -507,7 +539,7 @@ class ChatCompletionsToolGateway:
                 self._provider == "openrouter"
                 and effort is not None
                 and (
-                    self._supports_reasoning_with_tool_history
+                    self._is_deepseek_1017_route
                     or not any(item.kind == "tool_call" for item in request.items)
                 )
             ):

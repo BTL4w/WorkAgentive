@@ -11,6 +11,13 @@ from tokenizers import Tokenizer
 
 MODEL = "deepseek/deepseek-v4.1-flash-1017"
 ENDPOINT = "sail-research/fp4"
+# T10 calibration applies only to this exact transport and prompt format.
+PROVIDER = "openrouter"
+POLICY = "native_tool_calling"
+EFFORT = "low"
+WINDOW = 1_048_576
+RESERVED_OUTPUT = 8192
+MARGIN = 512
 REVISION = "08c8657f02291e11b6f6b63e0e16014f8e748518"
 
 

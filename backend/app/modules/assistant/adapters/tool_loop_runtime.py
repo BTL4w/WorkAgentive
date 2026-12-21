@@ -105,8 +105,6 @@ from work_management_ai.agents.work_intelligence.tool_loop import (
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
-from work_management_ai.model_gateway.deepseek_counter import MODEL as DEEPSEEK_MODEL
-from work_management_ai.model_gateway.deepseek_counter import DeepSeekCounter
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import (
     NativeToolGateway,
@@ -300,6 +298,7 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
             provider=provider,
             openrouter_endpoint=settings.openrouter_endpoint,
             openrouter_reasoning_by_policy=settings.openrouter_reasoning_by_policy,
+            tokenizer_assets=settings.ai_deepseek_assets,
         )
     return MockModelGateway(fixtures={}, model_ref=settings.ai_model or "mock")
 
@@ -319,45 +318,18 @@ class DriverAdmission:
     async def request_budget(
         self, pin: PinnedDriver, gateway: NativeToolGateway
     ) -> RequestBudget[ModelFinalResponse] | None:
-        """One fresh counter per execution. A configured window alone never enables it."""
+        """Limit measurement to admitted investigation runs on the configured model."""
         settings = self._settings
-        route = f"openrouter:{DEEPSEEK_MODEL}"
-        directory = settings.ai_deepseek_assets
-        window = settings.ai_model_context_windows.get(route)
         if (
             pin.prompt_version != INVESTIGATION_PROMPT_VERSION
-            or pin.model_provider != "openrouter"
             or settings.ai_provider != pin.model_provider
-            or pin.model_ref != DEEPSEEK_MODEL
             or settings.ai_model != pin.model_ref
             or not isinstance(gateway, ChatCompletionsToolGateway)
-            or not gateway.calibrated_route
-            or window != 1_048_576
-            or directory is None
         ):
             return None
-        try:
-            counter = await asyncio.to_thread(DeepSeekCounter, directory)
-        except (OSError, ValueError):
-            return None
-
-        def count(request: ToolModelRequest[ModelFinalResponse]) -> int | None:
-            if (
-                request.model_policy != "native_tool_calling"
-                or request.text_to_final is None
-                or request.max_output_tokens is not None
-                or request.parallel_tool_calls
-            ):
-                return None
-            return counter.count(gateway.input_payload(request))
-
-        return RequestBudget(
-            model_ref=pin.model_ref,
-            response_model_ref=route,
-            window=window,
-            reserved_output=8192,
-            margin=512,
-            count_input=count,
+        route = f"{pin.model_provider}:{pin.model_ref}"
+        return await gateway.request_budget(
+            ModelFinalResponse, model_ref=route, window=settings.ai_model_context_windows.get(route)
         )
 
     def _pin(

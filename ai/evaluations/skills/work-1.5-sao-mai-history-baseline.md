@@ -147,3 +147,22 @@ Trần lịch sử 48.000 byte vẫn áp dụng. Trần đầu vào là giá tr�
 dự phòng output cùng 512 token sai số. Nếu mất usage, đổi model hoặc lệch
 quá 512 token, các request tiếp theo trong lần thực thi trở về cách tính
 theo byte. Mỗi lần thực thi có trạng thái bộ đếm riêng.
+
+## T2.1 · Chọn bộ đếm tại Model Gateway
+
+Backend kiểm tra phạm vi v16 và đối chiếu provider, model đã ghim với
+cấu hình của worker. `ChatCompletionsToolGateway.request_budget` kiểm tra
+tuyến thực tế, cửa sổ và tệp tokenizer trước khi cấp bộ đếm riêng cho
+lần thực thi. Bộ đếm kiểm tra lại định dạng từng request trước khi đo.
+Thông số đã kiểm chuẩn nằm trong `model_gateway/deepseek_counter.py`.
+Khi thêm tuyến mới, cần kiểm chuẩn payload và sai số tại gateway.
+Chỉ thêm kích thước cửa sổ trong cấu hình vẫn dùng giới hạn byte.
+
+Bài thử [lịch sử dài S3](../t17/long_history.py) dùng cùng phương thức
+của gateway cho nhánh đo token. Cả hai nhánh dùng manifest v2 đóng gói
+với policy `native_tool_calling`. Manifest mặc định của bộ thử dùng
+`primary_orchestrator`, nằm ngoài phạm vi kiểm chuẩn. Trong lần chạy
+offline T2.1, nhánh byte giữ 6 message và mất mã ở đầu hội thoại.
+Nhánh token giữ 8 message, gồm cả mã đó. Số token lần lượt là 12.189
+và 18.354. Thay đổi manifest ảnh hưởng kích thước prompt, nên chỉ so
+sánh hai nhánh trong cùng lần chạy.

@@ -4,6 +4,7 @@ import json
 import logging
 import traceback
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal, cast
 
 import httpx
@@ -1485,3 +1486,75 @@ async def test_model_alias_disables_measurement_even_on_repair() -> None:
     with pytest.raises(ModelInvalidOutputError) as invalid:
         await adapter.generate_step(request())
     assert invalid.value.model_changed
+
+
+@pytest.mark.asyncio
+async def test_request_budget_checks_actual_route_and_request_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from work_management_ai.model_gateway import deepseek_counter
+    from work_management_ai.runtime.request_budget import MeasurementUnavailable
+
+    model = deepseek_counter.MODEL
+    route = f"openrouter:{model}"
+    payloads: list[dict[str, object]] = []
+
+    class TestCounter:
+        def __init__(self, directory: Path) -> None:
+            assert directory == tmp_path
+
+        def count(self, payload: dict[str, object]) -> int:
+            payloads.append(payload)
+            return 1000
+
+    monkeypatch.setattr(deepseek_counter, "DeepSeekCounter", TestCounter)
+
+    def adapter(
+        name: str = model,
+        provider: Literal["openai", "openrouter"] = "openrouter",
+        factory: Callable[..., object] | None = None,
+    ) -> ChatCompletionsToolGateway:
+        return ChatCompletionsToolGateway(
+            model_name=name,
+            provider=provider,
+            api_key=SecretStr("offline"),
+            openrouter_endpoint=deepseek_counter.ENDPOINT,
+            openrouter_reasoning_by_policy={"native_tool_calling": "low"},
+            tokenizer_assets=tmp_path,
+            chat_model_factory=factory,
+        )
+
+    native = adapter()
+    for transport, pin in (
+        (native, model),
+        (native, "openrouter:alias"),
+        (native, f"openai:{model}"),
+        (adapter("alias"), "openrouter:alias"),
+        (adapter(provider="openai"), f"openai:{model}"),
+        (adapter(factory=object), route),
+    ):
+        assert await transport.request_budget(Answer, model_ref=pin, window=1_048_576) is None
+
+    def parse(text: str) -> Answer:
+        return Answer(text=text)
+
+    req = request().model_copy(
+        update=dict(model_policy="native_tool_calling", text_to_final=parse, max_output_tokens=None)
+    )
+    budget = await native.request_budget(Answer, model_ref=route, window=1_048_576)
+    assert budget and budget.measure(req) == 1000
+    assert payloads == [native.input_payload(req)]
+    invalid: tuple[dict[str, object], ...] = (
+        {"model_policy": None},
+        {"text_to_final": None},
+        {"max_output_tokens": 120},
+        {"parallel_tool_calls": True},
+        {"response_schema": ProjectRead},
+    )
+    for changes in invalid:
+        other = await native.request_budget(Answer, model_ref=route, window=1_048_576)
+        assert other
+        with pytest.raises(MeasurementUnavailable):
+            other.measure(req.model_copy(update=changes))
+        assert other.disabled_reason == "COUNTER_UNAVAILABLE"
+    assert len(payloads) == 1 and budget.enabled_for(model)

@@ -11,14 +11,15 @@ from uuid import uuid4
 
 from pydantic import SecretStr
 
+from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.evaluation.tool_loop_harness import answer_fixture, make_harness
+from work_management_ai.model_gateway import deepseek_counter
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.deepseek_counter import ENDPOINT, MODEL, DeepSeekCounter
-from work_management_ai.runtime.request_budget import RequestBudget
 from work_management_ai.runtime.session_history import PriorTurn
 
 
-async def render(counter: DeepSeekCounter, measured: bool, code: str) -> dict:
+async def render(directory: Path, measured: bool, code: str) -> dict:
     runner, value, scope, lease, gateway, store, *_ = make_harness(
         responses=(answer_fixture("OK"),),
         message=(
@@ -26,6 +27,7 @@ async def render(counter: DeepSeekCounter, measured: bool, code: str) -> dict:
             "Chỉ trả lời bằng mã. Nếu không thấy mã thì trả lời KHÔNG RÕ."
         ),
         prompt_version="orchestrator-tool-loop.v16",
+        use_packaged_manifest=True,
         model_ref=MODEL,
     )
     adapter = ChatCompletionsToolGateway(
@@ -33,16 +35,15 @@ async def render(counter: DeepSeekCounter, measured: bool, code: str) -> dict:
         api_key=SecretStr("offline"),
         provider="openrouter",
         openrouter_endpoint=ENDPOINT,
+        openrouter_reasoning_by_policy={"native_tool_calling": "low"},
+        tokenizer_assets=directory,
     )
     if measured:
-        runner.request_budget = RequestBudget(
-            MODEL,
-            1048576,
-            8192,
-            512,
-            lambda req: counter.count(adapter.input_payload(req)),
-            response_model_ref="openrouter:" + MODEL,
+        runner.request_budget = await adapter.request_budget(
+            ModelFinalResponse, model_ref=f"openrouter:{MODEL}", window=deepseek_counter.WINDOW
         )
+        if runner.request_budget is None:
+            raise ValueError("Offline route has no verified counter")
     prior = []
     for index, lines in enumerate((150, 105, 85)):
         previous = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
@@ -85,7 +86,7 @@ async def main() -> None:
     args = parser.parse_args()
     counter = DeepSeekCounter(args.directory)
     for measured in (False, True):
-        payload = await render(counter, measured, "CAM-73429")
+        payload = await render(args.directory, measured, "CAM-73429")
         retained = "CAM-73429" in json.dumps(payload)
         if retained != measured:
             raise ValueError("Unexpected S3 history projection")
