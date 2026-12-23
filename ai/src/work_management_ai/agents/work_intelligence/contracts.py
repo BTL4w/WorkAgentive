@@ -80,6 +80,23 @@ class WorkReadCoverage(_StrictFrozenModel):
     depth_limited: bool = False
     page_limited: bool = False
 
+    def empty_blocker_task(self) -> str | None:
+        """Only an exhaustive empty page for ALL statuses can witness absence."""
+        task_id = self.filters.get("task_id")
+        if (
+            self.tool == "work.read_blockers"
+            and self.resolution == "UNIQUE"
+            and self.filters.get("page") == 1
+            and self.filters.get("status") == "ALL"
+            and not self.read
+            and self.next_page is None
+            and not self.page_limited
+            and not self.depth_limited
+            and isinstance(task_id, str)
+        ):
+            return task_id
+        return None
+
     @model_validator(mode="after")
     def validate_counts(self) -> "WorkReadCoverage":
         if self.shown + self.omitted != self.read:

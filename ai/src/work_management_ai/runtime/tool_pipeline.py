@@ -195,7 +195,7 @@ def _encoded(value: object) -> str:
     )
 
 
-def _fingerprint(value: object) -> str:
+def payload_fingerprint(value: object) -> str:
     return hashlib.sha256(_encoded(value).encode()).hexdigest()
 
 
@@ -387,7 +387,7 @@ class ToolPipeline:
                 call_id=call.call_id,
                 tool_reference=tool.reference,
                 tool_version=tool.version,
-                arguments_fingerprint=_fingerprint(body.model_dump(mode="json")),
+                arguments_fingerprint=payload_fingerprint(body.model_dump(mode="json")),
             )
             receipt = await self.store.get_invocation(scope, invocation_id)
             if receipt is not None and receipt.descriptor != descriptor:

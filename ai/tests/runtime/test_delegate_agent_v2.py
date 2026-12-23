@@ -15,7 +15,10 @@ from work_management_ai.evaluation.tool_loop_harness import (
     FixtureToolBackend,
     make_harness,
 )
-from work_management_ai.evaluation.work_observation import work_observation
+from work_management_ai.evaluation.work_observation import (
+    verified_work_observation,
+    work_observation,
+)
 from work_management_ai.runtime.activation import ActivationContext
 from work_management_ai.runtime.contracts import (
     ActorReference,
@@ -31,6 +34,7 @@ from work_management_ai.runtime.contracts import (
     ResolvedActorContext,
     RiskLevel,
     TextResponseBlock,
+    VerifierResult,
 )
 from work_management_ai.runtime.delegation import (
     CanonicalWorkflowState,
@@ -1186,3 +1190,51 @@ async def test_only_failed_assignment_read_can_settle(
     assert initial.reservation == replay.reservation
     assert len(dispatches) == 1
     assert [r.settlement.status for r in store.records if r.settlement] == ["FAILED"]
+
+
+@pytest.mark.asyncio
+async def test_work_set_requires_grounding_and_matching_references_before_settlement() -> None:
+    scope = _scope()
+    original = verified_work_observation(scope)
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.work_intelligence", "agent.v1_7.yaml"
+    )
+    assert isinstance(manifest, GoalDirectedAgentManifest)
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=_agent_registry(),
+        specialist_pins=(),
+        runners={},
+    )
+    args = DelegateAgentInputV2(
+        agent_id=original.agent_id, objective="Investigate", expected_result="Evidence"
+    )
+    context = _context(scope, args, version="2.0.0").model_copy(
+        update={"tool_reference": "delegate_agent@2"}
+    )
+    child = GoalDirectedAgentResult(
+        agent_id=original.agent_id,
+        agent_version=original.agent_version,
+        status=original.status,
+        resolved_action=original.resolved_action,
+        typed_output=original.typed_output,
+        evidence=original.evidence,
+        stop_reason=original.stop_reason,
+    )
+
+    async def normalize(result: GoalDirectedAgentResult) -> BackendToolResult:
+        return await adapter._normalize(  # pyright: ignore[reportPrivateUsage]
+            context, manifest, (original.child_agent_run_id, result)
+        )
+
+    with pytest.raises(DelegationError, match="DELEGATION_UNVERIFIED_RESULT"):
+        await normalize(child)
+    check = VerifierResult(verifier_id="work_grounding", verifier_version="1.0.0", passed=True)
+    verified = child.model_copy(update={"verifier_results": (check,)})
+    assert (await normalize(verified)).evidence == original.evidence
+    with pytest.raises(DelegationError, match="TOOL_OUTPUT_INVALID"):
+        await normalize(verified.model_copy(update={"evidence": original.evidence[::-1]}))

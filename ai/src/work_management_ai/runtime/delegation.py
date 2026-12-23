@@ -50,6 +50,7 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     RiskLevel,
 )
+from work_management_ai.runtime.evidence_sets import verified_work
 from work_management_ai.runtime.execution_engine import RecordedAgentRun
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest
 from work_management_ai.runtime.run_budget import (
@@ -1899,6 +1900,22 @@ class DelegationAdapterV2:
                         raise
                     code = "CONTEXT_STALE" if error.code == "CONTEXT_STALE" else "CONTEXT_REVOKED"
                     raise DelegationError(code, terminal=True, stop_segment=True) from None
+            # The settled result is also the run's Work evidence set. Bind every
+            # row before the pipeline can publish its immutable journal payload.
+            try:
+                snapshot = verified_work(context.scope, value)
+            except ValueError:
+                raise DelegationError(
+                    "TOOL_OUTPUT_INVALID", terminal=True, stop_segment=True
+                ) from None
+            if snapshot is not None and [
+                check.passed
+                for check in result.verifier_results
+                if check.verifier_id == "work_grounding"
+            ] != [True]:
+                raise DelegationError(
+                    "DELEGATION_UNVERIFIED_RESULT", terminal=True, stop_segment=True
+                )
             value = _compact_work_references(value)
             if tool_output_size_bytes(value) > tool_output_limit(value):
                 # Only a verified, completed read may close the invocation without a payload.

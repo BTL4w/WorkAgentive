@@ -970,3 +970,62 @@ async def test_candidate_rechecks_actor_and_claim_in_one_transaction(journal: Jo
         )
     with pytest.raises(AssistantJobClaimLost):
         await access.ensure_authorized(scope)
+
+
+@pytest.mark.asyncio
+async def test_work_evidence_set_commits_with_result_and_survives_restart(journal: Journal) -> None:
+    from work_management_ai.evaluation.tool_loop_harness import AllowContextAccess
+    from work_management_ai.evaluation.work_observation import verified_work_observation
+    from work_management_ai.runtime.evidence_sets import RunEvidenceStore
+    from work_management_ai.runtime.session_history import ToolResultPayload
+
+    _, sessions, actor, log, scope, lease, _, _ = journal
+    invocation = uuid4()
+    args = await log.put_payload(
+        scope,
+        {"agent_id": "work_intelligence"},
+        classification="RAW_CONTEXT",
+        kind="TOOL_ARGUMENTS",
+        lease=lease,
+    )
+    descriptor = InvocationDescriptor(
+        invocation_id=invocation,
+        call_id="work",
+        tool_reference="delegate_agent@2",
+        tool_version="2.0.0",
+        arguments_fingerprint=args.fingerprint,
+    )
+    await log.append(
+        scope,
+        EventDraft(
+            event_id=uuid4(), kind="tool.requested", invocation=descriptor, payload_ref=args
+        ),
+        expected_sequence=0,
+        lease=lease,
+    )
+    receipt = await log.get_invocation(scope, invocation)
+    assert receipt is not None
+    assert await log.start_invocation(scope, receipt, lease=lease)
+    sample = verified_work_observation(scope)
+    payload = ToolResultPayload(output=sample.model_dump(mode="json"), references=sample.evidence)
+    source = await log.put_payload(
+        scope,
+        payload.model_dump(mode="json"),
+        classification="RAW_CONTEXT",
+        kind="TOOL_RESULT",
+        lease=lease,
+    )
+    store = RunEvidenceStore(scope, log, AllowContextAccess())
+    assert await store.load(invocation) is None
+    value = SettledInvocation(status="COMPLETED", payload_ref=source)
+    settled = await log.settle_invocation(scope, receipt, value, lease=lease)
+    snapshot = await store.load(invocation)
+    assert snapshot is not None and snapshot.source == source
+    assert snapshot.work.read_coverage[0].omitted == 1
+    assert snapshot.references == sample.evidence
+    assert await log.settle_invocation(scope, receipt, value, lease=lease) == settled
+    fresh = PostgreSQLToolLoopRecorder(
+        service=SessionService(PostgreSQLSessionTransactionFactory(sessions)), actor=actor
+    )
+    assert await RunEvidenceStore(scope, fresh, AllowContextAccess()).load(invocation) == snapshot
+    assert len(await fresh.read(scope, after_sequence=0)) == 3

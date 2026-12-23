@@ -72,3 +72,62 @@ def work_observation(scope: RunScope, size: int) -> DelegateAgentOutputV2:
     output = output.model_copy(update={"typed_output": work.model_dump(mode="json")})
     assert len(output.model_dump_json().encode()) == size
     return output
+
+
+def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
+    """A partial Work 1.7 result with real reference bindings and stale Risk."""
+    from work_management_ai.agents.work_intelligence.contracts import WorkReadCoverage
+    from work_management_ai.agents.work_intelligence.evidence import context_reference
+    from work_management_ai.runtime.contracts import ActorReference
+
+    actor = ActorReference(organization_id=scope.organization_id, membership_id=scope.membership_id)
+    task = UUID(int=35)
+    rows = (
+        EvidenceItem(
+            evidence_id=f"TASK:{task}:2",
+            resource_id=task,
+            resource_type="TASK",
+            resource_version=2,
+            observed_at=FIXTURE_TIME,
+            fields={"title": "demo", "is_assigned": True},
+        ),
+        EvidenceItem(
+            evidence_id=f"RISK_CONTEXT:{task}:abc",
+            resource_id=task,
+            resource_type="RISK_CONTEXT",
+            resource_version=2,
+            observed_at=FIXTURE_TIME,
+            fields={"score": None, "state": "STALE", "limitations": ["CONTEXT_CHANGED"]},
+        ),
+    )
+    work = WorkIntelligenceOutput(
+        question_kind=WorkQuestionKind.EVIDENCE,
+        claims=(),
+        evidence=rows,
+        needs_clarification=False,
+        limitations=("One task omitted",),
+        read_coverage=(
+            WorkReadCoverage(
+                tool="work.read_project_tasks",
+                filters={"project_id": str(UUID(int=7)), "page": 1},
+                read=2,
+                shown=1,
+                omitted=1,
+                resolution="UNIQUE",
+                next_page=2,
+            ),
+        ),
+    )
+    return DelegateAgentOutputV2(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        agent_version="1.7.0",
+        child_agent_run_id=UUID(int=200),
+        status=AgentRunStatus.COMPLETED,
+        resolved_action="work.answer_question",
+        stop_reason="WORK_VERIFIED_EVIDENCE_ONLY",
+        evidence=(
+            context_reference(rows[0], actor),
+            context_reference(rows[1], actor, fingerprint="abc"),
+        ),
+        typed_output=work.model_dump(mode="json"),
+    )

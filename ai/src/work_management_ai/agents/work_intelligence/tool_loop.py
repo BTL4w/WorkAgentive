@@ -902,19 +902,8 @@ class WorkInvestigation:
         }
         checked: list[ContextReference] = []
         for page, _ in self.pages:
-            task_id = page.filters.get("task_id")
-            if (
-                page.tool != "work.read_blockers"
-                or page.resolution != "UNIQUE"
-                or page.filters.get("page") != 1
-                or page.filters.get("status") != "ALL"
-                or page.read
-                or page.next_page is not None
-                or page.page_limited
-                or page.depth_limited
-                or not isinstance(task_id, str)
-                or task_id not in tasks
-            ):
+            task_id = page.empty_blocker_task()
+            if task_id is None or task_id not in tasks:
                 return ()
             checked.append(tasks.pop(task_id))
         return tuple(checked)

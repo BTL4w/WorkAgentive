@@ -1,0 +1,181 @@
+"""Run-local Work snapshots backed by settled tool results, never by model history."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
+
+from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+from work_management_ai.agents.work_intelligence.evidence import context_reference
+from work_management_ai.agents.work_intelligence.investigation_skill import GOAL_WORK_VERSION
+from work_management_ai.runtime.contracts import (
+    ActorReference,
+    AgentId,
+    AgentRunStatus,
+    ContextReference,
+)
+from work_management_ai.runtime.session_history import (
+    ContextAccessPort,
+    HistoryReference,
+    ToolResultPayload,
+)
+from work_management_ai.runtime.session_log import SessionLogPort
+from work_management_ai.runtime.tool_loop_contracts import PayloadReference, RunScope
+from work_management_ai.runtime.tool_pipeline import payload_fingerprint
+from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+
+
+class EvidenceSetError(ValueError):
+    """Safe error code only. Never include private records in diagnostics."""
+
+
+def verified_work(scope: RunScope, result: DelegateAgentOutputV2) -> WorkIntelligenceOutput | None:
+    """Validate the row bindings before settlement and again on recovery."""
+    if (
+        result.agent_id is not AgentId.WORK_INTELLIGENCE
+        or result.agent_version != GOAL_WORK_VERSION
+        or result.status is not AgentRunStatus.COMPLETED
+        or result.stop_reason not in {"WORK_INVESTIGATION_VERIFIED", "WORK_VERIFIED_EVIDENCE_ONLY"}
+        or result.resolved_action is None
+        or result.requested_handoff is not None
+        or result.proposed_actions
+        or result.safe_error_code is not None
+        or result.workflow_run_id is not None
+        or result.interaction_outcome is not None
+        or not result.evidence
+    ):
+        return None
+    work = WorkIntelligenceOutput.model_validate(result.typed_output)
+    refs = result.evidence
+    if (
+        work.needs_clarification
+        or work.claims
+        or (result.artifact_refs and result.artifact_refs != refs)
+        or len({ref.reference_id for ref in refs}) != len(refs)
+        or any(
+            ref.organization_id != scope.organization_id or not ref.freshness_required
+            for ref in refs
+        )
+    ):
+        raise EvidenceSetError("EVIDENCE_INVALID")
+    if not work.evidence:
+        # An empty ALL-blockers read is witnessed by its task, not a fictitious blocker.
+        if len({ref.resource_id for ref in refs}) != len(refs):
+            raise EvidenceSetError("EVIDENCE_INVALID")
+        for page, ref in zip(work.read_coverage, refs, strict=True):
+            if ref.resource_type.upper() != "TASK" or page.empty_blocker_task() != str(
+                ref.resource_id
+            ):
+                raise EvidenceSetError("EVIDENCE_INVALID")
+        return work
+    actor = ActorReference(organization_id=scope.organization_id, membership_id=scope.membership_id)
+    versions: dict[tuple[str, UUID], int | None] = {}
+    for row, ref in zip(work.evidence, refs, strict=True):
+        kind = "TASK" if row.resource_type == "RISK_CONTEXT" else row.resource_type
+        key = kind, row.resource_id
+        if versions.setdefault(key, row.resource_version) != row.resource_version:
+            raise EvidenceSetError("EVIDENCE_INVALID")
+        if row.resource_type == "RISK_CONTEXT" and (
+            not ref.fingerprint
+            or row.evidence_id != f"RISK_CONTEXT:{row.resource_id}:{ref.fingerprint}"
+        ):
+            raise EvidenceSetError("EVIDENCE_INVALID")
+        if context_reference(row, actor, fingerprint=ref.fingerprint) != ref:
+            raise EvidenceSetError("EVIDENCE_INVALID")
+    return work
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceSet:
+    """One detached snapshot. Its key is (scope, invocation_id), never a global resource ID."""
+
+    scope: RunScope
+    invocation_id: UUID
+    child_agent_run_id: UUID
+    agent_version: str
+    stop_reason: str
+    source: PayloadReference
+    references: tuple[ContextReference, ...]
+    work: WorkIntelligenceOutput
+    schema_version: Literal["1.0"] = "1.0"
+
+
+class RunEvidenceStore:
+    """The journal's terminal settlement is the only write/commit point.
+
+    No second copy, independent TTL or in-memory authorization survives a worker change.
+    A snapshot describes what was observed, never completeness of a later query.
+    """
+
+    def __init__(
+        self,
+        scope: RunScope,
+        journal: SessionLogPort,
+        access: ContextAccessPort,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._scope = scope
+        self._journal = journal
+        self._access = access
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    async def _check(self, refs: tuple[HistoryReference, ...]) -> None:
+        verdict = await self._access.revalidate(self._scope, refs)
+        if not verdict.allowed or verdict.references != refs:
+            raise EvidenceSetError("CONTEXT_REVOKED")
+        if not verdict.fresh:
+            raise EvidenceSetError("CONTEXT_STALE")
+
+    async def load(self, invocation_id: UUID) -> EvidenceSet | None:
+        """Return None for an absent or ineligible settlement. Deny invalid or stale data."""
+        try:
+            receipt = await self._journal.get_invocation(self._scope, invocation_id)
+            if (
+                receipt is None
+                or receipt.scope != self._scope
+                or receipt.descriptor.invocation_id != invocation_id
+                or receipt.descriptor.tool_reference != "delegate_agent@2"
+                or receipt.descriptor.tool_version != "2.0.0"
+                or receipt.settled_event_id is None
+                or receipt.settlement is None
+                or receipt.settlement.status != "COMPLETED"
+            ):
+                return None
+            source = receipt.settlement.payload_ref
+            if source is None or source.organization_id != self._scope.organization_id:
+                raise EvidenceSetError("EVIDENCE_INVALID")
+            if source.expires_at <= self._clock():
+                raise EvidenceSetError("CONTEXT_EXPIRED")
+            await self._check((source,))
+            raw = await self._journal.get_payload(self._scope, source)
+            if payload_fingerprint(raw) != source.fingerprint:
+                raise EvidenceSetError("EVIDENCE_INVALID")
+            payload = ToolResultPayload.model_validate(raw)
+            result = DelegateAgentOutputV2.model_validate(payload.output)
+            work = verified_work(self._scope, result)
+            if work is None:
+                return None
+            if payload.references != result.evidence or payload.loaded_skill is not None:
+                raise EvidenceSetError("EVIDENCE_INVALID")
+            await self._check(result.evidence)
+            if source.expires_at <= self._clock():
+                raise EvidenceSetError("CONTEXT_EXPIRED")
+            return EvidenceSet(
+                scope=self._scope,
+                invocation_id=invocation_id,
+                child_agent_run_id=result.child_agent_run_id,
+                agent_version=result.agent_version,
+                stop_reason=result.stop_reason,
+                source=source,
+                references=result.evidence,
+                work=work,
+            )
+        except EvidenceSetError:
+            raise
+        except ValueError as exc:
+            code = "CONTEXT_EXPIRED" if str(exc) == "CONTEXT_EXPIRED" else "EVIDENCE_INVALID"
+            raise EvidenceSetError(code) from None
+        except Exception:
+            raise EvidenceSetError("CONTEXT_UNAVAILABLE") from None
