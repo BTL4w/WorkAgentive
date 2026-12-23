@@ -1543,3 +1543,25 @@ async def test_goal_reads_compact_final_evidence_once(overflow: str) -> None:
     assert row.fields["limitations"] == ["stale"]
     assert set(row.fields) == {"score", "state", "scope", "limitations"}
     assert "facts" in loop.evidence[row.evidence_id].fields
+
+
+@pytest.mark.asyncio
+async def test_work_set_prompt_uses_target_ids_without_private_bindings() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    handle = uuid4()
+    loop.handoff = loop.handoff.model_copy(update={"evidence_set_ref": handle})
+    tasks = "work__read_project_tasks"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    model = gateway({"tool_calls": [goal_call(tasks, tasks, project, None, "START")]}, final(tasks))
+    await loop.run(model)
+    target = reads.project_ref
+    content = json.loads(str(loop.prompt[1].content))
+    assert content["evidence_set_ref"] == str(handle)
+    assert content["context_references"] == [
+        {
+            "resource_type": target.resource_type,
+            "resource_id": str(target.resource_id),
+            "version": target.version,
+        }
+    ]
+    assert str(target.reference_id) not in str(model.step_requests[0].items)

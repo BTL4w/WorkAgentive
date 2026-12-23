@@ -14,6 +14,7 @@ from typing import Any, Literal, Protocol, Union, cast, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from work_management_ai.agents.assignment.contracts import (
     AssignmentAgentOutput,
@@ -50,7 +51,11 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     RiskLevel,
 )
-from work_management_ai.runtime.evidence_sets import verified_work
+from work_management_ai.runtime.evidence_sets import (
+    EvidenceSetError,
+    RunEvidenceStore,
+    verified_work,
+)
 from work_management_ai.runtime.execution_engine import RecordedAgentRun
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest
 from work_management_ai.runtime.run_budget import (
@@ -310,7 +315,10 @@ def filtered_delegate_tool_schema(
 
 
 def filtered_delegate_v2_tool_schema(
-    base_schema: ToolSchema, *, allowed_specialists: Iterable[tuple[AgentId, str]]
+    base_schema: ToolSchema,
+    *,
+    allowed_specialists: Iterable[tuple[AgentId, str]],
+    allow_evidence_sets: bool = True,
 ) -> ToolSchema:
     """Publish the admitted Specialists without exposing their execution contracts."""
     summaries = dict(allowed_specialists)
@@ -320,6 +328,10 @@ def filtered_delegate_v2_tool_schema(
         raise DelegationError("DELEGATION_CATALOG_INVALID", stop_segment=True)
     agents = sorted(summaries, key=lambda agent: agent.value)
     literal_factory: Any = Literal
+    overrides: dict[str, Any] = {}
+    if not allow_evidence_sets or AgentId.WORK_INTELLIGENCE not in summaries:
+        # Preserve the old provider schema and canonical argument hash for other pins.
+        overrides["evidence_set_ref"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
     filtered_model = create_model(
         "ScopedDelegateAgentInputV2",
         __base__=DelegateAgentInputV2,
@@ -327,6 +339,7 @@ def filtered_delegate_v2_tool_schema(
             literal_factory[tuple(agent.value for agent in agents)],
             Field(description=DelegateAgentInputV2.model_fields["agent_id"].description),
         ),
+        **overrides,
     )
     descriptions = "\n".join(f"- {agent.value}: {summaries[agent]}" for agent in agents)
     return ToolSchema(
@@ -1361,6 +1374,7 @@ class DelegationAdapterV2:
         tool_registry: ToolRegistry | None = None,
         activation: ActivationContext | None = None,
         references: DelegationReferencesPort | None = None,
+        evidence_sets: RunEvidenceStore | None = None,
         workflow_verifier: WorkflowWaitVerifierPort | None = None,
         child_job_receipts: ChildJobReceiptsPort | None = None,
         daily_update_goal_receipts: GoalDailyUpdateDraftReceiptPort | None = None,
@@ -1386,6 +1400,7 @@ class DelegationAdapterV2:
         self._child_jobs = child_job_receipts
         self._daily_goal_receipts = daily_update_goal_receipts
 
+        self._evidence_sets = evidence_sets
         self._prior_reads: dict[UUID, ContextReference] = {}
 
     def replace_prior_reads(self, scope: RunScope, refs: tuple[ContextReference, ...]) -> None:
@@ -1451,7 +1466,30 @@ class DelegationAdapterV2:
             raise DelegationError("TOOL_ARGUMENTS_CHANGED", stop_segment=True)
         manifest, runner = self._target(args.agent_id)
         refs: tuple[ContextReference, ...] = ()
-        if args.context_ref_ids:
+        if args.evidence_set_ref is not None:
+            if (
+                self._evidence_sets is None
+                or self._references is None
+                or manifest.agent.version != GOAL_WORK_VERSION
+            ):
+                raise DelegationError("DELEGATION_CONTEXT_DENIED")
+            try:
+                snapshot = await self._evidence_sets.load(args.evidence_set_ref)
+            except EvidenceSetError as exc:
+                if str(exc) == "CONTEXT_UNAVAILABLE":
+                    raise DelegationError("CONTEXT_UNAVAILABLE", stop_segment=True) from None
+                code = (
+                    "CONTEXT_STALE"
+                    if str(exc) in {"CONTEXT_STALE", "CONTEXT_EXPIRED"}
+                    else "CONTEXT_REVOKED"
+                )
+                raise DelegationError(code, terminal=True, stop_segment=True) from None
+            if snapshot is None or snapshot.scope != context.scope:
+                raise DelegationError("DELEGATION_CONTEXT_DENIED")
+            refs = snapshot.references
+            # Apply target ambiguity and delegation policy in addition to journal access.
+            await self._references.revalidate(context.scope, refs)
+        elif args.context_ref_ids:
             if self._references is None:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
             # A successful effect may advance the very version that authorized dispatch.
@@ -1487,6 +1525,7 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            evidence_set_ref=args.evidence_set_ref,
             actor=ActorReference(
                 organization_id=context.scope.organization_id,
                 membership_id=context.scope.membership_id,
@@ -1555,11 +1594,14 @@ class DelegationAdapterV2:
             recovered = await self._recover(context, arguments, resume_child=True)
         except DelegationError as error:
             if error.terminal:
-                handoff, _, _ = await self._prepare(context, arguments, receipt_read=True)
+                # A revoked or expired set cannot be resolved again for cleanup.
+                # Allocation identity depends only on the pinned target and receipt.
+                target = DelegateAgentInputV2.model_validate(
+                    context.canonical_arguments.model_dump()
+                ).agent_id
+                pin = self._pins[target.value]
                 await _settle_replayed_child(
-                    context,
-                    retrieve=(handoff.target_agent_id, handoff.target_agent_version)
-                    in _RESUMABLE_RETRIEVE,
+                    context, retrieve=(target, pin.version) in _RESUMABLE_RETRIEVE
                 )
             raise
         if recovered is not None and (

@@ -96,10 +96,20 @@ def test_delegate_v2_exports_flat_scoped_schema():
         "agent_id",
         "objective",
         "context_ref_ids",
+        "evidence_set_ref",
         "constraints",
         "expected_result",
     }
-    assert "anyOf" not in json.dumps(schema.parameters)
+    field = properties["evidence_set_ref"]
+    assert isinstance(field, dict) and field["anyOf"] == [
+        {"type": "string", "format": "uuid"},
+        {"type": "null"},
+    ]
+    legacy = filtered_delegate_v2_tool_schema(
+        base, allowed_specialists=((AgentId.WORK_INTELLIGENCE, "Work"),), allow_evidence_sets=False
+    )
+    assert "evidence_set_ref" not in json.dumps(legacy.parameters)
+    assert "anyOf" not in json.dumps(legacy.parameters)
     assert "Explain persisted risk" in schema.description
     assert "planning" not in schema.description
     assert schema.input_contract is not None

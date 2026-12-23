@@ -453,6 +453,10 @@ class WorkInvestigation:
                 reference=reference, description=tool.description, input_contract=contract
             )
             self.declarations[schema.wire_name] = schema
+        # Only the runtime needs source bindings. The specialist needs target IDs
+        # and versions for follow-up reads, never a second copy of the Work rows.
+        set_ref = self.handoff.evidence_set_ref
+        fields = {"resource_type", "resource_id", "version"} if set_ref else None
         self.prompt = (
             ToolItem(
                 kind="message",
@@ -470,8 +474,10 @@ class WorkInvestigation:
                     {
                         "brief": self.handoff.brief.model_dump(mode="json"),
                         "locale": self.handoff.locale,
+                        **({"evidence_set_ref": str(set_ref)} if set_ref else {}),
                         "context_references": [
-                            ref.model_dump(mode="json") for ref in self.handoff.context_references
+                            ref.model_dump(mode="json", include=fields)
+                            for ref in self.handoff.context_references
                         ],
                     },
                     ensure_ascii=False,

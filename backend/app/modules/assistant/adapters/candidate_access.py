@@ -12,7 +12,9 @@ from app.modules.assistant.application.skill_policy import SkillPolicyPort
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.runtime.contracts import ContextReference
+from work_management_ai.runtime.evidence_sets import RunEvidenceStore
 from work_management_ai.runtime.session_history import HistoryReference, RevalidatedContext
+from work_management_ai.runtime.session_log import SessionLogPort
 from work_management_ai.runtime.tool_catalog import CatalogAccess
 from work_management_ai.runtime.tool_loop_contracts import (
     AdmittedTool,
@@ -40,9 +42,11 @@ class CandidateAccess:
         specialist_pins: tuple[VersionPin, ...] = (),
         skill_release: SkillRelease | None = None,
         skill_policy: SkillPolicyPort | None = None,
+        journal: SessionLogPort | None = None,
     ) -> None:
         self._facts, self.actor, self.job = facts, actor, job
         self._transactions, self.contexts, self._model_ref = transactions, contexts, model_ref
+        self.evidence_sets = RunEvidenceStore(facts.scope, journal, self) if journal else None
         self._reference_check = reference_check
         self.specialist_pins = specialist_pins
         self.skill_release = skill_release

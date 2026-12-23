@@ -1297,7 +1297,7 @@ async def test_partial_work_replay_checks_even_omitted_references() -> None:
             checkpoint=f.checkpoint,
             access=access,
             skill_access=access,
-            delegation_view=view,
+            delegation_view=view.project if view else None,
             reduce_delegations=view.reduce,
             limits=HistoryLimits(max_references=4),
         )
@@ -1439,3 +1439,39 @@ async def test_resume_never_reuses_a_prior_pair_from_another_scope(field: str) -
         offer_prior_reads=True,
     )
     assert result.status == "HISTORY_INVALID" and not result.items and not result.prior_read_refs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eligible", [True, False])
+async def test_work_set_reference_is_derived_from_the_settled_invocation(eligible: bool) -> None:
+    from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+    from work_management_ai.evaluation.work_observation import verified_work_observation
+    from work_management_ai.runtime.session_history import ToolResultPayload
+
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="work")
+    f.checkpoint = f.checkpoint.model_copy(update={"tool_versions": (pin,)})
+    call, payload = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    sample = verified_work_observation(f.scope)
+    raw = sample.model_dump(mode="json")
+    if not eligible:
+        raw["agent_version"] = "1.6.0"
+    f.payloads.values[payload.payload_id] = ToolResultPayload(
+        output=raw, references=sample.evidence
+    ).model_dump(mode="json")
+    for _ in range(2):
+        view = WorkEvidenceProjection()
+        history = await SessionHistory(f.payloads, now=lambda: f.now).project(
+            f.scope,
+            tuple(f.records),
+            checkpoint=f.checkpoint,
+            access=f.access,
+            limits=HistoryLimits(),
+            delegation_view=view.project,
+            reduce_delegations=view.reduce,
+        )
+        assert history.status == "READY"
+        result = history.items[-1].content
+        assert isinstance(result, dict)
+        assert result.get("evidence_set_ref") == (str(call.invocation_id) if eligible else None)
+        assert "agent_version" not in result and "evidence_set_ref" not in raw

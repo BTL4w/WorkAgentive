@@ -882,7 +882,9 @@ class SessionHistory:
         available_input_bytes: int | None = None,
         request_fits: HistoryFit | None = None,
         reduce_delegations: HistoryReducer | None = None,
-        delegation_view: Callable[[str, JsonValue, tuple[ContextReference, ...]], JsonValue]
+        delegation_view: Callable[
+            [RunScope, InvocationDescriptor, ToolResultPayload, JsonValue], JsonValue
+        ]
         | None = None,
     ) -> ModelHistory:
         """Return READY only when every retained pair/payload passed current gates."""
@@ -1112,7 +1114,7 @@ class SessionHistory:
                     evidence.extend(result.references)
                     output = _model_tool_output(desc.tool_reference, result.output)
                     if delegation_view is not None and desc.tool_reference == "delegate_agent@2":
-                        output = delegation_view(desc.call_id, output, result.references)
+                        output = delegation_view(scope, desc, result, output)
                     if result.loaded_skill is not None:
                         if result.loaded_skill not in checkpoint.skill_versions:
                             raise _Stop("HISTORY_INVALID")

@@ -1789,3 +1789,41 @@ async def test_recoverable_final_cannot_be_mixed_with_native_tool_calls() -> Non
     )
     with pytest.raises(ModelInvalidOutputError):
         await adapter.generate_step(request())
+
+
+@pytest.mark.asyncio
+async def test_work_set_handle_can_be_null_for_strict_provider() -> None:
+    registry = ToolRegistry.from_resources(
+        (("work_management_ai.tools.delegation", "delegate.v2.yaml"),)
+    )
+    (base,) = registry.candidate_schemas(("delegate_agent@2",))
+    schema = filtered_delegate_v2_tool_schema(
+        base,
+        allowed_specialists=((AgentId.WORK_INTELLIGENCE, "Check work."),),
+        allow_evidence_sets=True,
+    )
+    adapter, stub, _ = gateway(final_message())
+    await adapter.generate_step(request().model_copy(update={"tools": (schema,)}))
+    tools = cast(list[dict[str, object]], stub.binding["tools"])
+    function = cast(dict[str, object], tools[0]["function"])
+    parameters = cast(dict[str, object], function["parameters"])
+    properties = cast(dict[str, dict[str, object]], parameters["properties"])
+    assert "evidence_set_ref" in cast(list[str], parameters["required"])
+    assert properties["evidence_set_ref"]["anyOf"] == [
+        {"type": "string", "format": "uuid"},
+        {"type": "null"},
+    ]
+    assert schema.input_contract is not None
+    body = dict(
+        agent_id="work_intelligence",
+        objective="Check progress",
+        expected_result="Report",
+        context_ref_ids=[],
+        constraints=[],
+    )
+    assert (
+        schema.input_contract.model_validate({**body, "evidence_set_ref": None}).model_dump(
+            mode="json"
+        )
+        == body
+    )

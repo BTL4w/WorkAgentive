@@ -143,7 +143,8 @@ class AgentHandoffV2(_StrictFrozenModel):
     target_agent_id: AgentId
     target_agent_version: str = Field(min_length=1, max_length=64)
     brief: DelegationBrief
-    context_references: tuple[ContextReference, ...] = Field(max_length=16)
+    context_references: tuple[ContextReference, ...] = Field(max_length=64)
+    evidence_set_ref: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     actor: ActorReference
     source_turn_ref: UUID
     locale: Literal["vi", "en"]
@@ -154,6 +155,15 @@ class AgentHandoffV2(_StrictFrozenModel):
 
     @model_validator(mode="after")
     def bounded_attempts(self) -> "AgentHandoffV2":
+        if self.evidence_set_ref is None:
+            if len(self.context_references) > 16:
+                raise ValueError("too many context references")
+        elif (
+            self.target_agent_id != AgentId.WORK_INTELLIGENCE
+            or self.target_agent_version != "1.7.0"
+            or not self.context_references
+        ):
+            raise ValueError("invalid Work evidence set")
         if self.budget.max_model_attempts > 5 and (
             self.target_agent_id != AgentId.WORK_INTELLIGENCE
             or self.target_agent_version != "1.7.0"

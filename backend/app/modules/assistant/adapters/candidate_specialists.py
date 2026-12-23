@@ -436,6 +436,7 @@ class CandidateSpecialists:
             tool_registry=self.tools,
             activation=self.activation,
             references=refs,
+            evidence_sets=access.evidence_sets,
             workflow_verifier=PostgreSQLWorkflowWaitVerifier(
                 session_factory=self.sessions, actor=actor
             ),

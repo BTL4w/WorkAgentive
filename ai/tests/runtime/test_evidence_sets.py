@@ -1,22 +1,41 @@
 """Run isolation and validation of settled Work evidence."""
 
 from datetime import timedelta
-from uuid import uuid4
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID, uuid4
 
 import pytest
 
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+from work_management_ai.agents.work_intelligence.evidence import context_reference
 from work_management_ai.evaluation.tool_loop_harness import (
     FIXTURE_TIME,
     AllowContextAccess,
     InMemorySessionLog,
 )
 from work_management_ai.evaluation.work_observation import verified_work_observation
+from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredAgent
+from work_management_ai.runtime.contracts import (
+    ActorReference,
+    AgentHandoffV2,
+    AgentId,
+    AgentRunStatus,
+    ContextReference,
+    GoalDirectedAgentResult,
+    InteractionOutcome,
+)
+from work_management_ai.runtime.delegation import (
+    DelegationAdapterV2,
+    DelegationError,
+    VerifiedDelegationReferences,
+)
 from work_management_ai.runtime.evidence_sets import (
     EvidenceSetError,
     RunEvidenceStore,
     verified_work,
 )
+from work_management_ai.runtime.manifests import load_agent_manifest_resource
+from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
 from work_management_ai.runtime.session_history import (
     HistoryReference,
     RevalidatedContext,
@@ -27,24 +46,26 @@ from work_management_ai.runtime.session_log import (
     InvocationDescriptor,
     SettledInvocation,
 )
-from work_management_ai.runtime.tool_loop_contracts import RunScope
+from work_management_ai.runtime.tool_loop_contracts import PayloadReference, RunScope, VersionPin
+from work_management_ai.tools.delegation.contracts import (
+    DelegateAgentInputV2,
+    DelegateAgentOutputV2,
+)
 
 from .test_delegate_agent import (
+    _context,  # pyright: ignore[reportPrivateUsage]
+    _FakeBudget,  # pyright: ignore[reportPrivateUsage]
     _lease,  # pyright: ignore[reportPrivateUsage]
     _scope,  # pyright: ignore[reportPrivateUsage]
 )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case", ["revoked", "stale", "expired", "tampered", "unavailable", "replaced", "failed"]
-)
-async def test_snapshot_revalidates_each_load(case: str) -> None:
-    scope = _scope()
+async def _settle_work(
+    scope: RunScope, sample: DelegateAgentOutputV2, *, failed: bool = False
+) -> tuple[InMemorySessionLog, UUID, PayloadReference]:
     log = InMemorySessionLog()
     lease = _lease(scope)
     invocation = uuid4()
-    sample = verified_work_observation(scope)
     args = await log.put_payload(
         scope, {}, classification="RAW_CONTEXT", kind="TOOL_ARGUMENTS", lease=lease
     )
@@ -73,19 +94,32 @@ async def test_snapshot_revalidates_each_load(case: str) -> None:
         kind="TOOL_RESULT",
         lease=lease,
     )
-    if case == "failed":
+    if failed:
         await log.settle_invocation(
             scope,
             receipt,
             SettledInvocation(status="FAILED", safe_code="TOOL_OUTPUT_LIMIT"),
             lease=lease,
         )
-        store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: FIXTURE_TIME)
-        assert await store.load(invocation) is None
-        return
+        return log, invocation, source
     await log.settle_invocation(
         scope, receipt, SettledInvocation(status="COMPLETED", payload_ref=source), lease=lease
     )
+    return log, invocation, source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["revoked", "stale", "expired", "tampered", "unavailable", "replaced", "failed"]
+)
+async def test_snapshot_revalidates_each_load(case: str) -> None:
+    scope = _scope()
+    sample = verified_work_observation(scope)
+    log, invocation, source = await _settle_work(scope, sample, failed=case == "failed")
+    if case == "failed":
+        store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: FIXTURE_TIME)
+        assert await store.load(invocation) is None
+        return
     for field in RunScope.model_fields:
         other = scope.model_copy(update={field: uuid4()})
         assert await RunEvidenceStore(other, log, AllowContextAccess()).load(invocation) is None
@@ -183,3 +217,123 @@ def test_empty_blockers_require_complete_all_status_read_for_witness_task() -> N
         else:
             with pytest.raises(EvidenceSetError, match="EVIDENCE_INVALID"):
                 verified_work(scope, output)
+
+
+@pytest.mark.asyncio
+async def test_work_handoff_resolves_set_again_on_recovery() -> None:
+    scope = _scope()
+    sample = verified_work_observation(scope)
+    work = WorkIntelligenceOutput.model_validate(sample.typed_output)
+    actor = ActorReference(organization_id=scope.organization_id, membership_id=scope.membership_id)
+    rows = tuple(
+        work.evidence[0].model_copy(update={"resource_id": uid, "evidence_id": f"TASK:{uid}:2"})
+        for uid in (uuid4() for _ in range(17))
+    )
+    page = work.read_coverage[0].model_copy(update={"read": 18, "shown": 17})
+    work = work.model_copy(update={"evidence": rows, "read_coverage": (page,)})
+    sample = sample.model_copy(
+        update={
+            "typed_output": work.model_dump(mode="json"),
+            "evidence": tuple(context_reference(row, actor) for row in rows),
+        }
+    )
+    assert len(sample.model_dump_json().encode()) < 16_384
+    log, invocation, source = await _settle_work(scope, sample)
+    now = FIXTURE_TIME
+    store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: now)
+    registry = Mock(spec=AgentRegistry)
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.work_intelligence", "agent.v1_7.yaml"
+    )
+    registry.resolve.return_value = RegisteredAgent(manifest=manifest, fingerprint="pinned")
+    checked: list[tuple[ContextReference, ...]] = []
+
+    async def check(current: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        assert current == scope
+        checked.append(refs)
+
+    refs = VerifiedDelegationReferences(
+        scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+    )
+    runner = AsyncMock()
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=(
+            VersionPin(
+                reference=AgentId.WORK_INTELLIGENCE.value, version="1.7.0", fingerprint="pinned"
+            ),
+        ),
+        runners={AgentId.WORK_INTELLIGENCE: runner},
+        references=refs,
+        evidence_sets=store,
+    )
+    args = DelegateAgentInputV2(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        objective="Check gaps",
+        expected_result="Coverage",
+        evidence_set_ref=invocation,
+    )
+    context = _context(scope, args, version="2.0.0").model_copy(
+        update={"tool_reference": "delegate_agent@2"}
+    )
+    runner.run.return_value = (
+        uuid4(),
+        GoalDirectedAgentResult(
+            agent_id=AgentId.WORK_INTELLIGENCE,
+            agent_version="1.7.0",
+            status=AgentRunStatus.COMPLETED,
+            interaction_outcome=InteractionOutcome.RESULT_READY,
+            typed_output={"summary": "Read complete"},
+            resolved_action="work.answer_question",
+            stop_reason="VERIFIED",
+        ),
+    )
+    with candidate_budget(
+        CandidateBudget(scope=scope, lease=context.lease, store=_FakeBudget(), interval_id=uuid4())
+    ):
+        await adapter.execute(context, args)
+    sent = runner.run.call_args.args[0]
+    assert isinstance(sent, AgentHandoffV2)
+    assert sent.context_references == sample.evidence
+    assert sent.evidence_set_ref == invocation
+    assert "demo" not in sent.model_dump_json()
+    with pytest.raises(ValueError, match="too many context references"):
+        AgentHandoffV2.model_validate({**sent.model_dump(), "evidence_set_ref": None})
+    recovered, _, _ = await adapter._prepare(context, args, receipt_read=True)  # pyright: ignore[reportPrivateUsage]
+    assert recovered == sent
+    assert checked == [sample.evidence, sample.evidence]
+    forged = args.model_copy(update={"evidence_set_ref": uuid4()})
+    with pytest.raises(DelegationError, match="DELEGATION_CONTEXT_DENIED"):
+        await adapter.execute(context.model_copy(update={"canonical_arguments": forged}), forged)
+    now = source.expires_at
+    replay_budget = _FakeBudget()
+    with (
+        candidate_budget(
+            CandidateBudget(
+                scope=scope, lease=context.lease, store=replay_budget, interval_id=uuid4()
+            )
+        ),
+        pytest.raises(DelegationError, match="CONTEXT_STALE"),
+    ):
+        await adapter.reconcile(context, args)
+    assert len(replay_budget.closed_allocations) == 1
+    runner.reconcile.assert_not_called()
+    runner.run.assert_awaited_once()
+
+
+def test_evidence_set_cannot_be_mixed_or_sent_to_another_specialist() -> None:
+    args = DelegateAgentInputV2(
+        agent_id=AgentId.WORK_INTELLIGENCE, objective="Read", expected_result="Tasks"
+    )
+    original = args.model_dump(mode="json")
+    assert "evidence_set_ref" not in original
+    for fields in ({"agent_id": "risk"}, {"context_ref_ids": [str(uuid4())]}):
+        with pytest.raises(ValueError, match="DELEGATION_EVIDENCE_SET_INVALID"):
+            DelegateAgentInputV2.model_validate(
+                {**original, **fields, "evidence_set_ref": str(uuid4())}
+            )

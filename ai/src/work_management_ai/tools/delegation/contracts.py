@@ -493,6 +493,15 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=16,
         description="Verified context reference IDs from this run. References never grant rights.",
     )
+    evidence_set_ref: UUID | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "For a Work follow-up on the whole observed set, copy evidence_set_ref from a "
+            "Work result in this run. Leave context_ref_ids empty. Otherwise use null and "
+            "context_ref_ids for single targets. If unavailable, request a fresh authorized read."
+        ),
+    )
     constraints: tuple[str, ...] = Field(
         default=(),
         max_length=16,
@@ -523,6 +532,10 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
+        if self.evidence_set_ref is not None and (
+            self.agent_id != AgentId.WORK_INTELLIGENCE or self.context_ref_ids
+        ):
+            raise ValueError("DELEGATION_EVIDENCE_SET_INVALID")
         return self
 
 

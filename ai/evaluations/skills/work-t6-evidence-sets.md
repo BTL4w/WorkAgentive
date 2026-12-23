@@ -1,4 +1,6 @@
-# T6.1 · Lưu và khôi phục Evidence Set trong một run
+# Evidence Set trong một run
+
+## T6.1 · Lưu và khôi phục
 
 - [RunEvidenceStore](../../src/work_management_ai/runtime/evidence_sets.py) dùng khóa gồm RunScope do runtime cấp (tổ chức, thành viên, cuộc trò chuyện, lượt, run) và invocation_id của delegate_agent@2. Mỗi lần giao việc có một tập riêng. ID không cấp quyền đọc.
 - Khi chuẩn hóa kết quả Work 1.7, runtime kiểm tra work_grounding và đối chiếu từng dòng với nguồn. Tập chỉ xuất hiện khi nhật ký ghi nhận COMPLETED và có payload kết quả. Kết quả lỗi, chờ xử lý, yêu cầu chuyển tiếp hoặc vượt giới hạn không tạo tập. Dùng lại giao dịch, thời hạn và cơ chế chống ghi trùng của nhật ký PostgreSQL.
@@ -6,7 +8,7 @@
 - Mỗi lần load kiểm tra phạm vi, hạn dùng, fingerprint và xác minh lại quyền cùng độ mới của toàn bộ nguồn. Thiếu bản ghi phù hợp trả về None. Dữ liệu hỏng, hết hạn, thay đổi, bị thu hồi quyền hoặc lỗi xác minh đều chặn đọc. Nguồn còn hợp lệ cũng không chứng minh danh sách hiện tại chưa có bản ghi mới.
 - Hợp đồng bàn giao và giới hạn kích thước hiện hành giữ nguyên đến T6.2. Kiểm thử ở [AI runtime](../../tests/runtime/test_evidence_sets.py), [delegation](../../tests/runtime/test_delegate_agent_v2.py) và [PostgreSQL](../../../backend/tests/test_orchestrator_session_log_integration.py).
 
-## Kiểm tra
+### Kiểm tra
 
 | Tình huống | Kết quả mong đợi |
 |---|---|
@@ -21,4 +23,31 @@ Chạy từ thư mục gốc của repository trên cơ sở dữ liệu kiểm 
 ```bash
 (cd ai && uv run --locked python -m pytest -q tests/runtime/test_evidence_sets.py tests/runtime/test_delegate_agent_v2.py)
 (cd backend && RUN_POSTGRES_INTEGRATION=1 uv run --locked python -m pytest -q tests/test_orchestrator_session_log_integration.py -k evidence_set)
+```
+
+## T6.2 · Bàn giao cho Work bằng một mã tham chiếu
+
+Khi Orchestrator điều tra với Work 1.7, [bản chiếu lịch sử](../../src/work_management_ai/agents/orchestrator/work_projection.py) lấy `evidence_set_ref` từ ID lần gọi `delegate_agent@2` đã hoàn tất. Khi phát lại, cùng bản ghi cho cùng mã. Model vẫn nhận các dòng và giới hạn cần thiết để trả lời. Mã đại diện cho toàn bộ phần đã công bố trong lần gọi đó, kể cả các dòng bị lược khi thu gọn lịch sử cho model. Mã không bao gồm dữ liệu chưa công bố.
+
+Dùng `evidence_set_ref` nếu lần giao tiếp theo cần cả tập. Ví dụ dưới đây minh họa đầu vào của `delegate_agent@2`. UUID chỉ có ý nghĩa khi lấy từ kết quả hợp lệ trong run hiện tại.
+
+```json
+{
+  "agent_id": "work_intelligence",
+  "objective": "Kiểm tra các blocker còn thiếu cho nhóm task vừa đọc",
+  "expected_result": "Các blocker đã xác minh và phần chưa kiểm tra",
+  "evidence_set_ref": "00000000-0000-0000-0000-00000000002a",
+  "context_ref_ids": [],
+  "constraints": []
+}
+```
+
+- Dùng `context_ref_ids` cho tối đa 16 nguồn riêng lẻ. Khi không chọn tập, có thể bỏ trường mới hoặc truyền `null` theo yêu cầu của provider. Runtime bỏ giá trị null khi tính dấu vân tay đối số để có thể phát lại các lần gọi cũ.
+- [Adapter](../../src/work_management_ai/runtime/delegation.py) từ chối trộn hai cách chọn, dùng mã với agent khác hoặc đọc ngoài run. Trước khi giao việc và khi khôi phục, adapter đọc lại tập và kiểm tra quyền, phiên bản, độ mới cùng các đối tượng còn mơ hồ. Một tập của Work 1.7 có thể mang tới 64 nguồn trong runtime. Model Work chỉ nhận mã tập và danh sách loại, ID, phiên bản đối tượng. Không sao chép các trường nghiệp vụ vào lời giao việc.
+- Kiểm thử xác định có thể bàn giao 17 nguồn bằng một mã, khôi phục cùng phạm vi và chặn sử dụng lại sau khi hết hạn. Với cùng objective `Check gaps`, expected_result `Coverage` và 16 UUID, `DelegateAgentInputV2.model_dump_json()` cho 747 byte khi liệt kê và 182 byte khi dùng một mã. Số liệu chỉ đo JSON đối số. Chưa đo token, chi phí hay độ trễ toàn run.
+- Giới hạn kích thước kết quả công cụ gốc vẫn áp dụng. T6.3 phụ trách các mức truy xuất. T6.4 phụ trách dùng lại qua agent khác. Để kiểm thử worker tiếp quản Work 1.7, PostgreSQL cần migration `0064_work_goal_recovery`.
+
+```bash
+(cd ai && uv run --locked python -m pytest -q tests/runtime/test_evidence_sets.py tests/runtime/test_tool_loop_history.py tests/runtime/test_delegate_agent_v2.py tests/test_openai_tool_gateway.py tests/test_work_live.py -m "not live_provider")
+(cd backend && RUN_POSTGRES_INTEGRATION=1 uv run --locked python -m pytest -q tests/test_skill_decisions_integration.py -k worker_restart_at_skill_boundary)
 ```

@@ -21,6 +21,11 @@ from work_management_ai.agents.work_intelligence.evidence import (
 )
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
+from work_management_ai.runtime.evidence_sets import verified_work
+from work_management_ai.runtime.session_history import ToolResultPayload
+from work_management_ai.runtime.session_log import InvocationDescriptor
+from work_management_ai.runtime.tool_loop_contracts import RunScope
+from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 
 
 def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str, JsonValue]:
@@ -340,6 +345,27 @@ class WorkEvidenceProjection:
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
         self._sources: dict[str, tuple[dict[str, JsonValue], tuple[ContextReference, ...]]] = {}
+
+    def project(
+        self,
+        scope: RunScope,
+        descriptor: InvocationDescriptor,
+        payload: ToolResultPayload,
+        visible: JsonValue,
+    ) -> JsonValue:
+        """Derive the handle from the settled call, never from model-visible data."""
+        if isinstance(visible, dict) and visible.get("agent_id") == "work_intelligence":
+            visible = dict(visible)
+            visible.pop("evidence_set_ref", None)
+            if descriptor.tool_version == "2.0.0" and payload.loaded_skill is None:
+                try:
+                    result = DelegateAgentOutputV2.model_validate(payload.output)
+                    if payload.references == result.evidence and verified_work(scope, result):
+                        visible["evidence_set_ref"] = str(descriptor.invocation_id)
+                except ValueError:
+                    # Legacy observations remain readable without a reusable handle.
+                    pass
+        return self(descriptor.call_id, visible, payload.references)
 
     def reduce(
         self, items: tuple[ToolItem, ...], limit: int | None

@@ -461,6 +461,7 @@ class OrchestratorRunner:
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
+        allow_evidence_sets: bool = False,
         prior_read_sink: Callable[[RunScope, tuple[ContextReference, ...]], None] | None = None,
         preview_factory: Callable[[], AnswerPreviewSink] | None = None,
         retrieval_projection: RetrievalAnswerProjection | None = None,
@@ -484,6 +485,9 @@ class OrchestratorRunner:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
+        self.allow_evidence_sets = (
+            allow_evidence_sets and prompt_version == INVESTIGATION_PROMPT_VERSION
+        )
         self.prior_read_sink = prior_read_sink
         self.preview_factory = preview_factory
         self.retrieval_projection = retrieval_projection
@@ -924,7 +928,9 @@ class _GraphHandlers:
                     continue
                 try:
                     full = filtered_delegate_v2_tool_schema(
-                        schema, allowed_specialists=all_specialists
+                        schema,
+                        allowed_specialists=all_specialists,
+                        allow_evidence_sets=self._orch.allow_evidence_sets,
                     )
                     admitted_schemas.append(full)
                     if not specialists:
@@ -933,7 +939,9 @@ class _GraphHandlers:
                         full
                         if specialists == all_specialists
                         else filtered_delegate_v2_tool_schema(
-                            schema, allowed_specialists=specialists
+                            schema,
+                            allowed_specialists=specialists,
+                            allow_evidence_sets=self._orch.allow_evidence_sets,
                         )
                     )
                 except DelegationError as exc:
@@ -1044,7 +1052,7 @@ class _GraphHandlers:
                 view = work_view()
                 projected = await project(
                     request_fits=fits,
-                    delegation_view=view,
+                    delegation_view=view.project if view else None,
                     reduce_delegations=view.reduce if view else None,
                 )
             except MeasurementUnavailable:
@@ -1064,7 +1072,7 @@ class _GraphHandlers:
             view = work_view()
             projected = await project(
                 available_input_bytes=input_limit - input_overhead,
-                delegation_view=view,
+                delegation_view=view.project if view else None,
                 reduce_delegations=view.reduce if view else None,
             )
         report = projected.diagnostics

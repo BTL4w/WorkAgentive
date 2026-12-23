@@ -98,6 +98,7 @@ from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_MANIFEST
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_MANIFEST,
     GOAL_WORK_MANIFEST,
+    GOAL_WORK_VERSION,
 )
 from work_management_ai.agents.work_intelligence.tool_loop import (
     INVESTIGATION_WORK_MANIFEST,
@@ -831,6 +832,7 @@ class ToolLoopTurnExecutor:
             contexts=self._contexts,
             model_ref=pin.model_ref,
             reference_check=verify_reference,
+            journal=log,
             specialist_pins=pin.specialist_versions,
             skill_release=pin.skill_release,
             skill_policy=self._skill_policy,
@@ -947,6 +949,11 @@ class ToolLoopTurnExecutor:
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
             prior_read_sink=specialized.prior_reads,
+            allow_evidence_sets=any(
+                item.reference == AgentId.WORK_INTELLIGENCE.value
+                and item.version == GOAL_WORK_VERSION
+                for item in pin.specialist_versions
+            ),
             preview_factory=preview_factory,
             retrieval_projection=(
                 _CandidateRetrievalProjection(actor, recorder, self._block_projector)
