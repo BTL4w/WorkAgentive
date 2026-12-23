@@ -187,6 +187,7 @@ _READS = (
     ("risk.read", "risk", RiskToolInput),
 )
 _LEGACY_RECORD_LIMIT = 16
+_PARTIAL_PAGE_GAPS = frozenset({None, "WORK_UNREAD_PAGE", "WORK_DEPTH_LIMIT", "WORK_PAGE_LIMIT"})
 _EVIDENCE_FALLBACK_CODES = frozenset(
     {
         "BUDGET_EXHAUSTED",
@@ -488,6 +489,7 @@ class WorkInvestigation:
             max_steps=self.max_steps,
             max_tool_calls=self.max_calls,
             read_batch_budget=self._read_batch_budget if self.live else None,
+            on_batch_exhausted=self._finish_partial_batch if self.goal_reads else None,
             parallel_reads=self.policy.parallel if self.policy else MAX_TOOL_CALLS_PER_STEP,
             finish_reads=self._finish_reads if self.policy else None,
             normalize_arguments=(lambda _, args: _read_arguments(args))
@@ -763,6 +765,11 @@ class WorkInvestigation:
                     + " New rows alone are insufficient. "
                     "Finish if further reads would not change the answer."
                     f" Soft limit {self.policy.initial}, available slots: {remaining}."
+                    f" Already reserved for Risk verification: {self._verification_slots()}."
+                    " Each new Risk read costs two available slots including verification."
+                    f" At most {min(MAX_TOOL_CALLS_PER_STEP, remaining // 2)} new Risk reads"
+                    " in this batch if no other reads. Finish with limitations if the"
+                    " remaining checks cannot fit."
                     " Crossing the soft limit requires ADVANCED and verified progress."
                 )
             if self.stalled_batches:
@@ -1622,9 +1629,8 @@ class WorkInvestigation:
         if self.evidence_gap:
             # Only observed, requested scopes can support a narrower answer. When
             # the declaration itself is invalid, require all observed pages to be complete.
-            allowed_gaps = {None, "WORK_UNREAD_PAGE", "WORK_DEPTH_LIMIT", "WORK_PAGE_LIMIT"}
             self.partial_available = all(
-                p.covered(pages) if missing else p.coverage_gap(pages) in allowed_gaps
+                p.covered(pages) if missing else p.coverage_gap(pages) in _PARTIAL_PAGE_GAPS
                 for p in pages
             ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
@@ -1849,6 +1855,24 @@ class WorkInvestigation:
             # Access can change while the final risk verification is in flight.
             await self.authorize()
 
+    async def _finish_partial_batch(self, stop: BudgetStop) -> GoalDirectedAgentResult:
+        # A rejected proposal adds no evidence. Only the parent can draw conclusions
+        # from the previously observed records, after the usual publication checks.
+        pages = [page for page, _ in self.pages]
+        if (
+            not self.had_success
+            or not self.sources
+            or not self.evidence
+            or any(page.coverage_gap(pages) not in _PARTIAL_PAGE_GAPS for page in pages)
+        ):
+            raise SpecialistLoopStop("BUDGET_EXHAUSTED", budget_stop=stop)
+        await self.authorize()
+        self.evidence_gap = (stop.code,)
+        recent = tuple(reversed(tuple(self.evidence.values())))
+        records = self._bounded_records(recent)
+        await self._verify_risks(records)
+        return self._record_result(records, len(recent) - len(records))
+
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
         recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
         if self.live and not recover:
@@ -1906,8 +1930,19 @@ class WorkInvestigation:
         self, evidence: tuple[EvidenceItem, ...], omitted: int = 0
     ) -> GoalDirectedAgentResult:
         omissions = ()
+        batch_limited = self.evidence_gap == ("TOOL_BATCH",)
+        if batch_limited:
+            verified = sum(row.resource_type == "RISK_CONTEXT" for row in evidence)
+            omissions = (
+                f"Không đủ ngân sách cho nhóm đọc cuối. Kết quả chỉ có {verified} bản ghi Risk "
+                "đã xác minh. Các công việc khác chưa được xác nhận về Risk."
+                if self.handoff.locale == "vi"
+                else f"Last batch exceeded the budget. Only {verified} verified Risk records "
+                "are included. Risk for other tasks is unconfirmed.",
+            )
         if omitted:
             omissions = (
+                *omissions,
                 f"Đã lược {omitted} bản ghi do giới hạn kết quả."
                 if self.handoff.locale == "vi"
                 else f"Omitted {omitted} records due to output limits.",
@@ -1922,7 +1957,13 @@ class WorkInvestigation:
                             "fields": {
                                 field: value
                                 for field, value in item.fields.items()
-                                if value is None or isinstance(value, str | bool | int | float)
+                                if value is None
+                                or isinstance(value, str | bool | int | float)
+                                or (
+                                    batch_limited
+                                    and item.resource_type == "RISK_CONTEXT"
+                                    and field == "limitations"
+                                )
                             }
                         }
                     )

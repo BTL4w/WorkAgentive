@@ -64,6 +64,23 @@ Khi nhận luồng JSON, gateway ngừng xem trước để tránh hiển thị 
 
 Sau khi sửa, Orchestrator kiểm tra lại các mẫu trên. Với đầu ra JSON có schema riêng, gateway xác thực lại bằng Pydantic theo schema gốc. [Adapter OpenRouter](../../src/work_management_ai/model_gateway/structured_output.py) chỉ thử khôi phục khi SDK không trả kết quả hợp lệ, có văn bản JSON sai cú pháp, trạng thái kết thúc là `stop`, không có lệnh tool hoặc tín hiệu từ chối. Không sửa đối số tool hay kết quả qua `function_calling`. Nếu không thể phục hồi, runtime tiếp tục dùng chính sách xử lý lỗi và ngân sách hiện có.
 
+## T5.y.4 · Trả bằng chứng đã xác minh khi nhóm đọc vượt số dư
+
+Trong [ca 5 của lần chạy live trên commit b8a7b9d](work-json-repair-live-b8a7b9d.md), Work dừng sau 11 lần đọc. Bảy công việc đã có dữ liệu Risk nhưng chưa được xác minh lại. Trong 22 lượt được cấp, 11 lượt đã dùng, 7 lượt dành cho xác minh và 4 lượt còn trống. Đề xuất đọc thêm 3 công việc cần 6 lượt. Lượt sửa chung đã dùng trước đó.
+
+[Work 1.7](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) hiện thông báo số lượt còn trống sau dự phòng, số lượt đã dành cho xác minh và số lần đọc Risk tối đa trong một nhóm nếu không đọc thêm nguồn khác. Mỗi lần đọc Risk mới cần hai lượt. Model có thể kết luận sớm và nêu giới hạn. Ngưỡng mềm 20, trần toàn run 24, số lượt model và số lần sửa giữ nguyên.
+
+Nếu nhóm bị từ chối trước thực thi vì `TOOL_BATCH` và không thể sửa tiếp, [vòng lặp](../../src/work_management_ai/runtime/specialist_tool_loop.py) cho phép Work 1.7 kết thúc trong thời hạn điều tra. Work kiểm tra quyền, nguồn, phạm vi trang và kích thước kết quả. Work dùng các lượt dự phòng để xác minh lại bản ghi Risk sẽ trả về. Nhóm bị từ chối không được thực thi hoặc thêm vào lịch sử. Khi thành công, Orchestrator nhận `WORK_VERIFIED_EVIDENCE_ONLY`, bản ghi có tham chiếu và giới hạn phạm vi. Bộ xác minh của Work ghi mã chẩn đoán `TOOL_BATCH`. Work không đưa ra kết luận thay cho Orchestrator. Trường `risk_context_in_call` cho biết công việc nào có dữ liệu Risk đã xác minh trong kết quả này. Thiếu bản ghi không có nghĩa là công việc không có rủi ro.
+
+Nếu chưa có bằng chứng, nguồn không hợp lệ, quyền bị thu hồi hoặc dữ liệu thay đổi khi xác minh, đường phục hồi không công bố bản ghi. Các lỗi hết thời gian, hết token, từ chối cấp ngân sách và lỗi `TOOL_BATCH_LIMIT` vẫn theo chính sách cũ.
+
+[Kiểm thử ngoại tuyến](../../tests/test_work_live.py) mô phỏng số dư của run `effe5b68`. Kết quả mong đợi là 18 lượt tool, 5 lượt model và 7 trong 10 công việc có bản ghi Risk đã xác minh. Dữ liệu giả lập không có điểm Risk lưu sẵn. Chưa đo lại chất lượng câu trả lời với model live sau T5.y.4.
+
+```sh
+cd ai
+uv run --locked python -m pytest -q tests/test_work_live.py tests/runtime/test_specialist_tool_loop.py
+```
+
 ## Đối chứng
 
 | Ca giả lập | Kết quả |

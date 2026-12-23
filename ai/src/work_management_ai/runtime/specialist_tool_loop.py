@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -139,6 +139,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         finish_reads: Callable[[int, int, int], int] | None = None,
         read_batch_budget: Callable[[tuple[ToolCall, ...]], ReadBatchBudget | ReadBatchRepair]
         | None = None,
+        on_batch_exhausted: Callable[[BudgetStop], Awaitable[ResultT]] | None = None,
         normalize_arguments: Callable[[ToolCall, dict[str, JsonValue]], JsonValue] | None = None,
     ):
         self.gateway = gateway
@@ -151,6 +152,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         self.parallel_reads = parallel_reads
         self.finish_reads = finish_reads
         self.read_batch_budget = read_batch_budget
+        self.on_batch_exhausted = on_batch_exhausted
         self.normalize_arguments = normalize_arguments
         self.budget_stop: BudgetStop | None = None
 
@@ -241,6 +243,10 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                                     or step >= self.max_steps
                                     or not stop.remaining
                                 ):
+                                    # Finish inside the investigation deadline. Only this
+                                    # pre-dispatch rejection can use reserved verification slots.
+                                    if self.on_batch_exhausted is not None:
+                                        return await self.on_batch_exhausted(stop)
                                     raise SpecialistLoopStop("BUDGET_EXHAUSTED", budget_stop=stop)
                                 # No calls ran. Keep the rejected proposal out of provider
                                 # history and pass only trusted counts to the next decision.

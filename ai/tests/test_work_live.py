@@ -1359,6 +1359,14 @@ async def test_goal_reads_response_call_limit_before_risk_reservations(scenario:
         assert len(model.step_requests) == 4
         assert "TOOL_BATCH_LIMIT" not in str(model.step_requests[-1].items)
         assert loop.latest_sources == {f"R2.{i + 1}": f"retry-{i}" for i in range(4)}
+    elif scenario == "risk_over_budget":
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert result.verifier_results[0].safe_codes == ("TOOL_BATCH",)
+        assert len(model.step_requests) == 3
+        assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+        output = WorkIntelligenceOutput.model_validate(result.typed_output)
+        assert output.limitations and not output.claims
+        assert not any(row.resource_type == "RISK_CONTEXT" for row in output.evidence)
     else:
         assert result.status == AgentRunStatus.FAILED and not result.evidence
         assert len(model.step_requests) == 3
@@ -1367,7 +1375,116 @@ async def test_goal_reads_response_call_limit_before_risk_reservations(scenario:
             result.stop_reason
             == {
                 "repeat": "TOOL_BATCH_LIMIT",
-                "risk_over_budget": "BUDGET_EXHAUSTED",
                 "invalid_source": "WORK_SOURCE_INVALID",
             }[scenario]
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_goal_reads_finish_from_reserved_risk_checks_after_batch_stop(revoked: bool) -> None:
+    """Replay effe5b68: 4 project reads, 7 risks and 7 checks leave 4 of 22."""
+    from uuid import UUID
+
+    from work_management_ai.runtime.contracts import ActorReference, ToolExecutorPort
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 22
+    project = str(reads.records.project.resource_id)
+    ids = [task.resource_id for task in reads.records.tasks[:10]]
+    checked: list[UUID] = []
+
+    async def check(actor: ActorReference, pins: dict[UUID, tuple[int, str]]) -> ToolExecutorPort:
+        assert actor == reads.actor
+        checked.extend(pins)
+        if revoked:
+            raise ValueError("revoked")
+        return reads
+
+    loop.risk_checks = check
+    first = [
+        goal_call(name, name, {"project_id": project}, None, "START")
+        for name in (
+            "work__read_project_tasks",
+            "work__read_project_dependencies",
+            "work__read_project_blockers",
+        )
+    ]
+    first.append(
+        goal_call(
+            "work__read_resource",
+            "project",
+            {"resource_type": "PROJECT", "reference": project},
+            None,
+            "START",
+        )
+    )
+
+    def risk_batch(prefix: str, indices: range, source: str) -> dict[str, object]:
+        return {
+            "tool_calls": [
+                goal_call("risk__read", f"{prefix}-{i}", {"task_reference": str(ids[i])}, source)
+                for i in indices
+            ]
+        }
+
+    model = gateway(
+        {"tool_calls": first},
+        risk_batch("oversized", range(5), "R1.1"),
+        risk_batch("a", range(4), "R1.1"),
+        risk_batch("b", range(4, 7), "R2.1"),
+        risk_batch("rejected", range(7, 10), "R3.1"),
+    )
+    result = await loop.run(model)
+    assert len(model.step_requests) == 5
+    prompt = str(model.step_requests[-1].items)
+    assert "available slots: 4" in prompt
+    assert "reserved for Risk verification: 7" in prompt
+    assert "At most 2 new Risk reads" in prompt
+    assert set(checked) == set(ids[:7]) and len(checked) == 7
+    assert result.tool_calls_used == 18
+    if revoked:
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not result.evidence
+        assert result.status == AgentRunStatus.FAILED
+        return
+    assert len(reads.requests) == 18
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.verifier_results[0].safe_codes == ("TOOL_BATCH",)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert not output.claims and output.read_coverage
+    risks = [row for row in output.evidence if row.resource_type == "RISK_CONTEXT"]
+    assert {row.resource_id for row in risks} == set(ids[:7])
+    assert all("limitations" in row.fields for row in risks)
+    view = cast(
+        dict[str, Any],
+        WorkEvidenceProjection()("partial", result.model_dump(mode="json"), result.evidence),
+    )
+    assert "7 bản ghi Risk" in str(view["typed_output"]["limitations"])
+    visible_tasks = {
+        row["resource_id"]: row["risk_context_in_call"]
+        for row in view["typed_output"]["evidence"]
+        if row["resource_type"] == "TASK"
+    }
+    assert visible_tasks == {str(task): i < 7 for i, task in enumerate(ids)}
+    assert "rejected-" not in str(view)
+
+
+@pytest.mark.asyncio
+async def test_goal_reads_exhausted_first_batch_has_no_partial_answer() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 1
+    project = {"project_id": str(reads.records.project.resource_id)}
+
+    def batch(prefix: str) -> dict[str, object]:
+        return {
+            "tool_calls": [
+                goal_call(name, prefix + name, project, None, "START")
+                for name in ("work__read_project_tasks", "work__read_project_dependencies")
+            ]
+        }
+
+    result = await loop.run(gateway(batch("first"), batch("retry")))
+    assert result.status == AgentRunStatus.FAILED and not result.evidence
+    assert result.stop_reason == "BUDGET_EXHAUSTED"
+    assert result.budget_stop and result.budget_stop.code == "TOOL_BATCH"
+    assert not reads.requests
