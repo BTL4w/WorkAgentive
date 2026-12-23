@@ -1833,11 +1833,17 @@ class DelegationAdapterV2:
             workflow_state=workflow,
         )
         if failure is not None:
-            terminal = (
-                manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY
-                and result.status is AgentRunStatus.FAILED
-                and workflow_id is None
+            # Assignment can write, but a recorded workload analysis only reads.
+            # Never infer safety from the absence of a known mutation name.
+            read_only = manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY or (
+                result.agent_id is AgentId.ASSIGNMENT
+                and action == "assignment.analyze_workload"
+                and not result.proposed_actions
+                and result.requested_handoff is None
+                and committed is None
+                and generation_id is None
             )
+            terminal = read_only and result.status is AgentRunStatus.FAILED and workflow_id is None
             raise DelegationError(
                 failure,
                 terminal=terminal,

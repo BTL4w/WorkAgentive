@@ -1077,3 +1077,112 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
         adapter.replace_prior_reads(earlier, (ref,))
     adapter.replace_prior_reads(scope, ())
     await denied(args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "interrupted"),
+    [
+        ("assignment.analyze_workload", False),
+        ("assignment.analyze_workload", True),
+        ("assignment.assign_task_explicitly", False),
+        ("assignment.recommend_team", False),
+        (None, False),
+    ],
+)
+async def test_only_failed_assignment_read_can_settle(
+    action: str | None, interrupted: bool
+) -> None:
+    from unittest.mock import patch
+
+    from work_management_ai.model_gateway.tool_contracts import ToolCall
+
+    orch, _, scope, lease, _, store, *_ = make_harness(responses=())
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.assignment", "agent.v2.yaml")
+    dispatches: list[str] = []
+
+    class Assignment:
+        record: tuple[UUID, GoalDirectedAgentResult] | None = None
+
+        async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            dispatches.append(handoff.idempotency_key)
+            self.record = (
+                uuid4(),
+                GoalDirectedAgentResult(
+                    agent_id=AgentId.ASSIGNMENT,
+                    agent_version=handoff.target_agent_version,
+                    status=AgentRunStatus.FAILED,
+                    interaction_outcome=InteractionOutcome.FAILED,
+                    typed_output={"fallback": "manual_assignment"},
+                    resolved_action=action,
+                    stop_reason="ASSIGNMENT_TOOL_FAILED",
+                    safe_error_code="ASSIGNMENT_MANUAL_FALLBACK",
+                ),
+            )
+
+            if interrupted:
+                raise TimeoutError
+            return self.record
+
+        async def reconcile(
+            self, handoff: AgentHandoffV2
+        ) -> tuple[UUID, GoalDirectedAgentResult] | None:
+            assert interrupted and dispatches == [handoff.idempotency_key]
+            return self.record
+
+    async def check(current: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        assert current == scope
+
+    orch.pipeline.backends["delegate_agent@2"] = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        references=VerifiedDelegationReferences(
+            scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+        ),
+        runners={AgentId.ASSIGNMENT: Assignment()},
+    )
+    call = ToolCall(
+        call_id="workload",
+        name="delegate_agent",
+        arguments={
+            "agent_id": "assignment",
+            "objective": "Analyze workload",
+            "expected_result": "Evidence",
+        },
+    )
+    admitted = orch.catalog.prepare(scope, model_ref=orch.model_ref)
+    binding = CandidateBudget(scope=scope, lease=lease, store=orch.budget, interval_id=uuid4())
+    try:
+        with (
+            candidate_budget(binding),
+            patch.object(orch.budget, "settle", wraps=orch.budget.settle) as settle,
+        ):
+            first = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            assert len(dispatches) == 1
+            assert first.kind == "REJECTED"
+            if action != "assignment.analyze_workload":
+                assert all(c.args[1].reservation.kind != "HANDOFF" for c in settle.await_args_list)
+                assert first.stop_segment and not any(r.settlement for r in store.records)
+                return
+            if interrupted:
+                assert first.stop_segment and not any(r.settlement for r in store.records)
+                first = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+                assert first.kind == "REJECTED"
+            assert not first.stop_segment
+            assert await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease) == first
+    finally:
+        admitted.close()
+    # Replay repairs a possibly interrupted settlement against the original reservation.
+    initial, replay = (
+        c.args[1] for c in settle.await_args_list if c.args[1].reservation.kind == "HANDOFF"
+    )
+    assert initial.replayed == interrupted and replay.replayed
+    assert initial.reservation == replay.reservation
+    assert len(dispatches) == 1
+    assert [r.settlement.status for r in store.records if r.settlement] == ["FAILED"]

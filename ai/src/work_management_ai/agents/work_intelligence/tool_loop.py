@@ -1664,12 +1664,14 @@ class WorkInvestigation:
         if candidate.question_kind == WorkQuestionKind.NEXT_TASK and not self.next_task_ids:
             raise SpecialistRepairRequired("WORK_NEXT_TASK_INVALID")
         records = tuple(self.evidence.values())
-        if len(records) > WORK_EVIDENCE_LIMIT:
-            raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
-        await self._verify_risks(records)
         for note in candidate.limitations:
             if len(note) > 600:
                 raise SpecialistRepairRequired("WORK_LIMITATION_TOO_LONG")
+        if len(records) > WORK_EVIDENCE_LIMIT:
+            if not self.goal_reads:
+                raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
+            return await self._finish_records("TOOL_OUTPUT_LIMIT")
+        await self._verify_risks(records)
         result = self.result(
             WorkIntelligenceOutput(
                 question_kind=candidate.question_kind,
@@ -1709,6 +1711,15 @@ class WorkInvestigation:
                 from work_management_ai.runtime.delegation import work_records_fit
 
                 if not work_records_fit(self.run_id, result):
+                    if (
+                        self.goal_reads
+                        and requested is None
+                        and result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+                    ):
+                        # The full set just passed verification. Do not spend a second
+                        # reservation on the same Risk snapshots.
+                        records, omitted = self._compact_records("TOOL_OUTPUT_LIMIT")
+                        return self._record_result(records, omitted)
                     raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")
             return result
         if self.live:
@@ -1866,12 +1877,19 @@ class WorkInvestigation:
             or any(page.coverage_gap(pages) not in _PARTIAL_PAGE_GAPS for page in pages)
         ):
             raise SpecialistLoopStop("BUDGET_EXHAUSTED", budget_stop=stop)
+        return await self._finish_records(stop.code)
+
+    async def _finish_records(self, reason: str) -> GoalDirectedAgentResult:
         await self.authorize()
-        self.evidence_gap = (stop.code,)
+        records, omitted = self._compact_records(reason)
+        await self._verify_risks(records)
+        return self._record_result(records, omitted)
+
+    def _compact_records(self, reason: str) -> tuple[tuple[EvidenceItem, ...], int]:
+        self.evidence_gap = (reason,)
         recent = tuple(reversed(tuple(self.evidence.values())))
         records = self._bounded_records(recent)
-        await self._verify_risks(records)
-        return self._record_result(records, len(recent) - len(records))
+        return records, len(recent) - len(records)
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
         recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
@@ -1931,6 +1949,13 @@ class WorkInvestigation:
     ) -> GoalDirectedAgentResult:
         omissions = ()
         batch_limited = self.evidence_gap == ("TOOL_BATCH",)
+        size_limited = self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
+        if size_limited:
+            omissions = (
+                "Đã thu gọn bằng chứng theo giới hạn dung lượng. Chỉ dùng các trường được trả về."
+                if self.handoff.locale == "vi"
+                else "Evidence compacted to fit the output limit. Use only the returned fields.",
+            )
         if batch_limited:
             verified = sum(row.resource_type == "RISK_CONTEXT" for row in evidence)
             omissions = (
@@ -1947,28 +1972,27 @@ class WorkInvestigation:
                 if self.handoff.locale == "vi"
                 else f"Omitted {omitted} records due to output limits.",
             )
+
+        def compact(item: EvidenceItem) -> EvidenceItem:
+            risk = item.resource_type == "RISK_CONTEXT"
+            if size_limited and risk:
+                keys = {"score", "state", "scope", "limitations"}
+                fields = {key: value for key, value in item.fields.items() if key in keys}
+            else:
+                fields = {
+                    key: value
+                    for key, value in item.fields.items()
+                    if value is None
+                    or isinstance(value, str | bool | int | float)
+                    or (batch_limited and risk and key == "limitations")
+                }
+            return item.model_copy(update={"fields": fields})
+
         return self.result(
             WorkIntelligenceOutput(
                 question_kind=WorkQuestionKind.EVIDENCE,
                 claims=(),
-                evidence=tuple(
-                    item.model_copy(
-                        update={
-                            "fields": {
-                                field: value
-                                for field, value in item.fields.items()
-                                if value is None
-                                or isinstance(value, str | bool | int | float)
-                                or (
-                                    batch_limited
-                                    and item.resource_type == "RISK_CONTEXT"
-                                    and field == "limitations"
-                                )
-                            }
-                        }
-                    )
-                    for item in evidence
-                ),
+                evidence=tuple(compact(item) for item in evidence),
                 needs_clarification=False,
                 limitations=(
                     *omissions,

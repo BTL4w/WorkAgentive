@@ -74,11 +74,41 @@ Nếu nhóm bị từ chối trước thực thi vì `TOOL_BATCH` và không th�
 
 Nếu chưa có bằng chứng, nguồn không hợp lệ, quyền bị thu hồi hoặc dữ liệu thay đổi khi xác minh, đường phục hồi không công bố bản ghi. Các lỗi hết thời gian, hết token, từ chối cấp ngân sách và lỗi `TOOL_BATCH_LIMIT` vẫn theo chính sách cũ.
 
-[Kiểm thử ngoại tuyến](../../tests/test_work_live.py) mô phỏng số dư của run `effe5b68`. Kết quả mong đợi là 18 lượt tool, 5 lượt model và 7 trong 10 công việc có bản ghi Risk đã xác minh. Dữ liệu giả lập không có điểm Risk lưu sẵn. Chưa đo lại chất lượng câu trả lời với model live sau T5.y.4.
+[Kiểm thử ngoại tuyến](../../tests/test_work_live.py) mô phỏng số dư của run `effe5b68`. Kết quả mong đợi là 18 lượt tool, 5 lượt model và 7 trong 10 công việc có bản ghi Risk đã xác minh. Dữ liệu giả lập không có điểm Risk lưu sẵn. Xem [kết quả live sau T5.y.4](work-t5y4-live-a95ef52.md).
 
 ```sh
 cd ai
 uv run --locked python -m pytest -q tests/test_work_live.py tests/runtime/test_specialist_tool_loop.py
+```
+
+## T5.y.5 · Thu gọn kết quả sau xác minh
+
+Trong [lần chạy T5.y.4](work-t5y4-live-a95ef52.md), hai lượt giao Work đọc và xác minh thành công nhưng không chuyển được bản ghi cho Orchestrator. Giới hạn 32.768 byte áp dụng cho kết quả đã đóng gói, gồm cả tham chiếu và phạm vi đọc.
+
+[Work 1.7](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) kiểm tra nguồn và phạm vi như trước. Với kết luận thông thường, nếu quá 64 bản ghi, Work chọn tập vừa giới hạn rồi xác minh Risk trong tập đó. Nếu tập đầy đủ đã qua xác minh nhưng vượt giới hạn byte, Work dùng lại kết quả xác minh trong cùng lượt. Không gọi thêm model hoặc đọc lại Risk lần thứ ba.
+
+- Bản rút gọn giữ ID, phiên bản, thời điểm, tham chiếu và số bản ghi hiển thị hoặc bị lược trên mỗi trang. Với Risk, giữ `score`, `state`, `scope` và `limitations`. Không suy diễn nguyên nhân từ các trường đã lược.
+- Nếu cần giảm số dòng, [bộ chọn](../../src/work_management_ai/agents/work_intelligence/evidence.py) giữ quan hệ cùng các công việc liên quan. Work đo lại kích thước sau mỗi lần chọn. Kết quả mang mã `WORK_VERIFIED_EVIDENCE_ONLY`, không có kết luận của chuyên gia. Bộ xác minh lưu `TOOL_OUTPUT_LIMIT` để chẩn đoán.
+- Nếu không có tập nào vừa, Work dừng với `TOOL_OUTPUT_LIMIT`. Yêu cầu chuyển tiếp, câu hỏi làm rõ và các phiên bản cũ giữ cách xử lý hiện có.
+
+Phát lại ngoại tuyến các kết quả tool đã lưu với model và kiểm tra quyền giả lập, đối chiếu fingerprint Risk với dữ liệu phát lại. Số byte dưới đây đo từ bộ đóng gói hiện tại, có thể khác số byte gốc do thời điểm và tham chiếu của fixture.
+
+| Run gốc | Byte đầy đủ | Byte thu gọn | Bản ghi giữ lại | Risk xác minh | Tổng lượt tool Work |
+|---|---:|---:|---:|---:|---:|
+| `1cb02c54` | 36.001 | 24.280 | 31/31 | 8 | 19 |
+| `65e1fa70` | 34.891 | 24.231 | 31/31 | 7 | 18 |
+
+## T5.y.6 · Quyết toán khi phân tích khối lượng công việc thất bại
+
+Trong run `1cb02c54`, Assignment đã ghi nhận `FAILED` cho `assignment.analyze_workload`. Quyền tối đa của Assignment cho phép ghi. [Runtime](../../src/work_management_ai/runtime/delegation.py) trước đây vẫn chờ đối soát, khiến khoản `HANDOFF` còn mở và việc đóng khoảng thực thi gặp `INTERVAL_OPERATIONS_PENDING`.
+
+Runtime kiểm tra đúng agent, phiên bản và khả năng đã khai báo. Với phân tích khối lượng công việc chỉ đọc, khi đã có kết quả thất bại và không có workflow, job đã cam kết, đề xuất hoặc yêu cầu chuyển tiếp, runtime ghi nhận bàn giao thất bại và quyết toán khoản đã giữ. Khi worker bị ngắt, lần khôi phục dùng kết quả chuyên gia đã lưu và cùng mã giao dịch. Nếu thao tác chưa xác định, có thể ghi hoặc tạo đề xuất, vẫn phải đối soát.
+
+[Kiểm thử Work](../../tests/test_work_live.py) và [kiểm thử bàn giao](../../tests/runtime/test_delegate_agent_v2.py) bao gồm giới hạn byte, giới hạn bản ghi, không còn tập hợp lệ, yêu cầu chuyển tiếp quá lớn, worker bị ngắt và phát lại. Xem thêm [đối chứng live](work-t5y56-live.md).
+
+```sh
+cd ai
+uv run --locked python -m pytest -q tests/test_work_live.py tests/runtime/test_delegate_agent_v2.py
 ```
 
 ## Đối chứng

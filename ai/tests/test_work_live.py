@@ -680,17 +680,15 @@ async def test_work_risk_verification_prevents_partial_batch_dispatch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_oversized_requested_handoff_fails_before_publication() -> None:
-    loop, reads = checkout()
+@pytest.mark.parametrize("goal", [False, True])
+async def test_oversized_requested_handoff_fails_before_publication(goal: bool) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml") if goal else checkout()
     tasks = "work__read_project_tasks"
+    args = {"project_id": str(reads.records.project.resource_id)}
     model = gateway(
-        {
-            "tool_call": {
-                "name": tasks,
-                "call_id": "tasks",
-                "arguments": {"project_id": str(reads.records.project.resource_id)},
-            }
-        },
+        {"tool_calls": [goal_call(tasks, "tasks", args, None, "START")]}
+        if goal
+        else {"tool_call": {"name": tasks, "call_id": "tasks", "arguments": args}},
         {
             "final": {
                 **cast(dict[str, object], final(tasks)["final"]),
@@ -1488,3 +1486,60 @@ async def test_goal_reads_exhausted_first_batch_has_no_partial_answer() -> None:
     assert result.stop_reason == "BUDGET_EXHAUSTED"
     assert result.budget_stop and result.budget_stop.code == "TOOL_BATCH"
     assert not reads.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overflow", ["bytes", "rows", "no_fit"])
+async def test_goal_reads_compact_final_evidence_once(overflow: str) -> None:
+    from work_management_ai.agents.work_intelligence.contracts import EvidenceItem
+    from work_management_ai.runtime.contracts import ContextReference
+    from work_management_ai.runtime.delegation import work_records_fit
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks, risk = "work__read_project_tasks", "risk__read"
+    project = {"project_id": str(reads.records.project.resource_id)}
+    task = {"task_reference": str(reads.records.tasks[0].resource_id)}
+    model = gateway(
+        {"tool_calls": [goal_call(tasks, tasks, project, None, "START")]},
+        {"tool_calls": [goal_call(risk, "r", task, "R1.1")]},
+        final(tasks, risk),
+    )
+    observe = loop.observe
+
+    def large(item: EvidenceItem, reference: ContextReference) -> None:
+        if item.resource_type == "RISK_CONTEXT":
+            fields = {**item.fields, "facts": ["x" * 33000], "limitations": ["stale"]}
+            item = item.model_copy(update={"fields": fields})
+        observe(item, reference)
+
+    with (
+        patch.object(loop, "observe", side_effect=large),
+        patch(
+            "work_management_ai.agents.work_intelligence.tool_loop.WORK_EVIDENCE_LIMIT",
+            2 if overflow == "rows" else 64,
+        ),
+        patch(
+            "work_management_ai.runtime.delegation.work_records_fit",
+            side_effect=None if overflow == "no_fit" else work_records_fit,
+            return_value=False,
+        ),
+    ):
+        result = await loop.run(model)
+    assert len(reads.requests) == 3
+    if overflow == "no_fit":
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        assert result.stop_reason == "TOOL_OUTPUT_LIMIT"
+        return
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.verifier_results[0].safe_codes == ("TOOL_OUTPUT_LIMIT",)
+    assert work_records_fit(loop.run_id, result)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert not output.claims and output.read_coverage
+    assert len(result.evidence) == len(output.evidence)
+    if overflow == "rows":
+        assert len(output.evidence) == 2
+        assert any(page.omitted for page in output.read_coverage)
+    (row,) = (r for r in output.evidence if r.resource_type == "RISK_CONTEXT")
+    assert row.fields["limitations"] == ["stale"]
+    assert set(row.fields) == {"score", "state", "scope", "limitations"}
+    assert "facts" in loop.evidence[row.evidence_id].fields
