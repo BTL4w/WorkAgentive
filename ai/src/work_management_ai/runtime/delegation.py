@@ -1940,7 +1940,7 @@ class DelegationAdapterV2:
         if (
             value.agent_id is AgentId.WORK_INTELLIGENCE
             and manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY
-            and value.status is AgentRunStatus.COMPLETED
+            and (value.status is AgentRunStatus.COMPLETED or value.is_work_clarification)
             and workflow_id is None
             and committed is None
             and not value.proposed_actions
@@ -1985,7 +1985,7 @@ class DelegationAdapterV2:
                 )
             value = _compact_work_references(value)
             if tool_output_size_bytes(value) > tool_output_limit(value):
-                # Only a verified, completed read may close the invocation without a payload.
+                # An inline clarification also finishes the read-only invocation.
                 if any(
                     ref.organization_id != context.scope.organization_id for ref in value.evidence
                 ):

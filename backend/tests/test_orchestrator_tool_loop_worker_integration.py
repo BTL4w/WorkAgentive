@@ -304,6 +304,24 @@ async def test_worker_large_work_result(
     await _run_work_result(overflow, monkeypatch, record_property)
 
 
+@pytest.mark.parametrize(("overflow", "restart"), [(False, False), (True, False), (True, True)])
+async def test_worker_settles_large_work_clarification(
+    overflow: bool,
+    restart: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
+    await _run_work_result(
+        overflow,
+        monkeypatch,
+        record_property,
+        restart="overflow" if restart else None,
+        clarification=True,
+        trial=True,
+        investigation=True,
+    )
+
+
 type RecoveryCase = Literal["compact", "overflow", "legacy", "revoked", "stale", "tenant"]
 
 
@@ -385,7 +403,7 @@ async def _interrupt_work(
             await conn.execute(
                 text(
                     "SELECT id FROM agent_runs WHERE orchestration_run_id=:run "
-                    "AND agent_id='work_intelligence' AND status='COMPLETED'"
+                    "AND agent_id='work_intelligence' AND status IN ('COMPLETED','AWAITING_INPUT')"
                 ),
                 params,
             )
@@ -462,6 +480,7 @@ async def _run_work_result(
     profile: Literal["historical", "grounded"] | None = None,
     investigation: bool = False,
     trial: bool = False,
+    clarification: bool = False,
 ) -> None:
     """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
     from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
@@ -475,6 +494,7 @@ async def _run_work_result(
         register_candidate_specialists,
     )
     from tests.test_skill_policy_integration import SKILL, seed_operator
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
     from work_management_ai.evaluation.work_observation import (
         verified_work_observation,
         work_observation,
@@ -485,6 +505,7 @@ async def _run_work_result(
         AgentRunStatus,
         ContextReference,
         GoalDirectedAgentResult,
+        InteractionOutcome,
         VerifierResult,
     )
     from work_management_ai.runtime.tool_pipeline import tool_output_size_bytes
@@ -506,7 +527,7 @@ async def _run_work_result(
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        release = WORK_GOAL_RELEASE if profile == "grounded" else WORK_AUTO_RELEASE
+        release = WORK_GOAL_RELEASE if clarification or profile == "grounded" else WORK_AUTO_RELEASE
         admission = DriverAdmission(settings, artifacts, demo_release_id=release if trial else None)
         if profile == "historical":
             admission = DriverAdmission(
@@ -578,6 +599,15 @@ async def _run_work_result(
                 }
             },
         )
+        if clarification:
+            responses = (
+                responses[0],
+                {
+                    "final": ModelFinalResponse.from_markdown(
+                        "More investigation is needed."
+                    ).model_dump(mode="json")
+                },
+            )
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
         registry, _ = build_agent_registry(work_skill_candidate=trial)
         register_candidate_specialists(
@@ -630,9 +660,15 @@ async def _run_work_result(
         ) -> CandidateBackends:
             nonlocal allowed
             sample = work_observation(scope, 16_384 if restart == "legacy" else 16_683)
-            if overflow:
+            if overflow and not clarification:
                 sample = work_observation(
                     scope, 16_683 + 16_385 - tool_output_size_bytes(compact(sample))
+                )
+            if clarification:
+                assert pin.version == "1.7.0"
+                sample = work_observation(scope, 45_000 if overflow else 26_000)
+                sample.typed_output.update(
+                    needs_clarification=True, clarification_question="Which project?"
                 )
             if profile == "grounded":
                 sample = verified_work_observation(scope)
@@ -654,7 +690,12 @@ async def _run_work_result(
                     return GoalDirectedAgentResult(
                         agent_id=sample.agent_id,
                         agent_version=pin.version,
-                        status=AgentRunStatus.COMPLETED,
+                        status=AgentRunStatus.AWAITING_INPUT
+                        if clarification
+                        else AgentRunStatus.COMPLETED,
+                        interaction_outcome=InteractionOutcome.NEEDS_INPUT
+                        if clarification
+                        else None,
                         resolved_action=sample.resolved_action,
                         typed_output=sample.typed_output,
                         evidence=sample.evidence,
@@ -665,7 +706,9 @@ async def _run_work_result(
                         )
                         if profile == "grounded"
                         else (),
-                        stop_reason=sample.stop_reason,
+                        stop_reason="WORK_CLARIFICATION_REQUIRED"
+                        if clarification
+                        else sample.stop_reason,
                     )
 
             delegate = DelegationAdapterV2(
@@ -801,7 +844,7 @@ async def _run_work_result(
         assert tuple(job_state) == ("COMPLETED", 2 if restart else 1, None)
         (child,) = children
         (handoff,) = handoffs
-        assert child.status == "COMPLETED"
+        assert child.status == ("AWAITING_INPUT" if clarification else "COMPLETED")
         assert child.parent_agent_run_id is not None
         assert handoff.closed
         if restart:
@@ -849,7 +892,10 @@ async def _run_work_result(
             },
         )
         if overflow:
-            assert sizes[0][1] == 16_385
+            if clarification:
+                assert sizes[0][1] > 32_768
+            else:
+                assert sizes[0][1] == 16_385
             assert settlements == ["FAILED"]
             assert [(e.kind, e.safe_code) for e in events if e.safe_code] == [
                 ("tool.failed", "TOOL_OUTPUT_LIMIT")
@@ -871,11 +917,19 @@ async def _run_work_result(
                 payload = gateway.step_requests[-1].items[-1].content
                 assert isinstance(payload, dict) and payload.get("evidence_set_ref")
             elif investigation:
-                assert sizes[0][0] > 16_683 and sizes[0][1] <= 16_384
+                assert sizes[0][0] > 16_683
+                if clarification:
+                    assert 16_384 < sizes[0][1] <= 32_768
+                else:
+                    assert sizes[0][1] <= 16_384
                 payload = gateway.step_requests[-1].items[-1].content
                 assert isinstance(payload, dict)
                 data = payload["typed_output"]
                 assert isinstance(data, dict) and data["read_coverage"] == coverage
+                if clarification:
+                    assert data["clarification_question"] == "Which project?"
+                    assert payload["interaction_outcome"] == "NEEDS_INPUT"
+                    assert "evidence_set_ref" not in payload
             else:
                 assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]

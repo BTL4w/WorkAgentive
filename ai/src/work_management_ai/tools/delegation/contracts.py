@@ -599,3 +599,15 @@ class DelegateAgentOutputV2(_DelegateAgentOutputFields):
     """Normalized observation from a goal-directed Specialist."""
 
     resolved_action: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @property
+    def is_work_clarification(self) -> bool:
+        """A read-only question returned inline to the parent, without a pending action."""
+        return (
+            self.agent_id is AgentId.WORK_INTELLIGENCE
+            and self.status is AgentRunStatus.AWAITING_INPUT
+            and self.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+            and self.requested_handoff is None
+            and self.workflow_run_id is None
+            and not self.proposed_actions
+        )

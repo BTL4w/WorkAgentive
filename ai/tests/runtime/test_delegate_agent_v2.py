@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime
 from typing import Literal
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -20,6 +21,7 @@ from work_management_ai.evaluation.work_observation import (
     work_observation,
 )
 from work_management_ai.runtime.activation import ActivationContext
+from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredAgent
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentBudget,
@@ -61,6 +63,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
     RunScope,
     ToolInvocationContext,
+    VersionPin,
 )
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.runtime.tool_registry import ToolRegistry
@@ -1250,6 +1253,94 @@ async def test_work_set_requires_grounding_and_matching_references_before_settle
     assert (await normalize(verified)).evidence == original.evidence
     with pytest.raises(DelegationError, match="TOOL_OUTPUT_INVALID"):
         await normalize(verified.model_copy(update={"evidence": original.evidence[::-1]}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [26_000, 45_000])
+async def test_work_clarification_settles_handoff_and_replays_once(size: int) -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolCall
+    from work_management_ai.runtime.session_history import ToolResultPayload
+
+    orch, _, scope, lease, _, store, *_ = make_harness(responses=())
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.work_intelligence", "agent.v1_7.yaml"
+    )
+    registry = Mock(spec=AgentRegistry)
+    registry.resolve.return_value = RegisteredAgent(manifest=manifest, fingerprint="pinned")
+    sample = work_observation(scope, size)
+    question = "Which project?"
+    child = GoalDirectedAgentResult(
+        agent_id=AgentId.WORK_INTELLIGENCE,
+        agent_version="1.7.0",
+        status=AgentRunStatus.AWAITING_INPUT,
+        interaction_outcome=InteractionOutcome.NEEDS_INPUT,
+        resolved_action="work.answer_question",
+        stop_reason="WORK_CLARIFICATION_REQUIRED",
+        typed_output={
+            **sample.typed_output,
+            "needs_clarification": True,
+            "clarification_question": question,
+        },
+        evidence=sample.evidence,
+    )
+    runner = AsyncMock()
+    runner.run.return_value = (uuid4(), child)
+    check = AsyncMock()
+    orch.pipeline.backends["delegate_agent@2"] = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=(
+            VersionPin(reference="work_intelligence", version="1.7.0", fingerprint="pinned"),
+        ),
+        references=VerifiedDelegationReferences(
+            scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+        ),
+        runners={AgentId.WORK_INTELLIGENCE: runner},
+    )
+    call = ToolCall(
+        call_id="clarify",
+        name="delegate_agent",
+        arguments={
+            "agent_id": "work_intelligence",
+            "objective": "Investigate",
+            "expected_result": "Evidence",
+        },
+    )
+    admitted = orch.catalog.prepare(scope, model_ref=orch.model_ref)
+    binding = CandidateBudget(scope=scope, lease=lease, store=orch.budget, interval_id=uuid4())
+    try:
+        with (
+            candidate_budget(binding),
+            patch.object(orch.budget, "settle", wraps=orch.budget.settle) as settle,
+        ):
+            first = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            if size == 26_000:
+                assert first.kind == "COMPLETED"
+                saved = ToolResultPayload.model_validate(
+                    await store.get_payload(scope, first.payload_ref)
+                )
+                value = DelegateAgentOutputV2.model_validate(saved.output)
+                assert value.status == AgentRunStatus.AWAITING_INPUT
+                assert value.typed_output == child.typed_output
+                assert value.evidence == saved.references == sample.evidence
+                assert not value.artifact_refs
+            else:
+                assert first.kind == "REJECTED" and first.safe_code == "TOOL_OUTPUT_LIMIT"
+                assert not first.stop_segment
+                assert not any(question in str(payload) for payload in store.payloads.values())
+            assert any(c.args[1].reservation.kind == "HANDOFF" for c in settle.await_args_list)
+            replay = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            assert replay == first
+    finally:
+        admitted.close()
+    runner.run.assert_awaited_once()
+    runner.reconcile.assert_not_called()
+    check.assert_awaited_with(scope, sample.evidence)
+    assert len([r for r in store.records if r.settlement]) == 1
 
 
 @pytest.mark.asyncio

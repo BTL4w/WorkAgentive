@@ -69,7 +69,7 @@ def tool_output_limit(output: BaseModel) -> int:
         isinstance(output, DelegateAgentOutputV2)
         and output.agent_id == AgentId.WORK_INTELLIGENCE
         and output.agent_version in (LIVE_WORK_VERSION, ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
-        and output.status == AgentRunStatus.COMPLETED
+        and (output.status == AgentRunStatus.COMPLETED or output.is_work_clarification)
         and not output.proposed_actions
         and output.workflow_run_id is None
     ):

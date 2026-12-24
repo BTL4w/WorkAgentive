@@ -143,6 +143,16 @@ Tái sử dụng ở đây giúp xác định đối tượng và giữ liên k�
 
 [Kiểm thử AI](../../tests/runtime/test_evidence_sets.py) bao gồm chọn một trong nhiều task, gắn fingerprint, khôi phục, hết hạn, sai ID, sai phiên bản agent và xung đột đánh giá. [Kiểm thử backend](../../../backend/tests/test_candidate_work_references.py) kiểm tra yêu cầu làm rõ đúng đối tượng.
 
+## Sau T6.4 · Phạm vi đọc và quyết toán khi cần làm rõ
+
+Hai lỗi trong [benchmark tại d9bcc5f](work-t64-live-d9bcc5f.md) có ca kiểm thử riêng.
+
+- Run `2f342e11` trả 10 mục phạm vi. Hợp đồng nay chứa được 24 mục, tương ứng tối đa một trang cho mỗi lượt tool theo manifest Work 1.7. Ngân sách thực tế của từng lần giao vẫn áp dụng. Work kiểm tra lại đầu ra sau khi gắn toàn bộ trang và giới hạn. Dữ liệu sai hợp đồng dừng với `TOOL_OUTPUT_INVALID` trước khi ghi nhận thành công. [Test phạm vi](../../tests/test_work_live.py) kiểm tra chuỗi 10 và 24 trang, số dòng đã lược và từ chối mục thứ 25.
+- Run `95926ad0` kết thúc bằng câu hỏi làm rõ. Với trạng thái AWAITING_INPUT và kết quả NEEDS_INPUT của Work chỉ đọc, câu hỏi là kết quả của lần giao hiện tại. Khi không có workflow, hành động đề xuất hoặc yêu cầu bàn giao tiếp, adapter bỏ bản sao artifact_refs nếu trùng hoàn toàn với evidence và vượt 16 KiB. Work 1.5–1.7 dùng cùng giới hạn 32 KiB như kết quả đọc hoàn tất. Giữ câu hỏi, phạm vi đọc, nguồn và kiểm tra quyền. Kết quả cần làm rõ không tạo Evidence Set.
+- Nếu vẫn vượt giới hạn, sau khi kiểm tra hợp đồng và nguồn, adapter trả lỗi kết thúc lần gọi. Pipeline ghi FAILED với `TOOL_OUTPUT_LIMIT`, đóng HANDOFF và để Orchestrator tiếp tục. Không ghi payload vượt giới hạn hoặc chạy lại Work để khôi phục kết quả. Quy tắc cho tác vụ ghi và workflow đang chờ giữ nguyên.
+
+[Kiểm thử pipeline](../../tests/runtime/test_delegate_agent_v2.py) phát lại cả kết quả thành công và lỗi. [Kiểm thử worker PostgreSQL](../../../backend/tests/test_orchestrator_tool_loop_worker_integration.py) dùng model giả lập với Work 1.7, kiểm tra câu hỏi vừa dung lượng, kết quả quá lớn và khởi động lại ngay sau khi lưu kết quả con. Mỗi ca kiểm tra chỉ một lần chạy Work, một kết quả bàn giao và không còn khoản sử dụng chưa quyết toán ngoài POOL.
+
 ## T6.5 · Phản hồi khi chọn sai nguồn
 
 [Tái hiện trên 1214](../../../docs/research/2026-12-24-work-risk-deepseek-1214.md) cho thấy các lỗi chọn nguồn khác nhau đều trả về cùng vị trí `$` và quy tắc `value_error`. [DelegateAgentInputV2](../../src/work_management_ai/tools/delegation/contracts.py) giữ nguyên schema công bố và mã `TOOL_ARGUMENTS_INVALID`. Trước khi chạy tool, gateway trả lại trường và quy tắc cố định trong `issues`.
