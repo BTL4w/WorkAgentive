@@ -1,0 +1,100 @@
+# Kế hoạch triển khai nhiều chuyên gia chạy song song
+
+24/12/2026 · Tạm hoãn theo quyết định của người dùng · Chưa triển khai
+
+Giữ bàn giao chuyên gia tuần tự trên main tại `710598b`. Tiếp tục kế hoạch độ tin cậy của Orchestrator và Work. Các mốc dưới đây chỉ dùng khi mở lại đề xuất.
+
+## Quyết định và phạm vi
+
+Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập trong cùng một phản hồi. Runtime xác minh từng đích, giới hạn quyền và tài nguyên, chạy các nhánh đủ điều kiện rồi trả kết quả cho Orchestrator tổng hợp. Giữ `delegate_agent@2`, vòng lặp hiện có và một chủ thể trả lời người dùng. Không thêm agent điều phối hay yêu cầu lập kế hoạch cố định.
+
+**Mốc đầu tiên là hai lượt Work chỉ đọc trên hai dự án riêng biệt.** Chỉ bật khi lớp truy cập dữ liệu thực sự giới hạn mỗi nhánh trong dự án đã xác minh. Mốc tiếp theo cho phép hai Risk trên hai task hoặc Work và Risk độc lập. Thứ tự này tận dụng khả năng khôi phục Work đã có. Đích của cả hai mốc là giảm thời gian chờ mà vẫn giữ chất lượng, quyền truy cập và ngân sách.
+
+| Tình huống | Quyết định dự kiến |
+|---|---|
+| Work đọc dự án A và Work đọc dự án B, mỗi nhánh có một phạm vi đã khóa | Chạy đồng thời ở mốc đầu |
+| Work tìm task, Risk cần tập bằng chứng vừa tạo | Chạy Work trước. Sau khi ghi nhận kết quả, Orchestrator mới có thể yêu cầu Risk |
+| Work đã trả về hai task, Risk giải thích mỗi task từ cùng tập | Mốc hai cho phép song song nếu hai đích khác nhau và tập còn hợp lệ |
+| Work đọc A và Risk đọc task thuộc B đã có dữ liệu | Mốc hai, xác minh phạm vi bằng dữ liệu máy chủ |
+| Nhiều Risk cùng task dù ID tham chiếu hay mô tả khác nhau | Chặn nhóm trước khi chạy, yêu cầu chọn lại một lần theo giới hạn hiện có |
+| Phạm vi chưa rõ, nhóm trộn tool và delegation, thao tác ghi, approval hoặc job có thể chờ | Giữ đường gọi đơn. Nếu model gửi cả nhóm, trả lỗi có thể sửa theo hợp đồng hiện có |
+
+Đề xuất mặc định tắt, giới hạn thử nghiệm hai nhánh mỗi run. Cấu hình do runtime quản lý. Không tự chọn lệnh đầu, không gộp mục tiêu bằng so khớp văn bản, không tự chuyển nhóm bị từ chối thành chuỗi tác vụ.
+
+## Căn cứ trước khi sửa
+
+- [Thực nghiệm Sao Mai](work-risk-native-dsml-20261224.md) ghi nhận 15/20 lượt đạt. Trong 9 nhóm bị chặn có 7 nhóm chỉ gọi Risk nhiều lần, 1 nhóm Risk + Risk + Work, 1 nhóm Risk + Reporting. Bốn nhóm phục hồi, năm nhóm dừng sau HTTP 400. Chưa có bằng chứng rằng 9 nhóm đều độc lập. Dùng mẫu này để kiểm tra hồi quy và tách lỗi provider khỏi hiệu quả chạy song song. Đợt đo có thay đổi cục bộ ngoài commit, cần đo lại đối chứng trên cùng bản build.
+- [Runner](../../src/work_management_ai/agents/orchestrator/runner.py) đã dùng `asyncio.TaskGroup` và lưu vị trí gọi. Adaptive hiện để trống `parallel_reads`. `observe_result` có thể trả về sớm khi gặp một nhánh yêu cầu dừng.
+- [Tool pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) kiểm tra lại nhóm đọc, tuần tự hóa ghi sự kiện và chặn kết quả chờ. Giữ nguyên danh sách bốn tool đọc. Quyết định cho phép delegation cần xem cả tham số đã xác minh.
+- [DelegationAdapterV2](../../src/work_management_ai/runtime/delegation.py) đã xác minh scope, phiên bản, nguồn và tạo khóa theo receipt. `_inline_child_budget` đang tính phần cấp cho một nhánh từ số dư. Hai nhánh có thể cùng nhìn thấy một số dư. [PostgreSQL](../../../backend/app/modules/assistant/adapters/session_usage.py) đã xử lý tranh chấp khi cấp riêng lẻ.
+- [Runner PostgreSQL](../../../backend/app/modules/assistant/adapters/delegation_tools.py) phân biệt kết quả đã có với run đang chạy. `supports_inline_goal_recovery` chưa bao gồm Risk. Đọc lại kết quả đã hoàn tất và chạy tiếp sau gián đoạn cần các test riêng.
+
+## Các bước triển khai theo thứ tự
+
+### T0 · Chốt đối chứng và kiểm tra tính khả thi
+
+- [ ] Ghi SHA, diff cục bộ liên quan, phiên bản model, endpoint, prompt, manifest, giới hạn và múi giờ. Chạy trên bản sao dữ liệu kiểm thử. Chọn hai dự án người thử có quyền đọc, hai task có đánh giá và một đích ngoài quyền.
+- [ ] Chạy tuần tự các ca ở bảng trên. Ghi thời gian từng nhánh, thời gian toàn lượt, số lần gọi model và tool, token, chi phí, độ đúng của nguồn và số lần thử lại. Xác nhận giới hạn của release cho phép hai lần bàn giao và còn lượt tổng hợp.
+- [ ] Kiểm tra đường gọi Work từ handoff đến từng tool và bộ đọc backend. Thử thoát phạm vi qua tìm kiếm, danh sách, quan hệ chéo dự án và kết quả phân trang. Nếu chưa khóa được đích, hoàn thiện ràng buộc ở T1 trước khi bật. Không tự tăng ngân sách để đạt benchmark.
+
+**Hoàn thành khi** có dữ liệu đối chứng tái lập được và test chứng minh hạn chế hiện tại, bao gồm nhóm bị từ chối trước dispatch.
+
+### T1 · Kiểm tra cả nhóm trước khi thực thi
+
+- [ ] Tách phần xác minh không tạo hiệu ứng từ `DelegationAdapterV2._prepare`. Dùng chung với gọi đơn. Giữ kiểm tra tool pin, hợp đồng [DelegateAgentInputV2](../../src/work_management_ai/tools/delegation/contracts.py), lease, actor, tenant, phiên bản, quyền và freshness. Không cho agent con tự mở thêm nhóm.
+- [ ] Trong [runner](../../src/work_management_ai/agents/orchestrator/runner.py) phân biệt nhóm đọc cũ với nhóm toàn `delegate_agent@2`. Trong pipeline xác minh lại điều kiện bằng trạng thái tin cậy, kể cả khi gọi trực tiếp hay resume. Chỉ cho phép tổ hợp agent và phiên bản đã kiểm chứng chỉ đọc, chạy nội tuyến, không cần chờ.
+- [ ] Phân giải tất cả nguồn từ trạng thái đã công bố trước nhóm. So sánh ID tài nguyên thật sau khi chuẩn hóa TASK và RISK_CONTEXT. Không dùng UUID của reference làm bằng chứng hai đích khác nhau. Cấm tham chiếu tới đầu ra chưa có của nhánh khác. Khi phạm vi có thể chồng nhau hoặc thiếu căn cứ thì từ chối cả nhóm.
+- [ ] Gắn phạm vi đã xác minh vào từng lần đọc của specialist, kể cả tool tự khám phá. Kiểm tra lại quyền khi chạy và trước khi trả bằng chứng. Nếu một nhánh không đủ quyền, không chạy nhánh nào trong nhóm mới. Không tiết lộ đích bị từ chối trong phản hồi sửa lỗi.
+
+**Hoàn thành khi** các ca cùng đích, alias, tenant khác, nguồn cũ, thiếu quyền, nhóm trộn và phiên bản chưa được bật đều tạo 0 child run. Gọi đơn và nhóm đọc cũ giữ nguyên hành vi.
+
+### T2 · Cấp ngân sách và ghi nhận nhóm bền vững
+
+- [ ] Dùng [RunBudgetPort](../../src/work_management_ai/runtime/run_budget.py), giới hạn manifest và mức tối thiểu từ `_fits_investigation`. Trừ chi phí cha, số handoff, tool, segment, thời gian và giữ lại lượt tổng hợp cùng phần sửa lỗi theo chính sách. Kiểm tra trần token từng agent và giới hạn toàn run đang áp dụng. Không cấp toàn bộ số dư cho từng nhánh.
+- [ ] Tính mức tối thiểu từng nhánh trước rồi chia phần dư theo thứ tự ổn định tới trần từng agent. Cấp cả nhóm một lần dưới khóa ledger và lease PostgreSQL, dùng lại khóa allocation từ receipt. Không giữ giao dịch trong lúc gọi model. Nếu thiếu ngân sách hoặc mất lease, không có nhánh nào được khởi chạy.
+- [ ] Trước dispatch, lưu danh sách đầy đủ gồm ID nhóm, số phần tử, thứ tự, call ID, invocation ID, fingerprint tham số, phiên bản chính sách và allocation ID trong nhật ký có scope. Đối chiếu với `ToolBatchPosition`, checkpoint và payload hiện có. Chỉ thêm trường lưu bền nếu dữ liệu hiện tại không đủ khôi phục nhóm chưa chạy hết. Bảo đảm có thể đối soát khi tiến trình dừng giữa ghi nhóm và cấp ngân sách.
+- [ ] Mỗi nhánh sử dụng phần đã cấp đúng một lần. Khi hoàn tất, lỗi hoặc hủy, quyết toán theo thực dùng và hoàn phần dư. Nếu kết quả chưa rõ, đối soát receipt trước khi đóng hay chạy lại.
+
+**Hoàn thành khi** test PostgreSQL với hai worker cạnh tranh, thiếu đúng một đơn vị, mất lease và crash giữa các bước chứng minh không cấp trùng, không vượt trần, không bỏ quên allocation.
+
+### T3 · Chạy đồng thời, tổng hợp và khôi phục
+
+- [ ] Tái sử dụng `TaskGroup` và giới hạn số nhánh trước khi tạo task. Cô lập ngân sách, context, bộ thu bằng chứng, session cơ sở dữ liệu và trạng thái tạm của từng specialist. Không dùng chung một `AsyncSession` giữa các coroutine. Chỉ khóa đoạn cập nhật nhật ký dùng chung.
+- [ ] Ghi kết quả ngay khi từng nhánh xong. Khi tất cả nhánh đã có trạng thái xác định, đưa kết quả về theo thứ tự gọi, giữ liên kết call ID, nguồn, phiên bản và tập bằng chứng riêng. Kiểm tra giới hạn lịch sử trước lượt tổng hợp. Không bỏ âm thầm bằng chứng của nhánh sau.
+- [ ] Lỗi cục bộ có thể phục hồi được biểu diễn bằng kết quả của nhánh để nhánh khác tiếp tục. Orchestrator được trả lời phần có bằng chứng và nêu khoảng trống. Nếu vi phạm quyền, mất lease, hết hạn toàn run hoặc bị hủy, dừng nhóm, chờ dọn dẹp và áp dụng kết quả dừng hiện có. Không nuốt lỗi hủy. Nếu bất ngờ có wait, không công bố thành công hay tự tiếp tục thao tác đó.
+- [ ] Sửa đường khôi phục để đọc đủ nhóm trước lần gọi model kế tiếp. Giữ nguyên nhánh hoàn tất sau khi revalidate, đối soát nhánh đang chạy, chỉ chạy phần còn thiếu khi hợp đồng cho phép. Không phát lại nhánh thành công. Test cả thứ tự hoàn tất đảo ngược và crash sau khi một nhánh đã ghi kết quả nhưng cha chưa observe.
+
+**Hoàn thành khi** test dùng điểm đồng bộ chứng minh hai nhánh thật sự cùng chạy, tổng hợp ổn định và không phát sinh child run, chi phí hay bằng chứng trùng sau resume.
+
+### T4 · Bật cho Work rồi mở rộng sang Risk
+
+- [ ] Chỉ khi T1–T3 đạt, cho Orchestrator biết tổ hợp và giới hạn đang khả dụng theo scope và ngân sách. Cập nhật prompt đã gắn phiên bản và test payload model. Không dựa vào `parallel_tool_calls` để thực thi chính sách vì [OpenRouter adapter](../../src/work_management_ai/model_gateway/openrouter.py) bỏ cờ này. Không thay recovery HTTP 400 trong cùng thí nghiệm.
+- [ ] Mở thử nghiệm hai Work trên hai dự án. Theo dõi tỷ lệ model chọn đúng nhóm và số nhánh thừa. Test cờ tắt, phiên bản cũ và model vẫn gửi nhiều lệnh khi bị tắt.
+- [ ] Trước khi bật Risk, xác minh [risk_tools.py](../../../backend/app/modules/assistant/adapters/risk_tools.py), bước bổ sung planning review, read scope và khả năng đối soát run đang chạy. Bổ sung test crash/replay cho đúng phiên bản Risk trước khi mở `supports_inline_goal_recovery`. Không chỉ thêm Risk vào danh sách.
+- [ ] Mở lần lượt Risk + Risk trên hai task và Work + Risk ở hai phạm vi độc lập. Với Work → Risk, chỉ mở nhóm sau khi Work đã hoàn tất nếu có nhiều task độc lập. Reporting, Planning, Assignment, draft và job có thể chờ cần đánh giá riêng.
+
+**Hoàn thành khi** mỗi tổ hợp đạt điều kiện phát hành riêng. Nếu Risk chưa đạt, vẫn có thể giữ thử nghiệm Work độc lập.
+
+## Kiểm thử và phát hành
+
+| Lớp | Nơi đặt test | Ca bắt buộc |
+|---|---|---|
+| Orchestrator | `ai/src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py` | Chọn đúng nhóm, cờ tắt, gọi đơn, nhóm trộn, giới hạn, kết quả đảo thứ tự, nhánh lỗi và tổng hợp |
+| Runtime | `ai/tests/runtime/test_delegate_agent_v2.py`, `test_tool_pipeline.py`, `test_tool_loop_budget.py` | Đích trùng qua hai ID, dữ liệu bị thu hồi, prompt injection trong bằng chứng, ngân sách biên, hủy |
+| PostgreSQL | `backend/tests/test_orchestrator_{usage,delegation,recovery,session_log,isolation}_integration.py` | Tranh chấp, fencing, crash sau từng bước, phân tách tenant và idempotency |
+| Worker | `backend/tests/test_orchestrator_tool_loop_worker_integration.py` | Hai nhánh thật, partial result, resume, kiểm tra lịch sử, không ghi nghiệp vụ |
+
+Các lệnh theo Makefile hiện có, chạy từ gốc repo. Cấu hình bộ integration trỏ tới PostgreSQL thử nghiệm riêng trước khi chạy.
+
+```bash
+make -C ai check
+make -C backend test
+make -C backend test-integration
+```
+
+**Ngưỡng đề xuất để quyết định mở rộng**, chưa phải kết quả đo.
+
+1. Chạy đối chứng bật/tắt trên cùng build, xen kẽ ít nhất 20 lượt mỗi chế độ cho từng tổ hợp độc lập và ca Sao Mai phụ thuộc. Cố định model, endpoint, múi giờ, snapshot ban đầu và ngân sách. Dùng hội thoại mới, không loại lượt lỗi. Ghép dữ liệu bằng run ID và invocation ID thay vì thứ tự worker.
+2. Không có truy cập sai quyền, thay đổi nghiệp vụ, thực thi trùng, vượt ngân sách hoặc mất kết quả đã ghi. Mọi ca phụ thuộc phải giữ thứ tự bắt buộc. Không coi `ANSWERED` là đủ nếu sai đích, thiếu nguồn hoặc bỏ qua độ mới.
+3. Với nhóm độc lập, mục tiêu đạt đúng ít nhất 19/20 và không thấp hơn đối chứng, giảm trung vị thời gian toàn lượt ít nhất 20%, chi phí trung bình mỗi lượt tăng tối đa 10%. Báo cáo thêm p95, token, số handoff, retry, HTTP 400 và tỷ lệ kết quả một phần. Ca phụ thuộc phải không giảm chất lượng. Nếu mẫu dao động lớn, tăng số lượt trước khi kết luận.
+4. Bật theo từng phiên bản và phạm vi thử nghiệm. Khi có lỗi an toàn, tắt nhận nhóm mới ngay. Giữ khả năng đọc nhật ký cũ và đối soát nhóm đang chạy theo phiên bản đã lưu, kiểm tra lại quyền hiện tại. Không phát lại cả nhóm khi tắt cờ.
