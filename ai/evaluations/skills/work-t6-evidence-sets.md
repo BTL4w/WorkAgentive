@@ -96,3 +96,19 @@ Kiểm thử dùng model giả lập với số dư 2/8 lượt gốc hoặc 2/2
 - `Orchestrator output rejected` ghi lượt model, mã lỗi, việc còn công cụ hay không và quyết định cho phép sửa. `repair=True` không bảo đảm lần sửa đã chạy hoặc thành công. Đối chiếu với sổ ngân sách và trạng thái cuối.
 
 Không ghi đối số, ID đích, nội dung model hoặc dữ liệu nghiệp vụ vào các sự kiện này. Đối chiếu số task Risk đọc thành công và số task có trong kết quả đã bàn giao theo ID task phân biệt. Một task có thể được đọc nhiều lần để xác minh và một lượt đọc thành công chưa đủ để kết luận điểm còn hiệu lực.
+
+## T6.2.2 · Đổi công cụ trong cùng lượt điều tra
+
+Trong [lượt live 48441fdb](work-t621d-live-1785d8d.md), Work đã có dữ liệu dự án nhưng tiếp tục gửi START khi chuyển sang Risk. Trước đây cả ba giá trị đánh giá đều xuất hiện trong schema tại mọi bước. Work 1.7 nay tạo schema cho từng bước dựa trên kết quả thực thi của cả nhóm trước. Mọi công cụ đọc trong bước đó dùng chung các lựa chọn sau.
+
+| Trạng thái trong lần giao Work | Cặp assessment và source_call_id hợp lệ |
+|---|---|
+| Chưa từng đọc thành công | START với null |
+| Nhóm gần nhất có kết quả thành công | ADVANCED với một source_ref của nhóm đó, hoặc NO_GAIN với null |
+| Đã từng đọc thành công nhưng nhóm gần nhất không có nguồn | NO_GAIN với null |
+
+Một đề xuất bị chặn trước thực thi không tạo nhóm nguồn mới. Đổi công cụ không đặt lại tiến trình. Runtime vẫn kiểm tra từng lệnh trong nhóm, chặn tham chiếu cũ hoặc không hợp lệ và dùng chung giới hạn sửa hiện có. Hợp đồng đọc dùng để kiểm tra lịch sử vẫn nhận được các trạng thái cũ để phát hiện lệnh trùng. Không tự chọn nguồn cho model và không tăng số lượt đọc.
+
+[Kiểm thử Work](../../tests/test_work_live.py) mô phỏng chuyển sang Risk sau khi đọc dự án, cả trực tiếp lẫn qua một lần đọc blocker bị từ chối. Ca đủ ngân sách kiểm tra được 10 task với 23 lượt gồm 3 lượt đọc dự án, 10 lượt đọc Risk và 10 lượt xác minh. Ca giới hạn 20 lượt và 2 lượt đọc dự án chỉ trả 9 task. [Kiểm thử adapter](../../tests/test_openai_tool_gateway.py) kiểm tra schema ở lần gửi thứ hai qua OpenRouter giả lập.
+
+Đánh đổi về kích thước với 10 schema tham số sau khi biên dịch strict, JSON UTF-8 không có khoảng trắng. Trước sửa là 12.280 byte. Sau sửa là 9.890 byte ở bước đầu, 15.590 byte khi có ba nguồn R1.1 đến R1.3 và 9.910 byte khi chỉ còn NO_GAIN. Số liệu không bao gồm lịch sử, mô tả tool hay phần còn lại của yêu cầu. Chưa đo chi phí token, tỷ lệ lỗi và độ phủ Risk trên provider thật sau thay đổi.

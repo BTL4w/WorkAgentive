@@ -1827,3 +1827,72 @@ async def test_work_set_handle_can_be_null_for_strict_provider() -> None:
         )
         == body
     )
+
+
+@pytest.mark.asyncio
+async def test_openrouter_work_risk_schema_tracks_last_successful_group() -> None:
+    from evaluations.skills.ablation.work_live import checkout
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks = "work__read_project_tasks"
+    adapter, stub, _ = gateway(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": tasks,
+                    "id": "provider-call",
+                    "args": {
+                        "project_id": str(reads.project_ref.resource_id),
+                        "investigation": {
+                            "assessment": "START",
+                            "source_call_id": None,
+                            "unresolved": "Which tasks have scores?",
+                            "expected_gain": "Identify tasks",
+                        },
+                    },
+                }
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+        ),
+        provider="openrouter",
+    )
+    # Inspect the second provider request before returning a final answer.
+    original = stub.ainvoke
+
+    async def respond(messages: list[BaseMessage]) -> object:
+        if stub.calls:
+            stub.outcome = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "_submit_final",
+                        "id": "finish",
+                        "args": {
+                            "question_kind": "EVIDENCE",
+                            "sources": [tasks],
+                            "exhaustive": True,
+                            "limitations": [],
+                            "requested_handoff": None,
+                            "clarification_question": None,
+                        },
+                    }
+                ],
+                response_metadata={"finish_reason": "tool_calls"},
+                usage_metadata={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35},
+            )
+        return await original(messages)
+
+    from unittest.mock import patch
+
+    with patch.object(stub, "ainvoke", side_effect=respond):
+        result = await loop.run(adapter)
+    assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+    assert stub.calls == 2
+    tools = cast(list[dict[str, dict[str, object]]], stub.binding["tools"])
+    tool = next(t["function"] for t in tools if t["function"]["name"] == "risk__read")
+    assert tool["strict"] is True
+    schema = json.dumps(tool["parameters"])
+    assert "R1.1" in schema and "ADVANCED" in schema and "NO_GAIN" in schema
+    assert "START" not in schema and "provider-call" not in schema

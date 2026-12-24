@@ -7,13 +7,13 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
-from functools import cache
+from functools import lru_cache
 from itertools import batched
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.shared import agent_system_prompt
@@ -157,12 +157,27 @@ class InvestigationUpdate(BaseModel):
     expected_gain: str = Field(min_length=1, max_length=240)
 
 
-@cache
-def _goal_input(contract: type[BaseModel]) -> type[BaseModel]:
+@lru_cache(maxsize=128)
+def _goal_input(
+    contract: type[BaseModel], had_success: bool, sources: tuple[str, ...]
+) -> type[BaseModel]:
+    # Advertise only valid pairs for this step. Keep the parser stable: prior
+    # calls are revalidated for deduplication, and _read_batch_budget owns repair.
+    unlinked = InvestigationUpdate.model_json_schema()
+    fields = unlinked["properties"]
+    fields["assessment"]["enum"] = ["NO_GAIN" if had_success else "START"]
+    fields["source_call_id"] = {"type": "null"}
+    schema = unlinked
+    if sources:
+        linked = InvestigationUpdate.model_json_schema()
+        fields = linked["properties"]
+        fields["assessment"]["enum"] = ["ADVANCED"]
+        fields["source_call_id"] = {"type": "string", "enum": list(sources)}
+        schema = {"anyOf": [linked, unlinked]}
     return create_model(
         f"Investigate{contract.__name__}",
         __base__=contract,
-        investigation=(InvestigationUpdate, ...),
+        investigation=(Annotated[InvestigationUpdate, WithJsonSchema(schema)], ...),
     )
 
 
@@ -756,17 +771,19 @@ class WorkInvestigation:
                 else "Finish using only verified observations or ask for clarification."
             )
             if self.goal_reads and tools:
+                sources = tuple(sorted(self.latest_sources))
                 tools = tuple(
                     ToolSchema(
                         reference=t.reference,
                         description=t.description,
-                        input_contract=_goal_input(t.input_contract),
+                        input_contract=_goal_input(t.input_contract, self.had_success, sources),
                     )
                     for t in tools
                     if t.input_contract is not None
                 )
                 guidance += (
                     " For each read, give the unresolved question and expected_gain. "
+                    "Assess the previous group across all tools, even when switching tools. "
                     + self._assessment_guidance()
                     + " New rows alone are insufficient. "
                     "Finish if further reads would not change the answer."

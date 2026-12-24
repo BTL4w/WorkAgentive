@@ -1096,6 +1096,11 @@ async def test_goal_reads_soft_limit_and_verified_extension(scenario: str) -> No
     else:
         assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
         assert result.tool_calls_used == {"limited": 20, "progress": 22, "full": 23}[scenario]
+        output = WorkIntelligenceOutput.model_validate(result.typed_output)
+        expected = reads.records.tasks[:9] if scenario == "limited" else reads.records.tasks
+        assert {r.resource_id for r in output.evidence if r.resource_type == "RISK_CONTEXT"} == {
+            t.resource_id for t in expected
+        }
         assert result.model_attempts_used == len(steps) + 1
         assert not model.step_requests[-1].tools
     assert all("investigation" not in read.typed_input for read in reads.requests)
@@ -1720,3 +1725,67 @@ async def test_work_set_after_project_investigation_stalls(
     assert {row.evidence_id for row in output.evidence} == set(reads.delivered)
     assert len(output.evidence) == (24 if scenario == "no_gain" else 23)
     assert result.evidence == tuple(context_reference(row, reads.actor) for row in output.evidence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [False, True])
+async def test_goal_reads_switch_to_risk_uses_current_batch_sources(denied: bool) -> None:
+    """Replay the invalid START on transition to Risk in live run 48441fdb."""
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    tasks, blockers, risk = "work__read_project_tasks", "work__read_project_blockers", "risk__read"
+    first = [goal_call(t, t, project, None, "START") for t in (tasks, blockers)]
+    target = {"task_reference": str(reads.records.tasks[0].resource_id)}
+    steps: list[dict[str, object]] = [{"tool_calls": first}]
+    if denied:
+        # Project ALL already covers this narrower query. No new source is created.
+        steps.append(
+            {"tool_call": goal_call(blockers, "covered", {**project, "status": "OPEN"}, "R1.2")}
+        )
+    steps.extend(
+        [
+            {"tool_call": goal_call(risk, "bad", target, None, "START")},
+            {
+                "tool_call": goal_call(
+                    risk,
+                    "retry",
+                    target,
+                    None if denied else "R1.1",
+                    "NO_GAIN" if denied else "ADVANCED",
+                )
+            },
+            final(tasks, blockers, risk),
+        ]
+    )
+    model = gateway(*steps)
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+    assert len(reads.requests) == result.tool_calls_used == 4
+    assert reads.requests[2].call_id == str(uuid5(loop.run_id, "retry"))
+    assert all("investigation" not in req.typed_input for req in reads.requests)
+    assert "WORK_SOURCE_INVALID" in str(model.step_requests[-2].items)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert [row.resource_id for row in output.evidence if row.resource_type == "RISK_CONTEXT"] == [
+        reads.records.tasks[0].resource_id
+    ]
+
+    def options(step: int) -> dict[str, object]:
+        schema = next(t for t in model.step_requests[step].tools if t.wire_name == risk)
+        params = cast(dict[str, Any], schema.parameters)
+        update = params["properties"]["investigation"]
+        pairs: dict[str, object] = {}
+        for branch in update.get("anyOf", [update]):
+            fields = branch["properties"]
+            (assessment,) = fields["assessment"]["enum"]
+            pairs[assessment] = fields["source_call_id"]
+        return pairs
+
+    null = {"type": "null"}
+    assert options(0) == {"START": null}
+    after_read = {"ADVANCED": {"type": "string", "enum": ["R1.1", "R1.2"]}, "NO_GAIN": null}
+    assert options(1) == after_read
+    assert options(-3) == options(-2) == ({"NO_GAIN": null} if denied else after_read)
+    assert options(-1) == {
+        "ADVANCED": {"type": "string", "enum": ["R3.1" if denied else "R2.1"]},
+        "NO_GAIN": null,
+    }
