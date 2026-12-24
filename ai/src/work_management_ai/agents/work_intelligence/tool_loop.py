@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
@@ -179,6 +180,37 @@ def _goal_input(
         __base__=contract,
         investigation=(Annotated[InvestigationUpdate, WithJsonSchema(schema)], ...),
     )
+
+
+_UUID_TOKEN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
+
+
+def _work_brief_view(handoff: AgentHandoffV2) -> dict[str, JsonValue]:
+    """Hide copied binding UUIDs in the prompt only. Never translate tool arguments."""
+    brief = handoff.brief.model_dump(mode="json")
+    if handoff.target_agent_version != GOAL_WORK_VERSION:
+        return brief
+    refs = handoff.context_references
+    resources = {ref.resource_id for ref in refs}
+    paths: dict[str, str] = {}
+    for index, ref in enumerate(refs):
+        if ref.reference_id in resources:
+            continue
+        key = str(ref.reference_id)
+        paths[key] = (
+            "[ambiguous reference]" if key in paths else f"context_references[{index}].resource_id"
+        )
+    if not paths:
+        return brief
+
+    # Only exact UUID tokens from this handoff, never names or arbitrary user IDs.
+    def project(text: str) -> str:
+        return _UUID_TOKEN.sub(lambda m: paths.get(m.group().lower(), m.group()), text)
+
+    brief["objective"] = project(handoff.brief.objective)
+    brief["expected_result"] = project(handoff.brief.expected_result)
+    brief["constraints"] = [project(item) for item in handoff.brief.constraints]
+    return brief
 
 
 def _read_arguments(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -471,7 +503,7 @@ class WorkInvestigation:
         # Only the runtime needs source bindings. The specialist needs target IDs
         # and versions for follow-up reads, never a second copy of the Work rows.
         set_ref = self.handoff.evidence_set_ref
-        fields = {"resource_type", "resource_id", "version"} if set_ref else None
+        fields = {"resource_type", "resource_id", "version"} if self.goal_reads or set_ref else None
         self.prompt = (
             ToolItem(
                 kind="message",
@@ -487,7 +519,7 @@ class WorkInvestigation:
                 role="user",
                 content=json.dumps(
                     {
-                        "brief": self.handoff.brief.model_dump(mode="json"),
+                        "brief": _work_brief_view(self.handoff),
                         "locale": self.handoff.locale,
                         **({"evidence_set_ref": str(set_ref)} if set_ref else {}),
                         "context_references": [
@@ -1344,8 +1376,9 @@ class WorkInvestigation:
         if self.goal_reads and isinstance(observation.content, dict):
             tool = self.declarations[call.name].reference
             rejected = observation.content.get("status") == "REJECTED"
-            target = call.arguments.get("task_id")
-            if rejected or (self.handoff.evidence_set_ref and target is not None):
+            if rejected or (self.handoff.evidence_set_ref and "task_id" in call.arguments):
+                keys = ("project_id", "task_id", "reference", "task_reference", "scope_id")
+                target = next((call.arguments[k] for k in keys if k in call.arguments), None)
                 refs = self.handoff.context_references
                 # Log only runtime codes and counts, never arguments or suggested IDs.
                 logging.getLogger(__name__).info(

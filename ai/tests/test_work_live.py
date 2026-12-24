@@ -1834,3 +1834,90 @@ async def test_set_summary_distinguishes_full_project_from_two_unread_graph_page
     )
     assert len(view["work_coverage"]["graph_continuations"]) == 2
     assert "visible_project_paths" in view["work_coverage"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", [True, False], ids=["search_tasks", "read_resource"])
+async def test_direct_work_project_exposes_resource_only_and_rechecks_retry(
+    search: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="work_management_ai.agents.work_intelligence.tool_loop")
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    ref = reads.project_ref
+    assert ref.reference_id != ref.resource_id
+    other = uuid4()
+    brief = loop.handoff.brief.model_copy(
+        update={
+            "objective": f"Inspect project {ref.reference_id} for task {other}",
+            "constraints": (f"Only {str(ref.reference_id).upper()}",),
+            "expected_result": f"Status ({ref.reference_id}) for {ref.resource_id}",
+        }
+    )
+    loop.handoff = loop.handoff.model_copy(update={"brief": brief})
+    tool = "work__search_tasks" if search else "work__read_resource"
+    field = "project_id" if search else "reference"
+
+    def request(call_id: str, identifier: str) -> dict[str, object]:
+        args = {"title": "sandbox"} if search else {"resource_type": "PROJECT"}
+        args[field] = identifier
+        return {"tool_call": goal_call(tool, call_id, args, None, "START")}
+
+    model = gateway(
+        request("binding", str(ref.reference_id)),
+        request("corrected", str(ref.resource_id)),
+        final(tool),
+    )
+    result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED
+    context = json.loads(str(loop.prompt[1].content))
+    assert "evidence_set_ref" not in context
+    assert context["brief"] == {
+        "objective": f"Inspect project context_references[0].resource_id for task {other}",
+        "constraints": ["Only context_references[0].resource_id"],
+        "expected_result": f"Status (context_references[0].resource_id) for {ref.resource_id}",
+    }
+    assert str(ref.reference_id) in loop.handoff.brief.objective
+    assert context["context_references"] == [
+        {
+            "resource_type": ref.resource_type,
+            "resource_id": str(ref.resource_id),
+            "version": ref.version,
+        }
+    ]
+    assert loop.handoff.context_references == (ref,)
+    assert all(str(ref.reference_id) not in str(step.items) for step in model.step_requests)
+    feedback = next(i.content for i in model.step_requests[1].items if i.call_id == "binding")
+    assert feedback == {"status": "REJECTED", "safe_code": "WORK_CONTEXT_CHANGED"}
+    assert [r.typed_input[field] for r in reads.requests] == [str(ref.resource_id)]
+    events = [m for m in caplog.messages if m.startswith(f"Work read run={loop.run_id} ")]
+    assert len(events) == 1
+    assert "code=WORK_CONTEXT_CHANGED reference_matches=1 resource_matches=0" in events[0]
+    assert str(ref.resource_id) not in events[0] and str(ref.reference_id) not in events[0]
+
+
+def test_work_brief_projection_never_resolves_ambiguous_or_unrelated_ids() -> None:
+    from work_management_ai.agents.work_intelligence.tool_loop import (
+        _work_brief_view,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    ref = reads.project_ref
+    second = ref.model_copy(update={"reference_id": uuid4(), "resource_id": uuid4()})
+    duplicate = ref.model_copy(update={"resource_id": uuid4()})
+    collision = ref.model_copy(update={"reference_id": ref.resource_id})
+    brief = loop.handoff.brief.model_copy(
+        update={
+            "objective": f"{ref.reference_id} / {second.reference_id} / {ref.resource_id}",
+            "constraints": (f"prefix{second.reference_id}suffix",),
+        }
+    )
+    handoff = loop.handoff.model_copy(
+        update={"brief": brief, "context_references": (ref, second, duplicate, collision)}
+    )
+    view = _work_brief_view(handoff)
+    assert view["objective"] == (
+        f"[ambiguous reference] / context_references[1].resource_id / {ref.resource_id}"
+    )
+    assert view["constraints"] == list(brief.constraints)
+    legacy = handoff.model_copy(update={"target_agent_version": "1.6.0"})
+    assert _work_brief_view(legacy) == brief.model_dump(mode="json")
