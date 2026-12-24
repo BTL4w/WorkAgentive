@@ -4078,8 +4078,12 @@ async def test_final_request_preserves_markdown_or_normalizes_answer(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", ["root", "total"])
 @pytest.mark.parametrize("outcome", ["valid", "repaired", "invalid"])
-async def test_v16_reserves_final_repair_after_investigation(bound: str, outcome: str) -> None:
+async def test_v16_reserves_final_repair_after_investigation(
+    bound: str, outcome: str, caplog: pytest.LogCaptureFixture
+) -> None:
     from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+
+    caplog.set_level("INFO", logger="work_management_ai.agents.orchestrator.runner")
 
     async def work(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
         # Match a late Work result, with two requests left in the limiting pool.
@@ -4106,7 +4110,11 @@ async def test_v16_reserves_final_repair_after_investigation(bound: str, outcome
     assert first.tools and len(finals) == (1 if outcome == "valid" else 2)
     assert all(not req.tools and "Only task status is known" in str(req.items) for req in finals)
     assert budget.handoffs == 1
-    assert "private-output" not in str(finals) + str(result.output)
+    assert "private-output" not in str(finals) + str(result.output) + caplog.text
+    assert ("final_only=True cause=tool_markup repair=True" in caplog.text) == (outcome != "valid")
+    assert ("final_only=True cause=tool_markup repair=False" in caplog.text) == (
+        outcome == "invalid"
+    )
     if outcome != "valid":
         assert "Tool markup in visible text was rejected" in str(finals[-1].items)
     if outcome == "invalid":

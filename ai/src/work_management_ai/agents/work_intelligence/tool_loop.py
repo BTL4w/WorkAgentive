@@ -1238,14 +1238,29 @@ class WorkInvestigation:
                     expected = "NO_GAIN" if self.had_success else "START"
                     valid = update.assessment == expected and update.source_call_id is None
                 if not valid:
+                    logging.getLogger(__name__).info(
+                        "Work batch rejected run=%s step=%d code=WORK_SOURCE_INVALID "
+                        "proposed=%d dispatched=0",
+                        self.run_id,
+                        self.attempts,
+                        len(calls),
+                    )
                     # A corrected read still needs a separate final model step.
                     if self.attempts + 1 >= self.max_steps:
                         raise SpecialistLoopStop("WORK_SOURCE_INVALID")
                     return ReadBatchRepair("WORK_SOURCE_INVALID")
             if self.batches and (not advanced or not self.progress):
-                if self.unproductive + 1 >= self.policy.stall_limit:
-                    raise SpecialistLoopStop("NO_PROGRESS")
-                if self.calls + self._verification_slots() >= self.policy.initial:
+                if (
+                    self.unproductive + 1 >= self.policy.stall_limit
+                    or self.calls + self._verification_slots() >= self.policy.initial
+                ):
+                    logging.getLogger(__name__).info(
+                        "Work batch rejected run=%s step=%d code=NO_PROGRESS "
+                        "proposed=%d dispatched=0",
+                        self.run_id,
+                        self.attempts,
+                        len(calls),
+                    )
                     raise SpecialistLoopStop("NO_PROGRESS")
                 self.progress = False
         return ReadBatchBudget(
@@ -1308,6 +1323,28 @@ class WorkInvestigation:
         )
 
     async def execute_tool(self, call: ToolCall) -> ToolObservation:
+        observation = await self._execute_read(call)
+        if self.goal_reads and isinstance(observation.content, dict):
+            tool = self.declarations[call.name].reference
+            rejected = observation.content.get("status") == "REJECTED"
+            target = call.arguments.get("task_id")
+            if rejected or (self.handoff.evidence_set_ref and target is not None):
+                refs = self.handoff.context_references
+                # Log only runtime codes and counts, never arguments or suggested IDs.
+                logging.getLogger(__name__).info(
+                    "Work read run=%s step=%d tool=%s set=%s code=%s "
+                    "reference_matches=%d resource_matches=%d",
+                    self.run_id,
+                    self.attempts,
+                    tool,
+                    self.handoff.evidence_set_ref is not None,
+                    observation.content.get("safe_code", observation.content["status"]),
+                    sum(str(ref.reference_id) == target for ref in refs),
+                    sum(str(ref.resource_id) == target for ref in refs),
+                )
+        return observation
+
+    async def _execute_read(self, call: ToolCall) -> ToolObservation:
         if call.call_id in self.excess_calls:
             return ToolObservation(
                 content={"status": "REJECTED", "safe_code": "WORK_TOOL_BUDGET_EXHAUSTED"},

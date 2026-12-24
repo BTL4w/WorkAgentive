@@ -1573,7 +1573,8 @@ async def test_work_set_prompt_uses_target_ids_without_private_bindings() -> Non
 @pytest.mark.parametrize(
     "scenario", ["graph", "blockers", "unknown", "wrong_kind", "ambiguous", "legacy", "stale"]
 )
-async def test_work_set_task_id_repair(scenario: str) -> None:
+async def test_work_set_task_id_repair(scenario: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="work_management_ai.agents.work_intelligence.tool_loop")
     first, reads = checkout(resource="agent.v1_7.yaml")
     project = {"project_id": str(reads.project_ref.resource_id)}
     tools = ("work__read_project_tasks", "work__read_project_blockers")
@@ -1616,6 +1617,17 @@ async def test_work_set_task_id_repair(scenario: str) -> None:
     if scenario == "stale":
         assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not reads.requests
         return
+    events = [m for m in caplog.messages if m.startswith(f"Work read run={loop.run_id} ")]
+    assert len(events) == (2 if retry else 1)
+    for identifier in (proposed, task.resource_id, task.reference_id, handoff.evidence_set_ref):
+        assert str(identifier) not in str(events)
+    assert "expected_gain" not in str(events)
+    if retry:
+        assert "code=WORK_TASK_ID_REQUIRED reference_matches=1 resource_matches=0" in events[0]
+        assert "code=SUCCEEDED reference_matches=0 resource_matches=1" in events[1]
+        assert any("proposed=1 new=1 charged=0" in m for m in caplog.messages)
+    else:
+        assert "code=WORK_CONTEXT_CHANGED" in events[0]
     items = model.step_requests[1].items
     feedback = next(i.content for i in items if i.kind == "tool_result" and i.call_id == "bad")
     assert all(not i.call.arguments for i in items if i.call)
@@ -1638,7 +1650,10 @@ async def test_work_set_task_id_repair(scenario: str) -> None:
 @pytest.mark.parametrize(
     "scenario", ["complete", "no_gain", "missing_page", "filtered", "revoked", "no_fit"]
 )
-async def test_work_set_after_project_investigation_stalls(scenario: str) -> None:
+async def test_work_set_after_project_investigation_stalls(
+    scenario: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="work_management_ai.agents.work_intelligence.tool_loop")
     loop, reads = checkout(resource="agent.v1_7.yaml")
     project = {"project_id": str(reads.project_ref.resource_id)}
     tasks = "work__read_project_tasks"
@@ -1682,6 +1697,8 @@ async def test_work_set_after_project_investigation_stalls(scenario: str) -> Non
         ),
     ):
         result = await loop.run(model)
+    if scenario == "no_gain":
+        assert "code=NO_PROGRESS proposed=1 dispatched=0" in caplog.text
     expected_calls = 4 if scenario == "no_gain" else 3
     assert result.tool_calls_used == len(reads.requests) == expected_calls
     assert result.model_attempts_used == len(model.step_requests) == 3

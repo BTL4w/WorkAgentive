@@ -85,3 +85,14 @@ Kiểm thử dùng model giả lập với số dư 2/8 lượt gốc hoặc 2/2
 ```bash
 (cd ai && uv run --locked python -m pytest -q src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py tests/runtime/test_delegate_agent_v2.py tests/runtime/test_tool_loop_budget.py tests/test_openai_tool_gateway.py -m "not live_provider")
 ```
+
+## T6.2.1d · Chẩn đoán lượt đọc và sửa đầu ra
+
+Ở mức INFO, ghép sự kiện của Work theo `run` của agent con và `step`. Đối chiếu với `agent_runs.orchestration_run_id` để tìm lượt Orchestrator tương ứng.
+
+- `Work read batch` ghi số đề xuất, số lệnh mới sau loại trùng và số lượt thực thi tính vào ngân sách (`charged`). Đọc đã thực thi vẫn có thể thất bại.
+- `Work batch rejected` ghi mã `WORK_SOURCE_INVALID` hoặc `NO_PROGRESS`, số đề xuất sau loại trùng và `dispatched=0`. Kiểm tra này diễn ra trước khi chạy từng lệnh.
+- `Work read` ghi mã cho lệnh bị từ chối và kết quả của lệnh có `task_id` khi bàn giao bằng tập. `reference_matches` và `resource_matches` đếm số tham chiếu trong bàn giao khớp với `task_id` theo từng loại ID. Hai số bằng 0 khi lệnh không dùng trường này. Chúng không xác nhận quyền truy cập.
+- `Orchestrator output rejected` ghi lượt model, mã lỗi, việc còn công cụ hay không và quyết định cho phép sửa. `repair=True` không bảo đảm lần sửa đã chạy hoặc thành công. Đối chiếu với sổ ngân sách và trạng thái cuối.
+
+Không ghi đối số, ID đích, nội dung model hoặc dữ liệu nghiệp vụ vào các sự kiện này. Đối chiếu số task Risk đọc thành công và số task có trong kết quả đã bàn giao theo ID task phân biệt. Một task có thể được đọc nhiều lần để xác minh và một lượt đọc thành công chưa đủ để kết luận điểm còn hiệu lực.

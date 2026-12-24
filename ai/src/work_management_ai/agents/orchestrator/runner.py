@@ -1374,7 +1374,16 @@ class _GraphHandlers:
                 self._run.tool_repair_items = error.items
             else:
                 self._run.tool_repair_items = ()
-            if await self._can_repair(state, error.content_error or code):
+            repair = await self._can_repair(state, error.content_error or code)
+            logging.getLogger(__name__).info(
+                "Orchestrator output rejected run_id=%s step=%d final_only=%s cause=%s repair=%s",
+                self._run.scope.orchestration_run_id,
+                step,
+                not req.tools,
+                error.content_error or code,
+                repair,
+            )
+            if repair:
                 return {
                     "step": step,
                     "repair_attempts": state["repair_attempts"] + 1,
