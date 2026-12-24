@@ -73,9 +73,11 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     ORCHESTRATOR_TOOL_LOOP_EVALUATORS,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    GROUNDED_PROMPT_VERSION,
     INVESTIGATION_PROMPT_VERSION,
     PROMPT_VERSION,
     SUPPORTED_PROMPT_VERSIONS,
+    WORK_PROJECTION_VERSIONS,
 )
 from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
@@ -338,7 +340,7 @@ class DriverAdmission:
         """Limit measurement to admitted investigation runs on the configured model."""
         settings = self._settings
         if (
-            pin.prompt_version != INVESTIGATION_PROMPT_VERSION
+            pin.prompt_version not in WORK_PROJECTION_VERSIONS
             or settings.ai_provider != pin.model_provider
             or settings.ai_model != pin.model_ref
             or not isinstance(gateway, ChatCompletionsToolGateway)
@@ -377,13 +379,15 @@ class DriverAdmission:
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
         release = None
+        if prompt_version == GROUNDED_PROMPT_VERSION and release_id != WORK_GOAL_RELEASE:
+            raise SessionError("DRIVER_PIN_MISMATCH")
         if release_id is not None:
             if (
                 (
                     release_id not in (WORK_LIVE_RELEASE, WORK_ADAPTIVE_RELEASE, WORK_GOAL_RELEASE)
                     and self._settings.environment != "test"
                 )
-                or prompt_version != INVESTIGATION_PROMPT_VERSION
+                or prompt_version not in WORK_PROJECTION_VERSIONS
                 or investigation_work
                 or any(
                     agent_id == AgentId.WORK_INTELLIGENCE for agent_id, _ in previous_specialists
@@ -518,7 +522,11 @@ class DriverAdmission:
                 approved_release(release_id).check_policy(actor, policy)
                 return self._pin(
                     planning_version=planning_version,
-                    prompt_version=INVESTIGATION_PROMPT_VERSION,
+                    prompt_version=(
+                        GROUNDED_PROMPT_VERSION
+                        if release_id == WORK_GOAL_RELEASE and not self._demo_release_id
+                        else INVESTIGATION_PROMPT_VERSION
+                    ),
                     release_id=release_id,
                 )
             except SessionError:

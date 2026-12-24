@@ -714,6 +714,19 @@ def test_adaptive_work_only_on_explicit_policy(
         and selected.skill_release
         and (WORK_GOAL_PIN if goal else WORK_ADAPTIVE_PIN) in selected.specialist_versions
     )
+    assert selected.prompt_version == (
+        "orchestrator-tool-loop.v17" if goal else "orchestrator-tool-loop.v16"
+    )
+    if not goal:
+        with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+            admission.resolve_saved(
+                selected.model_copy(update={"prompt_version": "orchestrator-tool-loop.v17"})
+            )
+    previous = selected.model_copy(update={"prompt_version": "orchestrator-tool-loop.v16"})
+    assert (
+        admission.select(actor, verified_action=False, continuation_source=previous, policy=policy)
+        == previous
+    )
     for disabled in (
         None,
         replace(policy, admit_new=False),

@@ -14,8 +14,10 @@ PREVIOUS_PROMPT_VERSION = "orchestrator-tool-loop.v11"
 PROMPT_VERSION = "orchestrator-tool-loop.v13"
 SCOPED_PROMPT_VERSION = "orchestrator-tool-loop.v15"
 INVESTIGATION_PROMPT_VERSION = "orchestrator-tool-loop.v16"
+GROUNDED_PROMPT_VERSION = "orchestrator-tool-loop.v17"
+WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, GROUNDED_PROMPT_VERSION))
 INVESTIGATION_VERSIONS = frozenset(
-    ("orchestrator-tool-loop.v14", SCOPED_PROMPT_VERSION, INVESTIGATION_PROMPT_VERSION)
+    ("orchestrator-tool-loop.v14", SCOPED_PROMPT_VERSION, *WORK_PROJECTION_VERSIONS)
 )
 SUPPORTED_PROMPT_VERSIONS = frozenset(
     (
@@ -135,7 +137,7 @@ def specialist_overview(
     specialists: tuple[tuple[AgentId, str], ...], prompt_version: str
 ) -> tuple[tuple[AgentId, str], ...]:
     """Describe the target granularity without changing the authorized catalog."""
-    if prompt_version not in (SCOPED_PROMPT_VERSION, INVESTIGATION_PROMPT_VERSION):
+    if prompt_version not in (SCOPED_PROMPT_VERSION, *WORK_PROJECTION_VERSIONS):
         return specialists
     boundaries = {
         AgentId.WORK_INTELLIGENCE: (
@@ -190,7 +192,7 @@ def build_conversation_prompt(
                 f"Shared tool calls left: {remaining.total_tool_calls}. "
                 f"Handoffs left: {remaining.handoffs}."
             )
-    if prompt_version == INVESTIGATION_PROMPT_VERSION:
+    if prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 
 work_coverage applies to this call only. Read numbers index read_coverage from 1.
@@ -243,6 +245,28 @@ earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass
 the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
+    if prompt_version == GROUNDED_PROMPT_VERSION:
+        rules += """
+
+For per-task scores, reconcile visible_task_risk with each task. For unchecked
+tasks, pass their reference_ids to Work if affordable or explicitly report them
+as unchecked. A failed read, stale, pending or unavailable result cannot establish
+that no assessment exists. Report absence only with explicit evidence.
+Treat tentative delays as scenarios. Compare prerequisite availability to the
+target under unchanged requirements. Explain tradeoffs and what can proceed.
+Estimated effort is not remaining duration. Without a resource schedule, never
+derive a launch date or day-for-day slip from hours, deadlines or graph length.
+Keep advice separate from changes. Claim execution only with a confirmed receipt.
+Where direct_successors is present, it lists every direct edge by source title
+in the visible graph, including completed work. Follow only those arrows.
+For each target, restrict all-path claims to its on_every_root_path list.
+Paths count routes only. Every join requires ALL inputs together (AND).
+Even a route that skips a task cannot waive it as a prerequisite.
+Report downstream risk as conditional. Only attribute actual delays or stopped
+work to a cause documented for that task.
+Cross-check headline, tables and conclusions against counts, branches, direct
+edges and completed pages. Express facts, assumptions, inferences and proposals
+in business language without internal field names, codes or IDs."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"

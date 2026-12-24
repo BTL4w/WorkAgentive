@@ -71,6 +71,25 @@ describe("SafeErrorBlock", () => {
     expect(alert).not.toHaveTextContent(/WORK_VIEW|assistant.errors|Choose a milestone/);
   });
 
+  it.each([
+    ["vi", "BUDGET_EXHAUSTED", "Hãy hỏi về một công việc hoặc một mốc cụ thể"],
+    ["en", "BUDGET_EXHAUSTED", "Ask about one task or milestone"],
+    ["vi", "MODEL_UNAVAILABLE", "Hãy thử lại sau"],
+    ["en", "MODEL_UNAVAILABLE", "Try again later"],
+    ["vi", "MODEL_INVALID_OUTPUT", "Hãy chia câu hỏi thành từng phần"],
+    ["en", "MODEL_INVALID_OUTPUT", "Try asking one part at a time"],
+    ["en", "CONTEXT_REVOKED", "The request could not be completed"],
+    ["vi", "PERMISSION_DENIED", "Không thể hoàn tất yêu cầu lúc này"],
+    ["en", "UNKNOWN_ERROR", "The request could not be completed"],
+  ] as const)("shows only local guidance for %s / %s", (locale, code, guidance) => {
+    const saved = { ...block, code, manual_fallback: "internal payload" };
+    renderWithAppProviders(<SafeErrorBlock block={saved} />, locale);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(guidance);
+    expect(alert).not.toHaveTextContent(code);
+    expect(alert).not.toHaveTextContent("internal payload");
+  });
+
   it("keeps oversized result details out of the alert", () => {
     renderWithAppProviders(<SafeErrorBlock block={{ ...block, manual_fallback: "internal payload" }} />);
     expect(screen.getByRole("alert")).not.toHaveTextContent("internal payload");

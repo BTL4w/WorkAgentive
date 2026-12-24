@@ -760,7 +760,7 @@
     "teamDecision": { "title": "Team recommendation result", "APPROVE": "Team approved", "REJECT": "Team rejected" },
     "assignmentResult": { "title": "Task assignment result", "success": "Task assigned · v{version}", "warnings": { "CAPACITY_EXCEEDED": "Workload exceeds known capacity", "CAPACITY_UNKNOWN": "Capacity data is incomplete", "UNKNOWN": "A warning needs review" } },
     "unavailable": { "title": "Capability unavailable", "dailyUpdate": "Daily Update is not available in the current phase.", "default": "This capability is not available in the current phase." },
-    "error": { "title": "Unable to complete request", "safe": "The request could not be completed. Internal details are not displayed.", "outputLimit": "The investigation returned too much information for one reply. Choose a milestone or a group of tasks to examine.", "manual": "Continue manually", "reference": "Reference: {requestId}" }
+    "error": { "title": "Unable to complete request", "safe": "The request could not be completed. Internal details are not displayed.", "outputLimit": "The investigation returned too much information for one reply. Choose a milestone or a group of tasks to examine.", "budget": "This turn reached its processing limit before an answer was ready. Ask about one task or milestone.", "unavailable": "The assistant is temporarily unavailable. Try again later.", "synthesis": "The assistant could not put together an answer. Try asking one part at a time.", "manual": "Continue manually", "reference": "Reference: {requestId}" }
   },
   "planning": {
     "live": {

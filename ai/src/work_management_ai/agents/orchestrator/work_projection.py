@@ -68,6 +68,8 @@ def _project_paths(
     edges: list[tuple[str, str]],
     organization: UUID,
     statuses: dict[str, str],
+    *,
+    grounded: bool,
 ) -> dict[str, JsonValue]:
     """Summarize one complete visible DAG only. Avoid exponential path enumeration."""
     graph = [r for r in reads if r.tool == "work.read_project_dependencies"]
@@ -101,6 +103,13 @@ def _project_paths(
     via: dict[str, Counter[str]] = {}
     longest: dict[str, tuple[str, ...]] = {}
     joins: list[JsonValue] = []
+
+    def common_ancestors(node: str) -> list[JsonValue]:
+        paths = via[node]
+        return list[JsonValue](
+            sorted(titles[p] for p in paths if p != node and paths[p] == paths[node])
+        )
+
     for node in order:
         incoming = parents[node]
         paths: Counter[str] = Counter()
@@ -118,9 +127,8 @@ def _project_paths(
                 {
                     "target": titles[node],
                     "root_path_count": total,
-                    "on_every_root_path": list[JsonValue](
-                        sorted(titles[p] for p in paths if p != node and paths[p] == total)
-                    ),
+                    **({"completion_rule": "ALL_PREDECESSORS_REQUIRED"} if grounded else {}),
+                    "on_every_root_path": common_ancestors(node),
                     "required_predecessors": list[JsonValue](sorted(titles[p] for p in incoming)),
                     "ancestors_bypassed_by_some_paths": list[JsonValue](
                         sorted(titles[p] for p in paths if paths[p] < total)
@@ -136,17 +144,37 @@ def _project_paths(
         return {}
     # Include targets downstream of joins as well. Drop only this optional
     # detail if the model view would exceed the graph summary budget.
-    routes: list[JsonValue] = [
-        {
+    routes: list[JsonValue] = []
+    labeled: list[JsonValue] = []
+    for node in order:
+        if via[node][node] <= 1:
+            continue
+        route: dict[str, JsonValue] = {
             "target": titles[node],
             "total": via[node][node],
             "paths_via_ancestor": {titles[p]: via[node][p] for p in sorted(via[node]) if p != node},
         }
-        for node in order
-        if via[node][node] > 1
-    ]
-    if routes and len(json.dumps({**summary, "root_paths": routes}, ensure_ascii=False)) <= 4000:
-        summary["root_paths"] = routes
+        routes.append(route)
+        if grounded:
+            # Even a single-parent target downstream of a join can have several paths.
+            labeled.append({**route, "on_every_root_path": common_ancestors(node)})
+    for detail in (labeled, routes):
+        if (
+            detail
+            and len(json.dumps({**summary, "root_paths": detail}, ensure_ascii=False)) <= 4000
+        ):
+            summary["root_paths"] = detail
+            break
+    if grounded:
+        # Group labels once per source so compaction can keep the actual arrows.
+        children: dict[str, set[str]] = {title: set() for title in titles.values()}
+        for start, end in edges:
+            children[titles[start]].add(titles[end])
+        direct_successors: dict[str, JsonValue] = {
+            title: list[JsonValue](sorted(names)) for title, names in children.items()
+        }
+        if len(json.dumps(direct_successors, ensure_ascii=False).encode()) <= 1024:
+            summary["direct_successors"] = direct_successors
     if parents.keys() <= statuses.keys():
         # A shared ancestor reached through multiple branches counts only once.
         unfinished = {node for node in parents if statuses[node] != "DONE"}
@@ -347,7 +375,8 @@ def _compact_risk(output: dict[str, JsonValue]) -> dict[str, JsonValue]:
 class WorkEvidenceProjection:
     """Rebuild from ordered, retained tool pairs on every history projection."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, grounded: bool = False) -> None:
+        self._grounded = grounded
         self._compactable: dict[str, tuple[EvidenceItem, ...]] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
@@ -385,7 +414,7 @@ class WorkEvidenceProjection:
         self, items: tuple[ToolItem, ...], limit: int | None
     ) -> tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]:
         """Try representation-only compaction first, then rebuild from retained rows."""
-        fresh = WorkEvidenceProjection()
+        fresh = WorkEvidenceProjection(grounded=self._grounded)
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
         pinned: set[str] = set()
@@ -639,8 +668,14 @@ class WorkEvidenceProjection:
                 summary = _page_summary(
                     reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
                 )
-                if paths := _project_paths(reads, tasks, edges, refs[0].organization_id, statuses):
+                if paths := _project_paths(
+                    reads, tasks, edges, refs[0].organization_id, statuses, grounded=self._grounded
+                ):
                     summary["visible_project_paths"] = paths
+                    if "direct_successors" in paths:
+                        for row in projected:
+                            if isinstance(row, dict):
+                                row.pop("observed_direct_edge", None)
             labeled: list[JsonValue] = []
             blocker_reads: set[str] = set()
             for page in pages:

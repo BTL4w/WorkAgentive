@@ -3865,6 +3865,8 @@ async def test_provider_error_settles_reported_tokens_at_last_request() -> None:
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.stop_reason == "MODEL_UNAVAILABLE"
+    (block,) = result.output.blocks
+    assert block.kind == "safe_error" and block.code == "MODEL_UNAVAILABLE"
     assert len(gateway.step_requests) == 1
     usage = (await orch.budget.remaining(scope)).usage
     assert (usage.input_tokens, usage.output_tokens) == (42, 2)
@@ -3882,11 +3884,15 @@ async def test_rate_limit_at_last_request_does_not_start_another_attempt() -> No
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.stop_reason == "MODEL_RATE_LIMITED"
+    (block,) = result.output.blocks
+    assert block.kind == "safe_error" and block.code == "MODEL_UNAVAILABLE"
     assert len(gateway.step_requests) == 1
 
 
 @pytest.mark.asyncio
-async def test_v16_past_deadline_does_not_reserve_a_final_request(
+@pytest.mark.parametrize("version", ["orchestrator-tool-loop.v16", "orchestrator-tool-loop.v17"])
+async def test_past_deadline_does_not_reserve_a_final_request(
+    version: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     loop = asyncio.get_running_loop()
@@ -3899,11 +3905,13 @@ async def test_v16_past_deadline_does_not_reserve_a_final_request(
     orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(_work_call("status", "Read status"), _answer_fixture("Too late")),
         backends={"delegate_agent@2": _SimpleToolBackend(slow_work)},
-        prompt_version="orchestrator-tool-loop.v16",
+        prompt_version=version,
     )
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     assert result.output.stop_reason == "BUDGET_EXHAUSTED"
+    (block,) = result.output.blocks
+    assert block.kind == "safe_error" and block.code == "BUDGET_EXHAUSTED"
     assert len(gateway.step_requests) == 1
     assert (await orch.budget.remaining(scope)).usage.root_model_requests == 1
 
@@ -4049,6 +4057,8 @@ async def test_last_repair_is_text_only_and_retains_first_error(
         assert result.output.status is OrchestratorStatus.COMPLETED
     else:
         assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+        (block,) = result.output.blocks
+        assert block.kind == "safe_error" and block.code == "MODEL_INVALID_OUTPUT"
         assert "first_output_error=content_shape stop_reason=MODEL_INVALID_OUTPUT" in caplog.text
 
 

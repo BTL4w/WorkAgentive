@@ -520,6 +520,22 @@ def observe_projection(
             work = visible["work"]
             assert work["work_coverage"]["returned_by_type"] == counts
             assert work["work_coverage"]["visible_task_counts"] == coverage["visible_task_counts"]
+            if case == "scores":
+                assert work["work_coverage"]["visible_task_risk"] == {
+                    "tasks": 10,
+                    "ready_with_score": 3,
+                    "checked_without_score": 0,
+                    "unchecked": 7,
+                }
+                tasks = [
+                    row
+                    for row in work["typed_output"]["evidence"]
+                    if row["resource_type"] == "TASK"
+                ]
+                assert (
+                    len({row["reference_id"] for row in tasks if not row["risk_context_in_call"]})
+                    == 7
+                )
             for before, after in zip(
                 results["work"]["typed_output"]["evidence"],
                 work["typed_output"]["evidence"],

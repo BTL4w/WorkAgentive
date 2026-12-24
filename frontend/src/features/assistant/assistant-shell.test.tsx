@@ -101,6 +101,20 @@ describe("AssistantShell", () => {
     vi.unstubAllGlobals();
   });
 
+  it("restores safe guidance from a saved conversation without rendering diagnostics", async () => {
+    const snapshot = proposalSnapshot();
+    const message = { ...snapshot.messages[0], content_blocks: [{
+      kind: "safe_error", code: "BUDGET_EXHAUSTED",
+      message_key: "assistant.errors.budget_exhausted", manual_fallback: "WORK_VIEW",
+    }] };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+      response(String(input) === "/api/v1/ai/conversations"
+        ? { items: [conversation] } : { conversation, messages: [message] }));
+    renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={noEvents} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Hãy hỏi về một công việc");
+    expect(document.body).not.toHaveTextContent(/BUDGET_EXHAUSTED|assistant.errors|WORK_VIEW/);
+  });
+
   it("refreshes the context window progress arc and its tooltip with the conversation snapshot", async () => {
     let usage: { input_tokens: number; output_tokens: number; context_window_tokens: number } | undefined = undefined;
     let poll: (() => void) | undefined;

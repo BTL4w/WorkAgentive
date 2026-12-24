@@ -398,10 +398,14 @@ def test_risk_coverage_is_scoped_to_task_and_version(match: str) -> None:
         "cycle",
         "cross_project",
         "duplicate_title",
+        "large_titles",
         "missing_start",
     ],
 )
-def test_project_paths_require_complete_unambiguous_visible_graph(case: str) -> None:
+@pytest.mark.parametrize("grounded", [False, True])
+def test_project_paths_require_complete_unambiguous_visible_graph(
+    case: str, grounded: bool
+) -> None:
     tenant, project = uuid4(), str(uuid4())
     refs = tuple(
         _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
@@ -412,6 +416,9 @@ def test_project_paths_require_complete_unambiguous_visible_graph(case: str) -> 
     rows = data["evidence"]
     for row, title in zip(rows[:3], "ABC", strict=True):
         row["fields"] = {"title": title, "project_id": project}
+    if case == "large_titles":
+        for row in rows[:3]:
+            row["fields"]["title"] += "ộ" * 100
     if case == "cross_project":
         rows[1]["fields"]["project_id"] = str(uuid4())
     if case == "duplicate_title":
@@ -434,15 +441,21 @@ def test_project_paths_require_complete_unambiguous_visible_graph(case: str) -> 
             "next_page": 2 if case == "pending" else None,
         }
     ]
-    view = cast(dict[str, Any], WorkEvidenceProjection()("read", work, refs))
+    view = cast(dict[str, Any], WorkEvidenceProjection(grounded=grounded)("read", work, refs))
     paths = view["work_coverage"].get("visible_project_paths")
     if case == "complete":
         assert paths and paths["one_longest_path_by_edges"] == ["A", "B", "C"]
+        if grounded:
+            assert paths["direct_successors"] == {"A": ["B"], "B": ["C"], "C": []}
+    elif case == "large_titles":
+        assert paths and "direct_successors" not in paths
+        assert "observed_direct_edge" in view["typed_output"]["evidence"][3]
     else:
         assert paths is None
 
 
-def test_project_path_summary_matches_enumeration_on_small_dags() -> None:
+@pytest.mark.parametrize("grounded", [False, True])
+def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) -> None:
     """Compare with all paths for every nonempty subset of six forward edges."""
     from itertools import combinations
 
@@ -473,7 +486,8 @@ def test_project_path_summary_matches_enumeration_on_small_dags() -> None:
                 "omitted": 0,
             }
         ]
-        view = cast(dict[str, Any], WorkEvidenceProjection()("read", payload, refs))
+        projection = WorkEvidenceProjection(grounded=grounded)
+        view = cast(dict[str, Any], projection("read", payload, refs))
         summary = view["work_coverage"]["visible_project_paths"]
         joins = {j["target"]: j for j in summary["joins"]}
         routes = {r["target"]: r for r in summary.get("root_paths", [])}
@@ -484,10 +498,20 @@ def test_project_path_summary_matches_enumeration_on_small_dags() -> None:
             paths[node] = [path + node for a in incoming for path in paths[a]] or [node]
             if len(incoming) > 1:
                 assert set(joins[node]["required_predecessors"]) == incoming
+                if grounded:
+                    assert joins[node]["completion_rule"] == "ALL_PREDECESSORS_REQUIRED"
+                else:
+                    assert "completion_rule" not in joins[node]
                 common = {a for a in nodes if all(a in path[:-1] for path in paths[node])}
                 assert set(joins[node]["on_every_root_path"]) == common
             if len(paths[node]) > 1:
                 assert routes[node]["total"] == len(paths[node])
+                if grounded:
+                    assert set(routes[node]["on_every_root_path"]) == {
+                        a for a in nodes if all(a in path[:-1] for path in paths[node])
+                    }
+                else:
+                    assert "on_every_root_path" not in routes[node]
                 assert routes[node]["paths_via_ancestor"] == {
                     a: sum(a in path for path in paths[node])
                     for a in set("".join(paths[node])) - {node}

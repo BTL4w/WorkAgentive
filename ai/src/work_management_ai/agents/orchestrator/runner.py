@@ -21,9 +21,10 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
-    INVESTIGATION_PROMPT_VERSION,
+    GROUNDED_PROMPT_VERSION,
     INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
+    WORK_PROJECTION_VERSIONS,
     build_conversation_prompt,
     specialist_overview,
 )
@@ -486,7 +487,7 @@ class OrchestratorRunner:
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
         self.allow_evidence_sets = (
-            allow_evidence_sets and prompt_version == INVESTIGATION_PROMPT_VERSION
+            allow_evidence_sets and prompt_version in WORK_PROJECTION_VERSIONS
         )
         self.prior_read_sink = prior_read_sink
         self.preview_factory = preview_factory
@@ -551,7 +552,7 @@ class OrchestratorRunner:
             )
 
         deadline = None
-        if self.prompt_version == INVESTIGATION_PROMPT_VERSION:
+        if self.prompt_version in WORK_PROJECTION_VERSIONS:
             deadline = started + interval_receipt.seconds_remaining - _SYNTHESIS_SECONDS
         binding = CandidateBudget(
             investigation_deadline=deadline,
@@ -559,7 +560,7 @@ class OrchestratorRunner:
             lease=lease,
             store=self.budget,
             interval_id=interval_id,
-            reserve_final_request=self.prompt_version == INVESTIGATION_PROMPT_VERSION,
+            reserve_final_request=self.prompt_version in WORK_PROJECTION_VERSIONS,
         )
         settle_here = True
         try:
@@ -897,7 +898,7 @@ class _GraphHandlers:
 
         remaining = await self._orch.budget.remaining(self._run.scope)
         available = remaining.available
-        adaptive = self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
+        adaptive = self._orch.prompt_version in WORK_PROJECTION_VERSIONS
         all_specialists = specialists
         if adaptive:
             specialists = tuple(
@@ -1045,8 +1046,10 @@ class _GraphHandlers:
 
         def work_view() -> WorkEvidenceProjection | None:
             return (
-                WorkEvidenceProjection()
-                if self._orch.prompt_version == INVESTIGATION_PROMPT_VERSION
+                WorkEvidenceProjection(
+                    grounded=self._orch.prompt_version == GROUNDED_PROMPT_VERSION
+                )
+                if self._orch.prompt_version in WORK_PROJECTION_VERSIONS
                 else None
             )
 

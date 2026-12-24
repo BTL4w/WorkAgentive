@@ -1,4 +1,6 @@
-"""T3 synthesis regressions against the T0 cases at the v16 projection boundary."""
+"""Checkout synthesis and evidence preservation across the v16 and v17 prompts."""
+
+from typing import Any, cast
 
 import pytest
 from fixtures.checkout_history import CASES, CheckoutTurn, observe_projection
@@ -12,14 +14,15 @@ from work_management_ai.runtime.contracts import AgentId
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [INVESTIGATION_PROMPT_VERSION, "orchestrator-tool-loop.v17"])
 @pytest.mark.parametrize("case", CASES)
-async def test_checkout_history(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_checkout_history(version: str, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     turn = CheckoutTurn(case)
     orch, value, scope, lease, gateway, *_ = make_harness(
         responses=turn.responses(),
         message=turn.message,
         backends=turn.backends,
-        prompt_version=INVESTIGATION_PROMPT_VERSION,
+        prompt_version=version,
         use_packaged_manifest=True,
         specialists=(
             (AgentId.WORK_INTELLIGENCE, "Investigate work."),
@@ -31,12 +34,57 @@ async def test_checkout_history(case: str, monkeypatch: pytest.MonkeyPatch) -> N
     assert isinstance(result, PublishedResponse)
     check()
     assert result.output.stop_reason == "ANSWER_READY"
+    if case == "scores" and version != INVESTIGATION_PROMPT_VERSION:
+        item = next(
+            item
+            for item in gateway.step_requests[-1].items
+            if item.call_id and item.call_id.startswith("work") and item.kind == "tool_result"
+        )
+        compact = cast(dict[str, Any], item.content)
+        graph = compact["work_coverage"]["visible_project_paths"]
+        assert graph["direct_successors"]["Kích hoạt sandbox ngân hàng"] == [
+            "Tích hợp callback thanh toán"
+        ]
+    if case == "work":
+        work = cast(dict[str, Any], gateway.step_requests[-1].items[-1].content)
+        coverage = work["work_coverage"]
+        assert not coverage["unread_next_pages"]
+        paths = coverage["visible_project_paths"]
+        targets = {r["target"]: r for r in paths["root_paths"]}
+        acceptance = targets["Nghiệm thu thanh toán QR"]
+        assert acceptance["total"] == 3
+        assert acceptance["paths_via_ancestor"]["Tích hợp callback thanh toán"] == 2
+        rollout = targets["Triển khai thử tại 5 cửa hàng"]
+        assert "Dựng màn hình quét mã QR" not in rollout["paths_via_ancestor"]
+        if version == INVESTIGATION_PROMPT_VERSION:
+            assert "on_every_root_path" not in rollout
+        else:
+            successors = paths["direct_successors"]
+            assert successors["Kích hoạt sandbox ngân hàng"] == ["Tích hợp callback thanh toán"]
+            assert successors["Dựng màn hình quét mã QR"] == []
+            assert successors["Xuất bảng đối soát theo ngày"] == [
+                "Hiển thị lịch sử thanh toán cho thu ngân"
+            ]
+            assert set(rollout["on_every_root_path"]) == {
+                "Chốt quy tắc ghi nhận giao dịch",
+                "Nghiệm thu thanh toán QR",
+            }
+        impact = {r["task"]: r["successors"] for r in paths["unfinished_reachability"]}
+        assert impact["Kích hoạt sandbox ngân hàng"] == {
+            "direct": 1,
+            "indirect_only": 5,
+            "total": 6,
+        }
+        assert impact["Tích hợp callback thanh toán"] == {
+            "direct": 2,
+            "indirect_only": 3,
+            "total": 5,
+        }
 
 
 @pytest.mark.parametrize("changed", [False, True])
 def test_risk_compaction_requires_exact_explanation_and_keeps_target(changed: bool) -> None:
     from copy import deepcopy
-    from typing import Any, cast
     from uuid import uuid4
 
     from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
