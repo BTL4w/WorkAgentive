@@ -404,3 +404,37 @@ async def test_empty_completion_settles_actual_usage(binding: tuple[CandidateBud
         )
     assert len(store.reservations) == 1
     assert store.settlements == [ModelUsage(42, 0)]
+
+
+@pytest.mark.asyncio
+async def test_observe_attempts_without_new_reservations(binding: tuple[CandidateBudget, Budget]):
+    from work_management_ai.runtime.model_attempts import http_attempt, trace_attempts
+
+    class Monitored(Provider):
+        async def generate_structured[T: BaseModel](
+            self, request: StructuredModelRequest[T]
+        ) -> StructuredModelResponse[T]:
+            with pytest.raises(TimeoutError), http_attempt():
+                raise TimeoutError("private transport error")
+            with http_attempt():
+                return await super().generate_structured(request)
+
+    context, store = binding
+    provider = Monitored()
+    gateway = BudgetedToolLoopGateway(provider)
+    with candidate_budget(context):
+        first = await gateway.generate_structured(request())
+        with trace_attempts() as trace:
+            second = await gateway.generate_structured(request())
+            provider.usage = None
+            await gateway.generate_structured(request())
+        await gateway.generate_structured(request())
+    assert first == second
+    assert len(store.reservations) == len(store.settlements) == len(provider.calls) == 4
+    assert len(trace.operations) == 2
+    known, missing = [trace.operations[r.operation_id].metrics() for r in store.reservations[1:3]]
+    assert known["http_attempts"] == 2 and known["receipts"] == 1
+    assert known["receipt_by_attempt"] == (False, True)
+    assert known["input_tokens"] == 20 and known["output_tokens"] == 4
+    assert missing["input_tokens"] is None and missing["usage_gap"] == "USAGE_UNAVAILABLE"
+    assert store.settlements == [first.usage, first.usage, None, None]

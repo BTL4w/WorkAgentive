@@ -1140,6 +1140,7 @@ async def test_history_diagnostic_boundary(axis: str) -> None:
         assert report.records == 3
         assert "private title" not in report.model_dump_json()
         assert "diagnostics" not in result.model_dump()
+        assert report.scan_limit_exceeded == (axis == "records" and delta == 1)
         if axis == "records" and delta:
             assert report.stage == "scan" and report.current is None
             assert report.records > report.limits.max_records

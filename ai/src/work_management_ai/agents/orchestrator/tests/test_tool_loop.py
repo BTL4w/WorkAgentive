@@ -3862,8 +3862,16 @@ async def test_provider_error_settles_reported_tokens_at_last_request() -> None:
         limits=ToolLoopLimits(root_model_requests=1),
         prompt_version="orchestrator-tool-loop.v16",
     )
+    reports: list[HistoryDiagnostics] = []
+
+    def capture(_: RunScope, report: HistoryDiagnostics) -> None:
+        reports.append(report)
+
+    orch.history_sink = capture
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
+    assert len(reports) == 1 and reports[0].provider_failure == "unavailable"
+    assert "provider error" not in reports[0].model_dump_json()
     assert result.output.stop_reason == "MODEL_UNAVAILABLE"
     (block,) = result.output.blocks
     assert block.kind == "safe_error" and block.code == "MODEL_UNAVAILABLE"

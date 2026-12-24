@@ -43,6 +43,7 @@ from work_management_ai.runtime.contracts import (
     ToolExecutionResult,
     ToolExecutorPort,
 )
+from work_management_ai.runtime.model_attempts import model_attempt
 from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopUsage
 
 
@@ -347,7 +348,10 @@ class BudgetedToolLoopGateway:
         bounded = replace(request, timeout_seconds=seconds)
         try:
             async with asyncio.timeout(seconds):
-                result = await self.gateway.generate_structured(bounded)
+                with model_attempt(receipt.reservation.operation_id) as attempt:
+                    result = await self.gateway.generate_structured(bounded)
+                    if attempt is not None:
+                        attempt.usage = result.usage
         except ModelInvalidOutputError as exc:
             await self._settle(context, receipt, exc.usage)
             raise
@@ -376,7 +380,10 @@ class BudgetedToolLoopGateway:
             async with asyncio.timeout(seconds):
                 if context.before_dispatch is not None:
                     await context.before_dispatch(receipt.reservation.operation_id)
-                result = await self.native.generate_step(bounded)
+                with model_attempt(receipt.reservation.operation_id) as attempt:
+                    result = await self.native.generate_step(bounded)
+                    if attempt is not None:
+                        attempt.usage = result.usage
         except (ModelInvalidOutputError, ModelUnavailableError) as exc:
             await self._settle(context, receipt, exc.usage)
             raise

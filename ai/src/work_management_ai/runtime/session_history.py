@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import perf_counter_ns
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID, uuid5
 
@@ -180,6 +181,18 @@ class HistoryDiagnostics(BaseModel):
     """One projection only. Numeric measurements and closed labels, never payloads or IDs."""
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    policy_version: Literal["projection-v1"] = "projection-v1"
+    scan_limit_exceeded: bool = False
+    provider_failure: Literal["timeout", "rate_limit", "unavailable", "invalid_output"] | None = (
+        None
+    )
+    initial: HistoryCheck | None = None
+    fit_checks: int = 0
+    fit_ns: int = 0
+    reserved_output_tokens: int | None = None
+    margin_tokens: int | None = None
+    visible_work_rows: dict[str, int] = Field(default_factory=dict)
+    omitted_work_rows: dict[str, int] = Field(default_factory=dict)
     limits: HistoryLimits
     records: int
     stage: Literal["scan", "validate", "current", "prior", "dispatch"] = "scan"
@@ -212,6 +225,7 @@ class HistoryDiagnostics(BaseModel):
         preflight: bool = False,
         measure: Callable[[], bool | RequestCapacity] | None = None,
     ) -> HistoryCheck:
+        started = perf_counter_ns()
         reasons: list[FitReason] = []
         if items > self.limits.max_items:
             reasons.append("items")
@@ -237,6 +251,8 @@ class HistoryDiagnostics(BaseModel):
                 reasons.extend(result.reasons)
             elif not result:
                 reasons.append("request_rejected")
+        self.fit_checks += 1
+        self.fit_ns += perf_counter_ns() - started
         return HistoryCheck(
             items=items,
             payload_refs=payload_refs,
@@ -475,6 +491,29 @@ def _canonical_evidence(evidence: list[ContextReference]) -> tuple[ContextRefere
     return tuple(unique_evidence.values())
 
 
+# Never copy arbitrary keys or labels from a tool payload into telemetry.
+_WORK_TYPES = frozenset(
+    {"TASK", "PROJECT", "BLOCKER", "DEPENDENCY", "ACCEPTANCE_CRITERION", "RISK_CONTEXT"}
+)
+
+
+def _work_rows(items: tuple[ToolItem, ...]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for item in items:
+        if item.kind != "tool_result" or not isinstance(item.content, dict):
+            continue
+        if item.content.get("agent_id") != "work_intelligence":
+            continue
+        data = item.content.get("typed_output")
+        rows = data.get("evidence") if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            for row in rows:
+                kind = row.get("resource_type") if isinstance(row, dict) else None
+                if isinstance(kind, str) and kind in _WORK_TYPES:
+                    counts[kind] += 1
+    return counts
+
+
 def _summarize_current(
     diagnostics: HistoryDiagnostics, history: _CurrentHistory, original_refs: int
 ) -> None:
@@ -555,8 +594,18 @@ def _history_items(
         return not diagnostics.current.reasons
 
     history = render()
-    if fits(history):
-        return history
+    initial_rows = _work_rows(history.items)
+    initial_fits = fits(history)
+    diagnostics.initial = diagnostics.current
+
+    def selected(candidate: _CurrentHistory) -> _CurrentHistory:
+        visible = _work_rows(candidate.items)
+        diagnostics.visible_work_rows = dict(visible)
+        diagnostics.omitted_work_rows = dict(initial_rows - visible)
+        return candidate
+
+    if initial_fits:
+        return selected(history)
     for index, group in enumerate(groups):
         ids = tuple(item.call.call_id for item in group if item.call is not None)
         if not ids or any(call_id not in compactable for call_id in ids):
@@ -568,7 +617,7 @@ def _history_items(
             evidence_counts.subtract(read.omitted_evidence)
         history = render()
         if fits(history):
-            return history
+            return selected(history)
     last = history
     if reduce_delegations is not None and len(history.items) <= limits.max_items:
         # Retry only the ephemeral view. Never reload payloads or repeat a tool.
@@ -576,7 +625,7 @@ def _history_items(
         if compact != history.items:
             last = _CurrentHistory(compact, history.compacted_ids, history.refs, history.evidence)
             if fits(last):
-                return last
+                return selected(last)
         low, high = 1, min(len(evidence), limits.max_references)
         best = None
         while low <= high:
@@ -601,8 +650,8 @@ def _history_items(
                 high = limit - 1
         if best is not None:
             candidate, diagnostics.current = best
-            return candidate
-    _summarize_current(diagnostics, last, len(evidence_counts))
+            return selected(candidate)
+    _summarize_current(diagnostics, selected(last), len(evidence_counts))
     raise _Stop("HISTORY_LIMIT")
 
 
@@ -907,7 +956,8 @@ class SessionHistory:
         units: list[tuple[int, tuple[ToolItem, ...]]] = []
         compactable_calls: dict[str, _CompactRead] = {}
         try:
-            if checkpoint.scope != scope or len(records) > limits.max_records:
+            diagnostics.scan_limit_exceeded = len(records) > limits.max_records
+            if checkpoint.scope != scope or diagnostics.scan_limit_exceeded:
                 raise _Stop("HISTORY_INVALID" if checkpoint.scope != scope else "HISTORY_LIMIT")
             diagnostics.stage = "validate"
             ordered = _root_records(scope, records, checkpoint)

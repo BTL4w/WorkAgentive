@@ -1,0 +1,1111 @@
+{
+  "question": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mxx",
+  "calls": [
+    {
+      "tool": "explore_projects@1",
+      "call_id": "call_000000000000000000000000000000000000",
+      "invocation": "f1d29da7-e2f3-52ba-80e6-8fe99dc9445a",
+      "args": {
+        "query": "Dự án Demo 01",
+        "cursor": null,
+        "page_size": 10,
+        "include_overview_if_unique": true
+      },
+      "refs": [
+        {
+          "version": 1,
+          "fingerprint": "35677fecf9ac72b585427c386631f5bf3f8ed4a4268f3814b385ee669948eb48",
+          "observed_at": "2026-12-24T16:50:28.070085Z",
+          "resource_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+          "reference_id": "a0416660-fb20-5de1-92ba-2b629fa22c32",
+          "resource_type": "project",
+          "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+          "freshness_required": true
+        }
+      ],
+      "result": {
+        "gaps": [],
+        "facts": [
+          {
+            "field": "project.name",
+            "value": "Dự án Demo 01",
+            "ref_id": "a0416660-fb20-5de1-92ba-2b629fa22c32"
+          },
+          {
+            "field": "project.version",
+            "value": 1,
+            "ref_id": "a0416660-fb20-5de1-92ba-2b629fa22c32"
+          }
+        ],
+        "scope": {
+          "turn_id": "7f664980-8834-533a-aaf2-4ac49db4ac8d",
+          "membership_id": "b9c71a30-5187-5612-b4c2-bd2c21e05738",
+          "conversation_id": "9407e8b0-3965-53ed-95dd-1a2603471e8a",
+          "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+          "orchestration_run_id": "89744711-2428-5fad-bd10-48286e1cc67a"
+        },
+        "outcome": "OK",
+        "coverage": [
+          {
+            "cursor": null,
+            "status": "COMPLETE",
+            "returned": [
+              "discovery",
+              "overview"
+            ],
+            "requested": [
+              "discovery",
+              "overview"
+            ],
+            "truncated": false,
+            "query_fingerprint": "4069ac81d32b95b282abbc9ac9c0a9b1093dcf1dd997db1bcac83cff30154073"
+          }
+        ],
+        "entities": [
+          {
+            "resolution": "UNIQUE",
+            "selected_ref_id": "a0416660-fb20-5de1-92ba-2b629fa22c32",
+            "candidate_ref_ids": [
+              "a0416660-fb20-5de1-92ba-2b629fa22c32"
+            ],
+            "query_fingerprint": "4069ac81d32b95b282abbc9ac9c0a9b1093dcf1dd997db1bcac83cff30154073"
+          }
+        ],
+        "observed_at": "2026-12-24T16:50:28.070085Z",
+        "context_refs": [
+          {
+            "scope": {
+              "turn_id": "7f664980-8834-533a-aaf2-4ac49db4ac8d",
+              "membership_id": "b9c71a30-5187-5612-b4c2-bd2c21e05738",
+              "conversation_id": "9407e8b0-3965-53ed-95dd-1a2603471e8a",
+              "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+              "orchestration_run_id": "89744711-2428-5fad-bd10-48286e1cc67a"
+            },
+            "ref_id": "a0416660-fb20-5de1-92ba-2b629fa22c32",
+            "source": "project_service",
+            "version": 1,
+            "fingerprint": "35677fecf9ac72b585427c386631f5bf3f8ed4a4268f3814b385ee669948eb48",
+            "observed_at": "2026-12-24T16:50:28.070085Z",
+            "resource_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+            "invocation_id": "f1d29da7-e2f3-52ba-80e6-8fe99dc9445a",
+            "resource_type": "project"
+          }
+        ],
+        "tool_version": "1.0.3",
+        "invocation_id": "f1d29da7-e2f3-52ba-80e6-8fe99dc9445a",
+        "objective_ref": "f4ef85b8-8f30-502f-b98e-7a62a02fdec9",
+        "schema_version": "1.0",
+        "tool_reference": "explore_projects@1",
+        "source_content_refs": [
+          {
+            "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc ",
+            "field": "project.description",
+            "trust": "UNTRUSTED_SOURCE_CONTENT",
+            "ref_id": "a0416660-fb20-5de1-92ba-2b629fa22c32",
+            "truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "tool": "delegate_agent@2",
+      "call_id": "call_100000000000000000000000000000000000",
+      "invocation": "65a81e18-059f-52b1-9c5f-186eba914501",
+      "args": {
+        "agent_id": "work_intelligence",
+        "objective": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phx",
+        "constraints": [
+          "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ ",
+          "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai ",
+          "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tixx"
+        ],
+        "context_ref_ids": [
+          "a0416660-fb20-5de1-92ba-2b629fa22c32"
+        ],
+        "expected_result": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kix"
+      },
+      "result": {
+        "usage": {
+          "iterations_used": 4,
+          "tool_calls_used": 5,
+          "model_attempts_used": 4
+        },
+        "status": "COMPLETED",
+        "summary": "WORK_INVESTIGATION_VERIFIED",
+        "agent_id": "work_intelligence",
+        "draft_id": null,
+        "evidence": [
+          {
+            "version": 2,
+            "fingerprint": "91aa357ebdbab3457359576d2bdef5e81ce7bf5df921b33b2e198bbb54dc0c16",
+            "observed_at": "2026-12-24T16:50:37.619970Z",
+            "resource_id": "33b95096-3481-5165-b4db-df3b43421af8",
+            "reference_id": "abe95f7d-6337-5d26-aed4-5a97642a605a",
+            "resource_type": "BLOCKER",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "d46257266aac57a9d8a110136539fb57857c7c17793400cab1db33898112c3d8",
+            "observed_at": "2026-12-24T16:50:37.620019Z",
+            "resource_id": "f33bd1ba-e535-545b-94e5-5a603dce476f",
+            "reference_id": "565cbdf9-7569-584c-a86d-255726aabb24",
+            "resource_type": "BLOCKER",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 3,
+            "fingerprint": "d3452c573fe4eb18587df3776b9d3b111c69f8300d1a34012ce3649f4e9db68f",
+            "observed_at": "2026-12-24T16:50:37.640946Z",
+            "resource_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46",
+            "reference_id": "f4313d59-0906-5efc-8f55-546e5060042e",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 3,
+            "fingerprint": "885db100302d538425376cd31dbf7007a2dd69c12cff1c8318ba8fa4a28a9971",
+            "observed_at": "2026-12-24T16:50:37.625533Z",
+            "resource_id": "b34b7f0b-4bd4-551b-9e39-7e27fb56ffde",
+            "reference_id": "c31e4753-bce0-584f-be1e-410afb40f777",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 3,
+            "fingerprint": "d921ef962642e57ba4ce4ac195a051342712de996e6dc27f3e0762a873049c20",
+            "observed_at": "2026-12-24T16:50:37.641001Z",
+            "resource_id": "2299a347-805b-5d0f-8551-21d1fa6c6555",
+            "reference_id": "e3cf6709-4242-54e5-b977-c7db84120f2b",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "31765907e0f1e920e25ec014f6fe5036f19bbc997ecfb81bb23f1250a57a8e9d",
+            "observed_at": "2026-12-24T16:50:37.985132Z",
+            "resource_id": "13882f4a-7383-54f8-bb3e-0d74b090c7e0",
+            "reference_id": "a0555370-b4d1-5228-a5aa-9673a770d805",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "c10af7ef1f1b302ae263b1fcb0584cc47e282005f4b7939dcf645aaf88332637",
+            "observed_at": "2026-12-24T16:50:37.985175Z",
+            "resource_id": "94523c39-8b9c-579e-8c64-0bac941ab3b1",
+            "reference_id": "357c9f72-fe94-54ca-8343-6d8f338f3509",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "6ad9916af931bd3553e0f36feeefb4ea9dfe4f29fe41f745d91b28152757bb40",
+            "observed_at": "2026-12-24T16:50:37.985186Z",
+            "resource_id": "77028f0b-bbee-5089-b869-f6a9a7e5cc05",
+            "reference_id": "8ee4ee34-3271-565c-9bd2-1ca3a8f3c54c",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "d7fd9af62a2d90c5ba66ffa93c2a470f076218baed0c17774b912b9566577395",
+            "observed_at": "2026-12-24T16:50:37.985197Z",
+            "resource_id": "7d79122a-fe22-5967-8fe1-f58eb26b6d90",
+            "reference_id": "195a897b-f213-59de-b1b6-4877ec1aa040",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 2,
+            "fingerprint": "0db32f5a74de6872bcc9913865671f496476839b7ae3982361436aeae0f6d541",
+            "observed_at": "2026-12-24T16:50:37.640997Z",
+            "resource_id": "06b1b45b-559f-5912-aa74-8d7c68df2fd0",
+            "reference_id": "dee0acd8-0988-5ee7-9159-6dad466f4d3b",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "143d2946d5e80d6837ec8476c8d300cb7ccc7912ba148fb6037e98493e8a1d70",
+            "observed_at": "2026-12-24T16:50:37.641006Z",
+            "resource_id": "67262454-fdf5-5723-b78f-67345a34c1fc",
+            "reference_id": "84e81de6-04f0-5658-9937-794ac0506573",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "9cbf76509ed4769a41285a372073954102d745a8701e806193ba1065e2977ce0",
+            "observed_at": "2026-12-24T16:50:37.641011Z",
+            "resource_id": "5a6c0cd7-9fa2-5ce0-a12c-64c3d5c36948",
+            "reference_id": "9b8aca64-a382-5510-b50f-f8b37e046967",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "040c051691576576fb729f4c1a5bb4389804a71766b056d24f60e6f0a9af4d3f",
+            "observed_at": "2026-12-24T16:50:37.985182Z",
+            "resource_id": "af25093d-d968-5b10-a443-08c221c08086",
+            "reference_id": "dea5d87d-6ea3-5632-980d-455719a13ad5",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "6f1d34cead63d06cf90835fc8467605845e4e3037a675ba896fc051de5711ff6",
+            "observed_at": "2026-12-24T16:50:37.985192Z",
+            "resource_id": "dc6197c1-04fe-5f01-9927-8bde48d0ec0d",
+            "reference_id": "cfecde07-8543-5e7f-9943-9b6ccf371ebb",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "91da46c36b13c75fa88a50c2c0e5486bce80e62a56e86f447c87c4ccdc660aca",
+            "observed_at": "2026-12-24T16:50:37.985202Z",
+            "resource_id": "35de3f5a-248f-532c-b833-7879a9d02c7b",
+            "reference_id": "eec18eb4-08c7-57e9-92c8-ef90e9bb85d3",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "f4814c3b03652a171f78e6f2b2d990ac2a734dc72f86a6e52889740cce815736",
+            "observed_at": "2026-12-24T16:50:37.985211Z",
+            "resource_id": "91642b86-1f1c-582c-b7de-0f7c9b60c089",
+            "reference_id": "d6598c50-7a95-5489-ba15-c6b7b6eb5d8f",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "18a863afa64da94b1dff83f12d6dedf6aaeafa83dba663993959212a6b30b5b8",
+            "observed_at": "2026-12-24T16:50:37.985207Z",
+            "resource_id": "68274766-a55c-5de2-962a-d6f01f6061b9",
+            "reference_id": "bf3f85c7-9a36-5e6d-80d9-bca55470c653",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 2,
+            "fingerprint": "4f09ac450adafd7166e4bc72d0f2cbb7156d482b43ba3da16d3eb14cd3e5d6ec",
+            "observed_at": "2026-12-24T16:50:37.633164Z",
+            "resource_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+            "reference_id": "020180b5-3b2a-5676-ae36-69cef35a0ccb",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "3347cfce14aff904bc57167cf8a1a9d096122ec711c86362e69ebd41aade2150",
+            "observed_at": "2026-12-24T16:50:37.641020Z",
+            "resource_id": "079793cc-3f35-5763-8de2-35e101e4aed3",
+            "reference_id": "53b36931-ca36-536e-bd7b-6c3f289a159a",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "518cf307ce5b95cc77642f9eb0f50463721dc2125fc8ced4c7f1d37f975246c9",
+            "observed_at": "2026-12-24T16:50:37.641025Z",
+            "resource_id": "68f9f08b-8bb3-524c-8afb-510a9d7b5cf0",
+            "reference_id": "ee505290-2291-5c33-b387-896f6238a02a",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "2047fabee8ee3a8c3fec9ba450711edce45b0ecdd97946d04ede4f7ee7e26cd0",
+            "observed_at": "2026-12-24T16:50:37.641015Z",
+            "resource_id": "0fdc0f9e-455e-5474-9eec-47bfa2bfbf41",
+            "reference_id": "db833d43-ec08-58f3-a472-5c27386a047d",
+            "resource_type": "TASK",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "5ddcd8a4d384363d8149139d83919b32229bc1a896effb9cf98370eb33d190a0",
+            "observed_at": "2026-12-24T16:50:37.985220Z",
+            "resource_id": "389a2b06-43e9-5961-962d-dc85e6108762",
+            "reference_id": "fdbdeb23-e465-52f8-b63c-04cc7cbf908d",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          },
+          {
+            "version": 1,
+            "fingerprint": "2ff5b1a32483ce04946d9ccfacd577274108689278dd4dd9edc6427101723d7f",
+            "observed_at": "2026-12-24T16:50:37.985216Z",
+            "resource_id": "643e90d5-bca5-575b-9b84-55c8d6ab0f5a",
+            "reference_id": "2e84219b-29ea-500e-a197-c9ba6d0092a6",
+            "resource_type": "DEPENDENCY",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          }
+        ],
+        "proposal_id": null,
+        "stop_reason": "WORK_INVESTIGATION_VERIFIED",
+        "typed_output": {
+          "claims": [],
+          "evidence": [
+            {
+              "fields": {
+                "at_0": "2026-12-12T10:16:22.890214+00:00",
+                "at_1": "2026-12-12T10:16:22.890159+00:00",
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kixx",
+                "to_0": "RESOLVED",
+                "to_1": "OPEN",
+                "from_0": "OPEN",
+                "from_1": null,
+                "status": "RESOLVED",
+                "history": "COMPLETE",
+                "task_id": "b34b7f0b-4bd4-551b-9e39-7e27fb56ffde",
+                "archived": false,
+                "change_0": "RESOLVE",
+                "change_1": "CREATE",
+                "severity": "MEDIUM"
+              },
+              "evidence_id": "BLOCKER:33b95096-3481-5165-b4db-df3b43421af8:2",
+              "observed_at": "2026-12-24T16:50:37.619970Z",
+              "resource_id": "33b95096-3481-5165-b4db-df3b43421af8",
+              "resource_type": "BLOCKER",
+              "resource_version": 2
+            },
+            {
+              "fields": {
+                "at_0": "2026-12-12T10:16:22.965602+00:00",
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các m",
+                "to_0": "OPEN",
+                "from_0": null,
+                "status": "OPEN",
+                "history": "COMPLETE",
+                "task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+                "archived": false,
+                "change_0": "CREATE",
+                "severity": "CRITICAL"
+              },
+              "evidence_id": "BLOCKER:f33bd1ba-e535-545b-94e5-5a603dce476f:1",
+              "observed_at": "2026-12-24T16:50:37.620019Z",
+              "resource_id": "f33bd1ba-e535-545b-94e5-5a603dce476f",
+              "resource_type": "BLOCKER",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Chốt quy tắc ghi nhận giao dịch",
+                "status": "DONE",
+                "due_date": "2026-12-08",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:191ed4e1-b99d-5ee6-ae51-2298c809cc46:3",
+              "observed_at": "2026-12-24T16:50:37.640946Z",
+              "resource_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46",
+              "resource_type": "TASK",
+              "resource_version": 3
+            },
+            {
+              "fields": {
+                "title": "Dựng màn hình quét mã QR",
+                "status": "DONE",
+                "due_date": "2026-12-09",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kix",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:b34b7f0b-4bd4-551b-9e39-7e27fb56ffde:3",
+              "observed_at": "2026-12-24T16:50:37.625533Z",
+              "resource_id": "b34b7f0b-4bd4-551b-9e39-7e27fb56ffde",
+              "resource_type": "TASK",
+              "resource_version": 3
+            },
+            {
+              "fields": {
+                "title": "Viết bộ kiểm thử với máy chủ giả lập",
+                "status": "DONE",
+                "due_date": "2026-12-12",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm ",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:2299a347-805b-5d0f-8551-21d1fa6c6555:3",
+              "observed_at": "2026-12-24T16:50:37.641001Z",
+              "resource_id": "2299a347-805b-5d0f-8551-21d1fa6c6555",
+              "resource_type": "TASK",
+              "resource_version": 3
+            },
+            {
+              "fields": {
+                "successor_task_id": "b34b7f0b-4bd4-551b-9e39-7e27fb56ffde",
+                "predecessor_task_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46"
+              },
+              "evidence_id": "DEPENDENCY:13882f4a-7383-54f8-bb3e-0d74b090c7e0:1",
+              "observed_at": "2026-12-24T16:50:37.985132Z",
+              "resource_id": "13882f4a-7383-54f8-bb3e-0d74b090c7e0",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+                "predecessor_task_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46"
+              },
+              "evidence_id": "DEPENDENCY:94523c39-8b9c-579e-8c64-0bac941ab3b1:1",
+              "observed_at": "2026-12-24T16:50:37.985175Z",
+              "resource_id": "94523c39-8b9c-579e-8c64-0bac941ab3b1",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "2299a347-805b-5d0f-8551-21d1fa6c6555",
+                "predecessor_task_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46"
+              },
+              "evidence_id": "DEPENDENCY:77028f0b-bbee-5089-b869-f6a9a7e5cc05:1",
+              "observed_at": "2026-12-24T16:50:37.985186Z",
+              "resource_id": "77028f0b-bbee-5089-b869-f6a9a7e5cc05",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "67262454-fdf5-5723-b78f-67345a34c1fc",
+                "predecessor_task_id": "2299a347-805b-5d0f-8551-21d1fa6c6555"
+              },
+              "evidence_id": "DEPENDENCY:7d79122a-fe22-5967-8fe1-f58eb26b6d90:1",
+              "observed_at": "2026-12-24T16:50:37.985197Z",
+              "resource_id": "7d79122a-fe22-5967-8fe1-f58eb26b6d90",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Tích hợp callback thanh toán",
+                "status": "IN_PROGRESS",
+                "due_date": "2026-12-11",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kix",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:06b1b45b-559f-5912-aa74-8d7c68df2fd0:2",
+              "observed_at": "2026-12-24T16:50:37.640997Z",
+              "resource_id": "06b1b45b-559f-5912-aa74-8d7c68df2fd0",
+              "resource_type": "TASK",
+              "resource_version": 2
+            },
+            {
+              "fields": {
+                "title": "Kiểm thử giao dịch QR đầu cuối",
+                "status": "TO_DO",
+                "due_date": "2026-12-15",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dx",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:67262454-fdf5-5723-b78f-67345a34c1fc:1",
+              "observed_at": "2026-12-24T16:50:37.641006Z",
+              "resource_id": "67262454-fdf5-5723-b78f-67345a34c1fc",
+              "resource_type": "TASK",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Xuất bảng đối soát theo ngày",
+                "status": "TO_DO",
+                "due_date": "2026-12-16",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ t",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:5a6c0cd7-9fa2-5ce0-a12c-64c3d5c36948:1",
+              "observed_at": "2026-12-24T16:50:37.641011Z",
+              "resource_id": "5a6c0cd7-9fa2-5ce0-a12c-64c3d5c36948",
+              "resource_type": "TASK",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "06b1b45b-559f-5912-aa74-8d7c68df2fd0",
+                "predecessor_task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f"
+              },
+              "evidence_id": "DEPENDENCY:af25093d-d968-5b10-a443-08c221c08086:1",
+              "observed_at": "2026-12-24T16:50:37.985182Z",
+              "resource_id": "af25093d-d968-5b10-a443-08c221c08086",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "67262454-fdf5-5723-b78f-67345a34c1fc",
+                "predecessor_task_id": "06b1b45b-559f-5912-aa74-8d7c68df2fd0"
+              },
+              "evidence_id": "DEPENDENCY:dc6197c1-04fe-5f01-9927-8bde48d0ec0d:1",
+              "observed_at": "2026-12-24T16:50:37.985192Z",
+              "resource_id": "dc6197c1-04fe-5f01-9927-8bde48d0ec0d",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "5a6c0cd7-9fa2-5ce0-a12c-64c3d5c36948",
+                "predecessor_task_id": "06b1b45b-559f-5912-aa74-8d7c68df2fd0"
+              },
+              "evidence_id": "DEPENDENCY:35de3f5a-248f-532c-b833-7879a9d02c7b:1",
+              "observed_at": "2026-12-24T16:50:37.985202Z",
+              "resource_id": "35de3f5a-248f-532c-b833-7879a9d02c7b",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "079793cc-3f35-5763-8de2-35e101e4aed3",
+                "predecessor_task_id": "67262454-fdf5-5723-b78f-67345a34c1fc"
+              },
+              "evidence_id": "DEPENDENCY:91642b86-1f1c-582c-b7de-0f7c9b60c089:1",
+              "observed_at": "2026-12-24T16:50:37.985211Z",
+              "resource_id": "91642b86-1f1c-582c-b7de-0f7c9b60c089",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "0fdc0f9e-455e-5474-9eec-47bfa2bfbf41",
+                "predecessor_task_id": "5a6c0cd7-9fa2-5ce0-a12c-64c3d5c36948"
+              },
+              "evidence_id": "DEPENDENCY:68274766-a55c-5de2-962a-d6f01f6061b9:1",
+              "observed_at": "2026-12-24T16:50:37.985207Z",
+              "resource_id": "68274766-a55c-5de2-962a-d6f01f6061b9",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Kích hoạt sandbox ngân hàng",
+                "status": "IN_PROGRESS",
+                "due_date": "2026-12-10",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Ki",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:2b8700dd-cd8a-5532-bdee-d66511a05d5f:2",
+              "observed_at": "2026-12-24T16:50:37.633164Z",
+              "resource_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+              "resource_type": "TASK",
+              "resource_version": 2
+            },
+            {
+              "fields": {
+                "title": "Nghiệm thu thanh toán QR",
+                "status": "TO_DO",
+                "due_date": "2026-12-18",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. K",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:079793cc-3f35-5763-8de2-35e101e4aed3:1",
+              "observed_at": "2026-12-24T16:50:37.641020Z",
+              "resource_id": "079793cc-3f35-5763-8de2-35e101e4aed3",
+              "resource_type": "TASK",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Triển khai thử tại 5 cửa hàng",
+                "status": "TO_DO",
+                "due_date": "2026-12-22",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. K",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:68f9f08b-8bb3-524c-8afb-510a9d7b5cf0:1",
+              "observed_at": "2026-12-24T16:50:37.641025Z",
+              "resource_id": "68f9f08b-8bb3-524c-8afb-510a9d7b5cf0",
+              "resource_type": "TASK",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "title": "Hiển thị lịch sử thanh toán cho thu ngân",
+                "status": "TO_DO",
+                "due_date": "2026-12-17",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "description": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc",
+                "is_assigned": true
+              },
+              "evidence_id": "TASK:0fdc0f9e-455e-5474-9eec-47bfa2bfbf41:1",
+              "observed_at": "2026-12-24T16:50:37.641015Z",
+              "resource_id": "0fdc0f9e-455e-5474-9eec-47bfa2bfbf41",
+              "resource_type": "TASK",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "68f9f08b-8bb3-524c-8afb-510a9d7b5cf0",
+                "predecessor_task_id": "079793cc-3f35-5763-8de2-35e101e4aed3"
+              },
+              "evidence_id": "DEPENDENCY:389a2b06-43e9-5961-962d-dc85e6108762:1",
+              "observed_at": "2026-12-24T16:50:37.985220Z",
+              "resource_id": "389a2b06-43e9-5961-962d-dc85e6108762",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            },
+            {
+              "fields": {
+                "successor_task_id": "079793cc-3f35-5763-8de2-35e101e4aed3",
+                "predecessor_task_id": "0fdc0f9e-455e-5474-9eec-47bfa2bfbf41"
+              },
+              "evidence_id": "DEPENDENCY:643e90d5-bca5-575b-9b84-55c8d6ab0f5a:1",
+              "observed_at": "2026-12-24T16:50:37.985216Z",
+              "resource_id": "643e90d5-bca5-575b-9b84-55c8d6ab0f5a",
+              "resource_type": "DEPENDENCY",
+              "resource_version": 1
+            }
+          ],
+          "local_date": "2026-12-24",
+          "limitations": [
+            "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án",
+            "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phx"
+          ],
+          "question_kind": "RISK",
+          "read_coverage": [
+            {
+              "read": 2,
+              "tool": "work.read_project_blockers",
+              "shown": 2,
+              "filters": {
+                "page": 1,
+                "status": "ALL",
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74"
+              },
+              "omitted": 0,
+              "next_page": null,
+              "resolution": "UNIQUE",
+              "page_limited": false,
+              "depth_limited": false
+            },
+            {
+              "read": 10,
+              "tool": "work.read_project_tasks",
+              "shown": 10,
+              "filters": {
+                "page": 1,
+                "limit": 20,
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74",
+                "assigned_to_me": false
+              },
+              "omitted": 0,
+              "next_page": null,
+              "resolution": "UNIQUE",
+              "page_limited": false,
+              "depth_limited": false
+            },
+            {
+              "read": 11,
+              "tool": "work.read_project_dependencies",
+              "shown": 11,
+              "filters": {
+                "page": 1,
+                "project_id": "4246f22c-15f6-5bdf-8a31-b6b59300ae74"
+              },
+              "omitted": 0,
+              "next_page": null,
+              "resolution": "UNIQUE",
+              "page_limited": false,
+              "depth_limited": false
+            },
+            {
+              "read": 5,
+              "tool": "work.read_dependency_graph",
+              "shown": 5,
+              "filters": {
+                "page": 1,
+                "limit": 5,
+                "task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+                "direction": "DOWNSTREAM",
+                "max_depth": 6
+              },
+              "omitted": 0,
+              "next_page": 2,
+              "resolution": "UNIQUE",
+              "page_limited": false,
+              "depth_limited": false
+            },
+            {
+              "read": 2,
+              "tool": "work.read_dependency_graph",
+              "shown": 2,
+              "filters": {
+                "page": 2,
+                "limit": 5,
+                "task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+                "direction": "DOWNSTREAM",
+                "max_depth": 6
+              },
+              "omitted": 0,
+              "next_page": null,
+              "resolution": "UNIQUE",
+              "page_limited": false,
+              "depth_limited": false
+            }
+          ],
+          "needs_clarification": false,
+          "clarification_question": null
+        },
+        "agent_version": "1.7.0",
+        "artifact_refs": [],
+        "draft_version": null,
+        "resolved_action": "work.answer_question",
+        "safe_error_code": null,
+        "workflow_run_id": null,
+        "proposal_version": null,
+        "proposed_actions": [],
+        "requested_handoff": null,
+        "child_agent_run_id": "6d6cf20d-3a5c-5be9-b5fa-e750024b5fea",
+        "interaction_outcome": null
+      }
+    },
+    {
+      "tool": "delegate_agent@2",
+      "call_id": "call_200000000000000000000000000000000000",
+      "invocation": "e3c695ec-02ea-51d0-8ee8-f56ed0396932",
+      "args": {
+        "agent_id": "risk",
+        "objective": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, ",
+        "constraints": [
+          "Kiểm tra tiến độ, các mốc triển ",
+          "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộ",
+          "Kiểm tra tiến độ, các mxx"
+        ],
+        "context_ref_ids": [
+          "020180b5-3b2a-5676-ae36-69cef35a0ccb"
+        ],
+        "expected_result": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thux",
+        "evidence_set_ref": "65a81e18-059f-52b1-9c5f-186eba914501"
+      },
+      "result": {
+        "usage": {
+          "iterations_used": 1,
+          "tool_calls_used": 2,
+          "model_attempts_used": 1
+        },
+        "status": "COMPLETED",
+        "summary": "COMPLETED",
+        "agent_id": "risk",
+        "draft_id": null,
+        "evidence": [
+          {
+            "version": 2,
+            "fingerprint": "dceb14860c5f6775e4ae83e4e120310e83f0244b275646310a3193ce07e6cb63",
+            "observed_at": "2026-12-24T16:52:05.394422Z",
+            "resource_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+            "reference_id": "890fe88d-fc48-5ace-950b-a81e3334ec45",
+            "resource_type": "RISK_CONTEXT",
+            "organization_id": "24104748-a1af-555d-b586-67523953edc9",
+            "freshness_required": true
+          }
+        ],
+        "proposal_id": null,
+        "stop_reason": "COMPLETED",
+        "typed_output": {
+          "band": null,
+          "scope": "MANAGER",
+          "score": null,
+          "state": "STALE",
+          "task_id": "2b8700dd-cd8a-5532-bdee-d66511a05d5f",
+          "version": 1,
+          "fallback": false,
+          "rationale": "",
+          "explanation": {
+            "limitations": [
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc cx",
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án.",
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của",
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến đ"
+            ],
+            "recommendations": [
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự á",
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. ",
+              "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển kha"
+            ],
+            "replan_requested": false,
+            "observation_explanations": [
+              {
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các ",
+                "assertions": [
+                  {
+                    "field": "severity",
+                    "value": "CRITICAL",
+                    "source_id": "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+                  },
+                  {
+                    "field": "status",
+                    "value": "OPEN",
+                    "source_id": "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+                  },
+                  {
+                    "field": "working_days_open",
+                    "value": 9,
+                    "source_id": "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+                  }
+                ],
+                "source_ids": [
+                  "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+                ],
+                "observation_ids": [
+                  "fact:blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+                ]
+              },
+              {
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tr",
+                "assertions": [
+                  {
+                    "field": "status",
+                    "value": "IN_PROGRESS",
+                    "source_id": "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                  },
+                  {
+                    "field": "due_date",
+                    "value": "2026-12-10",
+                    "source_id": "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                  },
+                  {
+                    "field": "overdue",
+                    "value": true,
+                    "source_id": "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                  },
+                  {
+                    "field": "estimated_effort_hours",
+                    "value": 10,
+                    "source_id": "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                  }
+                ],
+                "source_ids": [
+                  "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                ],
+                "observation_ids": [
+                  "fact:task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+                ]
+              },
+              {
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến đxx",
+                "assertions": [
+                  {
+                    "field": "status",
+                    "value": "DONE",
+                    "source_id": "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+                  },
+                  {
+                    "field": "severe_blocker",
+                    "value": false,
+                    "source_id": "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+                  },
+                  {
+                    "field": "overdue",
+                    "value": false,
+                    "source_id": "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+                  }
+                ],
+                "source_ids": [
+                  "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+                ],
+                "observation_ids": [
+                  "fact:dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+                ]
+              },
+              {
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án.",
+                "assertions": [
+                  {
+                    "field": "available_hours",
+                    "value": "16",
+                    "source_id": "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+                  },
+                  {
+                    "field": "remaining_working_days",
+                    "value": 2,
+                    "source_id": "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+                  },
+                  {
+                    "field": "unknown_tasks",
+                    "value": 2,
+                    "source_id": "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+                  }
+                ],
+                "source_ids": [
+                  "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+                ],
+                "observation_ids": [
+                  "fact:capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+                ]
+              }
+            ]
+          },
+          "fingerprint": "dceb14860c5f6775e4ae83e4e120310e83f0244b275646310a3193ce07e6cb63",
+          "limitations": [
+            "Kiểm tra tixx"
+          ],
+          "observations": [
+            {
+              "id": "fact:task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tr",
+              "source_ids": [
+                "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2"
+              ]
+            },
+            {
+              "id": "fact:blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các ",
+              "source_ids": [
+                "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1"
+              ]
+            },
+            {
+              "id": "fact:dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến đxx",
+              "source_ids": [
+                "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1"
+              ]
+            },
+            {
+              "id": "fact:capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án.",
+              "source_ids": [
+                "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24"
+              ]
+            },
+            {
+              "id": "fact:week:6ae99b66-46b2-5895-8f34-e0a5ac894b3d:v1",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến đxx",
+              "source_ids": [
+                "week:6ae99b66-46b2-5895-8f34-e0a5ac894b3d:v1"
+              ]
+            },
+            {
+              "id": "fact:baseline:eb7204dc-aeca-5b55-b1c0-9acdffe41d8c",
+              "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các mốc tr",
+              "source_ids": [
+                "baseline:eb7204dc-aeca-5b55-b1c0-9acdffe41d8c"
+              ]
+            }
+          ],
+          "task_version": 2,
+          "planning_review": {
+            "status": "NO_SUGGESTION",
+            "suggestion": null
+          },
+          "recommendations": [],
+          "affected_week_ids": [
+            "6ae99b66-46b2-5895-8f34-e0a5ac894b3d"
+          ],
+          "permitted_sources": [
+            {
+              "id": "task:2b8700dd-cd8a-5532-bdee-d66511a05d5f:v2",
+              "kind": "TASK",
+              "values": {
+                "title": "Kích hoạt sandbox ngân hàng",
+                "status": "IN_PROGRESS",
+                "overdue": true,
+                "assignee": "d2a3740b-74df-5dbe-a070-05c91ae500c1",
+                "due_date": "2026-12-10",
+                "timezone": "Asia/Ho_Chi_Minh",
+                "evaluation_date": "2026-12-24",
+                "estimated_effort_hours": 10
+              }
+            },
+            {
+              "id": "blocker:f33bd1ba-e535-545b-94e5-5a603dce476f:v1",
+              "kind": "BLOCKER",
+              "values": {
+                "text": "Kiểm tra tiến độ, các mốc triển khai và quan hệ phụ thuộc của dự án. Kiểm tra tiến độ, các m",
+                "status": "OPEN",
+                "severity": "CRITICAL",
+                "working_days_open": 9
+              }
+            },
+            {
+              "id": "dependency:94523c39-8b9c-579e-8c64-0bac941ab3b1:v1",
+              "kind": "DEPENDENCY",
+              "values": {
+                "title": "Chốt quy tắc ghi nhận giao dịch",
+                "status": "DONE",
+                "overdue": false,
+                "version": 3,
+                "severe_blocker": false,
+                "predecessor_task_id": "191ed4e1-b99d-5ee6-ae51-2298c809cc46"
+              }
+            },
+            {
+              "id": "capacity:d2a3740b-74df-5dbe-a070-05c91ae500c1:2026-12-24",
+              "kind": "CAPACITY",
+              "values": {
+                "scope": "all open assignments across Projects",
+                "overload": null,
+                "approximation": "weekly capacity after leave prorated over remaining Mon-Fri days",
+                "unknown_tasks": 2,
+                "available_hours": "16",
+                "known_remaining_hours": "0",
+                "remaining_working_days": 2
+              }
+            },
+            {
+              "id": "week:6ae99b66-46b2-5895-8f34-e0a5ac894b3d:v1",
+              "kind": "BASELINE",
+              "values": {
+                "current_week_end": "2026-12-13",
+                "current_week_start": "2026-12-07",
+                "current_week_status": "ACTIVE"
+              }
+            },
+            {
+              "id": "baseline:eb7204dc-aeca-5b55-b1c0-9acdffe41d8c",
+              "kind": "BASELINE",
+              "values": {
+                "calendar": "Mon-Fri end of reporting date",
+                "deviation_pp": null,
+                "planned_percent": "100",
+                "reported_percent": null
+              }
+            }
+          ],
+          "upstream_findings": [],
+          "risk_assessment_id": "b4d94259-1603-5da3-969d-93c8c9fdaf4d"
+        },
+        "agent_version": "1.2.0",
+        "artifact_refs": "mirror",
+        "draft_version": null,
+        "resolved_action": "risk.explain",
+        "safe_error_code": null,
+        "workflow_run_id": null,
+        "proposal_version": null,
+        "proposed_actions": [],
+        "requested_handoff": null,
+        "child_agent_run_id": "d49c5c7e-3f25-5bdd-ac80-ed0b955800f4",
+        "interaction_outcome": null
+      }
+    }
+  ]
+}

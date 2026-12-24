@@ -1090,7 +1090,10 @@ class _GraphHandlers:
         report.repair_bytes = repair_bytes
         report.prompt_bytes = prompt_bytes
         if use_counter:
+            assert policy is not None
             report.method = "token_counter"
+            report.reserved_output_tokens = policy.reserved_output
+            report.margin_tokens = policy.margin
         else:
             report.framing_bytes = 512
             report.budget_bytes = input_limit
@@ -1351,6 +1354,8 @@ class _GraphHandlers:
                 reserved_call_ids=self._run.compacted_call_ids,
             )
         except ModelInvalidOutputError as error:
+            if self._run.diagnostics is not None:
+                self._run.diagnostics.provider_failure = "invalid_output"
             if policy is not None and measured is not None:
                 policy.observe(measured, error.usage, model_changed=error.model_changed)
             await self._run.abort_preview()
@@ -1413,6 +1418,14 @@ class _GraphHandlers:
             }
         except (ModelTimeoutError, ModelUnavailableError, ModelRateLimitError) as exc:
             await self._run.abort_preview()
+            if self._run.diagnostics is not None:
+                self._run.diagnostics.provider_failure = (
+                    "timeout"
+                    if isinstance(exc, ModelTimeoutError)
+                    else "rate_limit"
+                    if isinstance(exc, ModelRateLimitError)
+                    else "unavailable"
+                )
             reported_usage = exc.usage if isinstance(exc, ModelUnavailableError) else None
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, reported_usage)

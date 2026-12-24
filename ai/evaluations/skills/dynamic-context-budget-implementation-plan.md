@@ -1,6 +1,6 @@
 # Kế hoạch triển khai ngân sách ngữ cảnh động cho Orchestrator
 
-25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Chỉ lập kế hoạch, chưa thay đổi runtime
+25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [giai đoạn A](dynamic-context-baseline.md) ở chế độ quan sát
 
 **Mục tiêu** là để Orchestrator tự quyết định khi nào đã đủ căn cứ, khi nào cần đọc sâu, giao chuyên gia, hỏi lại hoặc trả lời có giới hạn. Runtime tính dung lượng thực tế của từng request, bảo vệ nguồn và thực thi ngân sách. Bắt đầu với báo cáo Work + Risk vì đã có hai lượt mất bằng chứng có thể tái hiện. Cơ chế tính dung lượng dùng chung, cách diễn giải dữ liệu thuộc từng chuyên gia.
 
@@ -47,9 +47,9 @@ Ví dụ cùng một tập dữ liệu, câu hỏi về hạn của một việc
 
 ### A. Tạo đối chứng và đo ở chế độ quan sát
 
-- [ ] Tạo fixture đã ẩn danh từ hai dạng Work + Risk nêu trên. Lưu đủ cấu trúc request gồm lịch sử, sơ đồ tool, system prompt, tùy chọn suy luận, lượt sửa, định dạng đầu ra, thứ tự nhóm gọi và kích thước ID đại diện. Đối chiếu nguồn với journal. Nếu thiếu payload gốc, đánh dấu dữ liệu dựng lại. Không phụ thuộc file tạm, khóa API hoặc DB cá nhân.
-- [ ] Mở rộng `HistoryDiagnostics` để ghi nguyên nhân trước và sau thu gọn, phiên bản chính sách, phương pháp đo, số byte và token tách biệt, phần dự phòng, số tham chiếu, số dòng theo loại còn thấy và bị lược, thời gian đo. Ghép usage qua ID thao tác và lần thử. Tách số lần model, HTTP và biên nhận. Thiếu usage để trống và ghi lý do.
-- [ ] Chạy lại chính sách hiện tại và chính sách thử trên cùng đầu vào. Chế độ quan sát chỉ tính toán cục bộ, không gửi thêm request, không thay đổi tool, payload gửi đi, ledger hay checkpoint. Chỉ ghi chỉ số và mã lỗi an toàn. Không lưu nội dung thô, bí mật hoặc suy luận riêng tư.
+- [x] Tạo fixture đã ẩn danh từ hai dạng Work + Risk nêu trên. Lưu đủ cấu trúc request gồm lịch sử, sơ đồ tool, system prompt, tùy chọn suy luận, lượt sửa, định dạng đầu ra, thứ tự nhóm gọi và kích thước ID đại diện. Đối chiếu nguồn với journal. Nếu thiếu payload gốc, đánh dấu dữ liệu dựng lại. Không phụ thuộc file tạm, khóa API hoặc DB cá nhân.
+- [x] Mở rộng `HistoryDiagnostics` để ghi nguyên nhân trước và sau thu gọn, phiên bản chính sách, phương pháp đo, số byte và token tách biệt, phần dự phòng, số tham chiếu, số dòng theo loại còn thấy và bị lược, thời gian đo. Ghép usage qua ID thao tác và lần thử. Tách số lần model, HTTP và biên nhận. Thiếu usage để trống và ghi lý do.
+- [x] Chạy lại chính sách hiện tại và chính sách thử trên cùng đầu vào. Chế độ quan sát chỉ tính toán cục bộ, không gửi thêm request, không thay đổi tool, payload gửi đi, ledger hay checkpoint. Chỉ ghi chỉ số và mã lỗi an toàn. Không lưu nội dung thô, bí mật hoặc suy luận riêng tư.
 
 **Điều kiện qua** · Phân biệt được giới hạn byte, token request, số dư run, số mục, tham chiếu, quét journal và lỗi provider. Hai fixture tái hiện đúng chỗ rơi dữ liệu. Đường mặc định cho cùng kết quả khi tắt thử nghiệm.
 
