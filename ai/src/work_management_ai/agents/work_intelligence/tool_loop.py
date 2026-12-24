@@ -1913,8 +1913,37 @@ class WorkInvestigation:
         records = self._bounded_records(recent)
         return records, len(recent) - len(records)
 
+    def _has_project_snapshot(self) -> bool:
+        """Require complete visible project scopes, independent of read order."""
+        pages = [page for page, _ in self.pages]
+        tasks: set[str] = set()
+        blockers: set[str] = set()
+        dependencies: set[str] = set()
+        for page in pages:
+            if page.resolution != "UNIQUE":
+                if page.read:
+                    return False
+                continue
+            project = page.filters.get("project_id")
+            if not isinstance(project, str) or not page.scope_covered(pages):
+                continue
+            if page.tool == "work.read_project_tasks":
+                if page.read and page.filters.get("assigned_to_me") is False:
+                    tasks.add(project)
+            elif page.tool == "work.read_project_blockers":
+                if page.filters.get("status") == "ALL":
+                    blockers.add(project)
+            elif page.tool == "work.read_project_dependencies":
+                dependencies.add(project)
+        return bool(tasks & blockers & dependencies)
+
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
         recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
+        if self.goal_reads and safe_code == "NO_PROGRESS" and self._has_project_snapshot():
+            # The investigation stalled. Publish only revalidated observations,
+            # never a claim that the specialist completed the brief.
+            self.evidence_gap = (safe_code,)
+            recover = True
         if self.live and not recover:
             # A budget stop or raw observations do not certify completion of a brief.
             return self._failed(safe_code)

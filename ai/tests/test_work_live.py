@@ -14,6 +14,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     WorkIntelligenceOutput,
     WorkReadCoverage,
 )
+from work_management_ai.agents.work_intelligence.evidence import context_reference
 from work_management_ai.agents.work_intelligence.tool_loop import WorkInvestigation
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.mock import MockModelGateway
@@ -1631,3 +1632,74 @@ async def test_work_set_task_id_repair(scenario: str) -> None:
     assert len(reads.requests) == result.tool_calls_used == 1
     assert reads.requests[0].typed_input["task_id"] == str(task.resource_id)
     assert result.status == AgentRunStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["complete", "no_gain", "missing_page", "filtered", "revoked", "no_fit"]
+)
+async def test_work_set_after_project_investigation_stalls(scenario: str) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    blockers = "work__read_project_blockers"
+    calls = [goal_call(t, t, project, None, "START") for t in (tasks, edges, blockers)]
+    if scenario == "missing_page":
+        cast(dict[str, object], calls[0]["arguments"])["limit"] = 5
+    if scenario == "filtered":
+        cast(dict[str, object], calls[2]["arguments"])["status"] = "OPEN"
+    if scenario == "no_gain":
+        followups = [
+            goal_call(
+                "work__read_resource",
+                "project",
+                {"resource_type": "PROJECT", "reference": project["project_id"]},
+                None,
+                "NO_GAIN",
+            ),
+            goal_call(blockers, "next", {**project, "status": "OPEN"}, None, "NO_GAIN"),
+        ]
+    else:
+        followups = [{**calls[0], "call_id": name} for name in ("repeat1", "repeat2")]
+    steps: list[dict[str, object]] = [{"tool_call": call} for call in followups]
+    model = gateway({"tool_calls": calls}, *steps)
+    verify = reads.verify
+
+    async def check_access(handoff: Any) -> None:
+        if scenario == "revoked" and loop.stalled_batches == 2:
+            raise ValueError("WORK_CONTEXT_CHANGED")
+        await verify(handoff)
+
+    from work_management_ai.runtime.delegation import work_records_fit
+
+    with (
+        patch.object(reads, "verify", side_effect=check_access),
+        patch(
+            "work_management_ai.runtime.delegation.work_records_fit",
+            side_effect=None if scenario == "no_fit" else work_records_fit,
+            return_value=False,
+        ),
+    ):
+        result = await loop.run(model)
+    expected_calls = 4 if scenario == "no_gain" else 3
+    assert result.tool_calls_used == len(reads.requests) == expected_calls
+    assert result.model_attempts_used == len(model.step_requests) == 3
+    if scenario not in {"complete", "no_gain"}:
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        assert result.stop_reason == {
+            "revoked": "WORK_CONTEXT_CHANGED",
+            "no_fit": "TOOL_OUTPUT_LIMIT",
+        }.get(scenario, "NO_PROGRESS")
+        return
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    assert result.status == AgentRunStatus.COMPLETED
+    assert result.verifier_results[0].passed
+    assert result.verifier_results[0].safe_codes == ("NO_PROGRESS",)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert not output.claims and output.limitations
+    assert len(output.read_coverage) == 3
+    assert all(page.covered(output.read_coverage) for page in output.read_coverage)
+    assert {row.evidence_id for row in output.evidence} == set(reads.delivered)
+    assert len(output.evidence) == (24 if scenario == "no_gain" else 23)
+    assert result.evidence == tuple(context_reference(row, reads.actor) for row in output.evidence)

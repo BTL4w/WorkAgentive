@@ -57,3 +57,19 @@ Dùng `evidence_set_ref` nếu lần giao tiếp theo cần cả tập. Ví dụ
 Sau khi xác minh quyền và độ mới của tập, Work kiểm tra `task_id` cho `work.read_dependency_graph` và `work.read_blockers`. Nếu giá trị khớp duy nhất một `reference_id` của TASK và không trùng ID tài nguyên nào trong tập, Work từ chối lệnh với `WORK_TASK_ID_REQUIRED` và trả `task_id` đúng từ `resource_id`. Model có thể gửi lại lệnh trong ngân sách hiện có. Runtime kiểm tra lại quyền và phạm vi trước khi thực thi. Lệnh bị từ chối không tiêu tốn lượt đọc.
 
 ID lạ, sai loại hoặc mơ hồ không nhận gợi ý. Runtime không tìm ID trong văn bản mục tiêu. [Kiểm thử bàn giao](../../tests/test_work_live.py) dùng kết quả đọc task và blocker từ lượt Work đầu để kiểm tra lượt tiếp theo với model giả lập.
+
+## T6.2.1b · Giữ bằng chứng khi điều tra dự án dừng vì NO_PROGRESS
+
+Work 1.7 có thể trả `WORK_VERIFIED_EVIDENCE_ONLY` khi không còn tiến triển. Để xử lý ca điều tra dự án, runtime yêu cầu ba phạm vi đã đọc đủ trang của cùng dự án, theo bất kỳ thứ tự nào.
+
+- Danh sách công việc có dữ liệu và không giới hạn theo người được giao.
+- Quan hệ phụ thuộc của dự án.
+- Blocker của dự án với trạng thái `ALL`.
+
+Runtime giữ lý do `NO_PROGRESS` trong kết quả kiểm chứng, kiểm tra lại quyền và độ mới, áp dụng giới hạn đầu ra và xác minh lại các bản ghi Risk được trả về. Các dòng từ kết quả phân giải mơ hồ chặn nhánh này. Các truy vấn bổ sung còn thiếu trang vẫn được ghi trong `read_coverage`. Kết quả không chứa kết luận của model. Chỉ sau khi bàn giao và ghi nhật ký thành công thì Orchestrator mới có thể dùng lại tập này.
+
+[Kiểm thử ngoại tuyến](../../tests/test_work_live.py) mô phỏng hai nhóm lệnh lặp hoặc hai lần đánh giá `NO_GAIN`. Ca đọc đủ dự án giữ được 10 task, 11 quan hệ phụ thuộc và 2 blocker. Ca thiếu trang, lọc riêng blocker đang mở, thu hồi quyền hoặc không thể đóng gói kết quả đều không công bố tập.
+
+```bash
+(cd ai && uv run --locked python -m pytest -q tests/test_work_live.py -k project_investigation_stalls)
+```
