@@ -142,3 +142,43 @@ Orchestrator có thể giao cho Risk 1.2 giải thích một task từ kết qu�
 Tái sử dụng ở đây giúp xác định đối tượng và giữ liên kết với đánh giá đã quan sát. Risk vẫn đọc và xác minh từ dịch vụ có thẩm quyền. Trạng thái STALE vẫn phải được trình bày đúng. Chưa hỗ trợ đọc Risk hàng loạt hoặc tái sử dụng cho agent ghi dữ liệu. Chưa đo thay đổi độ phủ hay chi phí trên provider thật.
 
 [Kiểm thử AI](../../tests/runtime/test_evidence_sets.py) bao gồm chọn một trong nhiều task, gắn fingerprint, khôi phục, hết hạn, sai ID, sai phiên bản agent và xung đột đánh giá. [Kiểm thử backend](../../../backend/tests/test_candidate_work_references.py) kiểm tra yêu cầu làm rõ đúng đối tượng.
+
+## T6.5 · Phản hồi khi chọn sai nguồn
+
+[Tái hiện trên 1214](../../../docs/research/2026-12-24-work-risk-deepseek-1214.md) cho thấy các lỗi chọn nguồn khác nhau đều trả về cùng vị trí `$` và quy tắc `value_error`. [DelegateAgentInputV2](../../src/work_management_ai/tools/delegation/contracts.py) giữ nguyên schema công bố và mã `TOOL_ARGUMENTS_INVALID`. Trước khi chạy tool, gateway trả lại trường và quy tắc cố định trong `issues`.
+
+| Khi có evidence_set_ref | Trường | Quy tắc |
+|---|---|---|
+| Work kèm ID riêng | context_ref_ids | empty_when_reusing_work_set |
+| Risk thiếu hoặc có nhiều ID riêng biệt | context_ref_ids | select_one_task_or_risk_context_ref_from_work_set |
+| Risk dùng chung một ID cho tập và phần tử | evidence_set_ref | copy_work_evidence_set_ref_not_item_reference_id |
+| Chuyên gia khác | evidence_set_ref | omit_for_specialists_other_than_work_or_risk |
+
+Không gửi lại đối số bị từ chối. Orchestrator có thể chọn lại nguồn, yêu cầu đọc mới hoặc trả lời dựa trên dữ liệu đã xác minh trong ngân sách hiện có. Hai ID khác nhau vẫn phải qua xác minh tập, thành viên, quyền, phạm vi và độ mới khi thực thi. Các lỗi kiểm tra quyền giữ nguyên.
+
+[Kiểm thử vòng lặp](../../tests/runtime/test_delegate_agent_v2.py) dùng model giả lập gửi lệnh sai rồi chọn đọc mới. Chỉ lần đọc mới được ghi nhận và chạy. [Kiểm thử nguồn](../../tests/runtime/test_evidence_sets.py) kiểm tra chọn đúng task, fingerprint, ID không tồn tại và dữ liệu hết hạn.
+
+### Kết quả ngày 24/12/2026
+
+269 kiểm thử qua trong `test_delegate_agent_v2.py`, `test_evidence_sets.py` và `agents/orchestrator/tests/test_tool_loop.py`. Ruff và Pyright qua trên hai file Python sửa cho T6.5.
+
+**Thử riêng một lần sửa trên DeepSeek 1214 qua PrimaLabs.** Mỗi mẫu có một tập giả gồm RISK_CONTEXT của Sandbox và TASK của Launch, với UUID mới cho từng cặp so sánh. Cùng schema delegate_agent, cùng dữ liệu và mục tiêu trong mỗi cặp. Lỗi Work dùng cả tập lẫn hai hàng. Lỗi Risk dùng ID của Sandbox cho cả hai trường. Mô phỏng phản hồi cũ bằng lỗi gốc `value_error` cho Work và `DELEGATION_CONTEXT_DENIED` sau lời gọi Risk. Nhánh mới dùng phản hồi đã ẩn đối số do gateway tạo. Chỉ chấm lần trả lời tiếp theo có đúng một lời gọi hợp lệ tới đúng chuyên gia, đúng ID tập và đúng lựa chọn hàng. Không thực thi tool.
+
+| Mục tiêu | Mô phỏng cũ | T6.5 |
+|---|---:|---:|
+| Work dùng lại tập | 3/3 | 3/3 |
+| Risk chọn Sandbox | 1/3 | 3/3 |
+
+Chi phí 12 phản hồi là 0,00094224 USD. Mẫu nhỏ, lịch sử rút gọn. Với Risk, thời điểm từ chối và việc ẩn đối số cũng thay đổi. Không thể quy chênh lệch cho riêng câu chữ của quy tắc.
+
+**Sáu lượt qua API và worker trên hai bản sao PostgreSQL**, cùng câu hỏi ca 3 và ca riêng của [T6.4 trên 1214](work-t64-live-1214-d9bcc5f.md). Chạy đồng thời hai nhóm, mỗi nhóm ba lượt, ZDR qua PrimaLabs. Đã chạy ANALYZE trên hai bản sao trong lúc đo nên không so sánh độ trễ.
+
+| Ca | Run | Kết quả |
+|---|---|---|
+| 3 | e719b70a | ANSWERED, Work hết ngân sách và câu trả lời báo chưa xác minh được |
+| 3 | 5f912232 | ANSWERED, nhận diện 7 task quá hạn |
+| 3 | 593f9790 | ANSWERED, chỉ dùng bằng chứng đã xác minh sau NO_PROGRESS |
+| Work → Risk | a11342dc | HISTORY_LIMIT sau khi Work yêu cầu bàn giao |
+| Work → Risk | ec3d1857, 8b96cda6 | MODEL_INVALID_OUTPUT, tool_markup lặp lại sau một lần sửa ở mỗi run |
+
+Không có lần chạy Risk nào trong ba ca bắt buộc. Sáu lượt không tái hiện lỗi chọn nguồn tại gateway nên chưa đo được hiệu quả T6.5 trong luồng đầy đủ. Cần điều tra giới hạn lịch sử và lỗi markup trước khi quyết định đổi giao diện chọn ID. 52 phản hồi HTTP 200 ghi nhận 0,013239932 USD. Không còn job chờ, các bản ghi MODEL, TOOL và HANDOFF đều đóng. Dấu vân tay dự án, task, quan hệ, blocker và đánh giá Risk khớp trước và sau trên cả hai bản sao. Đã tắt tiếp nhận v4 trên hai bản sao và dừng các container thử nghiệm.

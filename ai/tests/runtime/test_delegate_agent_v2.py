@@ -1250,3 +1250,70 @@ async def test_work_set_requires_grounding_and_matching_references_before_settle
     assert (await normalize(verified)).evidence == original.evidence
     with pytest.raises(DelegationError, match="TOOL_OUTPUT_INVALID"):
         await normalize(verified.model_copy(update={"evidence": original.evidence[::-1]}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "count", "field", "rule"),
+    [
+        ("work_intelligence", 2, "context_ref_ids", "empty_when_reusing_work_set"),
+        ("risk", 0, "context_ref_ids", "select_one_task_or_risk_context_ref_from_work_set"),
+        ("risk", 2, "context_ref_ids", "select_one_task_or_risk_context_ref_from_work_set"),
+        ("risk", 1, "evidence_set_ref", "copy_work_evidence_set_ref_not_item_reference_id"),
+        ("planning", 0, "evidence_set_ref", "omit_for_specialists_other_than_work_or_risk"),
+    ],
+)
+async def test_evidence_selection_repair_before_dispatch(
+    agent: str, count: int, field: str, rule: str
+) -> None:
+    async def read(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        assert isinstance(args, DelegateAgentInputV2)
+        assert args.agent_id == AgentId.WORK_INTELLIGENCE
+        assert args.evidence_set_ref is None and not args.context_ref_ids
+        return BackendToolResult(output=verified_work_observation(ctx.scope))
+
+    backend = FixtureToolBackend(read)
+    ref = str(uuid4())
+    rejected = {
+        "agent_id": agent,
+        "objective": "private rejected objective",
+        "expected_result": "Review",
+        "evidence_set_ref": ref,
+        "context_ref_ids": [ref, str(uuid4())][:count],
+    }
+    fresh = {"agent_id": "work_intelligence", "objective": "Read", "expected_result": "Tasks"}
+    orch, value, scope, lease, gateway, store, *_ = make_harness(
+        responses=(
+            {"tool_call": {"call_id": "bad", "name": "delegate_agent", "arguments": rejected}},
+            {"tool_call": {"call_id": "fresh", "name": "delegate_agent", "arguments": fresh}},
+            {"final": "I checked the current tasks."},
+        ),
+        specialists=(
+            (AgentId.WORK_INTELLIGENCE, "Read tasks."),
+            (AgentId.RISK, "Explain risk."),
+            (AgentId.PLANNING, "Plan work."),
+        ),
+        prompt_version="orchestrator-tool-loop.v16",
+        backends={"delegate_agent@2": backend},
+        locale="en",
+        message="Check the current tasks.",
+    )
+    orch.allow_evidence_sets = True
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    feedback = gateway.step_requests[1].items
+    assert feedback[-1].call_id == "bad"
+    assert feedback[-1].content == {
+        "status": "REJECTED",
+        "safe_code": "TOOL_ARGUMENTS_INVALID",
+        "issues": [{"field": field, "rule": rule}],
+    }
+    assert ref not in str(feedback) and "private rejected objective" not in str(feedback)
+    assert len(backend.calls) == 1
+    assert [
+        event.invocation.call_id
+        for event in store.records
+        if event.kind == "tool.requested" and event.invocation
+    ] == ["fresh"]
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    gateway.assert_complete()

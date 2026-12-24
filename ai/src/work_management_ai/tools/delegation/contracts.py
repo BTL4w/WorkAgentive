@@ -5,7 +5,8 @@ from typing import Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from work_management_ai.runtime.contracts import (
     AgentId,
@@ -533,12 +534,37 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
-        if self.evidence_set_ref is not None and not (
-            (self.agent_id == AgentId.WORK_INTELLIGENCE and not self.context_ref_ids)
-            or (self.agent_id == AgentId.RISK and len(self.context_ref_ids) == 1)
-        ):
-            raise ValueError("DELEGATION_EVIDENCE_SET_INVALID")
-        return self
+        if self.evidence_set_ref is None:
+            return self
+
+        # The gateway exposes only the field and static rule, never submitted IDs.
+        field = "context_ref_ids"
+        if self.agent_id == AgentId.WORK_INTELLIGENCE:
+            if not self.context_ref_ids:
+                return self
+            rule = "empty_when_reusing_work_set"
+        elif self.agent_id == AgentId.RISK:
+            if len(self.context_ref_ids) != 1:
+                rule = "select_one_task_or_risk_context_ref_from_work_set"
+            elif self.context_ref_ids[0] == self.evidence_set_ref:
+                field = "evidence_set_ref"
+                rule = "copy_work_evidence_set_ref_not_item_reference_id"
+            else:
+                return self
+        else:
+            field = "evidence_set_ref"
+            rule = "omit_for_specialists_other_than_work_or_risk"
+
+        raise ValidationError.from_exception_data(
+            type(self).__name__,
+            [
+                {
+                    "type": PydanticCustomError(rule, "DELEGATION_EVIDENCE_SET_INVALID"),
+                    "loc": (field,),
+                    "input": None,
+                }
+            ],
+        )
 
 
 class _DelegateAgentOutputFields(_StrictContract):
