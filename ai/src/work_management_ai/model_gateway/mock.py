@@ -78,6 +78,7 @@ class MockModelGateway:
                 tools=request.tools,
                 response_schema=request.response_schema,
                 text_to_final=request.text_to_final,
+                single_decision_repair=request.single_decision_repair,
                 timeout_seconds=request.timeout_seconds,
                 max_output_tokens=request.max_output_tokens,
                 parallel_tool_calls=request.parallel_tool_calls,

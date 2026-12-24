@@ -9,6 +9,7 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Literal, LiteralString, Protocol, TypedDict, cast
+from uuid import uuid4
 
 from langchain_core.messages import (
     AIMessage,
@@ -31,7 +32,7 @@ from work_management_ai.model_gateway.answer_preview import (
     AnswerTextExtractor,
     current_answer_preview,
 )
-from work_management_ai.model_gateway.answer_text import DSML_MARKER
+from work_management_ai.model_gateway.answer_text import DSML_MARKER, unique_fields
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
 from work_management_ai.model_gateway.errors import (
     ModelEmptyResponseError,
@@ -50,6 +51,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolItem,
     ToolModelRequest,
     ToolModelResponse,
+    ToolSchema,
     validate_response_call_ids,
     validate_response_calls,
     validate_tool_batch_size,
@@ -187,6 +189,60 @@ def _strict_schema(schema: Mapping[str, object], *, root: bool = False) -> dict[
     if "$ref" in schema and not str(schema["$ref"]).startswith("#/$defs/"):
         raise ValueError("external schema references are not supported")
     return output
+
+
+def _decision_format(tools: tuple[ToolSchema, ...]) -> dict[str, object]:
+    """One tagged alternative per admitted contract, plus an answer."""
+    definitions: dict[str, object] = {}
+    branches: list[dict[str, object]] = [
+        {
+            "type": "object",
+            "properties": {"_answer": {"type": "string", "description": "Final Markdown answer"}},
+        }
+    ]
+    for tool in tools:
+        if tool.input_contract is None:
+            raise ValueError("registered input contract required")
+        params = dict(tool.parameters)
+        # References in individual contracts now resolve against the envelope.
+        for name, definition in cast(dict[str, object], params.pop("$defs", {})).items():
+            if definitions.setdefault(name, definition) != definition:
+                raise ValueError("conflicting decision definitions")
+        branches.append(
+            {
+                "type": "object",
+                "description": tool.description,
+                "properties": {tool.wire_name: params},
+            }
+        )
+    schema = _strict_schema(
+        {"type": "object", "properties": {"decision": {"anyOf": branches}}, "$defs": definitions},
+        root=True,
+    )
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "single_decision", "strict": True, "schema": schema},
+    }
+
+
+def _decode_decision(text: str) -> str | ToolCall:
+    # Never repair JSON or infer an action from an ordinary Markdown response.
+    data: object = json.loads(text, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict) or set(cast(dict[str, object], data)) != {"decision"}:
+        raise ValueError("invalid decision envelope")
+    decision = cast(dict[str, object], data)["decision"]
+    if not isinstance(decision, dict) or len(cast(dict[str, object], decision)) != 1:
+        raise ValueError("expected one decision")
+    name, payload = next(iter(cast(dict[str, object], decision).items()))
+    if DSML_MARKER in json.dumps(payload, ensure_ascii=False):
+        raise ValueError("unexpected tool markup")
+    if name == "_answer":
+        if not isinstance(payload, str):
+            raise ValueError("invalid answer")
+        return payload
+    return ToolCall.model_validate(
+        {"call_id": f"call_{uuid4().hex}", "name": name, "arguments": payload}
+    )
 
 
 def _messages(items: tuple[ToolItem, ...]) -> list[BaseMessage]:
@@ -452,6 +508,23 @@ class ChatCompletionsToolGateway:
             if text_to_final is None
             else None
         )
+        if (
+            self._is_deepseek_1214
+            and request.single_decision_repair
+            and request.tools
+            and not request.parallel_tool_calls
+            and text_to_final is not None
+        ):
+            messages = _messages(request.items)
+            messages.append(
+                SystemMessage(
+                    content=(
+                        "For this retry use the decision schema instead of native calls "
+                        "or plain text. Choose one tool with arguments or _answer with Markdown."
+                    )
+                )
+            )
+            return messages, [], {"response_format": _decision_format(request.tools)}, None, False
         declarations: list[dict[str, object]] = []
         for schema in request.tools:
             if schema.input_contract is None:
@@ -653,6 +726,20 @@ class ChatCompletionsToolGateway:
             if text_to_final is not None and not raw.tool_calls and DSML_MARKER in text:
                 reason = "tool_markup"
                 raise ValueError("unexpected tool markup")
+            if text_to_final is not None and "response_format" in options:
+                reason = "single_decision"
+                if finish != "stop" or raw.tool_calls:
+                    raise ValueError("unexpected native decision")
+                decision = _decode_decision(text)
+                if isinstance(decision, ToolCall):
+                    validate_response_calls(request, (decision,), usage=usage)
+                    return ToolModelResponse[OutputT](
+                        tool_calls=(decision,),
+                        model_ref=model_ref,
+                        usage=usage,
+                        model_changed=model_changed,
+                    )
+                text = decision
             if raw.tool_calls:
                 reason = "tool_batch"
                 validate_tool_batch_size(len(raw.tool_calls), usage=usage)

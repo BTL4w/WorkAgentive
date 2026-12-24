@@ -106,6 +106,7 @@ def gateway(
     outcome: object,
     *,
     provider: Literal["openai", "openrouter"] = "openai",
+    model_name: str = "configured-model",
 ) -> tuple[ChatCompletionsToolGateway, StubChat, dict[str, object]]:
     stub = StubChat(outcome)
     config: dict[str, object] = {}
@@ -116,7 +117,7 @@ def gateway(
 
     return (
         ChatCompletionsToolGateway(
-            model_name="configured-model",
+            model_name=model_name,
             api_key=SecretStr("fake-key"),
             chat_model_factory=factory,
             provider=provider,
@@ -1943,3 +1944,49 @@ async def test_openrouter_work_risk_schema_tracks_last_successful_group() -> Non
     schema = json.dumps(tool["parameters"])
     assert "R1.1" in schema and "ADVANCED" in schema and "NO_GAIN" in schema
     assert "START" not in schema and "provider-call" not in schema
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"decision":{"_answer":"Đã rõ."}}', "answer"),
+        ('{"decision":{"automation__preview":{"project_reference":"p1"}}}', "tool"),
+        ('{"decision":{"_answer":"a","_answer":"b"}}', "invalid"),
+        ('{"decision":{"_answer":"a","automation__preview":{}}}', "invalid"),
+        ('{"decision":{"unknown":{}}}', "invalid"),
+        ('{"decision":{"automation__preview":{}}}', "invalid"),
+    ],
+)
+async def test_single_decision_repair_validates_the_selected_contract(
+    content: str, expected: str
+) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, stub, _ = gateway(
+        AIMessage(content=content, response_metadata={"finish_reason": "stop"}),
+        provider="openrouter",
+        model_name="deepseek/deepseek-v4.1-flash-1214",
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="turn-1.repair",
+        items=request().items,
+        tools=request().tools,
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+        single_decision_repair=True,
+    )
+    if expected == "invalid":
+        with pytest.raises(ModelInvalidOutputError):
+            await adapter.generate_step(req)
+    else:
+        result = await adapter.generate_step(req)
+        if expected == "tool":
+            (call,) = result.tool_calls
+            assert call.name == "automation__preview"
+            assert call.arguments == {"project_reference": "p1"}
+            assert result.final is None
+        else:
+            assert result.final == ModelFinalResponse.from_markdown("Đã rõ.")
+            assert not result.tool_calls
+    assert stub.calls == 1 and "response_format" in stub.binding

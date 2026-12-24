@@ -254,6 +254,7 @@ class _SegmentRun:
     tool_repair_items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
     parallel_reads: tuple[str, ...] = ()
+    single_decision_repair: bool = False
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
@@ -854,6 +855,7 @@ class _GraphHandlers:
             invocation_key=f"orchestrator.tool_loop:{self._run.scope.orchestration_run_id}",
             items=items,
             tools=self._run.step_tools,
+            single_decision_repair=self._run.single_decision_repair and bool(self._run.step_tools),
             parallel_tool_calls=bool(self._run.parallel_reads)
             and rem.available.total_tool_calls > 1,
             response_schema=ModelFinalResponse,
@@ -1359,6 +1361,11 @@ class _GraphHandlers:
                 "Return valid permitted tool calls according to the tool instructions, "
                 "or answer the user directly in Markdown."
             )
+            self._run.single_decision_repair = (
+                error.content_error == "tool_markup"
+                and bool(req.tools)
+                and self._orch.prompt_version in WORK_PROJECTION_VERSIONS
+            )
             if error.content_error == "tool_markup":
                 hint = (
                     "Tool markup in visible text was rejected. No call from that response ran. "
@@ -1445,6 +1452,7 @@ class _GraphHandlers:
             self._run.model_refs.append(response.model_ref)
 
         self._run.tool_repair_items = ()
+        self._run.single_decision_repair = False
         calls = response.tool_calls
         if calls:
             # A slow model may cross the cutoff after receiving the tool list.
@@ -1457,6 +1465,9 @@ class _GraphHandlers:
                 if any(call.name not in self._run.parallel_reads for call in calls):
                     await self._run.abort_preview()
                     if await self._can_repair(state, "TOOL_BATCH_REQUIRES_READS"):
+                        self._run.single_decision_repair = (
+                            self._orch.prompt_version in WORK_PROJECTION_VERSIONS
+                        )
                         return {
                             "step": step,
                             "repair_attempts": state["repair_attempts"] + 1,

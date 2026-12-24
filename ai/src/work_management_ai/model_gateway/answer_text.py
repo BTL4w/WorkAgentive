@@ -8,18 +8,18 @@ from work_management_ai.model_gateway.json_recovery import repair_object
 DSML_MARKER = "<\uff5cDSML\uff5c"
 
 
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("duplicate answer field")
+        raise ValueError("duplicate JSON field")
     return fields
 
 
 def _decode(text: str) -> dict[str, object]:
     try:
-        return json.loads(text, object_pairs_hook=_unique_fields)
+        return json.loads(text, object_pairs_hook=unique_fields)
     except json.JSONDecodeError:
-        return json.loads(repair_object(text), object_pairs_hook=_unique_fields)
+        return json.loads(repair_object(text), object_pairs_hook=unique_fields)
 
 
 def answer_markdown(text: str) -> str:

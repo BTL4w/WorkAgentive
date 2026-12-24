@@ -123,6 +123,7 @@ class ToolModelRequest[OutputT: BaseModel](_Contract):
     max_output_tokens: int | None = Field(default=4000, gt=0, le=8000, strict=True)
     # The provider may still emit a batch when it ignores this transport hint.
     parallel_tool_calls: bool = Field(default=False, strict=True)
+    single_decision_repair: bool = Field(default=False, strict=True, exclude=True)
     model_policy: str | None = Field(default=None, min_length=1, max_length=100, exclude=True)
 
     @model_validator(mode="after")
