@@ -309,7 +309,9 @@ def admission(demo_settings: Settings) -> DriverAdmission:
 @pytest.fixture
 def old_pin_json(demo_settings: Settings, actor: AuthenticatedActor) -> dict[str, Any]:
     admission = DriverAdmission(
-        demo_settings, build_candidate_artifacts(), demo_release_id=WORK_AUTO_RELEASE
+        demo_settings,
+        build_candidate_artifacts(pre_evidence_sets=True),
+        demo_release_id=WORK_AUTO_RELEASE,
     )
     old = admission.select(actor, verified_action=False, continuation_source=None)
     assert old and old.contract_version == "2.0"
@@ -704,6 +706,9 @@ def test_adaptive_work_only_on_explicit_policy(
         WORK_LIVE_PIN,
     )
 
+    demo_settings = demo_settings.model_copy(
+        update={"orchestrator_grounded_organizations": (actor.organization_id,)}
+    )
     admission = DriverAdmission(demo_settings, build_candidate_artifacts())
     policy = _policy(actor, WORK_GOAL_RELEASE if goal else WORK_ADAPTIVE_RELEASE)
     selected = admission.select(
@@ -737,3 +742,60 @@ def test_adaptive_work_only_on_explicit_policy(
         )
         assert pin and WORK_LIVE_PIN in pin.specialist_versions
         assert admission.resolve_saved(selected) == selected
+
+
+def test_grounded_work_rollout_and_rollback_preserve_saved_pins(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    from app.modules.assistant.adapters.skill_release import WORK_GOAL_RELEASE
+
+    artifacts = build_candidate_artifacts()
+    policy = _policy(actor, WORK_GOAL_RELEASE)
+
+    def select(settings: Settings, saved: PinnedDriver | None = None) -> PinnedDriver:
+        selected = DriverAdmission(settings, artifacts).select(
+            actor, verified_action=False, continuation_source=saved, policy=policy
+        )
+        assert selected is not None
+        return selected
+
+    pilot = demo_settings.model_copy(
+        update={"orchestrator_grounded_organizations": (actor.organization_id,)}
+    )
+    other = demo_settings.model_copy(update={"orchestrator_grounded_organizations": (uuid4(),)})
+    baseline = select(demo_settings)
+    assert baseline.prompt_version == "orchestrator-tool-loop.v16"
+    assert select(other) == baseline
+    trial = select(pilot)
+    assert trial == baseline.model_copy(update={"prompt_version": "orchestrator-tool-loop.v17"})
+    assert select(pilot, baseline) == baseline
+    assert select(demo_settings, trial) == trial
+    assert select(demo_settings) == baseline
+    blocked = pilot.model_copy(update={"orchestrator_investigation_organizations": ()})
+    assert select(blocked).prompt_version == "orchestrator-tool-loop.v13"
+
+
+def test_historical_delegate_is_restricted_to_the_original_pin(
+    admission: DriverAdmission, old_pin_json: dict[str, Any], work_release_pin: PinnedDriver
+) -> None:
+    old = PinnedDriver.model_validate(old_pin_json)
+    legacy = admission.artifacts_for(old)
+    (schema,) = legacy.tools.candidate_schemas(("delegate_agent@2",))
+    assert schema.input_contract
+    args = {"agent_id": "work_intelligence", "objective": "Inspect", "expected_result": "Evidence"}
+    assert "evidence_set_ref" not in schema.input_contract.model_validate(args).model_dump()
+    for extra in (None, uuid4()):
+        with pytest.raises(ValidationError):
+            schema.input_contract.model_validate({**args, "evidence_set_ref": extra})
+    modified = tuple(
+        item.model_copy(update={"fingerprint": "0" * 64})
+        if item.reference == "delegate_agent@2"
+        else item
+        for item in old.tool_versions
+    )
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        admission.resolve_saved(old.model_copy(update={"tool_versions": modified}))
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        admission.resolve_saved(
+            work_release_pin.model_copy(update={"tool_versions": old.tool_versions})
+        )

@@ -434,19 +434,39 @@ async def _interrupt_work(
     return child
 
 
+@pytest.mark.parametrize("profile", ["historical", "grounded"])
+@pytest.mark.parametrize("case", ["compact", "revoked"])
+async def test_work_release_recovery_across_rollback(
+    profile: Literal["historical", "grounded"],
+    case: RecoveryCase,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
+    await _run_work_result(
+        False,
+        monkeypatch,
+        record_property,
+        restart=case,
+        investigation=True,
+        trial=profile == "grounded",
+        profile=profile,
+    )
+
+
 async def _run_work_result(
     overflow: bool,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
     *,
     restart: RecoveryCase | None = None,
+    profile: Literal["historical", "grounded"] | None = None,
     investigation: bool = False,
     trial: bool = False,
 ) -> None:
     """Exercise a real job and child receipt with a byte-exact synthetic Work result."""
     from app.modules.assistant.adapters.candidate_specialists import CandidateReferences
     from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
-    from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE
+    from app.modules.assistant.adapters.skill_release import WORK_AUTO_RELEASE, WORK_GOAL_RELEASE
     from app.modules.assistant.adapters.tool_loop_runtime import (
         CandidateBackends,
         DriverAdmission,
@@ -455,13 +475,17 @@ async def _run_work_result(
         register_candidate_specialists,
     )
     from tests.test_skill_policy_integration import SKILL, seed_operator
-    from work_management_ai.evaluation.work_observation import work_observation
+    from work_management_ai.evaluation.work_observation import (
+        verified_work_observation,
+        work_observation,
+    )
     from work_management_ai.runtime import delegation
     from work_management_ai.runtime.contracts import (
         AgentHandoffV2,
         AgentRunStatus,
         ContextReference,
         GoalDirectedAgentResult,
+        VerifierResult,
     )
     from work_management_ai.runtime.tool_pipeline import tool_output_size_bytes
     from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
@@ -473,6 +497,7 @@ async def _run_work_result(
         orchestrator_driver="tool_loop",
         orchestrator_tool_loop_organizations=(organization_id,),
         orchestrator_investigation_organizations=(organization_id,) if investigation else (),
+        orchestrator_grounded_organizations=(organization_id,) if profile == "grounded" else (),
     )
     engine = create_database_engine(settings)
     try:
@@ -481,16 +506,23 @@ async def _run_work_result(
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        admission = DriverAdmission(
-            settings, artifacts, demo_release_id=WORK_AUTO_RELEASE if trial else None
-        )
+        release = WORK_GOAL_RELEASE if profile == "grounded" else WORK_AUTO_RELEASE
+        admission = DriverAdmission(settings, artifacts, demo_release_id=release if trial else None)
+        if profile == "historical":
+            admission = DriverAdmission(
+                settings,
+                build_candidate_artifacts(pre_evidence_sets=True),
+                demo_release_id=WORK_AUTO_RELEASE,
+            )
+        elif profile == "grounded":
+            admission = DriverAdmission(settings, artifacts)
         policy = PostgreSQLSkillPolicy(transactions)
         if trial:
             await policy.configure(
                 await seed_operator(sessions, actor),
                 ref=SKILL.ref,
                 expected_revision=0,
-                release_id=WORK_AUTO_RELEASE,
+                release_id=release,
                 admit_new=True,
                 reason_code="ENABLE",
             )
@@ -602,7 +634,9 @@ async def _run_work_result(
                 sample = work_observation(
                     scope, 16_683 + 16_385 - tool_output_size_bytes(compact(sample))
                 )
-            if investigation:
+            if profile == "grounded":
+                sample = verified_work_observation(scope)
+            elif investigation:
                 sample.typed_output["read_coverage"] = coverage
             if restart == "tenant" and job.attempt_count == 1:
                 first, *others = sample.evidence
@@ -624,6 +658,13 @@ async def _run_work_result(
                         resolved_action=sample.resolved_action,
                         typed_output=sample.typed_output,
                         evidence=sample.evidence,
+                        verifier_results=(
+                            VerifierResult(
+                                verifier_id="work_grounding", verifier_version="1.0.0", passed=True
+                            ),
+                        )
+                        if profile == "grounded"
+                        else (),
                         stop_reason=sample.stop_reason,
                     )
 
@@ -658,7 +699,11 @@ async def _run_work_result(
             sessions=sessions,
             transactions=transactions,
             actors=actors,
-            admission=admission,
+            admission=DriverAdmission(
+                settings.model_copy(update={"orchestrator_grounded_organizations": ()}), artifacts
+            )
+            if profile
+            else admission,
             skill_policy=policy if trial else None,
             artifacts=artifacts,
             gateway=gateway,
@@ -691,7 +736,11 @@ async def _run_work_result(
                     ),
                     params,
                 )
-                assert version == "orchestrator-tool-loop.v16"
+                assert version == (
+                    "orchestrator-tool-loop.v17"
+                    if profile == "grounded"
+                    else "orchestrator-tool-loop.v16"
+                )
             job_state = (
                 await connection.execute(
                     text(
@@ -818,6 +867,9 @@ async def _run_work_result(
                 payload = gateway.step_requests[-1].items[-1].content
                 assert isinstance(payload, dict)
                 assert payload["artifact_refs"] == payload["evidence"]
+            elif profile == "grounded":
+                payload = gateway.step_requests[-1].items[-1].content
+                assert isinstance(payload, dict) and payload.get("evidence_set_ref")
             elif investigation:
                 assert sizes[0][0] > 16_683 and sizes[0][1] <= 16_384
                 payload = gateway.step_requests[-1].items[-1].content
@@ -827,7 +879,7 @@ async def _run_work_result(
             else:
                 assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]
-            assert len(allowed) == 13
+            assert len(allowed) == (2 if profile == "grounded" else 13)
             assert all(
                 str(ref.reference_id) in gateway.step_requests[-1].model_dump_json()
                 for ref in allowed

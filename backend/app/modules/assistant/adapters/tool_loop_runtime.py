@@ -6,10 +6,11 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from secrets import token_bytes
-from typing import Literal, Protocol, cast
+from typing import Annotated, Literal, Never, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator, Field, create_model
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -168,14 +169,17 @@ from work_management_ai.runtime.tool_loop_contracts import (
     WaitReference,
 )
 from work_management_ai.runtime.tool_pipeline import RecoverableToolBackend, ToolPipeline
-from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.runtime.tool_registry import RegisteredTool, ToolRegistry
 from work_management_ai.tools.agent_capabilities.backend import (
     CAPABILITIES_TOOL,
     CAPABILITIES_TOOL_RESOURCE,
     AgentCapabilitiesBackend,
 )
 from work_management_ai.tools.context.contracts import ContextReadObservation
-from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+from work_management_ai.tools.delegation.contracts import (
+    DelegateAgentInputV2,
+    DelegateAgentOutputV2,
+)
 
 _TOOL_RESOURCES = (
     CAPABILITIES_TOOL_RESOURCE,
@@ -227,8 +231,33 @@ class CandidateArtifacts:
     specialist_pins: tuple[VersionPin, ...]
 
 
-def build_candidate_artifacts() -> CandidateArtifacts:
-    tools = ToolRegistry.from_resources(_TOOL_RESOURCES)
+def _reject_evidence_set(_: object) -> Never:
+    raise ValueError("FIELD_NOT_SUPPORTED")
+
+
+_HISTORICAL_DELEGATE = create_model(
+    "DelegateAgentInputV2",
+    __base__=DelegateAgentInputV2,
+    evidence_set_ref=(
+        Annotated[SkipJsonSchema[None], BeforeValidator(_reject_evidence_set)],
+        Field(default=None, exclude=True),
+    ),
+)
+
+
+class _PreEvidenceSetTools(ToolRegistry):
+    """Reconstruct the historical wire declaration and validate with the same restriction."""
+
+    def _candidate_input(self, tool: RegisteredTool) -> object:
+        current = super()._candidate_input(tool)
+        if tool.reference == "delegate_agent@2" and current is DelegateAgentInputV2:
+            return _HISTORICAL_DELEGATE
+        return current
+
+
+def build_candidate_artifacts(*, pre_evidence_sets: bool = False) -> CandidateArtifacts:
+    registry_type = _PreEvidenceSetTools if pre_evidence_sets else ToolRegistry
+    tools = registry_type.from_resources(_TOOL_RESOURCES)
     skills = SkillRegistry.from_resources(((_SKILL_PACKAGE, "skill.yaml"),))
     evaluators = {**CONTEXT_EXPLORATION_EVALUATORS, **ORCHESTRATOR_TOOL_LOOP_EVALUATORS}
     registry = AgentRegistry(
@@ -435,6 +464,24 @@ class DriverAdmission:
             **({"skill_release": release} if release else {}),
         )
 
+    def artifacts_for(self, pin: PinnedDriver) -> CandidateArtifacts:
+        if pin.tool_versions == self._artifacts.agent.tool_pins:
+            return self._artifacts
+        # Only the historical v16 / Work 1.3 comparison arm used this exact bundle.
+        if (
+            pin.prompt_version == INVESTIGATION_PROMPT_VERSION
+            and pin.skill_release is None
+            and any(
+                item.reference == AgentId.WORK_INTELLIGENCE.value
+                and item.version == INVESTIGATION_WORK_VERSION
+                for item in pin.specialist_versions
+            )
+        ):
+            legacy = build_candidate_artifacts(pre_evidence_sets=True)
+            if pin.tool_versions == legacy.agent.tool_pins:
+                return legacy
+        raise SessionError("DRIVER_PIN_MISMATCH")
+
     def resolve_saved(self, pin: PinnedDriver) -> PinnedDriver:
         saved_versions = {item.reference: item.version for item in pin.specialist_versions}
         previous_specialists = frozenset(
@@ -444,7 +491,9 @@ class DriverAdmission:
         )
         work = saved_versions.get(AgentId.WORK_INTELLIGENCE.value)
         planning = saved_versions.get(AgentId.PLANNING.value)
-        if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS or pin != self._pin(
+        if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS:
+            raise SessionError("DRIVER_PIN_MISMATCH")
+        expected = self._pin(
             planning_version=planning if planning in ADAPTIVE_PLANNING_MANIFESTS else None,
             previous_specialists=previous_specialists,
             investigation_work=work
@@ -452,7 +501,9 @@ class DriverAdmission:
             else None,
             prompt_version=pin.prompt_version,
             release_id=pin.skill_release.release_id if pin.skill_release else None,
-        ):
+        )
+        tools = self.artifacts_for(pin).agent.tool_pins
+        if pin != expected.model_copy(update={"tool_versions": tools}):
             raise SessionError("DRIVER_PIN_MISMATCH")
         return pin
 
@@ -524,7 +575,9 @@ class DriverAdmission:
                     planning_version=planning_version,
                     prompt_version=(
                         GROUNDED_PROMPT_VERSION
-                        if release_id == WORK_GOAL_RELEASE and not self._demo_release_id
+                        if release_id == WORK_GOAL_RELEASE
+                        and not self._demo_release_id
+                        and actor.organization_id in settings.orchestrator_grounded_organizations
                         else INVESTIGATION_PROMPT_VERSION
                     ),
                     release_id=release_id,
@@ -782,13 +835,14 @@ class ToolLoopTurnExecutor:
             )
             await transaction.repository.begin_orchestration(job=job)
             await transaction.commit()
+        artifacts = self._admission.artifacts_for(pin)
         recorder = PostgreSQLExecutionRecorder(
             transaction_factory=self._transactions,
-            registry=self._specialists or self._artifacts.registry,
+            registry=self._specialists or artifacts.registry,
             job=job,
             actor=actor,
             activation=self._activation,
-            candidate=self._artifacts.agent,
+            candidate=artifacts.agent,
             block_projector=self._block_projector,
             retrieval_replay_validator=self._retrieval_runtime,
             skill_release=pin.skill_release,
@@ -846,13 +900,13 @@ class ToolLoopTurnExecutor:
             skill_policy=self._skill_policy,
         )
         catalog = ToolCatalog(
-            agent=self._artifacts.agent,
-            tools=self._artifacts.tools,
+            agent=artifacts.agent,
+            tools=artifacts.tools,
             access=access,
             readiness=access,
         )
         loader = SkillLoader(
-            skills=self._artifacts.skills,
+            skills=artifacts.skills,
             resources=ApprovedPackageResources(
                 {"explore_work_context@1": _SKILL_PACKAGE},
             ),
@@ -864,7 +918,7 @@ class ToolLoopTurnExecutor:
             scope=scope,
             objective_ref=objective,
             service=self._contexts,
-            tool_registry=self._artifacts.tools,
+            tool_registry=artifacts.tools,
         )
         specialized = (
             await self._backend_factory(

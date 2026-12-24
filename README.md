@@ -464,6 +464,14 @@ goal progress against the last successful reads before crossing 20,
 including reserved Risk verification. A handoff consumes one run slot.
 See the [trial checks and rollback](ai/evaluations/skills/work-t5y-results.md).
 
+New Work 1.7 turns use Orchestrator v16 by default. Keep
+`APP_ORCHESTRATOR_GROUNDED_ORGANIZATIONS='[]'` on both the API and worker
+while the [T9 evaluation](ai/evaluations/skills/work-t9-release.md) blocks
+wider rollout. For a v17 demo, configure the same JSON array of approved
+organization UUIDs on both services and reload them. Existing admission
+and permission checks still apply. To roll back new turns, remove the UUID
+from both services and reload. Keep support for pinned v17 runs until they finish.
+
 ### Work Skill recovery and diagnostics
 
 For Work 1.4, 1.6 and 1.7, the worker records one decision per organization, child run,

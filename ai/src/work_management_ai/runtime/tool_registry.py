@@ -108,6 +108,9 @@ class ToolRegistry:
     def candidate_schemas(self, references: tuple[str, ...]) -> tuple[ToolSchema, ...]:
         return tuple(definition.schema for definition in self.candidate_definitions(references))
 
+    def _candidate_input(self, tool: RegisteredTool) -> object:
+        return resolve_contract(tool.manifest.input_contract)
+
     def candidate_definitions(
         self, references: tuple[str, ...]
     ) -> tuple[CandidateToolDefinition, ...]:
@@ -118,7 +121,7 @@ class ToolRegistry:
             registered = self.resolve(reference)
             if not isinstance(registered.manifest, ToolManifestV2):
                 raise ToolRegistryError("TOOL_MANIFEST_SCHEMA_INCOMPATIBLE")
-            input_type = resolve_contract(registered.manifest.input_contract)
+            input_type = self._candidate_input(registered)
             output_type = resolve_contract(registered.manifest.output_contract)
             if not (
                 isinstance(input_type, type)
