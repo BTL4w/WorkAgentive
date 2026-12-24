@@ -1322,7 +1322,7 @@ class WorkInvestigation:
         await self.authorize(action, schema.reference)
         if not self.target_in_scope(tool_id, call.arguments):
             return ToolObservation(
-                content={"status": "REJECTED", "safe_code": "WORK_CONTEXT_CHANGED"},
+                content=self._target_rejection(tool_id, call.arguments),
                 succeeded=False,
                 expose_arguments=False,
             )
@@ -1485,6 +1485,28 @@ class WorkInvestigation:
             and (not projects or str(row.fields.get("project_id")) in projects)
         }
 
+    def _target_rejection(self, tool_id: str, arguments: dict[str, JsonValue]) -> JsonValue:
+        """Suggest a retry from the authorized set without rewriting or executing the call."""
+        rejected: JsonValue = {"status": "REJECTED", "safe_code": "WORK_CONTEXT_CHANGED"}
+        if self.handoff.evidence_set_ref is None or tool_id not in {
+            "work.read_dependency_graph",
+            "work.read_blockers",
+        }:
+            return rejected
+        proposed = arguments.get("task_id")
+        matches = [
+            ref for ref in self.handoff.context_references if str(ref.reference_id) == proposed
+        ]
+        if len(matches) != 1 or matches[0].resource_type.upper() != "TASK":
+            return rejected
+        if any(str(ref.resource_id) == proposed for ref in self.handoff.context_references):
+            return rejected
+        return {
+            "status": "REJECTED",
+            "safe_code": "WORK_TASK_ID_REQUIRED",
+            "task_id": str(matches[0].resource_id),
+        }
+
     def target_in_scope(self, tool_id: str, arguments: dict[str, JsonValue]) -> bool:
         projects = self.project_scope or self.observed_projects
         if tool_id == "work.recall_evidence":
@@ -1498,6 +1520,11 @@ class WorkInvestigation:
             resource_type, reference = "TASK", arguments.get("task_reference")
         elif tool_id in {"work.read_dependency_graph", "work.read_blockers"}:
             resource_type, reference = "TASK", arguments.get("task_id")
+            # A binding that collides with another task ID is ambiguous.
+            if self.handoff.evidence_set_ref and any(
+                str(ref.reference_id) == reference for ref in self.handoff.context_references
+            ):
+                return False
             if not any(
                 str(ref.resource_id) == reference and ref.resource_type.upper() == "TASK"
                 for ref in self.handoff.context_references

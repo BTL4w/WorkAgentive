@@ -14,6 +14,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     WorkIntelligenceOutput,
     WorkReadCoverage,
 )
+from work_management_ai.agents.work_intelligence.tool_loop import WorkInvestigation
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import AgentRunStatus
@@ -1565,3 +1566,68 @@ async def test_work_set_prompt_uses_target_ids_without_private_bindings() -> Non
         }
     ]
     assert str(target.reference_id) not in str(model.step_requests[0].items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["graph", "blockers", "unknown", "wrong_kind", "ambiguous", "legacy", "stale"]
+)
+async def test_work_set_task_id_repair(scenario: str) -> None:
+    first, reads = checkout(resource="agent.v1_7.yaml")
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    tools = ("work__read_project_tasks", "work__read_project_blockers")
+    calls = [goal_call(t, t, project, None, "START") for t in tools]
+    prior = await first.run(gateway({"tool_calls": calls}, final(*tools)))
+    assert prior.status == AgentRunStatus.COMPLETED
+    reads.requests.clear()
+    refs = prior.evidence
+    task = next(ref for ref in refs if ref.resource_type == "TASK")
+    blocker = next(ref for ref in refs if ref.resource_type == "BLOCKER")
+    if scenario == "ambiguous":
+        refs = (*refs, task)
+    if scenario == "stale":
+        refs = (task.model_copy(update={"version": 99}), blocker)
+    handoff = first.handoff.model_copy(
+        update={
+            "context_references": refs,
+            "evidence_set_ref": None if scenario == "legacy" else uuid4(),
+        }
+    )
+    loop = WorkInvestigation(handoff, first.manifest, reads, first.actor_resolver, reads)
+    proposed = {"unknown": uuid4(), "wrong_kind": blocker.reference_id}.get(
+        scenario, task.reference_id
+    )
+    graph = scenario != "blockers"
+    tool = "work__read_dependency_graph" if graph else "work__read_blockers"
+
+    def request(identifier: str, target: str) -> dict[str, object]:
+        args = {"task_id": target}
+        if graph:
+            args["direction"] = "UPSTREAM"
+        return {"tool_call": goal_call(tool, identifier, args, None, "START")}
+
+    retry = scenario in {"graph", "blockers"}
+    steps = [request("bad", str(proposed))]
+    if retry:
+        steps.append(request("corrected", str(task.resource_id)))
+    model = gateway(*steps, final(tool))
+    result = await loop.run(model)
+    if scenario == "stale":
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not reads.requests
+        return
+    items = model.step_requests[1].items
+    feedback = next(i.content for i in items if i.kind == "tool_result" and i.call_id == "bad")
+    assert all(not i.call.arguments for i in items if i.call)
+    if not retry:
+        assert feedback == {"status": "REJECTED", "safe_code": "WORK_CONTEXT_CHANGED"}
+        assert not reads.requests
+        return
+    assert feedback == {
+        "status": "REJECTED",
+        "safe_code": "WORK_TASK_ID_REQUIRED",
+        "task_id": str(task.resource_id),
+    }
+    assert str(task.reference_id) not in str(items)
+    assert len(reads.requests) == result.tool_calls_used == 1
+    assert reads.requests[0].typed_input["task_id"] == str(task.resource_id)
+    assert result.status == AgentRunStatus.COMPLETED

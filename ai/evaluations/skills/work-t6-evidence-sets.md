@@ -51,3 +51,9 @@ Dùng `evidence_set_ref` nếu lần giao tiếp theo cần cả tập. Ví dụ
 (cd ai && uv run --locked python -m pytest -q tests/runtime/test_evidence_sets.py tests/runtime/test_tool_loop_history.py tests/runtime/test_delegate_agent_v2.py tests/test_openai_tool_gateway.py tests/test_work_live.py -m "not live_provider")
 (cd backend && RUN_POSTGRES_INTEGRATION=1 uv run --locked python -m pytest -q tests/test_skill_decisions_integration.py -k worker_restart_at_skill_boundary)
 ```
+
+## T6.2.1a · Sửa nhầm ID khi đọc đồ thị và blocker
+
+Sau khi xác minh quyền và độ mới của tập, Work kiểm tra `task_id` cho `work.read_dependency_graph` và `work.read_blockers`. Nếu giá trị khớp duy nhất một `reference_id` của TASK và không trùng ID tài nguyên nào trong tập, Work từ chối lệnh với `WORK_TASK_ID_REQUIRED` và trả `task_id` đúng từ `resource_id`. Model có thể gửi lại lệnh trong ngân sách hiện có. Runtime kiểm tra lại quyền và phạm vi trước khi thực thi. Lệnh bị từ chối không tiêu tốn lượt đọc.
+
+ID lạ, sai loại hoặc mơ hồ không nhận gợi ý. Runtime không tìm ID trong văn bản mục tiêu. [Kiểm thử bàn giao](../../tests/test_work_live.py) dùng kết quả đọc task và blocker từ lượt Work đầu để kiểm tra lượt tiếp theo với model giả lập.
