@@ -258,6 +258,8 @@ def _retained_ids(
     refs: tuple[ContextReference, ...],
     pinned: set[str],
     limit: int,
+    *,
+    grounded: bool,
 ) -> set[str]:
     """Keep explicit targets and version-bound scores even at the smallest level."""
     tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
@@ -290,11 +292,45 @@ def _retained_ids(
             required.update(t.evidence_id for t in links.get(row.evidence_id, ()))
     if required and limit <= len(required):
         return required
+    if grounded and tasks:
+        # Retain the task inventory before spending remaining slots on edges.
+        inventory = required | {task.evidence_id for task in tasks.values()}
+        if len(inventory) <= limit:
+            for record in records:
+                if len(inventory) == limit:
+                    break
+                inventory.add(record.evidence_id)
+            return inventory
     keep = {r.evidence_id for r in select_fallback_records(records, limit=limit)}
     return keep | required
 
 
-def _compact_work_view(view: dict[str, JsonValue], removed: int) -> None:
+def _compact_task_fields(rows: list[JsonValue], coverage: dict[str, JsonValue]) -> None:
+    tasks = [r for r in rows if isinstance(r, dict) and r.get("resource_type") == "TASK"]
+    if len(tasks) < 2:
+        return
+    fields = [f for t in tasks if isinstance(f := t.get("fields"), dict)]
+    if len(fields) != len(tasks):
+        return
+    if all(t.get("risk_context_in_call") is False for t in tasks):
+        coverage["visible_tasks_risk_context_in_call"] = False
+        for task in tasks:
+            del task["risk_context_in_call"]
+    for key, expected in (("project_id", str), ("is_assigned", bool)):
+        value = fields[0].get(key)
+        if isinstance(value, expected) and all(
+            type(f.get(key)) is expected and f[key] == value for f in fields
+        ):
+            coverage[f"visible_tasks_{key}"] = value
+            for task in tasks:
+                current = task["fields"]
+                assert isinstance(current, dict)
+                task["fields"] = {k: v for k, v in current.items() if k != key}
+
+
+def _compact_work_view(
+    view: dict[str, JsonValue], removed: int, *, omissions: Counter[str] | None
+) -> None:
     """Only modify fresh derived dictionaries. No canonical source data is edited."""
     data, coverage = view["typed_output"], view["work_coverage"]
     assert isinstance(data, dict) and isinstance(coverage, dict)
@@ -320,6 +356,11 @@ def _compact_work_view(view: dict[str, JsonValue], removed: int) -> None:
         paths.pop("root_paths", None)
         paths.pop("unfinished_reachability", None)
     if removed:
+        if omissions:
+            coverage["omitted_by_type"] = dict(omissions)
+            if omissions["TASK"]:
+                coverage.pop("visible_task_counts", None)
+            _compact_task_fields(rows, coverage)
         coverage["omitted_from_model_view"] = removed
         coverage["scope"] = "PARTIAL"
         coverage["visible_rows"] = len(rows)
@@ -437,6 +478,7 @@ class WorkEvidenceProjection:
             data = source["typed_output"]
             assert isinstance(data, dict)
             removed = 0
+            omissions = None
             rows = data["evidence"]
             assert isinstance(rows, list)
             if call_id not in self._compactable:
@@ -455,11 +497,14 @@ class WorkEvidenceProjection:
                     if ref.resource_type == "TASK"
                     and (ref.organization_id, ref.resource_id, ref.version) in self._risk_tasks
                 )
-                keep = _retained_ids(records, refs, pinned, limit)
+                keep = _retained_ids(records, refs, pinned, limit, grounded=self._grounded)
                 if keep and len(keep) < len(records):
                     mask = [r.evidence_id in keep for r in records]
-                    omitted.extend(ref for ref, kept in zip(refs, mask, strict=True) if not kept)
-                    removed = len(refs) - len(keep)
+                    dropped = [ref for ref, kept in zip(refs, mask, strict=True) if not kept]
+                    omitted.extend(dropped)
+                    removed = len(dropped)
+                    if self._grounded:
+                        omissions = Counter(ref.resource_type for ref in dropped)
                     refs = tuple(ref for ref, kept in zip(refs, mask, strict=True) if kept)
                     visible: list[JsonValue] = [
                         row for row, kept in zip(rows, mask, strict=True) if kept
@@ -472,7 +517,7 @@ class WorkEvidenceProjection:
                     }
             view = fresh(call_id, source, refs)
             if records and isinstance(view, dict):
-                _compact_work_view(view, removed)
+                _compact_work_view(view, removed, omissions=omissions)
             result.append(item.model_copy(update={"content": view}))
         return tuple(result), tuple(omitted)
 

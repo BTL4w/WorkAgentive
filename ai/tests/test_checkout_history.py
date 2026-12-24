@@ -144,3 +144,71 @@ def test_risk_compaction_requires_exact_explanation_and_keeps_target(changed: bo
         and r["resource_version"] == card["task_version"]
         for r in cast(dict[str, Any], work.content)["typed_output"]["evidence"]
     )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_grounded_board_keeps_totals_and_deadlines(reverse: bool) -> None:
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+    from work_management_ai.runtime.contracts import ContextReference
+
+    turn = CheckoutTurn("board24")
+    data = turn.work.model_dump(mode="json")
+    data["local_date"] = "2026-12-24"
+    if reverse:
+        data["evidence"].reverse()
+        next(r for r in data["evidence"] if r["resource_type"] == "TASK")["fields"][
+            "is_assigned"
+        ] = False
+    org = uuid4()
+    refs = tuple(
+        ContextReference(
+            organization_id=org,
+            reference_id=uuid4(),
+            resource_type=row["resource_type"],
+            resource_id=row["resource_id"],
+            observed_at=row["observed_at"],
+            version=row["resource_version"],
+        )
+        for row in data["evidence"]
+    )
+    source: dict[str, Any] = dict(
+        agent_id="work_intelligence",
+        status="COMPLETED",
+        stop_reason="WORK_INVESTIGATION_VERIFIED",
+        evidence=[r.model_dump(mode="json") for r in refs],
+        typed_output=data,
+    )
+    saved = deepcopy(source)
+    project = WorkEvidenceProjection(grounded=True)
+    item = ToolItem(kind="tool_result", call_id="work", content=project("work", source, refs))
+    limit = sum(r.resource_type != "DEPENDENCY" for r in refs)
+    (result,), dropped = project.reduce((item,), limit)
+    assert len(dropped) == 11 and all(r.resource_type == "DEPENDENCY" for r in dropped)
+    view = cast(dict[str, Any], result.content)
+    coverage = view["work_coverage"]
+    assert coverage["scope"] == "PARTIAL" and "visible_project_paths" not in coverage
+    assert coverage["omitted_by_type"] == {"DEPENDENCY": 11}
+    counts = coverage["visible_task_counts"]
+    assert (counts["total"], counts["done"], counts["overdue"]) == (10, 3, 7)
+    tasks = [r for r in view["typed_output"]["evidence"] if r["resource_type"] == "TASK"]
+    assert {r["reference_id"] for r in tasks} == {
+        str(r.reference_id) for r in refs if r.resource_type == "TASK"
+    }
+    assert any(row["fields"]["due_date"] == "2026-12-22" for row in tasks)
+    assert source == saved
+
+    if reverse:
+        assert "visible_tasks_is_assigned" not in coverage
+        assert sum(row["fields"]["is_assigned"] for row in tasks) == 9
+    else:
+        assert coverage["visible_tasks_is_assigned"] is True
+        assert all("is_assigned" not in row["fields"] for row in tasks)
+    (partial,), omitted = project.reduce((item,), 1)
+    gap = cast(dict[str, Any], partial.content)["work_coverage"]
+    assert gap["omitted_by_type"]["TASK"] == sum(r.resource_type == "TASK" for r in omitted) > 0
+    assert "visible_task_counts" not in gap
+    assert project.reduce((item,), limit) == ((result,), dropped)

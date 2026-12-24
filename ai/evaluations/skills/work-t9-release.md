@@ -76,3 +76,18 @@ Bảng cộng 9 lượt chấm mỗi bản. Thời gian là tổng số giây c�
 3. Bảo toàn journal, checkpoint và biên nhận. Khi mất quyền hoặc sai fingerprint phải từ chối. Đối soát tác động chưa rõ trước khi xử lý tiếp. Không tự phát lại thao tác ghi. Test PostgreSQL ngắt sau khi Work đã ghi kết quả, khôi phục cùng ID con, một lần bàn giao và xác minh quyền lại. Cả v16 lịch sử và v17 đều thử thêm trường hợp thu hồi quyền trước khi tiếp tục.
 4. Giữ riêng hợp đồng lịch sử v16 / Work 1.3 / 2.0 trước khi có tập bằng chứng. Khôi phục schema cũ của `delegate_agent@2` và kiểm tra fingerprint toàn bộ pin (SHA-256 JSON fixture bắt đầu `ef7a6261`). Từ chối trường `evidence_set_ref` kể cả null, fingerprint sửa đổi và ghép bộ công cụ cũ với release mới. Nhánh v16 live dùng Work 1.7.
 5. Trước khi mở rộng, cần 3/3 báo cáo ca 8 đủ nguồn và nhất quán, ca 7 xác minh lại đúng đích hoặc hỏi khi thật sự mơ hồ, ca 5 đủ 10/10 khi có quyền và đủ điểm READY. Thử lại trước ngày hạn với ngày báo cáo cố định. Yêu cầu người duyệt đối chiếu câu trả lời với bằng chứng. Không mở khi có kết luận vô căn cứ, lỗi quyền, thay đổi ngoài yêu cầu hoặc vượt giới hạn cứng.
+
+## Phát lại dữ liệu Work sau khi sửa thu gọn
+
+Mốc đối chứng là `4f53cdf`. Hai báo cáo v17 sai tổng số việc đều dùng kết quả Work đã thu gọn. Bộ chọn cũ ưu tiên giữ quan hệ cùng các việc liên quan, sau đó tính lại tổng trên các việc còn thấy. Điều này làm mất việc triển khai hạn 22/12 ở cả hai lượt.
+
+Bản sửa chỉ áp dụng cho phép chiếu v17 khi phải bỏ dòng. Giữ các tham chiếu bắt buộc và toàn bộ việc nếu đủ chỗ, rồi dùng phần còn lại cho các dòng khác. Các giá trị chung về dự án, phân công và việc chưa đọc Risk được ghi một lần cho các việc đang hiển thị. `omitted_by_type` ghi số dòng đã lược theo loại. Nếu vẫn phải bỏ việc, không xuất `visible_task_counts`. Giới hạn byte, kiểm tra quyền và dữ liệu lưu giữ nguyên.
+
+Phát lại riêng kết quả Work từ journal demo bằng bộ chọn lịch sử với ngân sách bằng số byte Work từng dùng. Dùng ID cuộc gọi và ID tập bằng chứng thay thế có độ dài cố định. Lấy ngày báo cáo 24/12. Bảng đo đầu vào cho bước tổng hợp, chưa chạy lại model.
+
+| Lượt | Ngân sách Work | Sau sửa | Việc / xong / quá hạn | Hạn triển khai | Cạnh còn thấy |
+|---|---:|---:|---|---|---:|
+| `993927fc` | 8.922 B | 8.852 B | 10 / 3 / 7 | 22/12 | 0/11 |
+| `d11ed4c7` | 9.854 B | 9.617 B | 10 / 3 / 7 | 22/12 | 3/11 |
+
+Hai lượt vẫn có phạm vi một phần. Không thể dùng phần đồ thị còn lại để xác nhận toàn bộ đường phụ thuộc. Giữ quyết định dừng mở rộng đến khi đánh giá lại cả nội dung báo cáo và căn cứ cho từng kết luận. Chạy kiểm tra hồi quy từ thư mục `ai` bằng `.venv/bin/python -m pytest -q tests/test_checkout_history.py -k grounded_board` để thử thứ tự ngược, phân công khác nhau và trường hợp không đủ chỗ cho mọi việc.
