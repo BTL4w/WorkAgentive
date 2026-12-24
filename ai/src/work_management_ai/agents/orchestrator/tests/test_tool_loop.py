@@ -4121,3 +4121,92 @@ async def test_v16_reserves_final_repair_after_investigation(
         assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
     else:
         assert result.output.status == OrchestratorStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_markup_repair_can_choose_a_native_call_without_replaying_text() -> None:
+    from work_management_ai.evaluation.work_observation import verified_work_observation
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        work = verified_work_observation(ctx.scope)
+        return BackendToolResult(output=work, evidence=work.evidence)
+
+    backend = _SimpleToolBackend(delegate)
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            ModelInvalidOutputError("untrusted invocation", content_error="tool_markup"),
+            _work_call("corrected", "Check the task"),
+            _answer_fixture("The assessment is stale."),
+        ),
+        backends={"delegate_agent@2": backend},
+        prompt_version="orchestrator-tool-loop.v16",
+        message="Check the task.",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status is OrchestratorStatus.COMPLETED
+    gateway.assert_complete()
+    _, retry, final = gateway.step_requests
+    assert retry.tools and "native function call" in str(retry.items[0].content)
+    assert "untrusted invocation" not in str(retry.items)
+    assert "Output repair" not in str(final.items[0].content)
+    assert len(backend.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fits_compact", [True, False])
+async def test_requested_risk_handoff_compacts_without_dropping_sources(fits_compact: bool) -> None:
+    from work_management_ai.evaluation.work_observation import verified_work_observation
+    from work_management_ai.runtime.contracts import RequestedHandoff
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        return BackendToolResult(output=work, evidence=work.evidence)
+
+    backend = _SimpleToolBackend(delegate)
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_work_call("work", "Check risk"), _answer_fixture("The assessment is stale.")),
+        usage=ModelUsage(1000, 20),
+        backends={"delegate_agent@2": backend},
+        prompt_version="orchestrator-tool-loop.v16",
+        message="Check risk.",
+    )
+    request = RequestedHandoff(
+        target_capability="risk.explain", objective="Explain", typed_input={}
+    )
+    work = verified_work_observation(scope).model_copy(
+        update={"requested_handoff": request, "stop_reason": "REQUESTED_HANDOFF"}
+    )
+    saved = work.model_dump_json()
+    views: list[dict[str, Any]] = []
+
+    def count(req: ToolModelRequest[ModelFinalResponse]) -> int:
+        for item in req.items:
+            if item.kind == "tool_result":
+                view = cast(dict[str, Any], item.content)
+                views.append(view)
+                if not fits_compact or "all_rows_observed_at" not in view["work_coverage"]:
+                    return 9000
+        return 1000
+
+    orch.request_budget = RequestBudget(orch.model_ref, 8000, 4000, 2000, count)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert len(backend.calls) == 1 and work.model_dump_json() == saved
+    assert len(views) >= 2
+    assert "all_rows_observed_at" not in views[0]["work_coverage"]
+    assert "all_rows_observed_at" in views[-1]["work_coverage"]
+    for view in views:
+        assert view["requested_handoff"] == request.model_dump(mode="json")
+        assert "evidence_set_ref" not in view
+        data = view["typed_output"]
+        assert data["read_coverage"] == work.typed_output["read_coverage"]
+        assert data["limitations"] == ["One task omitted"]
+        rows = data["evidence"]
+        assert [row["reference_id"] for row in rows] == [str(r.reference_id) for r in work.evidence]
+        assert rows[1]["fields"]["state"] == "STALE"
+    if fits_compact:
+        gateway.assert_complete()
+        assert result.output.status is OrchestratorStatus.COMPLETED
+    else:
+        assert len(gateway.step_requests) == 1
+        assert result.output.stop_reason == "HISTORY_LIMIT"

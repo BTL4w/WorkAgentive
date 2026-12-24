@@ -20,7 +20,7 @@ from work_management_ai.agents.work_intelligence.evidence import (
     select_fallback_records,
 )
 from work_management_ai.model_gateway.tool_contracts import ToolItem
-from work_management_ai.runtime.contracts import ContextReference, JsonValue
+from work_management_ai.runtime.contracts import ContextReference, JsonValue, RequestedHandoff
 from work_management_ai.runtime.evidence_sets import EvidenceSummary, verified_work
 from work_management_ai.runtime.session_history import ToolResultPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
@@ -177,14 +177,23 @@ def _project_paths(
     return summary
 
 
-def _verified_records(
+def _compactable_records(
     source: dict[str, JsonValue], refs: tuple[ContextReference, ...]
 ) -> tuple[EvidenceItem, ...]:
-    """Only claim-free, completed reads with a one-to-one reference mirror may shrink."""
+    """Check the row mirror before compacting the model view, never for authorization."""
     data = source["typed_output"]
     assert isinstance(data, dict)
     reason = source.get("stop_reason")
-    if reason == "WORK_VERIFIED_EVIDENCE_ONLY" and data.get("question_kind") == "EVIDENCE":
+    if reason == "REQUESTED_HANDOFF":
+        try:
+            request = RequestedHandoff.model_validate(source.get("requested_handoff"))
+        except ValidationError:
+            return ()
+        if request.typed_input or request.target_capability != "risk.explain":
+            return ()
+    elif source.get("requested_handoff") is not None:
+        return ()
+    elif reason == "WORK_VERIFIED_EVIDENCE_ONLY" and data.get("question_kind") == "EVIDENCE":
         # Older read-only responses predate the explicit clarification flag.
         data = {"needs_clarification": False, **data}
     elif reason != "WORK_INVESTIGATION_VERIFIED":
@@ -195,7 +204,6 @@ def _verified_records(
         or any(
             source.get(k)
             for k in (
-                "requested_handoff",
                 "proposed_actions",
                 "safe_error_code",
                 "interaction_outcome",
@@ -340,7 +348,7 @@ class WorkEvidenceProjection:
     """Rebuild from ordered, retained tool pairs on every history projection."""
 
     def __init__(self) -> None:
-        self._verified: dict[str, tuple[EvidenceItem, ...]] = {}
+        self._compactable: dict[str, tuple[EvidenceItem, ...]] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
@@ -402,10 +410,16 @@ class WorkEvidenceProjection:
             removed = 0
             rows = data["evidence"]
             assert isinstance(rows, list)
-            if call_id not in self._verified:
-                self._verified[call_id] = _verified_records(source, refs)
-            records = self._verified[call_id]
-            if records and limit is not None and len(records) > limit:
+            if call_id not in self._compactable:
+                self._compactable[call_id] = _compactable_records(source, refs)
+            records = self._compactable[call_id]
+            # A pending handoff may depend on any row. Only deduplicate its representation.
+            if (
+                records
+                and not source.get("requested_handoff")
+                and limit is not None
+                and len(records) > limit
+            ):
                 pinned.update(
                     str(ref.reference_id)
                     for ref in refs
@@ -482,7 +496,7 @@ class WorkEvidenceProjection:
             joined.append((ref, row))
 
         self._sources[call_id] = output, refs
-        self._verified.pop(call_id, None)
+        self._compactable.pop(call_id, None)
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}

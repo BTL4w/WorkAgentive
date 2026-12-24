@@ -1358,7 +1358,12 @@ class _GraphHandlers:
             )
             if error.content_error == "tool_markup":
                 hint = (
-                    "Tool markup in visible text was rejected. Return plain Markdown "
+                    "Tool markup in visible text was rejected. No call from that response ran. "
+                    "If you still need an available tool, use a native function call with "
+                    "empty message content. Otherwise answer in plain Markdown using verified "
+                    "results and state any remaining gaps. Never write tool markup in text."
+                    if req.tools
+                    else "Tool markup in visible text was rejected. Return plain Markdown "
                     "using verified results. Do not embed tool calls in the answer."
                 )
             elif error.content_error == "content_shape":

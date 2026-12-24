@@ -736,6 +736,9 @@ async def test_text_observation_is_not_double_json_encoded() -> None:
     [
         ("deepseek/deepseek-v4.1-flash-1017", "", False),
         ("deepseek/deepseek-v4.1-flash-1017", "sail-research/fp4", True),
+        ("deepseek/deepseek-v4.1-flash-1214", "primalabs/mxfp4", True),
+        ("deepseek/deepseek-v4.1-flash-1214", "", False),
+        ("other/vendor-model", "primalabs/mxfp4", False),
         ("other/vendor-model", "sail-research/fp4", False),
     ],
 )
