@@ -13,6 +13,8 @@ Với bộ đếm cục bộ 1017, cả hai bản đầy đủ vừa theo cấu 
 
 ## Tái hiện từ thư mục ai
 
+Số liệu trên thuộc phiên bản trước D (commit `2bc630c`). Các lệnh dưới chạy bản chiếu của checkout hiện tại. Xem [đối chiếu sau D](dynamic-context-projection.md).
+
 ```sh
 .venv/bin/python -m pytest -q tests/test_context_replay.py
 .venv/bin/python tests/fixtures/context_replay.py

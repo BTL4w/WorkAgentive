@@ -707,3 +707,49 @@ def test_investigation_declines_unsafe_row_removal(case: str) -> None:
     assert "second" in str(reduced[0].content)
     if case in ("claim", "malformed", "handoff"):
         assert reduced == (item,)
+
+
+@pytest.mark.parametrize("case", ["same_title", "missing", "version_conflict", "foreign"])
+def test_local_task_numbers_never_join_by_title_or_across_scopes(case: str) -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+
+    a = _source()
+    b = _source().model_copy(update={"organization_id": a.organization_id})
+    edge = _source().model_copy(
+        update={"organization_id": a.organization_id, "resource_type": "DEPENDENCY"}
+    )
+    if case == "foreign":
+        b = _source()
+    refs = (a, b, edge)
+    if case == "version_conflict":
+        refs += (a.model_copy(update={"version": 3, "reference_id": uuid4()}),)
+    work = _work(*refs)
+    work["stop_reason"] = "WORK_INVESTIGATION_VERIFIED"
+    data = work["typed_output"]
+    data.update(question_kind="PROGRESS", claims=[], needs_clarification=False)
+    project = str(uuid4())
+    for row in data["evidence"]:
+        row["evidence_id"] = (
+            f"{row['resource_type']}:{row['resource_id']}:{row['resource_version']}"
+        )
+        row["fields"] = {"title": "Same title", "project_id": project}
+    data["evidence"][2]["fields"] = {
+        "predecessor_task_id": str(b.resource_id),
+        "successor_task_id": str(uuid4() if case == "missing" else a.resource_id),
+    }
+    original = deepcopy(work)
+    projection = WorkEvidenceProjection(grounded=True)
+    item = ToolItem(kind="tool_result", call_id="read", content=projection("read", work, refs))
+    packed, dropped = projection.reduce((item,), "table")
+    assert work == original and not dropped
+    result = cast(dict[str, Any], packed[0].content)
+    visible = result["typed_output"]
+    if case == "same_title":
+        assert visible["dependency_table"]["rows"][0][:2] == [2, 1]
+        assert [t[1] for t in visible["task_table"]["rows"]] == [
+            str(a.reference_id),
+            str(b.reference_id),
+        ]
+    else:
+        assert "dependency_table" not in visible
+        assert result["work_coverage"]["unverified_dependency_endpoints"] == 1

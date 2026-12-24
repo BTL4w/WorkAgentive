@@ -1,6 +1,6 @@
 # Kế hoạch triển khai ngân sách ngữ cảnh động cho Orchestrator
 
-25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [A](dynamic-context-baseline.md) và [B](dynamic-context-calibration.md). 1214 chỉ đo quan sát.
+25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [A](dynamic-context-baseline.md), [B](dynamic-context-calibration.md) và [D](dynamic-context-projection.md). 1214 chỉ đo quan sát.
 
 **Mục tiêu** là để Orchestrator tự quyết định khi nào đã đủ căn cứ, khi nào cần đọc sâu, giao chuyên gia, hỏi lại hoặc trả lời có giới hạn. Runtime tính dung lượng thực tế của từng request, bảo vệ nguồn và thực thi ngân sách. Bắt đầu với báo cáo Work + Risk vì đã có hai lượt mất bằng chứng có thể tái hiện. Cơ chế tính dung lượng dùng chung, cách diễn giải dữ liệu thuộc từng chuyên gia.
 
@@ -82,14 +82,14 @@ fits = measured_input <= effective_limit
 
 ### D. Giữ bằng chứng khi phải thu gọn
 
-Có thể làm sau A ngay cả khi chưa hiệu chuẩn được 1214. So sánh riêng hiệu quả với C trên cùng lịch sử.
+Đã kiểm tra [bản chiếu trên cận byte](dynamic-context-projection.md) và đối chiếu với bộ đếm 1017 hiện có. C vẫn chờ. Hai mẫu đủ nguồn nên chưa cần E hoặc tóm tắt bằng model.
 
-- [ ] Trong [session_history.py](../../src/work_management_ai/runtime/session_history.py), ưu tiên dữ liệu của lượt đang xử lý. Giữ mục tiêu hiện tại, tham chiếu đã xác minh cần cho câu tiếp nối, yêu cầu chưa giải quyết, quyết định phê duyệt, lỗi cần sửa và biên nhận. Giữ cặp gọi và kết quả theo nhóm. Không thay đổi checkpoint, lịch sử gốc, pending call hoặc pending wait để làm vừa một request.
-- [ ] Trong [work_projection.py](../../src/work_management_ai/agents/orchestrator/work_projection.py), thử biểu diễn gọn không mất dữ liệu trước khi bỏ dòng. Dùng bảng tham chiếu cục bộ cho các ID lặp ở hai đầu cạnh, dùng chung trường giống nhau có kiểu và bỏ phần diễn giải có thể dựng lại. Bảo toàn chiều cạnh, trạng thái, hạn, liên kết blocker, phạm vi trang và bằng chứng Risk đúng phiên bản. Tiêu đề trùng vẫn là hai việc riêng.
-- [ ] Mã ngắn chỉ dùng để trình bày trong một bản chiếu. Không dùng làm quyền truy cập, thay cho `reference_id` trong tool hoặc ghép hai tenant. Có kiểm thử giải mã đối chiếu chính xác tập cạnh có hướng và nguồn gốc của từng giá trị. Khi thiếu đầu mút hay có nhiều phiên bản mâu thuẫn, đánh dấu phần chưa xác minh.
-- [ ] Đo các bản chiếu khả thi theo kích thước thực, lượng thông tin giữ lại và chi phí xử lý. Giới hạn số lần thử cục bộ. Kiểm tra giả định đơn điệu của tìm kiếm theo số dòng ở `_history_items`, vì dùng chung trường và thêm thống kê có thể làm bản ít dòng hơn dài hơn. Không chọn bản mất nguồn nếu đã có bản đủ nguồn vừa ngân sách.
-- [ ] Nếu vẫn thiếu chỗ, báo riêng nguồn chưa đọc, đã đọc chưa công bố, đã công bố bị lược và đã cũ. Giữ `evidence_set_ref` hợp lệ cùng phạm vi, phiên bản và cách tiếp tục. Tổng trên tập nhìn thấy chỉ được coi là tổng dự án khi nguồn chứng minh đã đủ phạm vi. Không suy ra thiếu quan hệ từ một đồ thị bị lược.
-- [ ] Chỉ thử tóm tắt bằng model nếu lịch sử cũ vẫn là nút thắt sau các bước trên. Đo thêm chi phí, độ trễ và lỗi mất thông tin. Bản tóm tắt chỉ hỗ trợ tìm lại nguồn, không cấp quyền, xác nhận hành động hay thay số liệu gốc.
+- [x] Trong [session_history.py](../../src/work_management_ai/runtime/session_history.py), ưu tiên dữ liệu của lượt đang xử lý. Giữ mục tiêu hiện tại, tham chiếu đã xác minh cần cho câu tiếp nối, yêu cầu chưa giải quyết, quyết định phê duyệt, lỗi cần sửa và biên nhận. Giữ cặp gọi và kết quả theo nhóm. Không thay đổi checkpoint, lịch sử gốc, pending call hoặc pending wait để làm vừa một request.
+- [x] Trong [work_projection.py](../../src/work_management_ai/agents/orchestrator/work_projection.py), thử biểu diễn gọn không mất dữ liệu trước khi bỏ dòng. Dùng bảng tham chiếu cục bộ cho các ID lặp ở hai đầu cạnh, dùng chung trường giống nhau có kiểu và bỏ phần diễn giải có thể dựng lại. Bảo toàn chiều cạnh, trạng thái, hạn, liên kết blocker, phạm vi trang và bằng chứng Risk đúng phiên bản. Tiêu đề trùng vẫn là hai việc riêng.
+- [x] Mã ngắn chỉ dùng để trình bày trong một bản chiếu. Không dùng làm quyền truy cập, thay cho `reference_id` trong tool hoặc ghép hai tenant. Có kiểm thử giải mã đối chiếu chính xác tập cạnh có hướng và nguồn gốc của từng giá trị. Khi thiếu đầu mút hay có nhiều phiên bản mâu thuẫn, đánh dấu phần chưa xác minh.
+- [x] Đo các bản chiếu khả thi theo kích thước thực, lượng thông tin giữ lại và chi phí xử lý. Giới hạn số lần thử cục bộ. Kiểm tra giả định đơn điệu của tìm kiếm theo số dòng ở `_history_items`, vì dùng chung trường và thêm thống kê có thể làm bản ít dòng hơn dài hơn. Không chọn bản mất nguồn nếu đã có bản đủ nguồn vừa ngân sách.
+- [x] Nếu vẫn thiếu chỗ, báo riêng nguồn chưa đọc, đã đọc chưa công bố, đã công bố bị lược và đã cũ. Giữ `evidence_set_ref` hợp lệ cùng phạm vi, phiên bản và cách tiếp tục. Tổng trên tập nhìn thấy chỉ được coi là tổng dự án khi nguồn chứng minh đã đủ phạm vi. Không suy ra thiếu quan hệ từ một đồ thị bị lược.
+- [x] Chỉ thử tóm tắt bằng model nếu lịch sử cũ vẫn là nút thắt sau các bước trên. Đo thêm chi phí, độ trễ và lỗi mất thông tin. Bản tóm tắt chỉ hỗ trợ tìm lại nguồn, không cấp quyền, xác nhận hành động hay thay số liệu gốc.
 
 **Điều kiện qua** · Với hai fixture báo cáo, ở dung lượng gốc của toàn request, model nhận đủ 10 việc, đúng 11 cặp cạnh, 2 blocker gồm 1 đang mở và mốc 22/12. Nếu cần truy xuất lại, đánh giá thêm theo E và báo số lần gọi phát sinh riêng. Ở ngân sách cố tình quá nhỏ, bắt buộc báo thiếu hoặc dừng an toàn. Không coi việc bằng chứng còn trong DB là đã đến được model.
 

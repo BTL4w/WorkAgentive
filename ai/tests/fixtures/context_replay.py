@@ -48,6 +48,7 @@ def replay(
     case: str,
     counter: RequestBudget[ModelFinalResponse] | None = None,
     *,
+    history_bytes: int = 24573,
     capture_full: list[ToolModelRequest[ModelFinalResponse]] | None = None,
 ) -> tuple[history.HistoryDiagnostics, ToolModelRequest[ModelFinalResponse]]:
     """Use the recorded byte envelope or an isolated counter on a fresh projection."""
@@ -178,9 +179,9 @@ def replay(
     # separately from the regenerated prompt and schema used for token comparisons.
     if counter is None:
         diag.method = "byte_bound"
-        diag.budget_bytes = 48000
+        diag.budget_bytes = history_bytes + 15205 + 7710 + 512
         diag.prompt_bytes, diag.schema_bytes, diag.framing_bytes = 15205, 7710, 512
-        diag.input_limit_bytes = 48000 - 15205 - 7710 - 512
+        diag.input_limit_bytes = history_bytes
         diag.effective_limit_bytes = min(limits.max_bytes, diag.input_limit_bytes)
     else:
         diag.method = "token_counter"

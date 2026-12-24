@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from datetime import date
 from graphlib import CycleError, TopologicalSorter
+from typing import Literal
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -376,6 +377,117 @@ def _compact_work_view(
             ]
 
 
+def _edge_table(view: dict[str, JsonValue]) -> None:
+    """Encode only verified, same-project edges. Local indices never leave this result."""
+    data, coverage = view["typed_output"], view["work_coverage"]
+    assert isinstance(data, dict) and isinstance(coverage, dict)
+    rows = data["evidence"]
+    assert isinstance(rows, list)
+    tasks = [r for r in rows if isinstance(r, dict) and r["resource_type"] == "TASK"]
+    edges = [r for r in rows if isinstance(r, dict) and r["resource_type"] == "DEPENDENCY"]
+    if not edges or not tasks:
+        return
+    local: dict[str, int] = {}
+    projects: dict[str, str] = {}
+    for task in tasks:
+        key, fields = task["resource_id"], task.get("fields")
+        if not isinstance(key, str) or key in local or not isinstance(fields, dict):
+            return
+        project = fields.get("project_id")
+        if not isinstance(project, str) or task.get("resource_version") is None:
+            return
+        local[key] = len(local) + 1
+        projects[key] = project
+
+    pairs: list[JsonValue] = []
+    columns = [
+        "predecessor_local_task",
+        "successor_local_task",
+        "reference_id",
+        "resource_id",
+        "resource_version",
+    ]
+    if "all_rows_observed_at" not in coverage:
+        columns.append("observed_at")
+    for edge in edges:
+        fields = edge.get("fields")
+        if set(edge) != {"resource_type", "fields", *columns[2:]} or not isinstance(fields, dict):
+            return
+        if set(fields) != {"predecessor_task_id", "successor_task_id"}:
+            return
+        a, b = fields["predecessor_task_id"], fields["successor_task_id"]
+        if (
+            not isinstance(a, str)
+            or not isinstance(b, str)
+            or a not in local
+            or b not in local
+            or projects[a] != projects[b]
+            or a == b
+        ):
+            return
+        pairs.append([local[a], local[b], *(edge[k] for k in columns[2:])])
+
+    _compact_task_fields(rows, coverage)
+    task_columns = ["local_task", "reference_id", "resource_id", "resource_version", "fields"]
+    for key in (
+        "observed_at",
+        "risk_context_in_call",
+        "days_overdue",
+        "has_blocker_read_in_this_call",
+        "evidence_id",
+    ):
+        if any(key in t for t in tasks):
+            task_columns.append(key)
+    if any(set(t) - {"resource_type", *task_columns} for t in tasks):
+        return
+    task_rows: list[JsonValue] = [
+        [local[str(t["resource_id"])], *(t.get(k) for k in task_columns[1:])] for t in tasks
+    ]
+    coverage.pop("visible_project_paths", None)
+    data["evidence"] = [
+        r for r in rows if isinstance(r, dict) and r["resource_type"] not in ("TASK", "DEPENDENCY")
+    ]
+    data["task_table"] = {"columns": list(task_columns), "rows": task_rows}
+    data["dependency_table"] = {
+        "columns": list(columns),
+        "rows": pairs,
+        "local_task_scope": "this result only; use reference_id for tools",
+    }
+
+
+def _risk_mirrors(output: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Keep every assertion and source. Only factor out byte-identical observation text."""
+    data = output.get("typed_output")
+    if not isinstance(data, dict) or output.get("stop_reason") != "COMPLETED":
+        return output
+    try:
+        card = RiskInvestigationOutput.model_validate_json(json.dumps(data), strict=True)
+    except ValidationError:
+        return output
+    observations = {o.id: o.text for o in card.observations}
+    if len(observations) != len(card.observations):
+        return output
+    explanation = data["explanation"]
+    assert isinstance(explanation, dict)
+    entries = explanation["observation_explanations"]
+    assert isinstance(entries, list)
+    compact: list[JsonValue] = []
+    for entry, e in zip(entries, card.explanation.observation_explanations, strict=True):
+        if len(e.observation_ids) == 1 and observations.get(e.observation_ids[0]) == e.text:
+            assert isinstance(entry, dict)
+            entry = {**entry, "text_from_observation": True}
+            del entry["text"]
+        compact.append(entry)
+    view = dict(output)
+    if view.get("artifact_refs") == view["evidence"]:
+        del view["artifact_refs"]
+    view["typed_output"] = {
+        **data,
+        "explanation": {**explanation, "observation_explanations": compact},
+    }
+    return view
+
+
 def _compact_risk(output: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Collapse only exact mirrors in a stored explanation, preserving source bindings."""
     data = output.get("typed_output")
@@ -452,9 +564,12 @@ class WorkEvidenceProjection:
         return self(descriptor.call_id, visible, payload.references)
 
     def reduce(
-        self, items: tuple[ToolItem, ...], limit: int | None
+        self, items: tuple[ToolItem, ...], limit: int | Literal["table"] | None
     ) -> tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]:
         """Try representation-only compaction first, then rebuild from retained rows."""
+        table = limit == "table"
+        if table and not self._grounded:
+            return items, ()
         fresh = WorkEvidenceProjection(grounded=self._grounded)
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
@@ -488,7 +603,7 @@ class WorkEvidenceProjection:
             if (
                 records
                 and not source.get("requested_handoff")
-                and limit is not None
+                and isinstance(limit, int)
                 and len(records) > limit
             ):
                 pinned.update(
@@ -518,6 +633,8 @@ class WorkEvidenceProjection:
             view = fresh(call_id, source, refs)
             if records and isinstance(view, dict):
                 _compact_work_view(view, removed, omissions=omissions)
+                if table:
+                    _edge_table(view)
             result.append(item.model_copy(update={"content": view}))
         return tuple(result), tuple(omitted)
 
@@ -533,7 +650,8 @@ class WorkEvidenceProjection:
         ):
             return output
         if output.get("agent_id") == "risk":
-            self._risk[call_id] = _compact_risk(output)
+            risk = _compact_risk(output)
+            self._risk[call_id] = _risk_mirrors(risk) if self._grounded else risk
             self._risk_tasks.update(
                 (r.organization_id, r.resource_id, r.version)
                 for r in refs
@@ -616,6 +734,7 @@ class WorkEvidenceProjection:
             if ref.resource_type == "TASK" and counts[ref.organization_id, ref.resource_id] == 1
         }
         checked = task_keys & risk_keys
+        unverified_edges = 0
         scored = 0
         edges: list[tuple[str, str]] = []
         statuses: dict[str, str] = {}
@@ -689,11 +808,15 @@ class WorkEvidenceProjection:
                     edges.append((source, target))
                     before = tasks.get((ref.organization_id, source))
                     after = tasks.get((ref.organization_id, target))
-                    if isinstance(fields, dict) and before and after and before[0] == after[0]:
+                    if not before or not after or before[0] != after[0] or source == target:
+                        unverified_edges += 1
+                    elif isinstance(fields, dict):
                         item["observed_direct_edge"] = {
                             "predecessor_title": before[1],
                             "successor_title": after[1],
                         }
+                else:
+                    unverified_edges += 1
             projected.append(item)
 
         view = dict(output)
@@ -770,6 +893,9 @@ class WorkEvidenceProjection:
             summary["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
             if not any(ref.resource_type == "ACCEPTANCE_CRITERION" for ref in refs):
                 summary["formal_acceptance_criteria"] = "NOT_VERIFIED_IN_THIS_CALL"
+        if self._grounded and unverified_edges:
+            summary["unverified_dependency_endpoints"] = unverified_edges
+            summary.pop("visible_project_paths", None)
         view["typed_output"] = projected_data
         view["work_coverage"] = {
             **summary,

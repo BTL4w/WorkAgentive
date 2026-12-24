@@ -54,7 +54,8 @@ class _Contract(BaseModel):
 # Arguments are the complete retained history and the two system prompt flags.
 type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool | RequestCapacity]
 type HistoryReducer = Callable[
-    [tuple[ToolItem, ...], int | None], tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]
+    [tuple[ToolItem, ...], int | Literal["table"] | None],
+    tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]],
 ]
 type HistoryReference = PayloadReference | ContextReference
 type HistoryStatus = Literal[
@@ -511,7 +512,13 @@ def _work_rows(items: tuple[ToolItem, ...]) -> Counter[str]:
         if item.content.get("agent_id") != "work_intelligence":
             continue
         data = item.content.get("typed_output")
-        rows = data.get("evidence") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            continue
+        for key, resource in (("task_table", "TASK"), ("dependency_table", "DEPENDENCY")):
+            table = data.get(key)
+            if isinstance(table, dict) and isinstance(entries := table.get("rows"), list):
+                counts[resource] += len(entries)
+        rows = data.get("evidence")
         if isinstance(rows, list):
             for row in rows:
                 kind = row.get("resource_type") if isinstance(row, dict) else None
@@ -612,6 +619,7 @@ def _history_items(
 
     if initial_fits:
         return selected(history)
+    original = history
     for index, group in enumerate(groups):
         ids = tuple(item.call.call_id for item in group if item.call is not None)
         if not ids or any(call_id not in compactable for call_id in ids):
@@ -627,18 +635,29 @@ def _history_items(
     last = history
     if reduce_delegations is not None and len(history.items) <= limits.max_items:
         # Retry only the ephemeral view. Never reload payloads or repeat a tool.
-        compact, _ = reduce_delegations(history.items, None)
-        if compact != history.items:
-            last = _CurrentHistory(compact, history.compacted_ids, history.refs, history.evidence)
-            if fits(last):
-                return selected(last)
-        low, high = 1, min(len(evidence), limits.max_references)
+        # Keep the existing path summaries when they fit. For tighter budgets
+        # try tables with the original read pairs before the reduced read view.
+        options: list[tuple[_CurrentHistory, Literal["table"] | None]] = [(history, None)]
+        if original is not history:
+            options.append((original, "table"))
+        options.append((history, "table"))
+        for base, mode in options:
+            if len(base.items) > limits.max_items:
+                continue
+            compact, _ = reduce_delegations(base.items, mode)
+            if compact != base.items and compact != last.items:
+                last = _CurrentHistory(compact, base.compacted_ids, base.refs, base.evidence)
+                if fits(last):
+                    return selected(last)
+        # Omissions and shared fields can make smaller row sets larger. Sample
+        # both extremes and evenly spaced interior limits, without binary pruning.
+        high = min(len(evidence), limits.max_references)
+        probes = min(high, 12)
         best = None
-        while low <= high:
-            limit = (low + high) // 2
+        for i in range(probes):
+            limit = high - i * (high - 1) // max(1, probes - 1)
             items, dropped = reduce_delegations(history.items, limit)
             if not dropped:
-                high = limit - 1
                 continue
             counts = Counter({ref.reference_id: n for ref, n in evidence_counts.items()})
             counts.subtract(ref.reference_id for ref in dropped)
@@ -649,13 +668,10 @@ def _history_items(
                 tuple(ref for ref in history.evidence if counts[ref.reference_id] > 0),
             )
             last = candidate
-            if fits(candidate):
-                best = (candidate, diagnostics.current)
-                low = limit + 1
-            else:
-                high = limit - 1
+            if fits(candidate) and (best is None or len(dropped) < best[0]):
+                best = (len(dropped), candidate, diagnostics.current)
         if best is not None:
-            candidate, diagnostics.current = best
+            _, candidate, diagnostics.current = best
             return selected(candidate)
     _summarize_current(diagnostics, selected(last), len(evidence_counts))
     raise _Stop("HISTORY_LIMIT")
