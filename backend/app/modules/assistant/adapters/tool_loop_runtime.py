@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from secrets import token_bytes
-from typing import Annotated, Literal, Never, Protocol, cast
+from typing import Annotated, Literal, Never, Protocol, TypedDict, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, BeforeValidator, Field, create_model
@@ -50,7 +50,11 @@ from app.modules.assistant.application.answer_preview import (
     BufferedAnswerPreview,
 )
 from app.modules.assistant.application.context_service import ContextReadService
-from app.modules.assistant.application.driver_admission import PinnedDriver
+from app.modules.assistant.application.driver_admission import (
+    ContextRecoveryPin,
+    PinnedDriver,
+    SkillRelease,
+)
 from app.modules.assistant.application.execution_service import AssistantExecutionPort
 from app.modules.assistant.application.session_ports import SessionCache
 from app.modules.assistant.application.session_service import SessionService
@@ -113,6 +117,7 @@ from work_management_ai.agents.work_intelligence.tool_loop import (
     WORK_TOOL_LOOP_MANIFEST,
 )
 from work_management_ai.evaluation.context_exploration import CONTEXT_EXPLORATION_EVALUATORS
+from work_management_ai.model_gateway import deepseek_counter
 from work_management_ai.model_gateway.answer_preview import AnswerPreviewSink
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.mock import MockModelGateway
@@ -351,6 +356,11 @@ def build_native_gateway(settings: Settings) -> NativeToolGateway:
     return MockModelGateway(fixtures={}, model_ref=settings.ai_model or "mock")
 
 
+class _OptionalPins(TypedDict, total=False):
+    skill_release: SkillRelease
+    context_recovery: ContextRecoveryPin
+
+
 class DriverAdmission:
     def __init__(
         self,
@@ -380,9 +390,25 @@ class DriverAdmission:
             ModelFinalResponse, model_ref=route, window=settings.ai_model_context_windows.get(route)
         )
 
+    def _recovery_pin(self) -> ContextRecoveryPin | None:
+        settings = self._settings
+        for profile in (deepseek_counter.FIXED_1017, deepseek_counter.AUTO_1214):
+            if (
+                settings.ai_provider == profile.provider
+                and settings.ai_model == profile.model
+                and settings.openrouter_endpoint.strip() == (profile.endpoint or "")
+                and (settings.openrouter_reasoning_by_policy or {}).get(profile.policy)
+                == profile.effort
+                and settings.ai_model_context_windows.get(f"{profile.provider}:{profile.model}")
+                == profile.window
+            ):
+                return ContextRecoveryPin(policy="smaller-prompt-v1", profile=profile.version)
+        return None
+
     def _pin(
         self,
         *,
+        context_recovery: ContextRecoveryPin | None = None,
         planning_version: str | None = None,
         previous_specialists: frozenset[tuple[AgentId, str]] = frozenset(),
         investigation_work: str | None = None,
@@ -445,6 +471,11 @@ class DriverAdmission:
                 version=manifest.agent.version,
                 fingerprint=canonical_manifest_fingerprint(manifest),
             )
+        optional: _OptionalPins = {}
+        if release:
+            optional["skill_release"] = release
+        if context_recovery:
+            optional["context_recovery"] = context_recovery
         return PinnedDriver(
             driver="tool_loop",
             driver_version=_DRIVER_VERSION,
@@ -461,7 +492,7 @@ class DriverAdmission:
                 overrides.get(pin.reference, pin) for pin in self._artifacts.specialist_pins
             ),
             contract_version="2.1" if release else "2.0",
-            **({"skill_release": release} if release else {}),
+            **optional,
         )
 
     def artifacts_for(self, pin: PinnedDriver) -> CandidateArtifacts:
@@ -493,7 +524,10 @@ class DriverAdmission:
         planning = saved_versions.get(AgentId.PLANNING.value)
         if pin.prompt_version not in SUPPORTED_PROMPT_VERSIONS:
             raise SessionError("DRIVER_PIN_MISMATCH")
+        if pin.context_recovery and pin.prompt_version not in WORK_PROJECTION_VERSIONS:
+            raise SessionError("DRIVER_PIN_MISMATCH")
         expected = self._pin(
+            context_recovery=self._recovery_pin() if pin.context_recovery else None,
             planning_version=planning if planning in ADAPTIVE_PLANNING_MANIFESTS else None,
             previous_specialists=previous_specialists,
             investigation_work=work
@@ -543,6 +577,12 @@ class DriverAdmission:
             ):
                 planning_version = PLANNING_LIVE_VERSION
         investigation = actor.organization_id in settings.orchestrator_investigation_organizations
+        recovery = (
+            self._recovery_pin()
+            if investigation
+            and actor.organization_id in settings.orchestrator_context_recovery_organizations
+            else None
+        )
         release_id = self._demo_release_id if investigation else None
         live_version = LIVE_WORK_VERSION
         if investigation and release_id is None:
@@ -572,6 +612,7 @@ class DriverAdmission:
             try:
                 approved_release(release_id).check_policy(actor, policy)
                 return self._pin(
+                    context_recovery=recovery,
                     planning_version=planning_version,
                     prompt_version=(
                         GROUNDED_PROMPT_VERSION
@@ -586,6 +627,7 @@ class DriverAdmission:
                 # Unavailable package or incomplete policy only excludes the new trial.
                 pass
         return self._pin(
+            context_recovery=recovery,
             planning_version=planning_version,
             # Keep the Skill experiment's original comparison arm reproducible.
             investigation_work=(
@@ -989,6 +1031,11 @@ class ToolLoopTurnExecutor:
 
         orchestrator = OrchestratorRunner(
             request_budget=await self._admission.request_budget(pin, self._gateway),
+            overflow_prompt_size=(
+                self._gateway.prompt_bytes
+                if pin.context_recovery and isinstance(self._gateway, ChatCompletionsToolGateway)
+                else None
+            ),
             gateway=_CandidateGateway(_AuthorizedGateway(self._gateway, access, scope)),
             catalog=catalog,
             pipeline=ToolPipeline(

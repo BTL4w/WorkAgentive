@@ -27,6 +27,14 @@ class ModelUnavailableError(ModelGatewayError):
         self.usage = usage
 
 
+class ModelRequestRejectedError(ModelUnavailableError):
+    """A non-transient provider rejection. Do not replay the same request."""
+
+
+class ModelContextOverflowError(ModelRequestRejectedError):
+    """The provider explicitly rejected the prompt for exceeding its context window."""
+
+
 class ModelEmptyResponseError(ModelUnavailableError):
     """The provider stopped without generating a decision or spending output tokens."""
 

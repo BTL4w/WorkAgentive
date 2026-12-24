@@ -2514,3 +2514,152 @@ async def test_checkout_history_publication(
             assert len(gateway.step_requests) == len(turn.responses()) - 1
     finally:
         await engine.dispose()
+
+
+async def test_pinned_context_retry_after_admission_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import httpx
+    from pydantic import SecretStr
+
+    from app.modules.assistant.adapters.tool_loop_runtime import (
+        DriverAdmission,
+        ToolLoopTurnExecutor,
+        build_candidate_artifacts,
+        build_native_gateway,
+    )
+    from app.modules.retrieval.adapters.transaction import RetrievalActivationPolicy
+    from app.worker import build_worker_registry
+    from work_management_ai.model_gateway.deepseek_counter import AUTO_1214
+
+    org = uuid4()
+    profile = AUTO_1214
+    settings = Settings(
+        environment="test",
+        ai_provider="openrouter",
+        ai_model=profile.model,
+        openrouter_api_key=SecretStr("offline"),
+        openrouter_endpoint="",
+        openrouter_reasoning_by_policy={profile.policy: "low"},
+        ai_model_context_windows={f"openrouter:{profile.model}": profile.window},
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(org,),
+        orchestrator_investigation_organizations=(org,),
+        orchestrator_context_recovery_organizations=(org,),
+        assistant_answer_preview_enabled=False,
+    )
+    bodies: list[bytes] = []
+
+    async def send(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        bodies.append(req.content)
+        if len(bodies) == 2:
+            return httpx.Response(
+                400,
+                request=req,
+                json={
+                    "error": {
+                        "code": 400,
+                        "metadata": {"error_type": "context_length_exceeded"},
+                        "message": "private",
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "object": "chat.completion",
+                "id": "chatcmpl-test",
+                "created": 0,
+                "model": profile.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Earlier answer. " * 300
+                            if len(bodies) == 1
+                            else "A new answer.",
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 22, "total_tokens": 142},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    engine = create_database_engine(settings)
+    try:
+        actor = await seed_manager(engine, org, uuid4())
+        sessions = create_session_factory(engine)
+        transactions = PostgreSQLAssistantTransactionFactory(sessions)
+        actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
+        artifacts = build_candidate_artifacts()
+        service = AssistantService(
+            transaction_factory=transactions,
+            planning_snapshot=PlanningSnapshot(),
+            orchestrator_version="1.0.0",
+            orchestrator_fingerprint="legacy",
+            driver_admission=DriverAdmission(settings, artifacts),
+        )
+        saved = await service.create_conversation(
+            actor=actor, locale="en", title="Recovery", request_id="new", idempotency_key="new"
+        )
+        conversation = saved.conversation.id
+        rollback = settings.model_copy(update={"orchestrator_context_recovery_organizations": ()})
+        registry, _ = build_worker_registry(RetrievalActivationPolicy(lambda: rollback).context())
+        executor = ToolLoopTurnExecutor(
+            sessions=sessions,
+            transactions=transactions,
+            actors=actors,
+            admission=DriverAdmission(rollback, artifacts),
+            specialist_registry=registry,
+            artifacts=artifacts,
+            gateway=build_native_gateway(rollback),
+        )
+        execution = AssistantExecutionService(actor_resolver=actors, runtime=executor)
+        worker = AssistantJobService(
+            transaction_factory=transactions, handler=execution.execute, organization_scopes={org}
+        )
+        for question in ("First topic", "Current objective"):
+            submitted = await service.post_message(
+                actor=actor,
+                conversation_id=conversation,
+                message=question,
+                locale="en",
+                card_action=None,
+                if_match_version=None,
+                request_id=question,
+                idempotency_key=question,
+            )
+            pin = submitted.run.execution_plan["driver_pin"]
+            assert isinstance(pin, dict) and pin["context_recovery"] == {
+                "policy": "smaller-prompt-v1",
+                "profile": profile.version,
+            }
+            assert await worker.run_once(worker_id="context-test", organization_id=org)
+            snapshot = await service.get_conversation(actor=actor, conversation_id=conversation)
+            assert snapshot.turns[-1].status.value == "COMPLETED"
+        assert len(bodies) == 3 and len(bodies[2]) < len(bodies[1])
+        assert json.loads(bodies[2])["messages"][-1]["content"] == "Current objective"
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text("""
+                SELECT operation_id, attempt_parent, attempt_kind, closed FROM orchestration_usage
+                WHERE organization_id=:org AND orchestration_run_id=:run AND kind='MODEL'
+                ORDER BY attempt_parent NULLS FIRST
+            """),
+                    dict(org=org, run=submitted.run.id),
+                )
+            ).all()
+        first, retry = rows
+        assert first.closed and retry.closed and retry.attempt_kind == "RETRY"
+        assert retry.attempt_parent == first.operation_id
+    finally:
+        await engine.dispose()

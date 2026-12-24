@@ -22,6 +22,7 @@ from app.modules.assistant.application.skill_policy import (
 )
 from app.modules.assistant.domain.session import SessionError
 from app.modules.identity.domain.auth import AuthenticatedActor
+from work_management_ai.runtime.request_budget import ProfileVersion
 from work_management_ai.runtime.specialist_skills import SkillBinding
 from work_management_ai.runtime.tool_loop_contracts import VersionPin
 
@@ -65,6 +66,13 @@ class SkillRelease(BaseModel):
             await policy.require_current(actor, binding, tuple(pin.ref for pin in binding.pins))
 
 
+class ContextRecoveryPin(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+
+    policy: Literal["smaller-prompt-v1"]
+    profile: ProfileVersion
+
+
 class PinnedDriver(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
 
@@ -81,10 +89,15 @@ class PinnedDriver(BaseModel):
     specialist_versions: tuple[VersionPin, ...]
     skill_versions: tuple[VersionPin, ...]
     skill_bundle_fingerprints: tuple[VersionPin, ...]
+    context_recovery: ContextRecoveryPin | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     skill_release: SkillRelease | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_release_contract(self) -> Self:
+        if self.context_recovery is None and "context_recovery" in self.model_fields_set:
+            raise ValueError("DRIVER_PIN_MISMATCH")
         if self.contract_version == "2.0":
             if "skill_release" in self.model_fields_set:
                 raise ValueError("DRIVER_PIN_MISMATCH")

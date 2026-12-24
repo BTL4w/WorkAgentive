@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Protocol
@@ -50,8 +50,10 @@ from work_management_ai.model_gateway.answer_preview import (
     answer_preview_scope,
 )
 from work_management_ai.model_gateway.errors import (
+    ModelContextOverflowError,
     ModelInvalidOutputError,
     ModelRateLimitError,
+    ModelRequestRejectedError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
@@ -101,6 +103,7 @@ from work_management_ai.runtime.run_budget import (
     RunBudgetPort,
     UsageReservation,
     candidate_budget,
+    current_candidate_budget,
 )
 from work_management_ai.runtime.session_history import (
     ContextAccessPort,
@@ -236,6 +239,13 @@ _SYNTHESIS_SECONDS = 35.0
 _PUBLICATION_SECONDS = 5.0
 
 
+@dataclass(frozen=True)
+class _OverflowRetry:
+    parent: UUID
+    prompt_bytes: int
+    history_limit: int
+
+
 @dataclass
 class _SegmentRun:
     value: OrchestratorInput
@@ -249,6 +259,7 @@ class _SegmentRun:
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
     request_bytes: int | None = None
+    overflow_retry: _OverflowRetry | None = None
     diagnostics: HistoryDiagnostics | None = None
     step_tools: tuple[ToolSchema, ...] = ()
     first_output_error: str | None = None
@@ -447,6 +458,7 @@ class OrchestratorRunner:
         *,
         gateway: NativeToolGateway,
         request_budget: RequestBudget[ModelFinalResponse] | None = None,
+        overflow_prompt_size: Callable[[ToolModelRequest[ModelFinalResponse]], int] | None = None,
         catalog: ToolCatalog,
         pipeline: ToolPipeline,
         store: SessionLogPort,
@@ -471,6 +483,7 @@ class OrchestratorRunner:
     ) -> None:
         self.gateway = gateway
         self.request_budget = request_budget
+        self.overflow_prompt_size = overflow_prompt_size
         self.catalog = catalog
         self.pipeline = pipeline
         self.store = store
@@ -1012,12 +1025,17 @@ class _GraphHandlers:
             prompt_version=self._orch.prompt_version,
             remaining=available,
         )
+        limits = self._orch.history_limits
+        if retry := self._run.overflow_retry:
+            limits = limits.model_copy(
+                update={"max_bytes": min(limits.max_bytes, retry.history_limit)}
+            )
         project = partial(
             self._orch.history.project,
             self._run.scope,
             records,
             access=self._orch.access,
-            limits=self._orch.history_limits,
+            limits=limits,
             checkpoint=self._run.checkpoint,
             prior_turns=self._run.prior_turns,
             offer_prior_reads=adaptive and self._orch.prior_read_sink is not None,
@@ -1087,6 +1105,7 @@ class _GraphHandlers:
             )
         report = projected.diagnostics
         self._run.diagnostics = report
+        report.overflow_prompt_bytes = retry.prompt_bytes if retry else None
         if policy is not None:
             report.counter_disabled = policy.disabled_reason
             report.counter_profile = policy.profile.version if policy.profile else None
@@ -1278,6 +1297,16 @@ class _GraphHandlers:
         available = (await self._orch.budget.remaining(self._run.scope)).available
         return min(available.root_model_requests, available.total_model_requests) > 0
 
+    def _prompt_size(self, request: ToolModelRequest[ModelFinalResponse]) -> int | None:
+        measure = self._orch.overflow_prompt_size
+        if measure is None:
+            return None
+        try:
+            size = measure(request)
+        except Exception:
+            return None
+        return size if type(size) is int and size > 0 else None
+
     async def call_model(self, state: ToolLoopGraphState) -> dict[str, object]:
         rem = await self._orch.budget.remaining(self._run.scope)
         if rem.available.root_model_requests <= 0 or rem.available.total_model_requests <= 0:
@@ -1331,13 +1360,38 @@ class _GraphHandlers:
                     self._run.diagnostics.stage = "dispatch"
                     self._run.diagnostics.status = code
                 return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
+        # A shorter journal projection can still grow the wire prompt (e.g.
+        # omission notices). Reject it before reserving or starting a preview.
+        retry = self._run.overflow_retry
+        if retry is not None:
+            retry_size = self._prompt_size(req)
+            if retry_size is None or retry_size >= retry.prompt_bytes:
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.stage = "dispatch"
+                    self._run.diagnostics.status = "HISTORY_LIMIT"
+                return {
+                    "fallback_code": "HISTORY_LIMIT",
+                    "fallback_stop_reason": "HISTORY_LIMIT",
+                    "route": "fallback",
+                }
+            if self._run.diagnostics is not None:
+                self._run.diagnostics.retry_prompt_bytes = retry_size
+        operation_id = uuid4()
+        retry_of = retry.parent if retry else None
         manual_receipt = None
-        if not isinstance(self._orch.gateway, BudgetedToolLoopGateway):
+        binding = None
+        if isinstance(self._orch.gateway, BudgetedToolLoopGateway):
+            binding = current_candidate_budget()
+            assert binding is not None
+            binding = replace(binding, operation_id=operation_id, retry_of=retry_of)
+        else:
             try:
                 manual_receipt = await self._orch.budget.reserve(
                     self._run.scope,
                     UsageReservation(
                         kind="MODEL",
+                        operation_id=operation_id,
+                        retry_of=retry_of,
                         interval_id=self._run.interval_id,
                     ),
                     lease=self._run.lease,
@@ -1355,8 +1409,12 @@ class _GraphHandlers:
         ):
             self._run.preview = self._orch.preview_factory()
         preview = self._run.preview
+        self._run.overflow_retry = None
         try:
-            with answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext():
+            with (
+                candidate_budget(binding) if binding is not None else nullcontext(),
+                answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext(),
+            ):
                 response = await self._orch.gateway.generate_step(req)
             if policy is not None and measured is not None:
                 policy.observe(
@@ -1456,6 +1514,55 @@ class _GraphHandlers:
                     self._run.diagnostics.counter_disabled = policy.disabled_reason
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, reported_usage)
+            if isinstance(exc, ModelContextOverflowError):
+                size = self._prompt_size(req)
+                # Only shrink the history, never the objective or repair contract.
+                history_limit = (
+                    model_history_bytes(req.items[1:])
+                    - model_history_bytes(self._run.tool_repair_items)
+                    - 1
+                )
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.provider_failure = "context_overflow"
+                    self._run.diagnostics.status = "HISTORY_LIMIT"
+                    self._run.diagnostics.stage = "dispatch"
+                if (
+                    size is not None
+                    and history_limit > 0
+                    and state["transient_retries"]
+                    < self._run.checkpoint.limits.retry_per_invocation
+                ):
+                    balance = (await self._orch.budget.remaining(self._run.scope)).available
+                    if min(balance.root_model_requests, balance.total_model_requests) <= 0:
+                        if self._run.diagnostics is not None:
+                            self._run.diagnostics.status = "BUDGET_EXHAUSTED"
+                        return {
+                            "step": step,
+                            "fallback_code": "BUDGET_EXHAUSTED",
+                            "fallback_stop_reason": "BUDGET_EXHAUSTED",
+                            "route": "fallback",
+                        }
+                    self._run.overflow_retry = _OverflowRetry(operation_id, size, history_limit)
+                    return {
+                        "step": step,
+                        "transient_retries": state["transient_retries"] + 1,
+                        "route": "prepare",
+                    }
+                return {
+                    "step": step,
+                    "fallback_code": "HISTORY_LIMIT",
+                    "fallback_stop_reason": "HISTORY_LIMIT",
+                    "route": "fallback",
+                }
+            if isinstance(exc, ModelRequestRejectedError):
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.provider_failure = "request_rejected"
+                return {
+                    "step": step,
+                    "fallback_code": "MODEL_UNAVAILABLE",
+                    "fallback_stop_reason": "MODEL_UNAVAILABLE",
+                    "route": "fallback",
+                }
             limited = isinstance(exc, ModelRateLimitError)
             if (
                 state["transient_retries"] < self._orch.limits.retry_per_invocation

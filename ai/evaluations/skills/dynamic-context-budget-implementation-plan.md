@@ -1,6 +1,6 @@
 # Kế hoạch triển khai ngân sách ngữ cảnh động cho Orchestrator
 
-25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [A](dynamic-context-baseline.md), [B](dynamic-context-calibration.md) và [D](dynamic-context-projection.md). 1214 chỉ đo quan sát.
+25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [A](dynamic-context-baseline.md), [B](dynamic-context-calibration.md) và [D](dynamic-context-projection.md). 1214 chỉ đo quan sát. [Phục hồi F](dynamic-context-recovery.md) đã kiểm thử trong môi trường cách ly, mặc định tắt.
 
 **Mục tiêu** là để Orchestrator tự quyết định khi nào đã đủ căn cứ, khi nào cần đọc sâu, giao chuyên gia, hỏi lại hoặc trả lời có giới hạn. Runtime tính dung lượng thực tế của từng request, bảo vệ nguồn và thực thi ngân sách. Bắt đầu với báo cáo Work + Risk vì đã có hai lượt mất bằng chứng có thể tái hiện. Cơ chế tính dung lượng dùng chung, cách diễn giải dữ liệu thuộc từng chuyên gia.
 
@@ -114,10 +114,11 @@ fits = measured_input <= effective_limit
 
 ### F. Phục hồi khi provider từ chối và phát hành
 
-- [ ] Gateway chỉ phân loại tràn context từ mã kỹ thuật có cấu trúc đã xác minh. HTTP 400 chung, lỗi schema, hết output, timeout, mất quyền và hết ngân sách có đường xử lý riêng. Không phân tích câu chữ lỗi để đoán ý định hoặc tự tiếp tục.
-- [ ] Khi xác nhận tràn context, hủy preview chưa công bố, đối soát lần gọi và dựng bản chiếu nhỏ hơn từ journal. Chỉ thử lại nếu còn quota theo chính sách retry đã ghim, request thực sự nhỏ hơn và trạng thái cho phép. Tính cả lần gửi lại vào ledger, tránh retry lồng nhau ở SDK và runner. Không phát lại tool đã quyết toán hoặc thao tác ghi chưa rõ kết quả.
-- [ ] Dùng các kết quả sẵn có như `HISTORY_LIMIT`, `BUDGET_EXHAUSTED`, `NO_PROGRESS` theo hợp đồng từng lớp. Theo dõi lý do chi tiết trong chẩn đoán. Bảo toàn cơ chế dừng, hủy, chờ phê duyệt và phục hồi sau gián đoạn.
-- [ ] Ghim phiên bản chính sách và hồ sơ đo trong dữ liệu thực thi bền vững. Kiểm tra tương thích API, worker và session cũ. Tách cờ thử nghiệm ngân sách khỏi lựa chọn prompt v17. Bật theo tổ chức demo sau khi so sánh ở chế độ quan sát. Khi quay lui, ngừng tiếp nhận lượt mới theo chính sách thử, giữ worker tương thích với các pin đang chạy. Luôn áp dụng quyền hiện tại. Không sửa journal hoặc tự chạy lại tác động bên ngoài.
+- [x] Gateway chỉ phân loại tràn context từ mã kỹ thuật có cấu trúc đã xác minh. HTTP 400 chung, lỗi schema, hết output, timeout, mất quyền và hết ngân sách có đường xử lý riêng. Không phân tích câu chữ lỗi để đoán ý định hoặc tự tiếp tục.
+- [x] Khi xác nhận tràn context, hủy preview chưa công bố, đối soát lần gọi và dựng bản chiếu nhỏ hơn từ journal. Chỉ thử lại nếu còn quota theo chính sách retry đã ghim, request thực sự nhỏ hơn và trạng thái cho phép. Tính cả lần gửi lại vào ledger, tránh retry lồng nhau ở SDK và runner. Không phát lại tool đã quyết toán hoặc thao tác ghi chưa rõ kết quả.
+- [x] Dùng các kết quả sẵn có như `HISTORY_LIMIT`, `BUDGET_EXHAUSTED`, `NO_PROGRESS` theo hợp đồng từng lớp. Theo dõi lý do chi tiết trong chẩn đoán. Bảo toàn cơ chế dừng, hủy, chờ phê duyệt và phục hồi sau gián đoạn.
+- [x] Ghim phiên bản chính sách và hồ sơ đo trong dữ liệu thực thi bền vững. Kiểm tra tương thích API, worker và session cũ. Tách cờ thử nghiệm ngân sách khỏi lựa chọn prompt v17. Đã kiểm thử bật theo tổ chức trong môi trường cách ly. Khi quay lui, ngừng tiếp nhận lượt mới theo chính sách thử, giữ worker tương thích với các pin đang chạy. Luôn áp dụng quyền hiện tại. Không sửa journal hoặc tự chạy lại tác động bên ngoài.
+- [ ] Bật trên tổ chức demo đang chạy sau khi kiểm tra điều kiện phát hành và chốt trần chi phí, độ trễ.
 
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 

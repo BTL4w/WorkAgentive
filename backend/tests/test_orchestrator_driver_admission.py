@@ -799,3 +799,51 @@ def test_historical_delegate_is_restricted_to_the_original_pin(
         admission.resolve_saved(
             work_release_pin.model_copy(update={"tool_versions": old.tool_versions})
         )
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_context_recovery_pin_is_scoped_and_resumes_after_rollback(
+    demo_settings: Settings, actor: AuthenticatedActor, automatic: bool
+) -> None:
+    from pydantic import SecretStr
+
+    from work_management_ai.model_gateway import deepseek_counter
+
+    profile = deepseek_counter.AUTO_1214 if automatic else deepseek_counter.FIXED_1017
+    settings = demo_settings.model_copy(
+        update=dict(
+            ai_provider="openrouter",
+            ai_model=profile.model,
+            openrouter_api_key=SecretStr("offline"),
+            openrouter_endpoint=profile.endpoint or "",
+            openrouter_reasoning_by_policy={profile.policy: profile.effort},
+            ai_model_context_windows={f"openrouter:{profile.model}": profile.window},
+            orchestrator_context_recovery_organizations=(actor.organization_id,),
+        )
+    )
+    artifacts = build_candidate_artifacts()
+    owner = DriverAdmission(settings, artifacts)
+    pin = owner.select(actor, verified_action=False, continuation_source=None)
+    assert pin and pin.context_recovery and pin.context_recovery.profile == profile.version
+    assert pin.prompt_version == "orchestrator-tool-loop.v16"
+    raw = pin.model_dump(mode="json")
+    saved = PinnedDriver.from_saved(raw)
+    rollback = DriverAdmission(
+        settings.model_copy(update={"orchestrator_context_recovery_organizations": (uuid4(),)}),
+        artifacts,
+    )
+    assert rollback.resolve_saved(saved) == pin
+    old = rollback.select(actor, verified_action=False, continuation_source=None)
+    assert old and "context_recovery" not in old.model_dump(mode="json")
+    assert owner.resolve_saved(old) == old
+    variants: tuple[dict[str, object], ...] = (
+        {"openrouter_endpoint": "other"},
+        {"openrouter_reasoning_by_policy": {}},
+        {"ai_model_context_windows": {}},
+    )
+    for changes in variants:
+        with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+            DriverAdmission(settings.model_copy(update=changes), artifacts).resolve_saved(saved)
+    raw["context_recovery"]["policy"] = "unknown"
+    with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+        PinnedDriver.from_saved(raw)

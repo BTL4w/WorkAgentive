@@ -4294,3 +4294,135 @@ async def test_byte_fallback_rechecks_balance_before_dispatch() -> None:
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "BUDGET_EXHAUSTED"
     assert not gateway.step_requests and not any(r.kind == "MODEL" for r in budget.reservations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    ["success", "again", "unchanged", "disabled", "quota", "no_retry", "no_room", "bad_request"],
+)
+async def test_context_recovery_requires_a_smaller_request_and_pinned_quota(mode: str) -> None:
+    from work_management_ai.model_gateway.errors import (
+        ModelContextOverflowError,
+        ModelRequestRejectedError,
+    )
+
+    rejected = ModelContextOverflowError("private body", usage=ModelUsage(99, 0))
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(
+            ModelRequestRejectedError("private") if mode == "bad_request" else rejected,
+            rejected if mode == "again" else _answer_fixture("Current answer"),
+        ),
+        message="Keep this objective",
+        limits=ToolLoopLimits(
+            root_model_requests=1 if mode == "quota" else 4,
+            retry_per_invocation=0 if mode == "no_retry" else 1,
+        ),
+    )
+    prior_scope = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+    question = await store.put_payload(
+        prior_scope,
+        {"kind": "MESSAGE", "role": "user", "text": "Earlier question"},
+        classification="RAW_CONTEXT",
+        kind="OBJECTIVE",
+        lease=lease,
+    )
+    response = await store.put_payload(
+        prior_scope,
+        {"kind": "MESSAGE", "role": "assistant", "text": "ắ" * 2000},
+        classification="RAW_CONTEXT",
+        kind="MODEL_OUTPUT",
+        lease=lease,
+    )
+    prior = PriorTurn(scope=prior_scope, request_ref=question, response_ref=response)
+    adapter = ChatCompletionsToolGateway(model_name=orch.model_ref, api_key=SecretStr("offline"))
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+    from work_management_ai.runtime.run_budget import BudgetedToolLoopGateway
+
+    if mode == "success":
+        orch.gateway = BudgetedToolLoopGateway(gateway, native=gateway)
+    if mode == "unchanged":
+
+        def same_size(_: ToolModelRequest[ModelFinalResponse]) -> int:
+            return 100
+
+        orch.overflow_prompt_size = same_size
+    elif mode != "disabled":
+        orch.overflow_prompt_size = adapter.prompt_bytes
+    events: list[str] = []
+
+    class Preview:
+        async def append(self, block_index: int, text: str) -> None:
+            pass
+
+        async def flush(self) -> None:
+            pass
+
+        async def abort(self) -> None:
+            events.append("abort")
+
+        async def keep_text(self) -> str | None:
+            return None
+
+    orch.preview_factory = Preview
+    reports: list[HistoryDiagnostics] = []
+
+    def capture(_: RunScope, report: HistoryDiagnostics) -> None:
+        reports.append(report)
+
+    orch.history_sink = capture
+    result = await orch.run_segment(
+        value,
+        scope=scope,
+        lease=lease,
+        checkpoint=None,
+        prior_turns=() if mode == "no_room" else (prior,),
+    )
+    assert isinstance(result, PublishedResponse)
+    expected = {
+        "success": "ANSWER_READY",
+        "bad_request": "MODEL_UNAVAILABLE",
+        "quota": "BUDGET_EXHAUSTED",
+    }.get(mode, "HISTORY_LIMIT")
+    assert result.output.stop_reason == expected
+    assert events and events[0] == "abort"
+    attempts = 2 if mode in ("success", "again") else 1
+    assert len(gateway.step_requests) == attempts
+    usage = (await orch.budget.remaining(scope)).usage
+    assert usage.root_model_requests == attempts
+    if mode != "bad_request":
+        assert usage.input_tokens >= 99
+    if attempts == 2:
+        assert isinstance(orch.budget, InMemoryBudget)
+        initial, retry = [r for r in orch.budget.reservations if r.kind == "MODEL"]
+        assert retry.retry_of == initial.operation_id != retry.operation_id
+        first, last = gateway.step_requests
+        assert adapter.prompt_bytes(last) < adapter.prompt_bytes(first)
+        assert len(first.items) == 4 and len(last.items) == 2
+        assert last.items[-1].content == "Keep this objective"
+        assert reports[0].retry_prompt_bytes == adapter.prompt_bytes(last)
+        assert reports[0].overflow_prompt_bytes == adapter.prompt_bytes(first)
+
+
+@pytest.mark.asyncio
+async def test_context_recovery_does_not_repeat_settled_delegation() -> None:
+    from work_management_ai.model_gateway.errors import ModelContextOverflowError
+
+    orch, value, scope, lease, gateway, store, *_ = _make_harness(
+        responses=(
+            _work_call("status", "Read status"),
+            ModelContextOverflowError("overflow"),
+            _answer_fixture("Partial result"),
+        ),
+        backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    orch.overflow_prompt_size = ChatCompletionsToolGateway(
+        model_name=orch.model_ref, api_key=SecretStr("offline")
+    ).prompt_bytes
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "HISTORY_LIMIT"
+    assert len(gateway.step_requests) == 2
+    assert sum(event.kind == "tool.observed" for event in store.records) == 1
+    assert (await orch.budget.remaining(scope)).usage.handoffs == 1

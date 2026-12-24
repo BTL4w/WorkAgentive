@@ -22,7 +22,12 @@ from langchain_core.messages import (
 )
 from langchain_core.messages import ToolCall as NativeToolCall
 from langchain_openai import ChatOpenAI
-from openai import LengthFinishReasonError
+from openai import (
+    AuthenticationError,
+    BadRequestError,
+    LengthFinishReasonError,
+    PermissionDeniedError,
+)
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from work_management_ai.model_gateway import deepseek_counter
@@ -35,9 +40,11 @@ from work_management_ai.model_gateway.answer_preview import (
 from work_management_ai.model_gateway.answer_text import DSML_MARKER, unique_fields
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
 from work_management_ai.model_gateway.errors import (
+    ModelContextOverflowError,
     ModelEmptyResponseError,
     ModelInvalidInputError,
     ModelInvalidOutputError,
+    ModelRequestRejectedError,
     ModelUnavailableError,
     normalize_model_error,
     output_schema_issues,
@@ -623,6 +630,14 @@ class ChatCompletionsToolGateway:
                 payload["response_format"] = fmt
         return payload
 
+    def prompt_bytes[T: BaseModel](self, request: ToolModelRequest[T]) -> int:
+        """Compare the actual prompt fields, excluding IDs, timeouts and generation options."""
+        return len(
+            json.dumps(
+                self.input_payload(request), ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        )
+
     def _effort[T: BaseModel](self, request: ToolModelRequest[T]) -> ReasoningEffort | None:
         if self._provider != "openrouter" or (
             not self._supports_reasoning_continuation
@@ -700,6 +715,28 @@ class ChatCompletionsToolGateway:
                         if preview is not None
                         else await runnable.ainvoke(messages)
                     )
+        except (AuthenticationError, PermissionDeniedError):
+            self._log_failure("provider_access_denied")
+            raise ModelRequestRejectedError("provider access denied") from None
+        except BadRequestError as error:
+            # The SDK unwraps the top-level error object. OpenRouter uses a
+            # numeric status plus metadata.error_type, OpenAI a string code.
+            body = error.body
+            if error.status_code == 400 and isinstance(body, dict):
+                details = cast(dict[str, object], body)
+                meta = details.get("metadata")
+                if (
+                    self._provider == "openrouter"
+                    and details.get("code") == 400
+                    and isinstance(meta, dict)
+                    and cast(dict[str, object], meta).get("error_type") == "context_length_exceeded"
+                ) or (
+                    self._provider == "openai" and details.get("code") == "context_length_exceeded"
+                ):
+                    self._log_failure("context_overflow")
+                    raise ModelContextOverflowError("model context exceeded") from None
+            self._log_failure("bad_request")
+            raise ModelRequestRejectedError("model request rejected") from None
         except LengthFinishReasonError as error:
             reported = error.completion.usage
             usage = (

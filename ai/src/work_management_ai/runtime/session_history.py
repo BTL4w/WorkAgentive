@@ -190,9 +190,19 @@ class HistoryDiagnostics(BaseModel):
     counter_profile: ProfileVersion | None = None
     counter_disabled: CounterFailure | None = None
     scan_limit_exceeded: bool = False
-    provider_failure: Literal["timeout", "rate_limit", "unavailable", "invalid_output"] | None = (
-        None
-    )
+    overflow_prompt_bytes: int | None = None
+    retry_prompt_bytes: int | None = None
+    provider_failure: (
+        Literal[
+            "timeout",
+            "rate_limit",
+            "unavailable",
+            "invalid_output",
+            "context_overflow",
+            "request_rejected",
+        ]
+        | None
+    ) = None
     initial: HistoryCheck | None = None
     fit_checks: int = 0
     fit_ns: int = 0

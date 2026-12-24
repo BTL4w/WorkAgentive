@@ -2064,3 +2064,60 @@ async def test_1214_text_and_schema_envelope(
     (tmp_path / "chat_template.jinja").write_text("invalid")
     with pytest.raises(ValueError, match="digest"):
         DeepSeekCounter(tmp_path, profile)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider,code,error_type,overflow",
+    [
+        ("openrouter", 400, "context_length_exceeded", True),
+        ("openrouter", 401, "context_length_exceeded", False),
+        ("openrouter", 403, "context_length_exceeded", False),
+        ("openrouter", 400, "max_tokens_exceeded", False),
+        ("openrouter", 400, None, False),
+        ("openrouter", 400, "invalid_request", False),
+        ("openrouter", "context_length_exceeded", None, False),
+        ("openai", "context_length_exceeded", None, True),
+        ("openai", "invalid_json_schema", "context_length_exceeded", False),
+    ],
+)
+async def test_only_structured_context_overflow_is_recoverable(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: Literal["openai", "openrouter"],
+    code: str | int,
+    error_type: str | None,
+    overflow: bool,
+) -> None:
+    from work_management_ai.model_gateway.errors import (
+        ModelContextOverflowError,
+        ModelRequestRejectedError,
+    )
+
+    attempts = 0
+
+    async def reject(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            code if isinstance(code, int) else 400,
+            request=req,
+            json={
+                "error": {
+                    "code": code,
+                    "metadata": {"error_type": error_type},
+                    "message": "private context_length_exceeded",
+                }
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    adapter = ChatCompletionsToolGateway(
+        model_name="test", api_key=SecretStr("offline"), provider=provider
+    )
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        await adapter.generate_step(request())
+    assert isinstance(caught.value, ModelContextOverflowError) is overflow
+    assert "private" not in "".join(traceback.format_exception(caught.value))
+    assert attempts == 1
