@@ -879,6 +879,7 @@ async def test_openrouter_uses_typed_completions_and_private_routing(
         captured[:3],
         strict=True,
     ):
+        assert native.openrouter_payload(candidate) == body
         assert native.input_payload(candidate) == {
             key: body[key] for key in ("model", "messages", "tools")
         }
@@ -1990,3 +1991,76 @@ async def test_single_decision_repair_validates_the_selected_contract(
             assert result.final == ModelFinalResponse.from_markdown("Đã rõ.")
             assert not result.tool_calls
     assert stub.calls == 1 and "response_format" in stub.binding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair", [False, True])
+async def test_1214_text_and_schema_envelope(
+    monkeypatch: pytest.MonkeyPatch, repair: bool, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.model_gateway.deepseek_counter import AUTO_1214, DeepSeekCounter
+
+    profile = AUTO_1214
+    captured: list[dict[str, object]] = []
+
+    async def send(
+        client: httpx.AsyncClient, req: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        captured.append(json.loads(req.content))
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "object": "chat.completion",
+                "id": "chatcmpl-demo",
+                "created": 0,
+                "model": profile.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"decision":{"_answer":"OK"}}' if repair else "OK",
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 2, "total_tokens": 14},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="check",
+        items=request().items,
+        tools=request().tools,
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+        single_decision_repair=repair,
+        model_policy=profile.policy,
+        max_output_tokens=None,
+    )
+    adapter = ChatCompletionsToolGateway(
+        model_name=profile.model,
+        api_key=SecretStr("offline"),
+        provider="openrouter",
+        openrouter_reasoning_by_policy={profile.policy: "low"},
+        tokenizer_assets=tmp_path,
+    )
+    with caplog.at_level(logging.INFO):
+        assert (
+            await adapter.request_budget(
+                ModelFinalResponse, model_ref=f"openrouter:{profile.model}", window=profile.window
+            )
+            is None
+        )
+    assert "ROUTES_UNVERIFIED" in caplog.text
+    await adapter.generate_step(req)
+    assert captured == [adapter.openrouter_payload(req)]
+    assert ("response_format" in captured[0]) is repair
+    assert ("tools" in captured[0]) is not repair
+    assert "max_tokens" not in captured[0]
+    (tmp_path / "chat_template.jinja").write_text("invalid")
+    with pytest.raises(ValueError, match="digest"):
+        DeepSeekCounter(tmp_path, profile)

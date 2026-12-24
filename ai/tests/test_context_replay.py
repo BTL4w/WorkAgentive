@@ -63,3 +63,16 @@ def test_observation_keeps_the_original_request(case: str, size: int, count: int
     again, repeated = replay(case)
     assert repeated.model_dump_json() == original.model_dump_json()
     assert again.model_dump(exclude={"fit_ns"}) == baseline.model_dump(exclude={"fit_ns"})
+
+
+def test_calibration_tracks_direction_missing_usage_and_provider_change() -> None:
+    from fixtures.context_calibration import metrics
+
+    assert metrics(
+        [
+            dict(estimate=51, actual=53, provider="a"),
+            dict(estimate=44, actual=None, provider="a"),
+            dict(estimate=23, actual=19, provider="b"),
+        ]
+    ) == dict(errors=[2, -4], missing=1, samples=3, max_under=2, p95_absolute=4, provider_changes=1)
+    assert metrics([dict(estimate=50, actual=None, provider=None)])["max_under"] is None

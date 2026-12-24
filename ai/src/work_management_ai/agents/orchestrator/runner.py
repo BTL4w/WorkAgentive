@@ -230,6 +230,7 @@ def _empty_block_list() -> list[ResponseBlock]:
 
 # T14 handoffs took up to 15s just to open a child interval. Stop admitting
 # new work before the child cutoff and leave time for final source checks.
+_REQUEST_FRAMING_BYTES = 512
 _HANDOFF_HEADROOM = 20.0
 _SYNTHESIS_SECONDS = 35.0
 _PUBLICATION_SECONDS = 5.0
@@ -247,7 +248,7 @@ class _SegmentRun:
     prior_turns: tuple[PriorTurn, ...] = ()
     admitted: PreparedToolSet | None = None
     step_items: tuple[ToolItem, ...] = ()
-    measured_history: bool = False
+    request_bytes: int | None = None
     diagnostics: HistoryDiagnostics | None = None
     step_tools: tuple[ToolSchema, ...] = ()
     first_output_error: str | None = None
@@ -1072,9 +1073,9 @@ class _GraphHandlers:
             prompt_bytes = model_history_bytes(
                 (prompt(has_compacted_observations=True, has_omitted_prior_turns=True),)
             )
-            input_overhead = prompt_bytes + repair_bytes + schema_bytes + 512
+            input_overhead = prompt_bytes + repair_bytes + schema_bytes + _REQUEST_FRAMING_BYTES
             input_limit = (
-                remaining.available.input_tokens
+                min(remaining.available.input_tokens, self._orch.limits.input_tokens)
                 if remaining.input_tokens_limited
                 else self._orch.limits.input_tokens
             )
@@ -1086,6 +1087,9 @@ class _GraphHandlers:
             )
         report = projected.diagnostics
         self._run.diagnostics = report
+        if policy is not None:
+            report.counter_disabled = policy.disabled_reason
+            report.counter_profile = policy.profile.version if policy.profile else None
         report.schema_bytes = schema_bytes
         report.repair_bytes = repair_bytes
         report.prompt_bytes = prompt_bytes
@@ -1095,11 +1099,10 @@ class _GraphHandlers:
             report.reserved_output_tokens = policy.reserved_output
             report.margin_tokens = policy.margin
         else:
-            report.framing_bytes = 512
+            report.framing_bytes = _REQUEST_FRAMING_BYTES
             report.budget_bytes = input_limit
         if self._orch.prior_read_sink is not None:
             self._orch.prior_read_sink(self._run.scope, projected.prior_read_refs)
-        self._run.measured_history = use_counter
         capacity = report.current.capacity if report.current else None
         if capacity and capacity.run_exhausted and projected.status == "HISTORY_LIMIT":
             report.status = "BUDGET_EXHAUSTED"
@@ -1258,6 +1261,12 @@ class _GraphHandlers:
             *projected.items,
             *self._run.tool_repair_items,
         )
+        # Keep enforcement independent of the optional diagnostics report.
+        self._run.request_bytes = (
+            None
+            if use_counter
+            else model_history_bytes(self._run.step_items) + schema_bytes + _REQUEST_FRAMING_BYTES
+        )
         return {"route": "model"}
 
     async def _can_repair(self, state: ToolLoopGraphState, cause: str) -> bool:
@@ -1289,9 +1298,9 @@ class _GraphHandlers:
                     "route": "fallback",
                 }
             req = req.model_copy(update={"timeout_seconds": min(req.timeout_seconds, seconds)})
-        policy = self._orch.request_budget if self._run.measured_history else None
+        policy = self._orch.request_budget
         measured = None
-        if self._run.measured_history:
+        if self._run.request_bytes is None:
             if policy is None or not policy.enabled_for(self._orch.model_ref):
                 return {"route": "prepare"}
             try:
@@ -1311,6 +1320,16 @@ class _GraphHandlers:
                     )
             if not capacity.fits:
                 code = "BUDGET_EXHAUSTED" if capacity.run_exhausted else "HISTORY_LIMIT"
+                return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
+        else:
+            # Recheck the assembled request against the latest ledger before reserving.
+            required = self._run.request_bytes
+            over_request = required > self._orch.limits.input_tokens
+            if over_request or (rem.input_tokens_limited and required > rem.available.input_tokens):
+                code = "HISTORY_LIMIT" if over_request else "BUDGET_EXHAUSTED"
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.stage = "dispatch"
+                    self._run.diagnostics.status = code
                 return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
         manual_receipt = None
         if not isinstance(self._orch.gateway, BudgetedToolLoopGateway):
@@ -1346,6 +1365,8 @@ class _GraphHandlers:
                     model_ref=response.model_ref,
                     model_changed=response.model_changed,
                 )
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.counter_disabled = policy.disabled_reason
             # Recheck the current filtered catalog even for gateways that skip validation.
             validate_response_calls(
                 req,
@@ -1358,6 +1379,8 @@ class _GraphHandlers:
                 self._run.diagnostics.provider_failure = "invalid_output"
             if policy is not None and measured is not None:
                 policy.observe(measured, error.usage, model_changed=error.model_changed)
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.counter_disabled = policy.disabled_reason
             await self._run.abort_preview()
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, error.usage)
@@ -1427,6 +1450,10 @@ class _GraphHandlers:
                     else "unavailable"
                 )
             reported_usage = exc.usage if isinstance(exc, ModelUnavailableError) else None
+            if policy is not None and measured is not None:
+                policy.observe(measured, reported_usage)
+                if self._run.diagnostics is not None:
+                    self._run.diagnostics.counter_disabled = policy.disabled_reason
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, reported_usage)
             limited = isinstance(exc, ModelRateLimitError)

@@ -43,7 +43,10 @@ from work_management_ai.model_gateway.errors import (
     output_schema_issues,
 )
 from work_management_ai.model_gateway.json_recovery import validate_json_output
-from work_management_ai.model_gateway.openrouter import create_openrouter_chat_model
+from work_management_ai.model_gateway.openrouter import (
+    create_openrouter_chat_model,
+    routing_options,
+)
 from work_management_ai.model_gateway.structured_output import private_provider_request
 from work_management_ai.model_gateway.tool_contracts import (
     ModelInvalidToolCallsError,
@@ -431,7 +434,10 @@ class ChatCompletionsToolGateway:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
-        self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
+        self._endpoint = openrouter_endpoint.strip()
+        self._reasoning_by_policy: dict[str, ReasoningEffort] = dict(
+            openrouter_reasoning_by_policy or {}
+        )
         self._tokenizer_assets = tokenizer_assets if chat_model_factory is None else None
         # This pinned route accepts replayed tool history with reasoning excluded.
         self._is_deepseek_1017_route = (
@@ -441,7 +447,7 @@ class ChatCompletionsToolGateway:
         ) == (deepseek_counter.PROVIDER, deepseek_counter.MODEL, deepseek_counter.ENDPOINT)
         # Continuation support is independent of tokenizer calibration.
         self._is_deepseek_1214 = (
-            provider == "openrouter" and model_name == "deepseek/deepseek-v4.1-flash-1214"
+            provider == "openrouter" and model_name == deepseek_counter.MODEL_1214
         )
         self._supports_reasoning_continuation = (
             self._is_deepseek_1017_route or self._is_deepseek_1214
@@ -460,27 +466,40 @@ class ChatCompletionsToolGateway:
         self, response_schema: type[T], *, model_ref: str, window: int | None
     ) -> RequestBudget[T] | None:
         """Bind a fresh counter to the actual transport and the run's qualified model pin."""
+        if self._is_deepseek_1214:
+            logger.info(
+                "Prompt counter unavailable reason=%s",
+                "ROUTES_UNVERIFIED" if not self._endpoint else "ENDPOINT_UNCALIBRATED",
+            )
+            return None
+        profile = deepseek_counter.FIXED_1017
         if (
-            model_ref != f"{self._provider}:{self._model_name}"
-            or self._tokenizer_assets is None
+            model_ref != f"{profile.provider}:{profile.model}"
             or not self._is_deepseek_1017_route
-            or self._reasoning_by_policy.get(deepseek_counter.POLICY) != deepseek_counter.EFFORT
-            or window != deepseek_counter.WINDOW
+            or self._reasoning_by_policy.get(profile.policy) != profile.effort
+            or window != profile.window
+            or profile.reserved_output is None
+            or profile.margin is None
         ):
+            logger.info("Prompt counter unavailable reason=PROFILE_MISMATCH")
+            return None
+        if self._tokenizer_assets is None:
+            logger.info("Prompt counter unavailable reason=COUNTER_UNAVAILABLE")
             return None
         try:
             counter = await asyncio.to_thread(
                 deepseek_counter.DeepSeekCounter, self._tokenizer_assets
             )
         except (OSError, ValueError):
+            logger.warning("Prompt counter unavailable reason=ASSET_VERIFICATION_FAILED")
             return None
 
         def count(request: ToolModelRequest[T]) -> int | None:
             if (
                 request.response_schema is not response_schema
-                or request.model_policy != deepseek_counter.POLICY
+                or request.model_policy != profile.policy
                 or request.text_to_final is None
-                or request.max_output_tokens is not None
+                or request.max_output_tokens != profile.max_output_tokens
                 or request.parallel_tool_calls
             ):
                 return None
@@ -489,10 +508,11 @@ class ChatCompletionsToolGateway:
         return RequestBudget(
             model_ref=self._model_name,
             response_model_ref=model_ref,
-            window=window,
-            reserved_output=deepseek_counter.RESERVED_OUTPUT,
-            margin=deepseek_counter.MARGIN,
+            window=profile.window,
+            reserved_output=profile.reserved_output,
+            margin=profile.margin,
             count_input=count,
+            profile=profile,
         )
 
     def _prepare_input[T: BaseModel](
@@ -603,6 +623,25 @@ class ChatCompletionsToolGateway:
                 payload["response_format"] = fmt
         return payload
 
+    def _effort[T: BaseModel](self, request: ToolModelRequest[T]) -> ReasoningEffort | None:
+        if self._provider != "openrouter" or (
+            not self._supports_reasoning_continuation
+            and any(item.kind == "tool_call" for item in request.items)
+        ):
+            return None
+        return self._reasoning_by_policy.get(request.model_policy or "")
+
+    def openrouter_payload[T: BaseModel](self, request: ToolModelRequest[T]) -> dict[str, object]:
+        """Offline envelope for parity checks on the built-in non-streaming transport."""
+        if self._provider != "openrouter" or current_answer_preview(request.response_schema):
+            raise ValueError("Unsupported transport")
+        payload = self.input_payload(request)
+        payload.update(routing_options(self._endpoint, self._effort(request) or "off"))
+        payload["stream"] = False
+        if request.max_output_tokens is not None:
+            payload["max_tokens"] = request.max_output_tokens
+        return payload
+
     def _log_failure(self, reason: LiteralString, usage: ModelUsage | None = None) -> None:
         # SDK errors, finish strings, prompts and tool arguments can all contain private data.
         logger.warning(
@@ -629,16 +668,8 @@ class ChatCompletionsToolGateway:
             raise ModelUnavailableError("native tool protocol is unsupported") from None
         try:
             generation_options: dict[str, object] = {}
-            effort = self._reasoning_by_policy.get(request.model_policy or "")
-            # Some routes require provider reasoning blocks, which tool history omits.
-            if (
-                self._provider == "openrouter"
-                and effort is not None
-                and (
-                    self._supports_reasoning_continuation
-                    or not any(item.kind == "tool_call" for item in request.items)
-                )
-            ):
+            effort = self._effort(request)
+            if effort is not None:
                 generation_options["reasoning_effort"] = effort
             with private_provider_request():
                 chat = cast(

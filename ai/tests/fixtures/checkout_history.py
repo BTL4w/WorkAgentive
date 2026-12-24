@@ -437,8 +437,10 @@ def observe_projection(
         return size
 
     def system(items: tuple[ToolItem, ...]) -> int:
-        prompts.append(measure(items))
-        return prompts[-1]
+        size = measure(items)
+        if len(items) == 1 and items[0].role == "system":
+            prompts.append(size)
+        return size
 
     def trace(units: list[tuple[int, tuple[ToolItem, ...]]], **kw: Any) -> Any:
         sizes.clear()

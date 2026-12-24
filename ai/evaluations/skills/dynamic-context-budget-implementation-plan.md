@@ -1,6 +1,6 @@
 # Kế hoạch triển khai ngân sách ngữ cảnh động cho Orchestrator
 
-25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [giai đoạn A](dynamic-context-baseline.md) ở chế độ quan sát
+25/12/2026 · Đề xuất triển khai trên `main` · Mốc mã nguồn `6710638` · Đã thực hiện [A](dynamic-context-baseline.md) và [B](dynamic-context-calibration.md). 1214 chỉ đo quan sát.
 
 **Mục tiêu** là để Orchestrator tự quyết định khi nào đã đủ căn cứ, khi nào cần đọc sâu, giao chuyên gia, hỏi lại hoặc trả lời có giới hạn. Runtime tính dung lượng thực tế của từng request, bảo vệ nguồn và thực thi ngân sách. Bắt đầu với báo cáo Work + Risk vì đã có hai lượt mất bằng chứng có thể tái hiện. Cơ chế tính dung lượng dùng chung, cách diễn giải dữ liệu thuộc từng chuyên gia.
 
@@ -55,11 +55,11 @@ Ví dụ cùng một tập dữ liệu, câu hỏi về hạn của một việc
 
 ### B. Đo token theo tuyến và định dạng thực gửi
 
-- [ ] Mở rộng `ChatCompletionsToolGateway.request_budget` và `RequestBudget`. Tận dụng [cấu hình hiện có](../../../backend/app/core/config.py) và [Compose](../../../compose.yaml). Hồ sơ đo có phiên bản, ràng buộc provider, model, cách chọn endpoint, tokenizer, chat template, digest, định dạng request, chế độ suy luận, giới hạn output và sai số đã hiệu chuẩn. Lớp provider sở hữu khác biệt kỹ thuật. Runner chỉ nhận năng lực đo đã kiểm chứng.
-- [ ] Giữ nguyên đối chứng 1017. Với 1214, kiểm tra nguồn tokenizer và template trước khi dùng. Đối chiếu payload từ đường dựng thực tế với payload gửi qua transport giả lập, kể cả tool schema, lịch sử, text final, repair có schema và tùy chọn do gateway thêm. Dạng chưa hỗ trợ phải trả về trạng thái không đo được.
-- [ ] Hiệu chuẩn trên dữ liệu demo tiếng Việt, tiếng Anh, JSON, UUID, mô tả dài và nhiều tool. Tách mẫu hiệu chuẩn với mẫu kiểm tra. Ghi sai số có dấu, độ đếm thiếu lớn nhất, p95, tỷ lệ thiếu usage và thay đổi endpoint. Chọn biên an toàn bằng số đo và giới hạn của tuyến. Không sao chép hệ số byte/token hay biên của 1017.
-- [ ] Với OpenRouter tự chọn endpoint, chỉ cho phép nới theo token khi có cận đã xác minh cho mọi tuyến có thể được chọn trước lúc gửi. Endpoint ghi trên biên nhận chỉ dùng đối soát. Nếu không xác định được tập tuyến, giữ cận byte và tiếp tục D. Có thể đo riêng một tuyến cố định trên demo, báo kết quả tách biệt, giữ nguyên cấu hình tự chọn của người dùng.
-- [ ] Thiếu tài nguyên, sai digest, thay model, thiếu usage hoặc lệch quá biên thì vô hiệu hóa bộ đếm cho phạm vi liên quan, dựng lại theo phương án an toàn và ghi lý do. Đảm bảo fallback cũng tôn trọng giới hạn request và số dư nếu có. Không nới một tuyến dựa trên usage của tuyến khác.
+- [x] Mở rộng `ChatCompletionsToolGateway.request_budget` và `RequestBudget`. Tận dụng [cấu hình hiện có](../../../backend/app/core/config.py) và [Compose](../../../compose.yaml). Hồ sơ đo có phiên bản, ràng buộc provider, model, cách chọn endpoint, tokenizer, chat template, digest, định dạng request, chế độ suy luận, giới hạn output và sai số đã hiệu chuẩn. Lớp provider sở hữu khác biệt kỹ thuật. Runner chỉ nhận năng lực đo đã kiểm chứng.
+- [x] Giữ nguyên đối chứng 1017. Với 1214, kiểm tra nguồn tokenizer và template trước khi dùng. Đối chiếu payload từ đường dựng thực tế với payload gửi qua transport giả lập, kể cả tool schema, lịch sử, text final, repair có schema và tùy chọn do gateway thêm. Dạng chưa hỗ trợ phải trả về trạng thái không đo được.
+- [x] Hiệu chuẩn trên dữ liệu demo tiếng Việt, tiếng Anh, JSON, UUID, mô tả dài và nhiều tool. Tách mẫu hiệu chuẩn với mẫu kiểm tra. Ghi sai số có dấu, độ đếm thiếu lớn nhất, p95, tỷ lệ thiếu usage và thay đổi endpoint. Chọn biên an toàn bằng số đo và giới hạn của tuyến. Không sao chép hệ số byte/token hay biên của 1017.
+- [x] Với OpenRouter tự chọn endpoint, chỉ cho phép nới theo token khi có cận đã xác minh cho mọi tuyến có thể được chọn trước lúc gửi. Endpoint ghi trên biên nhận chỉ dùng đối soát. Nếu không xác định được tập tuyến, giữ cận byte và tiếp tục D. Có thể đo riêng một tuyến cố định trên demo, báo kết quả tách biệt, giữ nguyên cấu hình tự chọn của người dùng.
+- [x] Thiếu tài nguyên, sai digest, thay model, thiếu usage hoặc lệch quá biên thì vô hiệu hóa bộ đếm cho phạm vi liên quan, dựng lại theo phương án an toàn và ghi lý do. Đảm bảo fallback cũng tôn trọng giới hạn request và số dư nếu có. Không nới một tuyến dựa trên usage của tuyến khác.
 
 **Điều kiện qua** · Không request nào trong tập kiểm tra bị đếm thiếu vượt biên cho phép. Bộ đếm lỗi không rò sang run khác. Bật được từng hồ sơ độc lập. Khi chưa xác nhận được 1214, báo rõ trạng thái chưa hiệu chuẩn.
 
@@ -141,7 +141,7 @@ Chạy từ checkout chính. Bộ kiểm tra đã chạy ngày 25/12/2026 trư�
 
 ```bash
 (cd ai && .venv/bin/python -m pytest -q -m 'not live_provider' \
-  tests/test_checkout_history.py tests/test_work_t9.py \
+  tests/test_context_replay.py tests/test_checkout_history.py tests/test_work_t9.py \
   tests/runtime/test_tool_loop_history.py tests/runtime/test_tool_loop_budget.py \
   tests/runtime/test_evidence_sets.py tests/runtime/test_delegate_agent_v2.py \
   tests/test_openai_tool_gateway.py \

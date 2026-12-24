@@ -4228,3 +4228,69 @@ async def test_requested_risk_handoff_compacts_without_dropping_sources(fits_com
     else:
         assert len(gateway.step_requests) == 1
         assert result.output.stop_reason == "HISTORY_LIMIT"
+
+
+@pytest.mark.asyncio
+async def test_byte_fallback_cannot_spend_larger_run_balance_on_one_request() -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+    from work_management_ai.runtime.run_budget import RemainingBudget
+
+    class LargerBalance(InMemoryBudget):
+        async def remaining(self, scope: RunScope) -> RemainingBudget:
+            rem = await super().remaining(scope)
+            return rem.model_copy(
+                update={
+                    "available": rem.available.model_copy(update={"input_tokens": 48000}),
+                    "input_tokens_limited": True,
+                }
+            )
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(_answer_fixture("unused"),), limits=ToolLoopLimits(input_tokens=1000)
+    )
+    orch.budget = LargerBalance(orch.limits)
+    orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 200, lambda _: None)
+    reports: list[HistoryDiagnostics] = []
+
+    def capture(_: RunScope, report: HistoryDiagnostics) -> None:
+        reports.append(report)
+
+    orch.history_sink = capture
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse) and result.output.stop_reason == "HISTORY_LIMIT"
+    assert not gateway.step_requests
+    assert reports[0].counter_disabled == "COUNTER_UNAVAILABLE"
+    assert reports[0].budget_bytes == 1000
+
+
+@pytest.mark.asyncio
+async def test_byte_fallback_rechecks_balance_before_dispatch() -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+    from work_management_ai.runtime.run_budget import RemainingBudget
+
+    projected = False
+
+    class Balance(InMemoryBudget):
+        async def remaining(self, scope: RunScope) -> RemainingBudget:
+            rem = await super().remaining(scope)
+            if not projected:
+                return rem
+            return rem.model_copy(
+                update={
+                    "available": rem.available.model_copy(update={"input_tokens": 1}),
+                    "input_tokens_limited": True,
+                }
+            )
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(responses=(_answer_fixture("unused"),))
+    budget = Balance(orch.limits)
+    orch.budget = budget
+
+    def shrink(*_: object) -> None:
+        nonlocal projected
+        projected = True
+
+    orch.prior_read_sink = shrink
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse) and result.output.stop_reason == "BUDGET_EXHAUSTED"
+    assert not gateway.step_requests and not any(r.kind == "MODEL" for r in budget.reservations)

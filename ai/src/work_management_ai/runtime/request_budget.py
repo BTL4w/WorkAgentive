@@ -10,7 +10,29 @@ from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.tool_contracts import ToolModelRequest
 from work_management_ai.runtime.run_budget import RemainingBudget
 
+type CounterFailure = Literal[
+    "MODEL_CHANGED", "USAGE_UNAVAILABLE", "COUNTER_DRIFT", "COUNTER_UNAVAILABLE"
+]
+type ProfileVersion = Literal["1017-v1", "1214-auto-observe-v1"]
 type TokenLimit = Literal["request_tokens", "run_tokens"]
+
+
+@dataclass(frozen=True)
+class MeasurementProfile:
+    version: ProfileVersion
+    provider: str
+    model: str
+    endpoint: str | None
+    revision: str
+    tokenizer_sha256: str
+    template_sha256: str
+    policy: str
+    effort: str
+    request_format: str
+    window: int
+    max_output_tokens: int | None
+    reserved_output: int | None
+    margin: int | None
 
 
 @dataclass(frozen=True)
@@ -70,9 +92,11 @@ class RequestBudget[T: BaseModel]:
     reserved_output: int
     margin: int
     count_input: Callable[[ToolModelRequest[T]], int | None]
-    disabled_reason: str | None = None
+    disabled_reason: CounterFailure | None = None
     # The runtime pin can be bare while the gateway reports a provider-qualified ID.
     response_model_ref: str | None = None
+
+    profile: MeasurementProfile | None = None
 
     def enabled_for(self, model_ref: str) -> bool:
         return (
@@ -82,6 +106,16 @@ class RequestBudget[T: BaseModel]:
             and self.window > 0
             and self.reserved_output > 0
             and self.margin >= 0
+            and (
+                self.profile is None
+                or (
+                    self.profile.model == model_ref
+                    and self.profile.window == self.window
+                    and self.profile.margin == self.margin
+                    and self.profile.reserved_output == self.reserved_output
+                    and bool(self.profile.endpoint)
+                )
+            )
         )
 
     def measure(self, request: ToolModelRequest[T]) -> int:

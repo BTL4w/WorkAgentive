@@ -27,7 +27,11 @@ from work_management_ai.model_gateway.tool_contracts import (
     validate_history,
 )
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
-from work_management_ai.runtime.request_budget import RequestCapacity
+from work_management_ai.runtime.request_budget import (
+    CounterFailure,
+    ProfileVersion,
+    RequestCapacity,
+)
 from work_management_ai.runtime.session_log import InvocationDescriptor, SessionRecord
 from work_management_ai.runtime.tool_loop_contracts import (
     PayloadReference,
@@ -182,6 +186,8 @@ class HistoryDiagnostics(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
     policy_version: Literal["projection-v1"] = "projection-v1"
+    counter_profile: ProfileVersion | None = None
+    counter_disabled: CounterFailure | None = None
     scan_limit_exceeded: bool = False
     provider_failure: Literal["timeout", "rate_limit", "unavailable", "invalid_output"] | None = (
         None

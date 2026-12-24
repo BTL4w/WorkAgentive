@@ -2,9 +2,9 @@
 
 # Replay exercises the same internal projection stages without provider dispatch.
 # pyright: reportPrivateUsage=false
+import argparse
 import asyncio
 import json
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +47,8 @@ SPECIALISTS = (
 def replay(
     case: str,
     counter: RequestBudget[ModelFinalResponse] | None = None,
+    *,
+    capture_full: list[ToolModelRequest[ModelFinalResponse]] | None = None,
 ) -> tuple[history.HistoryDiagnostics, ToolModelRequest[ModelFinalResponse]]:
     """Use the recorded byte envelope or an isolated counter on a fresh projection."""
     if case not in CASES:
@@ -161,6 +163,9 @@ def replay(
             model_policy="native_tool_calling",
         )
 
+    if capture_full is not None:
+        capture_full.append(request(tuple(item for _, group in units for item in group), False))
+
     cap = ToolLoopLimits().input_tokens
 
     def fit(items: tuple[ToolItem, ...], compact: bool, omitted: bool) -> RequestCapacity:
@@ -233,5 +238,37 @@ def comparison(assets: Path | None = None) -> None:
         print(json.dumps(result))
 
 
+def observe_1214(assets: Path) -> None:
+    """Measure both views without inventing a capacity for automatic routing."""
+    profile = deepseek_counter.AUTO_1214
+    counter = deepseek_counter.DeepSeekCounter(assets, profile)
+    gateway = ChatCompletionsToolGateway(
+        model_name=profile.model,
+        provider="openrouter",
+        api_key=SecretStr("offline"),
+        openrouter_reasoning_by_policy={profile.policy: "low"},
+    )
+    for case in CASES:
+        full: list[ToolModelRequest[ModelFinalResponse]] = []
+        _, baseline = replay(case, capture_full=full)
+        print(
+            json.dumps(
+                dict(
+                    case=case,
+                    profile=profile.version,
+                    baseline_tokens=counter.count(gateway.input_payload(baseline)),
+                    full_tokens=counter.count(gateway.input_payload(full[0])),
+                )
+            )
+        )
+
+
 if __name__ == "__main__":
-    comparison(Path(sys.argv[1]) if sys.argv[1:] else None)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("assets", nargs="?", type=Path)
+    parser.add_argument("--observe-1214", type=Path)
+    args = parser.parse_args()
+    if args.observe_1214:
+        observe_1214(args.observe_1214)
+    else:
+        comparison(args.assets)

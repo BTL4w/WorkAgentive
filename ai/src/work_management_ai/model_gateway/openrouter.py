@@ -30,16 +30,9 @@ class _OpenRouterChatOpenAI(ChatOpenAI):
         return payload
 
 
-def create_openrouter_chat_model(
-    *,
-    model_name: str,
-    api_key: SecretStr,
-    timeout_seconds: float,
-    use_responses_api: bool,
-    max_output_tokens: int | None = None,
-    openrouter_endpoint: str = "",
-    reasoning_effort: ReasoningEffort = "off",
-) -> _OpenRouterChatOpenAI:
+def routing_options(
+    openrouter_endpoint: str, reasoning_effort: ReasoningEffort
+) -> dict[str, object]:
     routing: dict[str, object] = {
         "require_parameters": True,
         "data_collection": "deny",
@@ -54,6 +47,19 @@ def create_openrouter_chat_model(
     elif reasoning_effort != "off":
         reasoning = {"effort": reasoning_effort, "exclude": True}
 
+    return {"provider": routing, "reasoning": reasoning}
+
+
+def create_openrouter_chat_model(
+    *,
+    model_name: str,
+    api_key: SecretStr,
+    timeout_seconds: float,
+    use_responses_api: bool,
+    max_output_tokens: int | None = None,
+    openrouter_endpoint: str = "",
+    reasoning_effort: ReasoningEffort = "off",
+) -> _OpenRouterChatOpenAI:
     return _OpenRouterChatOpenAI(
         model=model_name,
         api_key=api_key,
@@ -62,8 +68,5 @@ def create_openrouter_chat_model(
         max_retries=0,
         max_completion_tokens=max_output_tokens,
         use_responses_api=use_responses_api,
-        extra_body={
-            "provider": routing,
-            "reasoning": reasoning,
-        },
+        extra_body=routing_options(openrouter_endpoint, reasoning_effort),
     )

@@ -1,0 +1,13 @@
+split,case,provider,estimate,actual,error,cost
+calibration,vi,Wafer,49,49,0,1.2964e-05
+calibration,en,Relace,43,43,0,4.06e-06
+calibration,json,Relace,567,567,0,1.244e-05
+calibration,uuid,Relace,58,58,0,3.36e-06
+calibration,long,Particle AI,3239,3239,0,0.0002006425
+calibration,tools,Particle AI,1192,1191,-1,8.28825e-05
+holdout,vi,Relace,51,51,0,4.22e-06
+holdout,en,Relace,44,44,0,4.08e-06
+holdout,json,Relace,567,567,0,1.254e-05
+holdout,uuid,Relace,56,56,0,3.02e-06
+holdout,long,Ornn,3239,3239,0,4.2708e-05
+holdout,tools,Particle AI,1190,1189,-1,8.27675e-05
