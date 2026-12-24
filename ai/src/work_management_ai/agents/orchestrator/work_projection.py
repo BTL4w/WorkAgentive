@@ -523,17 +523,49 @@ class WorkEvidenceProjection:
             today = date.fromisoformat(local_date) if isinstance(local_date, str) else None
         except ValueError:
             today = None
+        single_org = len({r.organization_id for r in refs}) == 1
+        risk_counts = Counter(
+            (ref.organization_id, ref.resource_id)
+            for ref, _ in joined
+            if ref.resource_type == "RISK_CONTEXT"
+        )
         risk_keys = {
             (ref.organization_id, ref.resource_id, ref.version)
             for ref, _ in joined
-            if ref.resource_type == "RISK_CONTEXT" and ref.version is not None
+            if ref.resource_type == "RISK_CONTEXT"
+            and ref.version is not None
+            and risk_counts[ref.organization_id, ref.resource_id] == 1
         }
+        task_keys = {
+            (ref.organization_id, ref.resource_id, ref.version)
+            for ref, _ in joined
+            if ref.resource_type == "TASK" and counts[ref.organization_id, ref.resource_id] == 1
+        }
+        checked = task_keys & risk_keys
+        scored = 0
         edges: list[tuple[str, str]] = []
         statuses: dict[str, str] = {}
         overdue = done = not_due = 0
         projected: list[JsonValue] = []
         repeated = 0
         for ref, row in joined:
+            if ref.resource_type == "RISK_CONTEXT":
+                risk_fields = row["fields"]
+                assert isinstance(risk_fields, dict)
+                key = (ref.organization_id, ref.resource_id, ref.version)
+                has_task = (ref.organization_id, ref.resource_id) in counts
+                if risk_fields.get("score") is not None:
+                    if (
+                        risk_fields.get("state") != "READY"
+                        or risk_fields.get("scope") != "MANAGER"
+                        or not single_org
+                        or key not in risk_keys
+                        or (has_task and key not in checked)
+                    ):
+                        row = row.copy()
+                        row["fields"] = {**risk_fields, "score": None}
+                    elif key in checked:
+                        scored += 1
             # Compare all facts, including nested timestamps and exact JSON scalar types.
             facts = json.dumps({k: v for k, v in row.items() if k != "observed_at"}, sort_keys=True)
             previous = self._seen.get(ref.reference_id)
@@ -552,7 +584,7 @@ class WorkEvidenceProjection:
                     ref.organization_id,
                     ref.resource_id,
                     ref.version,
-                ) in risk_keys
+                ) in checked
                 status = task_fields.get("status")
                 if isinstance(status, str) and status in {"TO_DO", "IN_PROGRESS", "DONE"}:
                     statuses[str(ref.resource_id)] = status
@@ -633,6 +665,13 @@ class WorkEvidenceProjection:
                         item["has_blocker_read_in_this_call"] = (
                             str(ref.resource_id) in blocker_reads
                         )
+        if len(task_keys) > 1 and single_org:
+            summary["visible_task_risk"] = {
+                "tasks": len(task_keys),
+                "ready_with_score": scored,
+                "checked_without_score": len(checked) - scored,
+                "unchecked": len(task_keys) - len(checked),
+            }
         if today is not None and any(ref.resource_type == "TASK" for ref in refs):
             if (
                 len(counts) == done + overdue + not_due

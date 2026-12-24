@@ -1921,3 +1921,77 @@ def test_work_brief_projection_never_resolves_ambiguous_or_unrelated_ids() -> No
     assert view["constraints"] == list(brief.constraints)
     legacy = handoff.model_copy(update={"target_agent_version": "1.6.0"})
     assert _work_brief_view(legacy) == brief.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_read", [False, True])
+async def test_visible_task_risk_coverage_under_live_budget(failed_read: bool) -> None:
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 22
+    tasks, risk = "work__read_project_tasks", "risk__read"
+    ids = [str(row.resource_id) for row in reads.records.tasks]
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    execute = reads.execute
+
+    async def mixed(request: ToolExecutionRequest) -> ToolExecutionResult:
+        if request.tool_id != "risk.read":
+            return await execute(request)
+        index = ids.index(str(request.typed_input["task_reference"]))
+        if failed_read and index == 7:
+            return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
+        response = await execute(request)
+        state = ("READY", "STALE", "PENDING", "UNAVAILABLE", "READY")[index % 5]
+        # Stale and unauthorized scores must not cross the Work boundary.
+        response.typed_output.update(
+            state=state,
+            score="0" if index % 5 == 0 else None if index % 5 == 4 else "71",
+            scope="OWN_WORK" if index == 5 else "MANAGER",
+        )
+        return response
+
+    steps: list[dict[str, object]] = [
+        {"tool_call": goal_call(tasks, "tasks", project, None, "START")}
+    ]
+    for step, indices in enumerate((range(4), range(4, 8), range(8, 9 if failed_read else 10)), 1):
+        steps.append(
+            {
+                "tool_calls": [
+                    goal_call(risk, f"r{i}", {"task_reference": ids[i]}, f"R{step}.1")
+                    for i in indices
+                ]
+            }
+        )
+    report = final(tasks, risk)
+    candidate = report["final"]
+    assert isinstance(candidate, dict)
+    candidate["limitations"] = ["x" * 601]
+    model = gateway(*steps, report)
+    with patch.object(reads, "execute", side_effect=mixed):
+        result = await loop.run(model)
+    assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+    assert "x" * 601 not in str(result.typed_output)
+    assert result.tool_calls_used == (18 if failed_read else 21)
+    assert "Unread assessments: 6" in str(model.step_requests[2].items[-1].content)
+    view = cast(
+        dict[str, Any],
+        WorkEvidenceProjection()("work", result.model_dump(mode="json"), result.evidence),
+    )
+    assert view["work_coverage"]["visible_task_risk"] == {
+        "tasks": 10,
+        "ready_with_score": 1,
+        "checked_without_score": 7 if failed_read else 9,
+        "unchecked": 2 if failed_read else 0,
+    }
+    rows = view["typed_output"]["evidence"]
+    assert {
+        r["resource_id"]
+        for r in rows
+        if r["resource_type"] == "TASK" and not r["risk_context_in_call"]
+    } == ({ids[7], ids[9]} if failed_read else set())
+    assert {
+        r["resource_id"]: r["fields"]["score"]
+        for r in rows
+        if r["resource_type"] == "RISK_CONTEXT" and r["fields"]["score"] is not None
+    } == {ids[0]: "0"}

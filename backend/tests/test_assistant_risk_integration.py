@@ -829,10 +829,13 @@ async def test_work_group_revalidates_each_risk_once(harness: Harness) -> None:
     from app.modules.work.application.task_service import TaskService
     from work_management_ai.runtime.contracts import ToolExecutionRequest
 
-    ids = [UUID(await seed_task(harness)) for _ in range(2)]
+    ids = [UUID(await seed_task(harness)) for _ in range(10)]
     _, _, _, manager = await setup(harness)
     reads = reader(harness)
     rows = await reads.read_many(manager, dict.fromkeys(ids))
+    assert set(rows) == set(ids)
+    for task_id, row in rows.items():
+        assert row == await reads.read(manager, task_id, row.fingerprint)
     expected = {k: (v.task_version, v.fingerprint) for k, v in rows.items()}
 
     class Actors:

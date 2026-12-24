@@ -827,6 +827,8 @@ class WorkInvestigation:
                     " remaining checks cannot fit."
                     " Crossing the soft limit requires ADVANCED and verified progress."
                 )
+                if any(t.reference == "risk.read@1" for t in tools):
+                    guidance += self._risk_read_progress(remaining)
             if self.stalled_batches:
                 guidance += " The last batch added no evidence or coverage. Change scope or finish."
         budget = ToolItem(
@@ -1341,6 +1343,45 @@ class WorkInvestigation:
             else:
                 remaining -= cost
 
+    def _risk_read_progress(self, remaining: int) -> str:
+        """Offer scoped IDs for the next group without deciding whether scores are needed."""
+        tasks = {
+            row.resource_id: row.resource_version
+            for row in self.evidence.values()
+            if row.resource_type == "TASK"
+        }
+        pinned = {
+            ref.resource_id: ref.version
+            for ref in self.handoff.context_references
+            if ref.resource_type == "TASK"
+        }
+        if pinned:
+            tasks = pinned
+        if not tasks and self.project_scope and not self.calls:
+            return (
+                " If stored scores are requested for every project task, establish the task "
+                "list before optional reads. Reserve two slots per task. Assignment status "
+                "is on the task list. Dependencies and blockers cannot establish a certain "
+                "finish date. For schedule exposure alone, no score reads are required."
+            )
+        if len(tasks) < 2:
+            return ""
+        observed = {
+            (row.resource_id, row.resource_version)
+            for row in self.evidence.values()
+            if row.resource_type == "RISK_CONTEXT"
+        }
+        missing = [str(k) for k, v in tasks.items() if (k, v) not in observed]
+        capacity = min(MAX_TOOL_CALLS_PER_STEP, remaining // 2)
+        return (
+            " Only for requested per-task stored scores, prioritize unread tasks over "
+            "optional detail. STALE, PENDING and UNAVAILABLE already count as read. "
+            "Schedule impact alone does not require scores. "
+            f"Visible tasks: {len(tasks)}. Unread assessments: {len(missing)}. "
+            f"Slots needed for all remaining assessments: {2 * len(missing)}. "
+            f"Next eligible task_reference values: {json.dumps(missing[:capacity])}."
+        )
+
     def _verification_slots(self) -> int:
         return sum(item.resource_type == "RISK_CONTEXT" for item in self.evidence.values())
 
@@ -1773,9 +1814,9 @@ class WorkInvestigation:
         if candidate.question_kind == WorkQuestionKind.NEXT_TASK and not self.next_task_ids:
             raise SpecialistRepairRequired("WORK_NEXT_TASK_INVALID")
         records = tuple(self.evidence.values())
-        for note in candidate.limitations:
-            if len(note) > 600:
-                raise SpecialistRepairRequired("WORK_LIMITATION_TOO_LONG")
+        # Goal-directed reads retain only a boolean gap signal from model notes.
+        if not self.goal_reads and any(len(note) > 600 for note in candidate.limitations):
+            raise SpecialistRepairRequired("WORK_LIMITATION_TOO_LONG")
         if len(records) > WORK_EVIDENCE_LIMIT:
             if not self.goal_reads:
                 raise SpecialistLoopStop("TOOL_OUTPUT_LIMIT")

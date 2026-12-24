@@ -128,7 +128,9 @@ def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelop
                 resource_version=context.task_version,
                 observed_at=datetime.now(UTC),
                 fields={
-                    "score": context.score,
+                    "score": context.score
+                    if context.state == "READY" and context.scope == "MANAGER"
+                    else None,
                     "state": context.state,
                     "scope": context.scope,
                     "rationale": context.rationale,

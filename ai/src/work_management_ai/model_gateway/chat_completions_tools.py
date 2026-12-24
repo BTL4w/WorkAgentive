@@ -384,10 +384,11 @@ class ChatCompletionsToolGateway:
             openrouter_endpoint.strip(),
         ) == (deepseek_counter.PROVIDER, deepseek_counter.MODEL, deepseek_counter.ENDPOINT)
         # Continuation support is independent of tokenizer calibration.
-        self._supports_reasoning_continuation = self._is_deepseek_1017_route or (
-            provider == "openrouter"
-            and model_name == "deepseek/deepseek-v4.1-flash-1214"
-            and openrouter_endpoint.strip() == "primalabs/mxfp4"
+        self._is_deepseek_1214 = (
+            provider == "openrouter" and model_name == "deepseek/deepseek-v4.1-flash-1214"
+        )
+        self._supports_reasoning_continuation = (
+            self._is_deepseek_1017_route or self._is_deepseek_1214
         )
         self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
