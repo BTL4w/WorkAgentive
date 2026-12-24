@@ -177,12 +177,14 @@ def pending_graph_pages(reads: Sequence[WorkReadCoverage]) -> list[dict[str, Jso
 
 
 WORK_EVIDENCE_LIMIT = 64
+# At most one coverage page per tool call in the largest Work manifest (1.7).
+WORK_READ_COVERAGE_LIMIT = 24
 
 
 class WorkIntelligenceOutput(_StrictFrozenModel):
     local_date: date | None = Field(default=None, exclude_if=lambda value: value is None)
     read_coverage: tuple[WorkReadCoverage, ...] = Field(
-        default=(), max_length=8, exclude_if=lambda value: not value
+        default=(), max_length=WORK_READ_COVERAGE_LIMIT, exclude_if=lambda value: not value
     )
     question_kind: WorkQuestionKind
     claims: tuple[GroundedClaim, ...] = Field(max_length=16)

@@ -2269,9 +2269,13 @@ class WorkInvestigation:
                         else "This result has no dependency edges. Titles and deadlines cannot "
                         "establish dependency chains or downstream impacts."
                     )
-            output = output.model_copy(
-                update={"read_coverage": coverage, "limitations": tuple(limits)}
-            )
+            # Validate the final page chain before recording a successful child result.
+            try:
+                output = WorkIntelligenceOutput.model_validate(
+                    {**output.model_dump(), "read_coverage": coverage, "limitations": tuple(limits)}
+                )
+            except ValidationError:
+                raise SpecialistLoopStop("TOOL_OUTPUT_INVALID") from None
         error = "WORK_MANUAL_READ_FALLBACK" if status is AgentRunStatus.FAILED else None
         if (
             self.live

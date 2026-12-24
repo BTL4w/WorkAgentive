@@ -1836,6 +1836,43 @@ async def test_set_summary_distinguishes_full_project_from_two_unread_graph_page
     assert "visible_project_paths" in view["work_coverage"]
 
 
+@pytest.mark.parametrize("count", [10, 24])
+def test_goal_work_coverage_round_trips_every_read(count: int) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    assert loop.manifest.runtime.max_tool_calls == 24
+    task = reads.records.tasks[0]
+    loop.references[task.evidence_id] = context_reference(task, loop.handoff.actor)
+    for number in range(1, count + 1):
+        page = WorkReadCoverage(
+            tool="work.read_project_tasks",
+            filters={"project_id": str(reads.project_ref.resource_id), "page": number},
+            read=1,
+            shown=1,
+            omitted=0,
+            resolution="UNIQUE",
+            next_page=number + 1 if number < count else None,
+        )
+        loop.pages.append((page, (task.evidence_id,) if number == 1 else (f"hidden-{number}",)))
+    output = WorkIntelligenceOutput.model_validate(
+        {
+            "question_kind": "EVIDENCE",
+            "claims": [],
+            "evidence": [task],
+            "needs_clarification": False,
+        }
+    )
+    result = loop.result(output, AgentRunStatus.COMPLETED, "WORK_INVESTIGATION_VERIFIED")
+    published = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert len(published.read_coverage) == count
+    assert published.read_coverage[0].scope_covered(published.read_coverage)
+    assert sum(p.omitted for p in published.read_coverage) == count - 1
+    if count == 24:
+        loop.pages.append(loop.pages[-1])
+        with pytest.raises(SpecialistLoopStop) as error:
+            loop.result(output, AgentRunStatus.COMPLETED, "WORK_INVESTIGATION_VERIFIED")
+        assert error.value.safe_code == "TOOL_OUTPUT_INVALID"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search", [True, False], ids=["search_tasks", "read_resource"])
 async def test_direct_work_project_exposes_resource_only_and_rechecks_retry(
