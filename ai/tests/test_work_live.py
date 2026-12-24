@@ -503,8 +503,13 @@ async def test_complete_scope_survives_missing_extra_source(name: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "count"), [("ALL", 1), ("OPEN", 1), ("RESOLVED", 2)])
-async def test_project_blocker_coverage_respects_task_and_status(status: str, count: int) -> None:
+@pytest.mark.parametrize(
+    ("status", "requested", "count"),
+    [("ALL", "OPEN", 1), ("OPEN", "OPEN", 1), ("RESOLVED", "OPEN", 2), ("OPEN", "ALL", 2)],
+)
+async def test_project_blocker_coverage_respects_task_and_status(
+    status: str, requested: str, count: int
+) -> None:
     loop, reads = checkout()
     name = "work__read_project_blockers"
     first = {
@@ -518,7 +523,7 @@ async def test_project_blocker_coverage_respects_task_and_status(status: str, co
     second = {
         "name": "work__read_blockers",
         "call_id": "subset",
-        "arguments": {"task_id": task, "status": "OPEN"},
+        "arguments": {"task_id": task, "status": requested},
     }
     result = await loop.run(gateway({"tool_call": first}, {"tool_call": second}, final(name)))
     assert result.status == AgentRunStatus.COMPLETED
@@ -1789,3 +1794,43 @@ async def test_goal_reads_switch_to_risk_uses_current_batch_sources(denied: bool
         "ADVANCED": {"type": "string", "enum": ["R3.1" if denied else "R2.1"]},
         "NO_GAIN": null,
     }
+
+
+@pytest.mark.asyncio
+async def test_set_summary_distinguishes_full_project_from_two_unread_graph_pages() -> None:
+    from work_management_ai.runtime.evidence_sets import EvidenceSummary
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks = "work__read_project_tasks"
+    edges = "work__read_project_dependencies"
+    graph = "work__read_dependency_graph"
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    first = [goal_call(tool, tool, project, None, "START") for tool in (tasks, edges)]
+    targets = sorted(reads.records.tasks, key=lambda row: str(row.fields["due_date"]))[-2:]
+    upstream = [
+        goal_call(
+            graph,
+            f"upstream-{i}",
+            {"task_id": str(task.resource_id), "direction": "UPSTREAM"},
+            "R1.1",
+        )
+        for i, task in enumerate(targets)
+    ]
+    result = await loop.run(
+        gateway({"tool_calls": first}, {"tool_calls": upstream}, final(tasks, edges))
+    )
+    assert result.status == AgentRunStatus.COMPLETED
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    summary = EvidenceSummary.from_work(output)
+    assert summary.published_by_type == {"TASK": 10, "DEPENDENCY": 11}
+    complete = [output.read_coverage[i - 1].tool for i in summary.complete_scope_reads]
+    assert sorted(complete) == ["work.read_project_dependencies", "work.read_project_tasks"]
+    assert [
+        p.next_page for p in output.read_coverage if p.tool == "work.read_dependency_graph"
+    ] == [2, 2]
+    view = cast(
+        dict[str, Any],
+        WorkEvidenceProjection()("project", result.model_dump(mode="json"), result.evidence),
+    )
+    assert len(view["work_coverage"]["graph_continuations"]) == 2
+    assert "visible_project_paths" in view["work_coverage"]

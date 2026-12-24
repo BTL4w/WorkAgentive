@@ -112,3 +112,21 @@ Một đề xuất bị chặn trước thực thi không tạo nhóm nguồn m�
 [Kiểm thử Work](../../tests/test_work_live.py) mô phỏng chuyển sang Risk sau khi đọc dự án, cả trực tiếp lẫn qua một lần đọc blocker bị từ chối. Ca đủ ngân sách kiểm tra được 10 task với 23 lượt gồm 3 lượt đọc dự án, 10 lượt đọc Risk và 10 lượt xác minh. Ca giới hạn 20 lượt và 2 lượt đọc dự án chỉ trả 9 task. [Kiểm thử adapter](../../tests/test_openai_tool_gateway.py) kiểm tra schema ở lần gửi thứ hai qua OpenRouter giả lập.
 
 Đánh đổi về kích thước với 10 schema tham số sau khi biên dịch strict, JSON UTF-8 không có khoảng trắng. Trước sửa là 12.280 byte. Sau sửa là 9.890 byte ở bước đầu, 15.590 byte khi có ba nguồn R1.1 đến R1.3 và 9.910 byte khi chỉ còn NO_GAIN. Số liệu không bao gồm lịch sử, mô tả tool hay phần còn lại của yêu cầu. Chưa đo chi phí token, tỷ lệ lỗi và độ phủ Risk trên provider thật sau thay đổi.
+
+## T6.3 · Truy xuất theo mức chi tiết
+
+Trong cùng run, runtime gọi `await store.retrieve(invocation_id, level="SUMMARY")` trên `RunEvidenceStore`. Mỗi lần truy xuất đều nạp lại kết quả đã quyết toán và kiểm tra phạm vi run, liên kết nguồn, quyền, thời hạn và độ mới như `load`. Kết quả không đủ điều kiện trả về `None`. Dữ liệu bị thay đổi hoặc mất quyền bị từ chối. Bản đọc không cấp quyền bàn giao.
+
+| Mức | Dữ liệu trả về |
+|---|---|
+| SUMMARY | Thống kê, phạm vi từng lần đọc, giới hạn, lý do dừng, ngày địa phương và hạn sử dụng. Không có dòng bằng chứng. |
+| COMPACT | Thêm định danh, phiên bản, thời điểm quan sát và các trường chọn theo loại. Giữ hai đầu cạnh phụ thuộc và trạng thái, giới hạn của Risk. |
+| DETAIL | Trả đủ trường của các dòng Work đã công bố. Không truy vấn thêm trang hoặc khôi phục dữ liệu chưa công bố. |
+
+Orchestrator nhận `evidence_set_summary` cùng `evidence_set_ref` trong lịch sử của kết quả Work đã xác minh. Hai mức có dòng dữ liệu hiện chỉ dùng qua API nội bộ. T6.3 chưa thêm tool cho model hoặc tự động chặn lần đọc tiếp theo.
+
+- `published_by_type` đếm các dòng đã công bố theo loại. Nguồn dùng để xác minh không tự tạo thêm dòng.
+- `complete_scope_reads` liệt kê vị trí trong `read_coverage`, bắt đầu từ 1, có đủ chuỗi trang cùng phạm vi. Phạm vi không xuất hiện trong danh sách đọc chưa có bằng chứng là đã đọc.
+- `unpublished_by_read` ghi số dòng đã đọc nhưng chưa công bố theo cùng cách đánh số. Số dòng đã công bố rồi bị lược khỏi lịch sử model được ghi riêng ở `work_coverage.omitted_from_model_view`.
+
+[Kiểm thử runtime](../../tests/runtime/test_evidence_sets.py) đối chiếu cả ba mức khi quyền bị thu hồi, nguồn cũ, hết hạn, thay đổi hoặc lần bàn giao thất bại. [Ca Checkout](../../tests/test_work_live.py) giữ nguyên độ phủ của đồ thị 11 cạnh khi hai truy vấn ngược còn trang tiếp theo. Phạm vi blocker ALL đủ trang bao phủ OPEN, chiều ngược lại vẫn phải đọc.

@@ -1,6 +1,7 @@
 """Run isolation and validation of settled Work evidence."""
 
 from datetime import timedelta
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
@@ -30,6 +31,7 @@ from work_management_ai.runtime.delegation import (
     VerifiedDelegationReferences,
 )
 from work_management_ai.runtime.evidence_sets import (
+    EvidenceLevel,
     EvidenceSetError,
     RunEvidenceStore,
     verified_work,
@@ -112,13 +114,14 @@ async def _settle_work(
 @pytest.mark.parametrize(
     "case", ["revoked", "stale", "expired", "tampered", "unavailable", "replaced", "failed"]
 )
-async def test_snapshot_revalidates_each_load(case: str) -> None:
+@pytest.mark.parametrize("level", ["SUMMARY", "COMPACT", "DETAIL"])
+async def test_snapshot_revalidates_each_load(case: str, level: EvidenceLevel) -> None:
     scope = _scope()
     sample = verified_work_observation(scope)
     log, invocation, source = await _settle_work(scope, sample, failed=case == "failed")
     if case == "failed":
         store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: FIXTURE_TIME)
-        assert await store.load(invocation) is None
+        assert await store.retrieve(invocation, level=level) is None
         return
     for field in RunScope.model_fields:
         other = scope.model_copy(update={field: uuid4()})
@@ -157,7 +160,7 @@ async def test_snapshot_revalidates_each_load(case: str) -> None:
         case, f"CONTEXT_{case.upper()}"
     )
     with pytest.raises(EvidenceSetError, match=f"^{expected}$"):
-        await store.load(invocation)
+        await store.retrieve(invocation, level=level)
 
 
 def test_only_bound_work_rows_are_eligible() -> None:
@@ -337,3 +340,44 @@ def test_evidence_set_cannot_be_mixed_or_sent_to_another_specialist() -> None:
             DelegateAgentInputV2.model_validate(
                 {**original, **fields, "evidence_set_ref": str(uuid4())}
             )
+
+
+@pytest.mark.asyncio
+async def test_retrieve_evidence_levels_keep_coverage_separate_from_publication() -> None:
+    scope = _scope()
+    sample = verified_work_observation(scope)
+    work = WorkIntelligenceOutput.model_validate(sample.typed_output)
+    work.evidence[0].fields["description"] = "detail only"
+    sample = sample.model_copy(update={"typed_output": work.model_dump(mode="json")})
+    log, invocation, source = await _settle_work(scope, sample)
+    store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: FIXTURE_TIME)
+    with pytest.raises(EvidenceSetError, match=r"^EVIDENCE_LEVEL_INVALID$"):
+        await store.retrieve(invocation, level=cast(EvidenceLevel, "UNKNOWN"))
+    summary = await store.retrieve(invocation, level="SUMMARY")
+    compact = await store.retrieve(invocation, level="COMPACT")
+    detail = await store.retrieve(invocation, level="DETAIL")
+    assert summary and compact and detail
+    for view in (summary, compact, detail):
+        assert view.evidence_set_ref == invocation and view.expires_at == source.expires_at
+        assert view.summary.published_by_type == {"TASK": 1, "RISK_CONTEXT": 1}
+        assert view.summary.complete_scope_reads == ()
+        assert view.summary.unpublished_by_read == {1: 1}
+        assert view.read_coverage == work.read_coverage and view.read_coverage[0].next_page == 2
+        assert view.limitations == work.limitations
+        assert str(sample.evidence[0].reference_id) not in view.model_dump_json()
+    assert not summary.evidence and "demo" not in summary.model_dump_json()
+    assert compact.evidence[0].fields == {"title": "demo", "is_assigned": True}
+    assert compact.evidence[1] == work.evidence[1]
+    assert detail.evidence == work.evidence
+    assert (
+        len(summary.model_dump_json())
+        < len(compact.model_dump_json())
+        < len(detail.model_dump_json())
+    )
+    other = scope.model_copy(update={"membership_id": uuid4()})
+    assert (
+        await RunEvidenceStore(other, log, AllowContextAccess()).retrieve(
+            invocation, level="DETAIL"
+        )
+        is None
+    )

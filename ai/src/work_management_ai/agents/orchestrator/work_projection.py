@@ -21,7 +21,7 @@ from work_management_ai.agents.work_intelligence.evidence import (
 )
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
-from work_management_ai.runtime.evidence_sets import verified_work
+from work_management_ai.runtime.evidence_sets import EvidenceSummary, verified_work
 from work_management_ai.runtime.session_history import ToolResultPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
 from work_management_ai.runtime.tool_loop_contracts import RunScope
@@ -357,10 +357,16 @@ class WorkEvidenceProjection:
         if isinstance(visible, dict) and visible.get("agent_id") == "work_intelligence":
             visible = dict(visible)
             visible.pop("evidence_set_ref", None)
+            visible.pop("evidence_set_summary", None)
             if descriptor.tool_version == "2.0.0" and payload.loaded_skill is None:
                 try:
                     result = DelegateAgentOutputV2.model_validate(payload.output)
-                    if payload.references == result.evidence and verified_work(scope, result):
+                    if payload.references == result.evidence and (
+                        work := verified_work(scope, result)
+                    ):
+                        visible["evidence_set_summary"] = EvidenceSummary.from_work(
+                            work
+                        ).model_dump(mode="json")
                         visible["evidence_set_ref"] = str(descriptor.invocation_id)
                 except ValueError:
                     # Legacy observations remain readable without a reusable handle.

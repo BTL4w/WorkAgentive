@@ -1474,4 +1474,14 @@ async def test_work_set_reference_is_derived_from_the_settled_invocation(eligibl
         result = history.items[-1].content
         assert isinstance(result, dict)
         assert result.get("evidence_set_ref") == (str(call.invocation_id) if eligible else None)
+        assert result.get("evidence_set_summary") == (
+            {
+                "published_by_type": {"TASK": 1, "RISK_CONTEXT": 1},
+                "complete_scope_reads": [],
+                "unpublished_by_read": {"1": 1},
+            }
+            if eligible
+            else None
+        )
+        assert "evidence_set_summary" not in raw
         assert "agent_version" not in result and "evidence_set_ref" not in raw

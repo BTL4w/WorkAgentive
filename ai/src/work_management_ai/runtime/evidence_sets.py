@@ -1,12 +1,19 @@
 """Run-local Work snapshots backed by settled tool results, never by model history."""
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID
 
-from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+from pydantic import BaseModel, ConfigDict
+
+from work_management_ai.agents.work_intelligence.contracts import (
+    EvidenceItem,
+    WorkIntelligenceOutput,
+    WorkReadCoverage,
+)
 from work_management_ai.agents.work_intelligence.evidence import context_reference
 from work_management_ai.agents.work_intelligence.investigation_skill import GOAL_WORK_VERSION
 from work_management_ai.runtime.contracts import (
@@ -101,6 +108,54 @@ class EvidenceSet:
     schema_version: Literal["1.0"] = "1.0"
 
 
+type EvidenceLevel = Literal["SUMMARY", "COMPACT", "DETAIL"]
+
+
+class EvidenceSummary(BaseModel):
+    """Counts describe publication, independently of model-history reduction."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    published_by_type: dict[str, int]
+    complete_scope_reads: tuple[int, ...]
+    unpublished_by_read: dict[int, int]
+
+    @classmethod
+    def from_work(cls, work: WorkIntelligenceOutput) -> "EvidenceSummary":
+        pages = work.read_coverage
+        return cls(
+            published_by_type=dict(Counter(row.resource_type for row in work.evidence)),
+            complete_scope_reads=tuple(
+                i for i, page in enumerate(pages, 1) if page.scope_covered(pages)
+            ),
+            unpublished_by_read={i: p.omitted for i, p in enumerate(pages, 1) if p.omitted},
+        )
+
+
+class EvidenceView(BaseModel):
+    """Detached read-only data, never a delegation or authorization binding."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    evidence_set_ref: UUID
+    level: EvidenceLevel
+    expires_at: datetime
+    stop_reason: str
+    local_date: date | None
+    summary: EvidenceSummary
+    read_coverage: tuple[WorkReadCoverage, ...]
+    limitations: tuple[str, ...]
+    evidence: tuple[EvidenceItem, ...]
+
+
+_COMPACT_FIELDS = {
+    "PROJECT": {"name", "status"},
+    "TASK": {"project_id", "title", "status", "due_date", "is_assigned"},
+    "DEPENDENCY": {"predecessor_task_id", "successor_task_id"},
+    "BLOCKER": {"task_id", "status", "severity"},
+    "ACCEPTANCE_CRITERION": {"task_id", "status"},
+    "RISK_CONTEXT": {"state", "score", "scope", "limitations"},
+}
+
+
 class RunEvidenceStore:
     """The journal's terminal settlement is the only write/commit point.
 
@@ -127,6 +182,42 @@ class RunEvidenceStore:
             raise EvidenceSetError("CONTEXT_REVOKED")
         if not verdict.fresh:
             raise EvidenceSetError("CONTEXT_STALE")
+
+    async def retrieve(self, invocation_id: UUID, *, level: EvidenceLevel) -> EvidenceView | None:
+        """Revalidate every level against the original settlement in this run."""
+        if level not in ("SUMMARY", "COMPACT", "DETAIL"):
+            raise EvidenceSetError("EVIDENCE_LEVEL_INVALID")
+        snapshot = await self.load(invocation_id)
+        if snapshot is None:
+            return None
+        work = snapshot.work
+        rows = work.evidence
+        if level == "SUMMARY":
+            rows = ()
+        elif level == "COMPACT":
+            rows = tuple(
+                row.model_copy(
+                    update={
+                        "fields": {
+                            k: v
+                            for k, v in row.fields.items()
+                            if k in _COMPACT_FIELDS[row.resource_type]
+                        }
+                    }
+                )
+                for row in rows
+            )
+        return EvidenceView(
+            evidence_set_ref=snapshot.invocation_id,
+            level=level,
+            expires_at=snapshot.source.expires_at,
+            stop_reason=snapshot.stop_reason,
+            local_date=work.local_date,
+            summary=EvidenceSummary.from_work(work),
+            read_coverage=work.read_coverage,
+            limitations=work.limitations,
+            evidence=rows,
+        )
 
     async def load(self, invocation_id: UUID) -> EvidenceSet | None:
         """Return None for an absent or ineligible settlement. Deny invalid or stale data."""
