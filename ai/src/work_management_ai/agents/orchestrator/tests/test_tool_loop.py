@@ -3599,13 +3599,16 @@ async def test_v16_background_job_needs_two_intervals(segments: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v16_verified_task_allows_risk_with_one_child_request() -> None:
+@pytest.mark.parametrize("repairs", [0, 1])
+async def test_v16_verified_task_allows_risk_with_one_child_request(repairs: int) -> None:
     orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(_work_call("status", "Read status"), _answer_fixture("Partial result")),
         backends={"delegate_agent@2": _SimpleToolBackend(_partial_work_result)},
         specialists=((AgentId.WORK_INTELLIGENCE, "Work test."), (AgentId.RISK, "Risk test.")),
         prompt_version="orchestrator-tool-loop.v16",
-        limits=ToolLoopLimits(root_model_requests=3, total_model_requests=4),
+        limits=ToolLoopLimits(
+            root_model_requests=3 + repairs, total_model_requests=4, repair_per_response=repairs
+        ),
     )
     await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     first, second = gateway.step_requests
@@ -4070,3 +4073,43 @@ async def test_final_request_preserves_markdown_or_normalizes_answer(
     assert result.output.status is OrchestratorStatus.COMPLETED
     assert result.output.blocks[0].model_dump()["text"] == expected
     assert len(gateway.step_requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", ["root", "total"])
+@pytest.mark.parametrize("outcome", ["valid", "repaired", "invalid"])
+async def test_v16_reserves_final_repair_after_investigation(bound: str, outcome: str) -> None:
+    from work_management_ai.evaluation.tool_loop_harness import InMemoryBudget
+
+    async def work(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        # Match a late Work result, with two requests left in the limiting pool.
+        budget.root_calls = 6 if bound == "root" else 4
+        budget.total_calls = 16 if bound == "root" else 22
+        return await _partial_work_result(ctx, args)
+
+    invalid = ModelInvalidOutputError("private-output", content_error="tool_markup")
+    answer = _answer_fixture("Only task status is known.")
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(
+            _work_call("status", "Check status"),
+            answer if outcome == "valid" else invalid,
+            invalid if outcome == "invalid" else answer,
+        ),
+        backends={"delegate_agent@2": _SimpleToolBackend(work)},
+        prompt_version="orchestrator-tool-loop.v16",
+    )
+    budget = InMemoryBudget(orch.limits)
+    orch.budget = budget
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    first, *finals = gateway.step_requests
+    assert first.tools and len(finals) == (1 if outcome == "valid" else 2)
+    assert all(not req.tools and "Only task status is known" in str(req.items) for req in finals)
+    assert budget.handoffs == 1
+    assert "private-output" not in str(finals) + str(result.output)
+    if outcome != "valid":
+        assert "Tool markup in visible text was rejected" in str(finals[-1].items)
+    if outcome == "invalid":
+        assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+    else:
+        assert result.output.status == OrchestratorStatus.COMPLETED

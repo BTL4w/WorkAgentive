@@ -956,9 +956,13 @@ class _GraphHandlers:
         if adaptive or (
             self._orch.prompt_version in INVESTIGATION_VERSIONS and self._run.investigation_refs
         ):
-            # A new read needs another model request to interpret its result.
+            # With Work/Risk evidence, leave room to repair a rejected synthesis.
+            # Keep the first read available on small budgets without evidence.
+            final_requests = 1
+            if adaptive and self._run.investigation_refs:
+                final_requests += self._orch.limits.repair_per_response
             if (
-                min(available.root_model_requests, available.total_model_requests) <= 1
+                min(available.root_model_requests, available.total_model_requests) <= final_requests
                 or not available.total_tool_calls
                 or self._run.synthesis_due()
             ):

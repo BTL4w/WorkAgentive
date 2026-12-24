@@ -228,9 +228,11 @@ def test_goal_handoff_policy_checks_selected_operation_and_risk_before_tool():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_version", ["2.0.0", "2.0.1"])
-@pytest.mark.parametrize("adaptive", [False, True])
+@pytest.mark.parametrize(
+    ("adaptive", "total", "reserved"), [(False, 3, 0), (True, 3, 1), (True, 4, 2)]
+)
 async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(
-    tool_version: str, adaptive: bool
+    tool_version: str, adaptive: bool, total: int, reserved: int
 ):
     registry = _agent_registry()
     registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
@@ -244,7 +246,7 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(
             assert active and active.allowance and active.allowance.total_tool_calls == 1
             assert handoff.budget.max_tool_calls > 1
             assert active.allowance.total_model_requests == min(
-                handoff.budget.max_model_attempts, 3 - int(adaptive)
+                handoff.budget.max_model_attempts, total - reserved
             )
             seen.append(handoff)
             return child_run_id, GoalDirectedAgentResult(
@@ -297,7 +299,7 @@ async def test_v2_handoff_is_server_bound_and_only_ready_specialists_dispatch(
     context = _context(scope, args).model_copy(
         update={"tool_reference": "delegate_agent@2", "tool_version": tool_version}
     )
-    budget = _FakeBudget(total_tools_available=1, total_model_available=3)
+    budget = _FakeBudget(total_tools_available=1, total_model_available=total)
     binding = CandidateBudget(
         scope=scope,
         lease=context.lease,

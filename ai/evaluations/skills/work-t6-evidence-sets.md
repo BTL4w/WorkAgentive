@@ -73,3 +73,15 @@ Runtime giữ lý do `NO_PROGRESS` trong kết quả kiểm chứng, kiểm tra 
 ```bash
 (cd ai && uv run --locked python -m pytest -q tests/test_work_live.py -k project_investigation_stalls)
 ```
+
+## T6.2.1c · Dành lượt sửa câu trả lời cuối
+
+Khi Orchestrator v16 đã có nguồn từ Work hoặc Risk, [runner](../../src/work_management_ai/agents/orchestrator/runner.py) ngừng cung cấp công cụ lúc số lượt model còn lại ở ngân sách gốc hoặc ngân sách chung bằng một lượt tổng hợp cộng với `repair_per_response`. Với cấu hình 8 lượt gốc và một lượt sửa, nếu đã có nguồn sau lượt 6 thì lượt 7 chỉ tổng hợp. Trả lời hợp lệ kết thúc ngay. Nếu gateway chặn `tool_markup`, lượt 8 có thể sửa bằng Markdown từ cùng bằng chứng. Lỗi lặp lại vẫn bị chặn. Khi tắt sửa hoặc chưa có nguồn điều tra, ngưỡng vẫn là một lượt.
+
+[Phân bổ cho Work và Risk](../../src/work_management_ai/runtime/delegation.py) giữ thêm một lượt chung khi còn ít nhất hai lượt gốc, có bật sửa và specialist vẫn đủ lượt tối thiểu để thực hiện kiểm tra. Nếu chỉ đủ cho điều tra tối thiểu và tổng hợp, runtime ưu tiên hai việc đó. Không tăng trần model, token, thời gian hoặc số lần sửa. Lượt dự phòng có thể làm giảm một lượt điều tra, cũng có thể được dùng cho thử lại khi lỗi tạm thời.
+
+Kiểm thử dùng model giả lập với số dư 2/8 lượt gốc hoặc 2/24 lượt chung. Kiểm tra đầu ra hợp lệ, sửa thành công, lỗi lặp lại, giữ bằng chứng và không giao lại khi sửa. Chưa đo ảnh hưởng đến chất lượng điều tra trên provider thật.
+
+```bash
+(cd ai && uv run --locked python -m pytest -q src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py tests/runtime/test_delegate_agent_v2.py tests/runtime/test_tool_loop_budget.py tests/test_openai_tool_gateway.py -m "not live_provider")
+```

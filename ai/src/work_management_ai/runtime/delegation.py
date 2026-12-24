@@ -868,7 +868,18 @@ async def _inline_child_budget(
         ):
             # The root request and handoff are already charged. Keep the last
             # aggregate request outside the child allocation for synthesis.
-            models = min(models, rem.available.total_model_requests - 1)
+            available = rem.available.total_model_requests - 1
+            # Reserve a repair too when the child can still perform its minimum
+            # investigation. A tight first handoff must still be able to read.
+            if (
+                context.limits.repair_per_response
+                and rem.available.root_model_requests >= 2
+                and _fits_investigation(
+                    goal.target_agent_id, available - 1, reads, goal.context_references
+                )
+            ):
+                available -= 1
+            models = min(models, available)
             if not rem.available.root_model_requests or not _fits_investigation(
                 goal.target_agent_id, models, reads, goal.context_references
             ):
