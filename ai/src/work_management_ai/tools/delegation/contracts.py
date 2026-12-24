@@ -497,9 +497,10 @@ class DelegateAgentInputV2(_StrictContract):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "For a Work follow-up on the whole observed set, copy evidence_set_ref from a "
-            "Work result in this run. Leave context_ref_ids empty. Otherwise use null and "
-            "context_ref_ids for single targets. If unavailable, request a fresh authorized read."
+            "Copy evidence_set_ref from a verified Work result in this run. For Work, leave "
+            "context_ref_ids empty to reuse the set. For Risk, supply exactly one TASK or "
+            "RISK_CONTEXT reference_id from that set in context_ref_ids to explain that task. "
+            "Otherwise use null. If unavailable, request a fresh authorized read."
         ),
     )
     constraints: tuple[str, ...] = Field(
@@ -532,8 +533,9 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
-        if self.evidence_set_ref is not None and (
-            self.agent_id != AgentId.WORK_INTELLIGENCE or self.context_ref_ids
+        if self.evidence_set_ref is not None and not (
+            (self.agent_id == AgentId.WORK_INTELLIGENCE and not self.context_ref_ids)
+            or (self.agent_id == AgentId.RISK and len(self.context_ref_ids) == 1)
         ):
             raise ValueError("DELEGATION_EVIDENCE_SET_INVALID")
         return self

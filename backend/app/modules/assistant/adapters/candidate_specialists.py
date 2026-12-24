@@ -132,7 +132,12 @@ class CandidateReferences:
         report = self.projector.current
         if report is not None:
             blocked = self.projector.unresolved_resources(report)
-            if any((ref.resource_type.casefold(), ref.resource_id) in blocked for ref in refs):
+            # A Risk assessment is keyed by its task, even without a TASK row.
+            if any(
+                (ref.resource_type.casefold(), ref.resource_id) in blocked
+                or (ref.resource_type == "RISK_CONTEXT" and ("task", ref.resource_id) in blocked)
+                for ref in refs
+            ):
                 raise DelegationError("DELEGATION_CLARIFICATION_REQUIRED")
         # A write may advance its own input version. Check handoffs on each use,
         # and let the pipeline guard retain the evidence actually returned.

@@ -97,3 +97,27 @@ async def test_publication_recovery_checks_inherited_sources_before_returning_an
         )
     check.assert_awaited_once_with(scope, (direct, inherited))
     log.checkpoint.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_risk_snapshot_cannot_disambiguate_an_unresolved_task() -> None:
+    scope = RunScope(**{name: uuid4() for name in RunScope.model_fields})
+    risk = ContextReference(
+        reference_id=uuid4(),
+        organization_id=scope.organization_id,
+        resource_type="RISK_CONTEXT",
+        resource_id=uuid4(),
+        version=2,
+        fingerprint="verified",
+        observed_at=datetime.now(UTC),
+    )
+    projector = Mock(scope=scope)
+    projector.unresolved_resources.return_value = {("task", risk.resource_id)}
+    policy = Mock(assert_refs=AsyncMock())
+    refs = CandidateReferences(policy, projector)
+    with pytest.raises(DelegationError, match="DELEGATION_CLARIFICATION_REQUIRED"):
+        await refs.revalidate(scope, (risk,))
+    policy.assert_refs.assert_not_called()
+    projector.unresolved_resources.return_value = {("task", uuid4())}
+    await refs.revalidate(scope, (risk,))
+    policy.assert_refs.assert_awaited_once_with(scope, (risk,), retain=False)

@@ -329,13 +329,18 @@ async def test_work_handoff_resolves_set_again_on_recovery() -> None:
     runner.run.assert_awaited_once()
 
 
-def test_evidence_set_cannot_be_mixed_or_sent_to_another_specialist() -> None:
+def test_evidence_set_rejects_invalid_target_selection() -> None:
     args = DelegateAgentInputV2(
         agent_id=AgentId.WORK_INTELLIGENCE, objective="Read", expected_result="Tasks"
     )
     original = args.model_dump(mode="json")
     assert "evidence_set_ref" not in original
-    for fields in ({"agent_id": "risk"}, {"context_ref_ids": [str(uuid4())]}):
+    for fields in (
+        {"agent_id": "risk"},
+        {"agent_id": "risk", "context_ref_ids": [str(uuid4()), str(uuid4())]},
+        {"agent_id": "assignment", "context_ref_ids": [str(uuid4())]},
+        {"context_ref_ids": [str(uuid4())]},
+    ):
         with pytest.raises(ValueError, match="DELEGATION_EVIDENCE_SET_INVALID"):
             DelegateAgentInputV2.model_validate(
                 {**original, **fields, "evidence_set_ref": str(uuid4())}
@@ -381,3 +386,128 @@ async def test_retrieve_evidence_levels_keep_coverage_separate_from_publication(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "select", ["task", "risk", "other_task", "unknown", "resource_id", "legacy"]
+)
+async def test_risk_reuses_only_the_selected_work_target(select: str) -> None:
+    scope = _scope()
+    sample = verified_work_observation(scope)
+    work = WorkIntelligenceOutput.model_validate(sample.typed_output)
+    actor = ActorReference(organization_id=scope.organization_id, membership_id=scope.membership_id)
+    uid = uuid4()
+    extra = work.evidence[0].model_copy(update={"resource_id": uid, "evidence_id": f"TASK:{uid}:2"})
+    other = context_reference(extra, actor)
+    work = work.model_copy(update={"evidence": (*work.evidence, extra)})
+    task, risk = sample.evidence
+    sample = sample.model_copy(
+        update={"typed_output": work.model_dump(mode="json"), "evidence": (task, risk, other)}
+    )
+    log, invocation, source = await _settle_work(scope, sample)
+    now = FIXTURE_TIME
+    store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: now)
+    registry = Mock(spec=AgentRegistry)
+    manifest = load_agent_manifest_resource(
+        "work_management_ai.agents.risk",
+        "agent.v2.yaml" if select == "legacy" else "agent.v1_2.yaml",
+    )
+    registry.resolve.return_value = RegisteredAgent(manifest=manifest, fingerprint="pinned")
+    check = AsyncMock()
+    refs = VerifiedDelegationReferences(
+        scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+    )
+    runner = AsyncMock()
+    adapter = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=(
+            VersionPin(reference="risk", version=manifest.agent.version, fingerprint="pinned"),
+        ),
+        runners={AgentId.RISK: runner},
+        references=refs,
+        evidence_sets=store,
+    )
+    selector = {
+        "risk": risk.reference_id,
+        "other_task": other.reference_id,
+        "unknown": uuid4(),
+        "resource_id": task.resource_id,
+    }.get(select, task.reference_id)
+    args = DelegateAgentInputV2(
+        agent_id=AgentId.RISK,
+        objective="Explain",
+        expected_result="Assessment",
+        evidence_set_ref=invocation,
+        context_ref_ids=(selector,),
+    )
+    context = _context(scope, args, version="2.0.0").model_copy(
+        update={"tool_reference": "delegate_agent@2"}
+    )
+    if select in {"unknown", "resource_id", "legacy"}:
+        with pytest.raises(DelegationError, match="DELEGATION_CONTEXT_DENIED"):
+            await adapter.execute(context, args)
+        runner.run.assert_not_called()
+        check.assert_not_called()
+        return
+    expected = other if select == "other_task" else risk
+    for recovery in (False, True):
+        sent, _, _ = await adapter._prepare(context, args, receipt_read=recovery)  # pyright: ignore[reportPrivateUsage]
+        assert sent.context_references == (expected,)
+        assert sent.evidence_set_ref is None
+        assert "demo" not in sent.model_dump_json()
+        check.assert_awaited_with(scope, (expected,))
+    assert check.await_count == 2
+    now = source.expires_at
+    with pytest.raises(DelegationError, match="CONTEXT_STALE"):
+        await adapter._prepare(context, args, receipt_read=True)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["witness", "conflicting_assessments"])
+async def test_risk_target_requires_published_unambiguous_evidence(case: str) -> None:
+    scope = _scope()
+    sample = verified_work_observation(scope)
+    task, risk = sample.evidence
+    work = WorkIntelligenceOutput.model_validate(sample.typed_output)
+    if case == "witness":
+        data = {
+            **sample.typed_output,
+            "evidence": [],
+            "read_coverage": [
+                {
+                    "tool": "work.read_blockers",
+                    "resolution": "UNIQUE",
+                    "filters": {"task_id": str(task.resource_id), "status": "ALL", "page": 1},
+                    "read": 0,
+                    "shown": 0,
+                    "omitted": 0,
+                }
+            ],
+        }
+        sample = sample.model_copy(update={"typed_output": data, "evidence": (task,)})
+    else:
+        actor = ActorReference(
+            organization_id=scope.organization_id, membership_id=scope.membership_id
+        )
+        changed = work.evidence[1].model_copy(
+            update={"evidence_id": f"RISK_CONTEXT:{task.resource_id}:def"}
+        )
+        work = work.model_copy(update={"evidence": (*work.evidence, changed)})
+        sample = sample.model_copy(
+            update={
+                "typed_output": work.model_dump(mode="json"),
+                "evidence": (task, risk, context_reference(changed, actor, fingerprint="def")),
+            }
+        )
+    log, invocation, _ = await _settle_work(scope, sample)
+    store = RunEvidenceStore(scope, log, AllowContextAccess(), clock=lambda: FIXTURE_TIME)
+    snapshot = await store.load(invocation)
+    assert snapshot is not None
+    for ref in snapshot.references:
+        assert snapshot.risk_target(ref.reference_id) is None

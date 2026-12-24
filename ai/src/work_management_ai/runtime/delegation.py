@@ -25,6 +25,7 @@ from work_management_ai.agents.planning.contracts import ADAPTIVE_PLANNING_MANIF
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.passages import select_page_passages
 from work_management_ai.agents.retrieve.versions import RETRIEVE_TOOL_LOOP_MANIFESTS
+from work_management_ai.agents.risk.tool_loop import RISK_TOOL_LOOP_VERSION
 from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
 from work_management_ai.agents.work_intelligence.investigation_skill import (
     ADAPTIVE_WORK_VERSION,
@@ -1481,7 +1482,11 @@ class DelegationAdapterV2:
             if (
                 self._evidence_sets is None
                 or self._references is None
-                or manifest.agent.version != GOAL_WORK_VERSION
+                or (args.agent_id, manifest.agent.version)
+                not in {
+                    (AgentId.WORK_INTELLIGENCE, GOAL_WORK_VERSION),
+                    (AgentId.RISK, RISK_TOOL_LOOP_VERSION),
+                }
             ):
                 raise DelegationError("DELEGATION_CONTEXT_DENIED")
             try:
@@ -1497,7 +1502,13 @@ class DelegationAdapterV2:
                 raise DelegationError(code, terminal=True, stop_segment=True) from None
             if snapshot is None or snapshot.scope != context.scope:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED")
-            refs = snapshot.references
+            if args.agent_id is AgentId.RISK:
+                target = snapshot.risk_target(args.context_ref_ids[0])
+                if target is None:
+                    raise DelegationError("DELEGATION_CONTEXT_DENIED")
+                refs = (target,)
+            else:
+                refs = snapshot.references
             # Apply target ambiguity and delegation policy in addition to journal access.
             await self._references.revalidate(context.scope, refs)
         elif args.context_ref_ids:
@@ -1536,7 +1547,10 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
-            evidence_set_ref=args.evidence_set_ref,
+            # The journal retains the selection. Only Work consumes a whole set.
+            evidence_set_ref=args.evidence_set_ref
+            if args.agent_id is AgentId.WORK_INTELLIGENCE
+            else None,
             actor=ActorReference(
                 organization_id=context.scope.organization_id,
                 membership_id=context.scope.membership_id,

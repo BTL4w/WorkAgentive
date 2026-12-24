@@ -107,6 +107,27 @@ class EvidenceSet:
     work: WorkIntelligenceOutput
     schema_version: Literal["1.0"] = "1.0"
 
+    def risk_target(self, reference_id: UUID) -> ContextReference | None:
+        """Pin one published task to its observed assessment when available."""
+        if not self.work.evidence:
+            return None  # Empty blocker reads carry witnesses only.
+        target = next((ref for ref in self.references if ref.reference_id == reference_id), None)
+        if (
+            target is None
+            or target.resource_type not in {"TASK", "RISK_CONTEXT"}
+            or target.version is None
+        ):
+            return None
+        risks = [
+            ref
+            for ref in self.references
+            if ref.resource_type == "RISK_CONTEXT" and ref.resource_id == target.resource_id
+        ]
+        # verified_work already enforces one task version across both kinds.
+        if len(risks) > 1:
+            return None
+        return risks[0] if risks else target
+
 
 type EvidenceLevel = Literal["SUMMARY", "COMPACT", "DETAIL"]
 

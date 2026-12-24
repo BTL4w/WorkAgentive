@@ -130,3 +130,15 @@ Orchestrator nhận `evidence_set_summary` cùng `evidence_set_ref` trong lịch
 - `unpublished_by_read` ghi số dòng đã đọc nhưng chưa công bố theo cùng cách đánh số. Số dòng đã công bố rồi bị lược khỏi lịch sử model được ghi riêng ở `work_coverage.omitted_from_model_view`.
 
 [Kiểm thử runtime](../../tests/runtime/test_evidence_sets.py) đối chiếu cả ba mức khi quyền bị thu hồi, nguồn cũ, hết hạn, thay đổi hoặc lần bàn giao thất bại. [Ca Checkout](../../tests/test_work_live.py) giữ nguyên độ phủ của đồ thị 11 cạnh khi hai truy vấn ngược còn trang tiếp theo. Phạm vi blocker ALL đủ trang bao phủ OPEN, chiều ngược lại vẫn phải đọc.
+
+## T6.4 · Dùng lại bằng chứng Work trong Risk
+
+Orchestrator có thể giao cho Risk 1.2 giải thích một task từ kết quả Work 1.7 đã xác minh trong cùng run. Với `delegate_agent@2`, đặt `agent_id` là `risk`, sao chép `evidence_set_ref` của kết quả Work và truyền đúng một `reference_id` của dòng TASK hoặc RISK_CONTEXT trong `context_ref_ids`. Không dùng `resource_id` làm mã tham chiếu. Cách giao cả tập cho Work vẫn yêu cầu danh sách rỗng. Khi không dùng tập, hợp đồng cũ giữ nguyên.
+
+1. [Adapter](../../src/work_management_ai/runtime/delegation.py) kiểm tra phiên bản agent, nạp lại tập từ nhật ký và xác minh quyền, độ mới cùng liên kết nguồn. Khi khôi phục, runtime thực hiện lại các bước này.
+2. [EvidenceSet.risk_target](../../src/work_management_ai/runtime/evidence_sets.py) tìm đúng task đã công bố. Nếu tập có đánh giá Risk cùng task và phiên bản, Risk nhận tham chiếu kèm fingerprint để kiểm tra khi đọc. Nếu chưa có đánh giá, Risk nhận tham chiếu task có phiên bản. Hai fingerprint khác nhau cho cùng task, nguồn ngoài tập hoặc task chỉ làm chứng cho danh sách blocker rỗng đều bị từ chối.
+3. [Backend](../../../backend/app/modules/assistant/adapters/candidate_specialists.py) yêu cầu làm rõ khi task còn mơ hồ, kể cả khi tham chiếu mang loại RISK_CONTEXT. Risk chỉ nhận một tham chiếu. Mã tập và lựa chọn gốc được lưu trong đối số của Orchestrator. Không chuyển toàn bộ dữ liệu Work sang Risk.
+
+Tái sử dụng ở đây giúp xác định đối tượng và giữ liên kết với đánh giá đã quan sát. Risk vẫn đọc và xác minh từ dịch vụ có thẩm quyền. Trạng thái STALE vẫn phải được trình bày đúng. Chưa hỗ trợ đọc Risk hàng loạt hoặc tái sử dụng cho agent ghi dữ liệu. Chưa đo thay đổi độ phủ hay chi phí trên provider thật.
+
+[Kiểm thử AI](../../tests/runtime/test_evidence_sets.py) bao gồm chọn một trong nhiều task, gắn fingerprint, khôi phục, hết hạn, sai ID, sai phiên bản agent và xung đột đánh giá. [Kiểm thử backend](../../../backend/tests/test_candidate_work_references.py) kiểm tra yêu cầu làm rõ đúng đối tượng.
