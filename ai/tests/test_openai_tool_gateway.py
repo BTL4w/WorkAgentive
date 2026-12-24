@@ -1126,8 +1126,8 @@ class Preview:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("ending", "aborted"),
-    [(None, False), ("\n\nRất vui được gặp bạn.", False), ("ệ" * 10_888, True)],
-    ids=["tool-selected", "short-answer", "answer-longer-than-preview"],
+    [(None, False), (None, True), ("\n\nRất vui được gặp bạn.", False), ("ệ" * 10_888, True)],
+    ids=["tool-selected", "tool-with-dsml", "short-answer", "answer-longer-than-preview"],
 )
 async def test_markdown_stream_preserves_final_decision_when_preview_stops(
     ending: str | None,
@@ -1153,6 +1153,9 @@ async def test_markdown_stream_preserves_final_decision_when_preview_stops(
             yield AIMessageChunk(content="**Chào Lâm!**")
             assert preview.parts == [(0, "**Chào Lâm!**")]
             if ending is None:
+                if aborted:
+                    yield AIMessageChunk(content="<\uff5cDS")
+                    yield AIMessageChunk(content='ML\uff5c invoke name="delegate_agent">')
                 yield AIMessageChunk(
                     content="",
                     tool_call_chunks=[
@@ -1195,7 +1198,7 @@ async def test_markdown_stream_preserves_final_decision_when_preview_stops(
         assert result.tool_call and result.tool_call.name == "automation__preview"
         assert result.final is None
         assert result.commentary is None
-        assert not preview.aborted
+        assert preview.aborted is aborted
         assert preview.parts == [(0, "**Chào Lâm!**")]
     else:
         assert result.final and result.final.blocks[0].text == "**Chào Lâm!**" + ending
@@ -1315,6 +1318,46 @@ def test_preview_extractor_ignores_other_blocks_and_rejects_ambiguous_prefixes()
     assert extractor.feed('{"outcome":"ANSWER","blocks":[{"kind":"work_evidence",') == ()
     with pytest.raises(ValueError):
         extractor.feed(r'"k\u0069nd":"text","text":"Unverified evidence')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False])
+async def test_dsml_cannot_supply_or_override_native_arguments(valid: bool) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, stub, _ = gateway(
+        AIMessage(
+            content='<\uff5cDSML\uff5c invoke name="delegate_agent">{"project_reference":"other"}',
+            tool_calls=[
+                {
+                    "id": "native-1",
+                    "name": "automation__preview",
+                    "args": {"project_reference": "p1"} if valid else {},
+                }
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+        ),
+        provider="openrouter",
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="turn-1.step-1",
+        items=request().items,
+        tools=request().tools,
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+    )
+    if not valid:
+        with pytest.raises(ModelInvalidToolCallsError):
+            await adapter.generate_step(req)
+        return
+    result = await adapter.generate_step(req)
+    assert stub.calls == 1
+    assert result.final is None and result.commentary is None
+    assert result.tool_calls == (
+        ToolCall(
+            call_id="native-1", name="automation__preview", arguments={"project_reference": "p1"}
+        ),
+    )
 
 
 @pytest.mark.asyncio

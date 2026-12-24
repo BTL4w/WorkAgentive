@@ -647,7 +647,9 @@ class ChatCompletionsToolGateway:
                 raise ValueError("native finish state contradicts response")
             reason = "content_shape"
             text = _visible_text(raw, plain_answer=text_to_final is not None and not raw.tool_calls)
-            if text_to_final is not None and DSML_MARKER in text:
+            # Native calls are the sole action source. Their accompanying text is
+            # discarded below, even if the provider echoed DSML alongside them.
+            if text_to_final is not None and not raw.tool_calls and DSML_MARKER in text:
                 reason = "tool_markup"
                 raise ValueError("unexpected tool markup")
             if raw.tool_calls:
