@@ -1,8 +1,13 @@
 # Planning artifacts kept local
+/README.md
 /AI_Native_Work_Management_System_Description.md
 docs/
 .superpowers/
 .worktrees/
+
+# Local Anthropic reference repositories
+/knowledge-work-plugins/
+/skills/
 
 # Environment and secrets
 .env
@@ -12,6 +17,8 @@ docs/
 # JavaScript / Next.js
 node_modules/
 .next/
+/frontend/.next-p0-live/
+/frontend/.next-wafix/
 .next-e2e/
 .next-orchestrator-e2e/
 .next-retrieval-e2e/
