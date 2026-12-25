@@ -694,9 +694,10 @@ async def test_counter_requires_verified_route_and_isolated_state(
     assert (second.reserved_output, second.margin) == (8192, 512)
 
 
+@pytest.mark.parametrize("concise", [False, True])
 @pytest.mark.parametrize("goal", [False, True])
 def test_adaptive_work_only_on_explicit_policy(
-    demo_settings: Settings, actor: AuthenticatedActor, goal: bool
+    demo_settings: Settings, actor: AuthenticatedActor, goal: bool, concise: bool
 ) -> None:
     from app.modules.assistant.adapters.skill_release import (
         WORK_ADAPTIVE_PIN,
@@ -707,7 +708,10 @@ def test_adaptive_work_only_on_explicit_policy(
     )
 
     demo_settings = demo_settings.model_copy(
-        update={"orchestrator_grounded_organizations": (actor.organization_id,)}
+        update={
+            "orchestrator_grounded_organizations": (actor.organization_id,),
+            "orchestrator_concise_organizations": (actor.organization_id,) if concise else (),
+        }
     )
     admission = DriverAdmission(demo_settings, build_candidate_artifacts())
     policy = _policy(actor, WORK_GOAL_RELEASE if goal else WORK_ADAPTIVE_RELEASE)
@@ -719,14 +723,11 @@ def test_adaptive_work_only_on_explicit_policy(
         and selected.skill_release
         and (WORK_GOAL_PIN if goal else WORK_ADAPTIVE_PIN) in selected.specialist_versions
     )
-    assert selected.prompt_version == (
-        "orchestrator-tool-loop.v17" if goal else "orchestrator-tool-loop.v16"
-    )
+    candidate = "orchestrator-tool-loop.v18" if concise else "orchestrator-tool-loop.v17"
+    assert selected.prompt_version == (candidate if goal else "orchestrator-tool-loop.v16")
     if not goal:
         with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
-            admission.resolve_saved(
-                selected.model_copy(update={"prompt_version": "orchestrator-tool-loop.v17"})
-            )
+            admission.resolve_saved(selected.model_copy(update={"prompt_version": candidate}))
     previous = selected.model_copy(update={"prompt_version": "orchestrator-tool-loop.v16"})
     assert (
         admission.select(actor, verified_action=False, continuation_source=previous, policy=policy)
@@ -768,6 +769,14 @@ def test_grounded_work_rollout_and_rollback_preserve_saved_pins(
     assert select(other) == baseline
     trial = select(pilot)
     assert trial == baseline.model_copy(update={"prompt_version": "orchestrator-tool-loop.v17"})
+    concise = demo_settings.model_copy(
+        update={"orchestrator_concise_organizations": (actor.organization_id,)}
+    )
+    brief = select(concise)
+    assert brief == baseline.model_copy(update={"prompt_version": "orchestrator-tool-loop.v18"})
+    assert select(concise, trial) == trial
+    assert select(pilot, brief) == brief
+    assert select(demo_settings, brief) == brief
     assert select(pilot, baseline) == baseline
     assert select(demo_settings, trial) == trial
     assert select(demo_settings) == baseline

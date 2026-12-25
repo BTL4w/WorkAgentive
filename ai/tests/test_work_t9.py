@@ -8,8 +8,10 @@ import pytest
 from fixtures.checkout_history import NOW, PROJECT_REF, CheckoutTurn
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    CONCISE_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSION,
     INVESTIGATION_PROMPT_VERSION,
+    build_conversation_prompt,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
 from work_management_ai.evaluation.tool_loop_harness import make_harness
@@ -30,7 +32,9 @@ QUESTIONS = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [INVESTIGATION_PROMPT_VERSION, GROUNDED_PROMPT_VERSION])
+@pytest.mark.parametrize(
+    "version", [INVESTIGATION_PROMPT_VERSION, GROUNDED_PROMPT_VERSION, CONCISE_PROMPT_VERSION]
+)
 @pytest.mark.parametrize(
     ("case", "all_ready"),
     [*((case, False) for case in QUESTIONS), pytest.param(5, True, id="5-all-ready")],
@@ -133,6 +137,7 @@ async def test_checkout_release_evidence(case: int, version: str, all_ready: boo
     assert len(tasks) == 10 and coverage["returned_by_type"]["DEPENDENCY"] == 11
     assert not coverage["unread_next_pages"]
     paths = coverage["visible_project_paths"]
+    assert ("direct_successors" in paths) == (version != INVESTIGATION_PROMPT_VERSION)
     if case == 1:
         assert coverage["visible_task_counts"]["overdue"] == 6
         assert sum(task["fields"]["status"] == "DONE" for task in tasks.values()) == 3
@@ -184,3 +189,19 @@ async def test_checkout_release_evidence(case: int, version: str, all_ready: boo
         assert observations["risk"]["stop_reason"] == "STORED_RATIONALE_FALLBACK"
         assert observations["risk"]["typed_output"]["score"] == "72"
         assert coverage["returned_by_type"]["PROJECT"] == 1
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_concise_prompt_preserves_grounding_and_repair_priority(tools: bool) -> None:
+    def system(version: str, hint: str | None = None) -> str:
+        item = build_conversation_prompt(
+            skills=(), tools_available=tools, prompt_version=version, repair_hint=hint
+        )
+        assert isinstance(item.content, str)
+        return item.content
+
+    grounded = system(GROUNDED_PROMPT_VERSION)
+    brief = system(CONCISE_PROMPT_VERSION)
+    assert brief.startswith(grounded)
+    assert "350 words" in brief[len(grounded) :]
+    assert system(CONCISE_PROMPT_VERSION, "Fix format").endswith("Fix format")

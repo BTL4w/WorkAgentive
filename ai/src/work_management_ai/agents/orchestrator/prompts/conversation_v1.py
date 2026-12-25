@@ -15,7 +15,9 @@ PROMPT_VERSION = "orchestrator-tool-loop.v13"
 SCOPED_PROMPT_VERSION = "orchestrator-tool-loop.v15"
 INVESTIGATION_PROMPT_VERSION = "orchestrator-tool-loop.v16"
 GROUNDED_PROMPT_VERSION = "orchestrator-tool-loop.v17"
-WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, GROUNDED_PROMPT_VERSION))
+CONCISE_PROMPT_VERSION = "orchestrator-tool-loop.v18"
+GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, CONCISE_PROMPT_VERSION))
+WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, *GROUNDED_PROMPT_VERSIONS))
 INVESTIGATION_VERSIONS = frozenset(
     ("orchestrator-tool-loop.v14", SCOPED_PROMPT_VERSION, *WORK_PROJECTION_VERSIONS)
 )
@@ -245,7 +247,7 @@ earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass
 the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
-    if prompt_version == GROUNDED_PROMPT_VERSION:
+    if prompt_version in GROUNDED_PROMPT_VERSIONS:
         rules += """
 
 For per-task scores, reconcile visible_task_risk with each task. For unchecked
@@ -315,6 +317,13 @@ in business language without internal field names, codes or IDs."""
             + "\n".join(entries)
         )
 
+    if prompt_version == CONCISE_PROMPT_VERSION:
+        system += """
+
+For the final answer, lead with the conclusion or decision. Give each supporting
+fact once. For an executive report, aim for 350 words unless the user needs
+more detail. Preserve requested coverage, tradeoffs and material gaps. Distinguish
+verified facts from possible causes and proposed actions."""
     if repair_hint:
         system += f"\n\n## Output repair\n{repair_hint}"
 

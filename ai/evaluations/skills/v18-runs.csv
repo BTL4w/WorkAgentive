@@ -1,0 +1,17 @@
+prompt,trial,case,run,stop,child_failures,gateway_errors,blocked_http,known_reasoning,answer_chars,handoffs,reads,duplicate_reads,fingerprint_checks,model_operations,http_attempts,receipts,missing_usage,omitted_evidence,visible_task,visible_dependency,visible_blocker,work_ready,work_unavailable,work_stale,work_risk_rows,retry,known_input_tokens,known_output_tokens,known_cached_tokens,elapsed_s,known_usd,endpoints,root_reasoning
+v17,1,one-7,b927e39c,ANSWERED,,,0,6280,5919,1,14,0,9,9,9,9,0,0,10,11,2,2,7,0,9,0,127659,11959,18432,102,0.009628857,Morph,2632
+v17,1,eight-8,fde9359e,MODEL_INVALID_OUTPUT,,root.output_limit|root.output_limit,0,19127,0,2,16,0,6,11,11,11,0,0,10,11,2,1,5,0,6,0,195359,30339,29696,171,0.018487333,Morph,13162
+v17,1,seven-7,a34e3a7e,ANSWERED,,,0,6610,5958,1,13,0,9,7,7,7,0,0,10,11,2,2,7,0,9,0,118647,11942,34304,134,0.008336343,Morph,4499
+v17,1,five-5,5804069b,ANSWERED,,InvestigationFinal.tool_batch,0,8682,2945,1,13,0,9,9,9,9,0,0,10,11,2,2,7,0,9,0,134468,14068,54784,95,0.008806444,Morph,1731
+v17,2,one-7,23782471,ANSWERED,,,0,9174,4773,1,13,0,9,8,8,8,0,0,10,11,2,2,7,0,9,0,119816,14784,49664,95,0.008518696,Morph,3854
+v17,2,eight-8,5f906572,MODEL_UNAVAILABLE,,root.output_limit|root.final_schema|root.provider_access_denied,0,14619,0,3,8,0,2,16,16,16,1,18,3,0,2,0,0,0,0,0,155675,21273,46080,130,0.012665509,Morph,11334
+v17,2,seven-7,fb4ccd1d,MODEL_UNAVAILABLE,,root.provider_access_denied,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,,4,0,,0
+v17,2,five-5,e2e5eb12,MODEL_UNAVAILABLE,,root.provider_access_denied,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,,2,0,,0
+v18,1,one-7,e080434d,ANSWERED,,,0,4344,3463,1,5,0,0,6,6,6,0,0,10,11,2,0,0,0,0,0,65671,7444,12288,51,0.005221067,Morph,1550
+v18,1,eight-8,4d433ab9,ANSWERED,,root.output_limit,0,12271,5002,1,14,0,9,10,10,10,0,0,10,11,2,2,7,0,9,0,144769,20854,30208,137,0.012763721,Morph,8522
+v18,1,seven-7,40b36d5e,ANSWERED,,,0,8439,3523,1,10,0,7,7,7,7,0,0,10,11,2,2,5,0,7,0,100544,12581,29184,101,0.007841206,Morph,3260
+v18,1,five-5,f6539eb0,ANSWERED,work_intelligence.TOOL_BATCH_LIMIT,InvestigationFinal.tool_batch|InvestigationFinal.tool_batch|InvestigationFinal.tool_batch,0,7760,3657,3,15,4,6,15,15,15,0,0,10,11,2,1,5,0,6,0,177711,16619,61952,141,0.011543973,Morph,3818
+v18,2,one-7,b7eea526,ANSWERED,,,0,4545,3870,1,4,0,0,5,5,5,0,0,10,11,2,0,0,0,0,0,50160,7922,20480,43,0.004133196,Morph,1320
+v18,2,eight-8,51d1292e,ANSWERED,,,0,6121,6240,1,14,0,9,8,8,8,0,0,10,11,2,2,7,0,9,0,120099,12429,42496,88,0.008150373,Morph,4660
+v18,2,seven-7,1c62c002,MODEL_UNAVAILABLE,work_intelligence.MODEL_UNAVAILABLE,InvestigationFinal.provider_access_denied|root.provider_access_denied,0,4924,0,1,7,0,0,5,5,5,2,0,0,0,0,0,0,0,0,0,30333,6443,18944,44,0.002690379,Morph,330
+v18,2,five-5,93f798ad,MODEL_UNAVAILABLE,work_intelligence.MODEL_UNAVAILABLE,InvestigationFinal.provider_access_denied|root.provider_request|root.provider_request,2,3244,0,1,13,0,0,9,7,7,1,0,0,0,0,0,0,0,0,0,69715,6354,38912,51,0.003730955,Morph,126

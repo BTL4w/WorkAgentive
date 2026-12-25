@@ -21,7 +21,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
-    GROUNDED_PROMPT_VERSION,
+    GROUNDED_PROMPT_VERSIONS,
     INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
     WORK_PROJECTION_VERSIONS,
@@ -1068,7 +1068,7 @@ class _GraphHandlers:
         def work_view() -> WorkEvidenceProjection | None:
             return (
                 WorkEvidenceProjection(
-                    grounded=self._orch.prompt_version == GROUNDED_PROMPT_VERSION
+                    grounded=self._orch.prompt_version in GROUNDED_PROMPT_VERSIONS
                 )
                 if self._orch.prompt_version in WORK_PROJECTION_VERSIONS
                 else None

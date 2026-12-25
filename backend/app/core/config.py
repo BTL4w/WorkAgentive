@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     orchestrator_tool_loop_organizations: tuple[UUID, ...] = ()
     orchestrator_investigation_organizations: tuple[UUID, ...] = ()
     orchestrator_context_recovery_organizations: tuple[UUID, ...] = ()
+    orchestrator_concise_organizations: tuple[UUID, ...] = ()
     orchestrator_grounded_organizations: tuple[UUID, ...] = ()
     orchestrator_skill_demo_release: Literal["work-forced-v1", "work-auto-v1"] | None = None
     retrieval_enabled: bool = False

@@ -2121,3 +2121,41 @@ async def test_only_structured_context_overflow_is_recoverable(
     assert isinstance(caught.value, ModelContextOverflowError) is overflow
     assert "private" not in "".join(traceback.format_exception(caught.value))
     assert attempts == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("finish", "tokens", "reason"),
+    [("stop", 285, "final_schema"), ("length", 8192, "output_limit")],
+)
+async def test_reasoning_only_markdown_is_rejected_with_usage(
+    finish: str, tokens: int, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, stub, _ = gateway(
+        AIMessage(
+            content="",
+            response_metadata={"finish_reason": finish},
+            usage_metadata={
+                "input_tokens": 10,
+                "output_tokens": tokens,
+                "output_token_details": {"reasoning": tokens},
+                "total_tokens": 10 + tokens,
+            },
+        ),
+        provider="openrouter",
+    )
+    with pytest.raises(ModelInvalidOutputError) as error:
+        await adapter.generate_step(
+            ToolModelRequest[ModelFinalResponse](
+                invocation_key="answer",
+                items=request().items,
+                tools=(),
+                response_schema=ModelFinalResponse,
+                text_to_final=ModelFinalResponse.from_markdown,
+            )
+        )
+    assert error.value.usage == ModelUsage(10, tokens)
+    assert f"reason={reason}" in caplog.text
+    assert stub.calls == 1
