@@ -122,6 +122,8 @@ fits = measured_input <= effective_limit
 
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
+[Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
+
 **Các nhánh đối chứng** · Dùng cùng build, dữ liệu, prompt, model, chính sách endpoint và ngân sách. So sánh hiện trạng, chỉ thay đo token, chỉ thay cách chiếu, rồi kết hợp. Chỉ thêm nhánh đọc lại khi còn thiếu bằng chứng. Tách riêng so sánh v16 với v17. Ghi endpoint thực tế, phiên bản, cache, độ mới và phần thay đổi cục bộ để tránh quy nhầm nguyên nhân.
 
 | Nhóm kiểm tra | Điều phải chứng minh |
