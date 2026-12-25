@@ -24,6 +24,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
     GroundedClaim,
     InvestigationFinal,
+    ProjectRiskFinal,
     WorkIntelligenceOutput,
     WorkLoopAssertion,
     WorkLoopFinal,
@@ -457,6 +458,7 @@ class WorkInvestigation:
         self.last_calls = 0
         self.verified_scopes: set[tuple[str, str]] = set()
         self.read_ids: set[tuple[str, UUID, int | None]] = set()
+        self.attempted_risks: set[str] = set()
         self.staged_reads = 0
         self.excess_calls: set[str] = set()
         self.empty_blocker_refs: tuple[ContextReference, ...] = ()
@@ -831,6 +833,16 @@ class WorkInvestigation:
                     guidance += self._risk_read_progress(remaining)
             if self.stalled_batches:
                 guidance += " The last batch added no evidence or coverage. Change scope or finish."
+        response_schema: type[InvestigationFinal | WorkLoopFinal] = (
+            InvestigationFinal if self.live else WorkLoopFinal
+        )
+        if any(tool.reference == "risk.read@1" for tool in tools) and self._project_risk_tasks():
+            response_schema = ProjectRiskFinal
+            guidance += (
+                " For scores of every project task, finish with check_all_task_risks=true "
+                "instead of issuing individual Risk calls. Include work__read_project_tasks "
+                "and risk__read in sources, exhaustive=true. Leave two slots per unread task."
+            )
         budget = ToolItem(
             kind="message",
             role="developer",
@@ -840,7 +852,7 @@ class WorkInvestigation:
             invocation_key=f"work_intelligence.{self.handoff.locale}.step:{step}",
             items=(*self.prompt, *history, *tool_repair_items, budget, *repair),
             tools=tools,
-            response_schema=InvestigationFinal if self.live else WorkLoopFinal,
+            response_schema=response_schema,
             timeout_seconds=self.handoff.budget.timeout_seconds,
             max_output_tokens=output,
             parallel_tool_calls=bool(tools),
@@ -910,6 +922,7 @@ class WorkInvestigation:
                 update={
                     "tools": (),
                     "parallel_tool_calls": False,
+                    "response_schema": InvestigationFinal if self.live else WorkLoopFinal,
                     "items": (*self.prompt, *history, *tool_repair_items, final_only, *repair),
                 }
             )
@@ -1357,10 +1370,11 @@ class WorkInvestigation:
         }
         if pinned:
             tasks = pinned
-        if not tasks and self.project_scope and not self.calls:
+        if not tasks and len(self.project_scope) == 1 and not self.calls:
             return (
                 " If stored scores are requested for every project task, establish the task "
-                "list before optional reads. Reserve two slots per task. Assignment status "
+                "list before optional reads. Then request check_all_task_risks in the final "
+                "assessment. Reserve two slots per task. Assignment status "
                 "is on the task list. Dependencies and blockers cannot establish a certain "
                 "finish date. For schedule exposure alone, no score reads are required."
             )
@@ -1435,7 +1449,7 @@ class WorkInvestigation:
                 )
         return observation
 
-    async def _execute_read(self, call: ToolCall) -> ToolObservation:
+    async def _execute_read(self, call: ToolCall, *, final_check: bool = False) -> ToolObservation:
         if call.call_id in self.excess_calls:
             return ToolObservation(
                 content={"status": "REJECTED", "safe_code": "WORK_TOOL_BUDGET_EXHAUSTED"},
@@ -1509,6 +1523,8 @@ class WorkInvestigation:
                     succeeded=False,
                     expose_arguments=False,
                 )
+        if self.goal_reads and tool_id == "risk.read":
+            self.attempted_risks.add(str(call.arguments["task_reference"]))
         result = await self.read(tool_id, call.call_id, call.arguments)
         if result.status != "SUCCEEDED":
             return ToolObservation(
@@ -1518,6 +1534,12 @@ class WorkInvestigation:
             envelope = read_envelope(tool_id, result.typed_output)
         except ValidationError:
             raise SpecialistLoopStop("WORK_TOOL_OUTPUT_INVALID") from None
+        if (
+            self.goal_reads
+            and tool_id == "risk.read"
+            and str(envelope.evidence[0].resource_id) != call.arguments["task_reference"]
+        ):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
         if any(
             ref.organization_id != self.handoff.actor.organization_id for ref in result.evidence
         ):
@@ -1590,7 +1612,7 @@ class WorkInvestigation:
             "status": "SUCCEEDED",
             "untrusted_data": envelope.model_dump(mode="json"),
         }
-        if self.goal_reads:
+        if self.goal_reads and not final_check:
             ref = self.pending_refs[call.call_id]
             self.batch_sources[ref] = call.call_id
             content["source_ref"] = ref
@@ -1785,9 +1807,62 @@ class WorkInvestigation:
             ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
 
+    def _project_risk_tasks(self) -> tuple[UUID, ...]:
+        """Bind project-wide checks to complete pages, never to incidental graph rows."""
+        if (
+            not self.goal_reads
+            or "risk__read" not in self.declarations
+            or len(self.project_scope) != 1
+            or any(ref.resource_type.upper() == "TASK" for ref in self.handoff.context_references)
+        ):
+            return ()
+        project = next(iter(self.project_scope))
+        pages = [page for page, _ in self.pages]
+        tasks: dict[UUID, None] = {}
+        for page, ids in self.pages:
+            if page.tool != "work.read_project_tasks" or page.filters.get("assigned_to_me"):
+                continue
+            if page.filters.get("project_id") != project or not page.scope_covered(pages):
+                return ()
+            for key in ids:
+                row = self.evidence[key]
+                if row.resource_type != "TASK" or row.fields.get("project_id") != project:
+                    return ()
+                tasks[row.resource_id] = None
+        return tuple(tasks)
+
+    async def _complete_project_risks(self, tasks: tuple[UUID, ...]) -> bool:
+        checked = {
+            row.resource_id for row in self.evidence.values() if row.resource_type == "RISK_CONTEXT"
+        }
+        for task in tasks:
+            if task in checked or str(task) in self.attempted_risks:
+                continue
+            # Recompute after each read, retaining a fingerprint check for every success.
+            if self.remaining_read_slots() < 2:
+                break
+            outcome = await self._execute_read(
+                ToolCall(
+                    name="risk__read",
+                    call_id=f"project-risk:{task}",
+                    arguments={"task_reference": str(task)},
+                ),
+                final_check=True,
+            )
+            if outcome.succeeded:
+                checked.add(task)
+        return checked.issuperset(tasks)
+
     async def _verify_investigation(
         self, candidate: InvestigationFinal, requested: RequestedHandoff | None
     ) -> GoalDirectedAgentResult:
+        complete_risks = isinstance(candidate, ProjectRiskFinal) and candidate.check_all_task_risks
+        if complete_risks and (
+            candidate.clarification_question is not None
+            or requested
+            or candidate.question_kind == WorkQuestionKind.NEXT_TASK
+        ):
+            raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
         if candidate.clarification_question is not None or requested:
             if candidate.clarification_question is not None and requested:
                 raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
@@ -1808,6 +1883,17 @@ class WorkInvestigation:
                 requested=requested,
             )
         sources = {name.replace(".", "__") for name in candidate.sources}
+        if complete_risks:
+            tasks = self._project_risk_tasks()
+            if (
+                not tasks
+                or not candidate.exhaustive
+                or not {"work__read_project_tasks", "risk__read"} <= sources
+            ):
+                raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
+            self._check_sources(sources - {"risk__read"}, True)
+            if not await self._complete_project_risks(tasks):
+                return await self._finish_records("WORK_RISK_INCOMPLETE")
         self._check_sources(sources, candidate.exhaustive)
         if self.empty_blocker_refs:
             return self._empty_blocker_result()
@@ -2134,6 +2220,14 @@ class WorkInvestigation:
                 "Đã thu gọn bằng chứng theo giới hạn dung lượng. Chỉ dùng các trường được trả về."
                 if self.handoff.locale == "vi"
                 else "Evidence compacted to fit the output limit. Use only the returned fields.",
+            )
+        if self.evidence_gap == ("WORK_RISK_INCOMPLETE",):
+            omissions = (
+                "Chưa kiểm tra đủ đánh giá rủi ro cho từng công việc. Không suy ra rằng "
+                "công việc chưa kiểm tra không có điểm."
+                if self.handoff.locale == "vi"
+                else "Some task assessments remain unchecked. Missing checks do not establish "
+                "that a score is absent.",
             )
         if batch_limited:
             verified = sum(row.resource_type == "RISK_CONTEXT" for row in evidence)

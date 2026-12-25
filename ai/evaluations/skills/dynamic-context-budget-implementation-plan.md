@@ -124,6 +124,10 @@ fits = measured_input <= effective_limit
 
 [Đối chứng v17 và v18](v18-synthesis.md) qua worker giữ nguyên ngân sách token và cơ chế sửa lỗi. Một cặp chạy đủ, cặp thứ hai gặp HTTP 403. Giữ v18 tắt mặc định vì còn lỗi nội dung và thiếu số lượt đánh giá.
 
+### H1. Kiểm tra Risk cho toàn bộ công việc
+
+[Đánh giá H1](work-h1-risk-coverage.md) kiểm tra việc Work 1.7 bổ sung các đánh giá còn thiếu trên danh sách dự án đã đọc đủ trang. Giữ nguyên ngân sách và xác minh từng việc. Chưa chạy lại ca 5 trên provider live.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

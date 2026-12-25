@@ -301,3 +301,17 @@ class InvestigationFinal(_StrictFrozenModel):
     )
     clarification_question: str | None = Field(min_length=1, max_length=4000)
     requested_handoff: WorkLoopHandoff | None
+
+
+class ProjectRiskFinal(InvestigationFinal):
+    """Optional request to complete Risk coverage of a verified project task list."""
+
+    check_all_task_risks: bool = Field(
+        default=False,
+        strict=True,
+        description=(
+            "True only for stored assessments of every project task. Work reads and verifies "
+            "unread tasks within budget. Include work__read_project_tasks and risk__read in "
+            "sources and set exhaustive=true. Use false for schedule exposure or selected tasks."
+        ),
+    )
