@@ -452,10 +452,10 @@ async def _interrupt_work(
     return child
 
 
-@pytest.mark.parametrize("profile", ["historical", "grounded", "concise"])
+@pytest.mark.parametrize("profile", ["historical", "grounded", "concise", "review"])
 @pytest.mark.parametrize("case", ["compact", "revoked"])
 async def test_work_release_recovery_across_rollback(
-    profile: Literal["historical", "grounded", "concise"],
+    profile: Literal["historical", "grounded", "concise", "review"],
     case: RecoveryCase,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
@@ -466,7 +466,7 @@ async def test_work_release_recovery_across_rollback(
         record_property,
         restart=case,
         investigation=True,
-        trial=profile in ("grounded", "concise"),
+        trial=profile in ("grounded", "concise", "review"),
         profile=profile,
     )
 
@@ -477,7 +477,7 @@ async def _run_work_result(
     record_property: Callable[[str, object], None],
     *,
     restart: RecoveryCase | None = None,
-    profile: Literal["historical", "grounded", "concise"] | None = None,
+    profile: Literal["historical", "grounded", "concise", "review"] | None = None,
     investigation: bool = False,
     trial: bool = False,
     clarification: bool = False,
@@ -520,6 +520,7 @@ async def _run_work_result(
         orchestrator_investigation_organizations=(organization_id,) if investigation else (),
         orchestrator_grounded_organizations=(organization_id,) if profile == "grounded" else (),
         orchestrator_concise_organizations=(organization_id,) if profile == "concise" else (),
+        orchestrator_review_organizations=(organization_id,) if profile == "review" else (),
     )
     engine = create_database_engine(settings)
     try:
@@ -528,7 +529,7 @@ async def _run_work_result(
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        grounded = profile in ("grounded", "concise")
+        grounded = profile in ("grounded", "concise", "review")
         release = WORK_GOAL_RELEASE if clarification or grounded else WORK_AUTO_RELEASE
         admission = DriverAdmission(settings, artifacts, demo_release_id=release if trial else None)
         if profile == "historical":
@@ -610,6 +611,23 @@ async def _run_work_result(
                     ).model_dump(mode="json")
                 },
             )
+        if profile == "review":
+            responses = (
+                responses[0],
+                {"final": "Every task has a score."},
+                {
+                    "final": {
+                        "corrections": [
+                            {
+                                "issue": "COVERAGE",
+                                "call_id": "work",
+                                "quote": "Every task has a score.",
+                                "replacement": "More investigation is needed.",
+                            }
+                        ]
+                    }
+                },
+            )
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
         registry, _ = build_agent_registry(work_skill_candidate=trial)
         register_candidate_specialists(
@@ -673,7 +691,7 @@ async def _run_work_result(
                     needs_clarification=True, clarification_question="Which project?"
                 )
             if grounded:
-                sample = verified_work_observation(scope)
+                sample = verified_work_observation(scope, multi_task=profile == "review")
             elif investigation:
                 sample.typed_output["read_coverage"] = coverage
             if restart == "tenant" and job.attempt_count == 1:
@@ -749,6 +767,7 @@ async def _run_work_result(
                     update={
                         "orchestrator_grounded_organizations": (),
                         "orchestrator_concise_organizations": (),
+                        "orchestrator_review_organizations": (),
                     }
                 ),
                 artifacts,
@@ -787,7 +806,9 @@ async def _run_work_result(
                     ),
                     params,
                 )
-                expected_version = {"concise": "v18", "grounded": "v17"}.get(profile or "", "v16")
+                expected_version = {"review": "v19", "concise": "v18", "grounded": "v17"}.get(
+                    profile or "", "v16"
+                )
                 assert version == f"orchestrator-tool-loop.{expected_version}"
             job_state = (
                 await connection.execute(
@@ -919,7 +940,7 @@ async def _run_work_result(
                 assert isinstance(payload, dict)
                 assert payload["artifact_refs"] == payload["evidence"]
             elif grounded:
-                payload = gateway.step_requests[-1].items[-1].content
+                payload = gateway.step_requests[1].items[-1].content
                 assert isinstance(payload, dict) and payload.get("evidence_set_ref")
             elif investigation:
                 assert sizes[0][0] > 16_683
@@ -938,12 +959,12 @@ async def _run_work_result(
             else:
                 assert sizes[0][0] == 16_683 and sizes[0][1] <= 16_384
             assert settlements == ["COMPLETED"]
-            assert len(allowed) == (2 if grounded else 13)
+            assert len(allowed) == (3 if profile == "review" else 2 if grounded else 13)
             assert all(
                 str(ref.reference_id) in gateway.step_requests[-1].model_dump_json()
                 for ref in allowed
             )
-        assert len(gateway.step_requests) == 2
+        assert len(gateway.step_requests) == (3 if profile == "review" else 2)
         gateway.assert_complete()
     finally:
         await engine.dispose()

@@ -132,6 +132,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H2](work-h2-blocker-exposure.md) kiểm tra số đường đi, trạng thái từng việc và phạm vi ảnh hưởng của blocker trong dữ liệu gửi cho Orchestrator v18. Cả hai ca replay giữ đủ bằng chứng ở mức 24.573 byte. Vẫn tắt v18 mặc định và chưa chạy lại ca 7, 8 trên provider live.
 
+### H3. Đối chiếu bản nháp với bằng chứng trước khi xuất bản
+
+[Đánh giá H3](work-h3-answer-review.md) kiểm tra cơ chế sửa từng đoạn của câu trả lời Markdown về nhiều việc. Bản thử nghiệm v19 dùng thêm tối đa một lượt model trong ngân sách hiện tại. Giữ v19 tắt mặc định cho đến khi đo được độ chính xác, chi phí và độ trễ trên provider live.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
@@ -156,7 +160,7 @@ Chạy từ checkout chính. Bộ kiểm tra đã chạy ngày 25/12/2026 trư�
 
 ```bash
 (cd ai && .venv/bin/python -m pytest -q -m 'not live_provider' \
-  tests/test_context_replay.py tests/test_checkout_history.py tests/test_work_t9.py \
+  tests/test_context_replay.py tests/test_checkout_history.py tests/test_work_t9.py tests/test_work_review.py \
   tests/runtime/test_tool_loop_history.py tests/runtime/test_tool_loop_budget.py \
   tests/runtime/test_evidence_sets.py tests/runtime/test_delegate_agent_v2.py \
   tests/test_openai_tool_gateway.py \

@@ -16,7 +16,9 @@ SCOPED_PROMPT_VERSION = "orchestrator-tool-loop.v15"
 INVESTIGATION_PROMPT_VERSION = "orchestrator-tool-loop.v16"
 GROUNDED_PROMPT_VERSION = "orchestrator-tool-loop.v17"
 CONCISE_PROMPT_VERSION = "orchestrator-tool-loop.v18"
-GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, CONCISE_PROMPT_VERSION))
+REVIEW_PROMPT_VERSION = "orchestrator-tool-loop.v19"
+CONCISE_PROMPT_VERSIONS = frozenset((CONCISE_PROMPT_VERSION, REVIEW_PROMPT_VERSION))
+GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, *CONCISE_PROMPT_VERSIONS))
 WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, *GROUNDED_PROMPT_VERSIONS))
 INVESTIGATION_VERSIONS = frozenset(
     ("orchestrator-tool-loop.v14", SCOPED_PROMPT_VERSION, *WORK_PROJECTION_VERSIONS)
@@ -317,7 +319,7 @@ in business language without internal field names, codes or IDs."""
             + "\n".join(entries)
         )
 
-    if prompt_version == CONCISE_PROMPT_VERSION:
+    if prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """
 
 For the final answer, lead with the conclusion or decision. Give each supporting

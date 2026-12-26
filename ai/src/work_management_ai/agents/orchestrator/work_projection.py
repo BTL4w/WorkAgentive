@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
-    CONCISE_PROMPT_VERSION,
+    CONCISE_PROMPT_VERSIONS,
     GROUNDED_PROMPT_VERSIONS,
 )
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
@@ -624,7 +624,7 @@ class WorkEvidenceProjection:
     def for_prompt(cls, version: str) -> "WorkEvidenceProjection":
         return cls(
             grounded=version in GROUNDED_PROMPT_VERSIONS,
-            blocker_impact=version == CONCISE_PROMPT_VERSION,
+            blocker_impact=version in CONCISE_PROMPT_VERSIONS,
         )
 
     def __init__(self, *, grounded: bool = False, blocker_impact: bool = False) -> None:

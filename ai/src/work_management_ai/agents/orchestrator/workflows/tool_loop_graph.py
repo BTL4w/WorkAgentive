@@ -132,6 +132,7 @@ class ToolLoopGraph:
             "verify_final",
             _route,
             {
+                "model": "call_model",
                 "prepare": "prepare_step",
                 "fallback": "fallback",
                 "done": END,

@@ -23,6 +23,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
+    REVIEW_PROMPT_VERSION,
     WORK_PROJECTION_VERSIONS,
     build_conversation_prompt,
     specialist_overview,
@@ -39,6 +40,7 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     validate_publication_limits,
 )
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+from work_management_ai.agents.orchestrator.work_review import WorkAnswerReview, WorkReview
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
@@ -62,6 +64,7 @@ from work_management_ai.model_gateway.tool_contracts import (
     ToolCall,
     ToolItem,
     ToolModelRequest,
+    ToolModelResponse,
     ToolSchema,
     validate_response_calls,
     validate_tool_calls,
@@ -281,6 +284,7 @@ class _SegmentRun:
     recovery_error: str | None = None
     resume_wait: WaitReference | None = None
     preview: AnswerPreviewSink | None = None
+    review: WorkReview | None = None
 
     def synthesis_due(self) -> bool:
         return (
@@ -1288,7 +1292,10 @@ class _GraphHandlers:
     async def _can_repair(self, state: ToolLoopGraphState, cause: str) -> bool:
         if self._run.first_output_error is None:
             self._run.first_output_error = cause
-        if state["repair_attempts"] >= self._orch.limits.repair_per_response:
+        if (
+            self._run.review is not None
+            or state["repair_attempts"] >= self._orch.limits.repair_per_response
+        ):
             return False
         # Check the shared budget after settlement, including any child usage.
         available = (await self._orch.budget.remaining(self._run.scope)).available
@@ -1303,6 +1310,38 @@ class _GraphHandlers:
         except Exception:
             return None
         return size if type(size) is int and size > 0 else None
+
+    async def _review_answer(
+        self, review: WorkReview, request: ToolModelRequest[ModelFinalResponse]
+    ) -> ToolModelResponse[ModelFinalResponse]:
+        check = ToolModelRequest[WorkAnswerReview](
+            invocation_key=request.invocation_key,
+            items=request.items,
+            tools=(),
+            response_schema=WorkAnswerReview,
+            timeout_seconds=request.timeout_seconds,
+            max_output_tokens=request.max_output_tokens,
+            model_policy=request.model_policy,
+        )
+        result = await self._orch.gateway.generate_step(check)
+        if result.tool_calls or result.final is None:
+            raise ModelInvalidOutputError("WORK_REVIEW_INVALID_DECISION", usage=result.usage)
+        try:
+            decision = WorkAnswerReview.model_validate(result.final)
+            final = review.apply(decision)
+        except (ValueError, ModelInvalidOutputError):
+            raise ModelInvalidOutputError("WORK_REVIEW_INVALID_EDIT", usage=result.usage) from None
+        logging.getLogger(__name__).info(
+            "Work answer review run_id=%s issues=%s",
+            self._run.scope.orchestration_run_id,
+            tuple(edit.issue for edit in decision.corrections),
+        )
+        return ToolModelResponse[ModelFinalResponse](
+            final=final,
+            model_ref=result.model_ref,
+            usage=result.usage,
+            model_changed=result.model_changed,
+        )
 
     async def call_model(self, state: ToolLoopGraphState) -> dict[str, object]:
         rem = await self._orch.budget.remaining(self._run.scope)
@@ -1412,7 +1451,10 @@ class _GraphHandlers:
                 candidate_budget(binding) if binding is not None else nullcontext(),
                 answer_preview_scope(preview, ModelFinalResponse) if preview else nullcontext(),
             ):
-                response = await self._orch.gateway.generate_step(req)
+                if self._run.review is not None:
+                    response = await self._review_answer(self._run.review, req)
+                else:
+                    response = await self._orch.gateway.generate_step(req)
             if policy is not None and measured is not None:
                 policy.observe(
                     measured,
@@ -1511,6 +1553,19 @@ class _GraphHandlers:
                     self._run.diagnostics.counter_disabled = policy.disabled_reason
             if manual_receipt is not None:
                 await self._orch.budget.settle(self._run.scope, manual_receipt, reported_usage)
+            if self._run.review is not None:
+                # Never restart synthesis or retry a failed review with a narrower view.
+                code = (
+                    "HISTORY_LIMIT"
+                    if isinstance(exc, ModelContextOverflowError)
+                    else "MODEL_UNAVAILABLE"
+                )
+                return {
+                    "step": step,
+                    "fallback_code": code,
+                    "fallback_stop_reason": code,
+                    "route": "fallback",
+                }
             if isinstance(exc, ModelContextOverflowError):
                 size = self._prompt_size(req)
                 # Only shrink the history, never the objective or repair contract.
@@ -1909,6 +1964,34 @@ class _GraphHandlers:
                 model_refs=tuple(self._run.model_refs),
                 source_invocation_id=self._run.last_invocation_id,
             )
+            if (
+                self._orch.prompt_version == REVIEW_PROMPT_VERSION
+                and self._run.review is None
+                and self._run.investigation_refs
+                and (review := WorkReview.prepare(candidate, self._run.step_items))
+            ):
+                # Check only the visible evidence. Re-enter the same budgeted dispatch
+                # and revalidate access again before publishing the reviewed answer.
+                await self._run.abort_preview()
+                self._run.close_admitted()
+                self._run.review = review
+                self._run.step_tools = ()
+                self._run.parallel_reads = ()
+                self._run.step_items = review.items(self._run.value.message)
+                # The Markdown counter profile does not cover native structured output.
+                schema_bytes = len(json.dumps(WorkAnswerReview.model_json_schema()).encode())
+                size = model_history_bytes(self._run.step_items)
+                self._run.request_bytes = size + schema_bytes + _REQUEST_FRAMING_BYTES
+                if (
+                    size > self._orch.history_limits.max_bytes
+                    or len(self._run.step_items) > self._orch.history_limits.max_items
+                ):
+                    return {
+                        "fallback_code": "HISTORY_LIMIT",
+                        "fallback_stop_reason": "HISTORY_LIMIT",
+                        "route": "fallback",
+                    }
+                return {"candidate_final": None, "route": "model"}
             publication = published.model_dump(mode="json")
             retrieval_projection = self._orch.retrieval_projection
             if retrieval_projection is not None:

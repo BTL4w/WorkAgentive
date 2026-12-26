@@ -74,7 +74,9 @@ def work_observation(scope: RunScope, size: int) -> DelegateAgentOutputV2:
     return output
 
 
-def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
+def verified_work_observation(
+    scope: RunScope, *, multi_task: bool = False
+) -> DelegateAgentOutputV2:
     """A partial Work 1.7 result with real reference bindings and stale Risk."""
     from work_management_ai.agents.work_intelligence.contracts import WorkReadCoverage
     from work_management_ai.agents.work_intelligence.evidence import context_reference
@@ -82,7 +84,7 @@ def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
 
     actor = ActorReference(organization_id=scope.organization_id, membership_id=scope.membership_id)
     task = UUID(int=35)
-    rows = (
+    rows: tuple[EvidenceItem, ...] = (
         EvidenceItem(
             evidence_id=f"TASK:{task}:2",
             resource_id=task,
@@ -100,6 +102,18 @@ def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
             fields={"score": None, "state": "STALE", "limitations": ["CONTEXT_CHANGED"]},
         ),
     )
+    if multi_task:
+        other = UUID(int=36)
+        rows += (
+            EvidenceItem(
+                evidence_id=f"TASK:{other}:1",
+                resource_id=other,
+                resource_type="TASK",
+                resource_version=1,
+                observed_at=FIXTURE_TIME,
+                fields={"title": "second", "is_assigned": True},
+            ),
+        )
     work = WorkIntelligenceOutput(
         question_kind=WorkQuestionKind.EVIDENCE,
         claims=(),
@@ -110,8 +124,8 @@ def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
             WorkReadCoverage(
                 tool="work.read_project_tasks",
                 filters={"project_id": str(UUID(int=7)), "page": 1},
-                read=2,
-                shown=1,
+                read=len(rows),
+                shown=len(rows) - 1,
                 omitted=1,
                 resolution="UNIQUE",
                 next_page=2,
@@ -128,6 +142,7 @@ def verified_work_observation(scope: RunScope) -> DelegateAgentOutputV2:
         evidence=(
             context_reference(rows[0], actor),
             context_reference(rows[1], actor, fingerprint="abc"),
+            *(context_reference(row, actor) for row in rows[2:]),
         ),
         typed_output=work.model_dump(mode="json"),
     )
