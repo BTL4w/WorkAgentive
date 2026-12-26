@@ -9,7 +9,11 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from work_management_ai.agents.work_intelligence.contracts import EvidenceItem, ReadToolEnvelope
-from work_management_ai.agents.work_intelligence.evidence import context_reference, read_envelope
+from work_management_ai.agents.work_intelligence.evidence import (
+    context_reference,
+    read_envelope,
+    score_evidence,
+)
 from work_management_ai.agents.work_intelligence.tests.test_harness import (
     _evidence,  # pyright: ignore[reportPrivateUsage]
 )
@@ -19,7 +23,13 @@ from work_management_ai.runtime.contracts import (
     ToolExecutionRequest,
     ToolExecutionResult,
 )
-from work_management_ai.tools.risk.contracts import RiskToolInput, RiskToolOutput
+from work_management_ai.tools.risk.contracts import (
+    RiskReadInput,
+    RiskScore,
+    RiskScoreBatchInput,
+    RiskScoreBatchOutput,
+    RiskToolOutput,
+)
 from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersInput
 from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
@@ -68,7 +78,7 @@ class ProjectRecords:
     blockers: tuple[EvidenceItem, ...] = ()
 
 
-def _ok(output: ReadToolEnvelope | RiskToolOutput) -> ToolExecutionResult:
+def _ok(output: ReadToolEnvelope | RiskToolOutput | RiskScoreBatchOutput) -> ToolExecutionResult:
     return ToolExecutionResult(status="SUCCEEDED", typed_output=output.model_dump(mode="json"))
 
 
@@ -132,6 +142,27 @@ def _graph(
 _ORCHID = ProjectRecords(PROJECT, TASKS, EDGES)
 
 
+def _risk_snapshot(task: EvidenceItem) -> RiskToolOutput:
+    assert task.resource_version is not None
+    return RiskToolOutput(
+        task_id=task.resource_id,
+        task_version=task.resource_version,
+        risk_assessment_id=None,
+        version=1,
+        fingerprint=sha256(task.evidence_id.encode()).hexdigest(),
+        state="UNAVAILABLE",
+        score=None,
+        band=None,
+        scope="MANAGER",
+        permitted_sources=(),
+        observations=(),
+        rationale="",
+        limitations=("No stored assessment.",),
+        recommendations=(),
+        affected_week_ids=(),
+    )
+
+
 class OrchidReads:
     def __init__(self, actor: ActorReference, records: ProjectRecords = _ORCHID):
         self.records = records
@@ -166,10 +197,15 @@ class OrchidReads:
         except ValidationError:
             return _reject("TOOL_INPUT_INVALID")
         if result.status == "SUCCEEDED":
-            for item in read_envelope(request.tool_id, result.typed_output).evidence:
+            items = (
+                score_evidence(result.typed_output)
+                if request.tool_id == "risk.read" and "task_ids" in request.typed_input
+                else read_envelope(request.tool_id, result.typed_output).evidence
+            )
+            for item in items:
                 fingerprint = None
                 if request.tool_id == "risk.read":
-                    fingerprint = RiskToolOutput.model_validate(result.typed_output).fingerprint
+                    fingerprint = item.evidence_id.rsplit(":", 1)[1]
                 else:
                     self.delivered[item.evidence_id] = item
                 ref = context_reference(item, self.actor, fingerprint=fingerprint)
@@ -180,35 +216,31 @@ class OrchidReads:
         args = request.typed_input
         tool = request.tool_id
         if tool == "risk.read":
-            risk = RiskToolInput.model_validate(args)
+            risk = RiskReadInput.model_validate(args).root
+            if isinstance(risk, RiskScoreBatchInput):
+                if not self.tasks.keys() >= set(risk.task_ids):
+                    self.scope_ok = False
+                    return _reject("RISK_CONTEXT_CHANGED")
+                return _ok(
+                    RiskScoreBatchOutput(
+                        scores=tuple(
+                            RiskScore.model_validate(
+                                _risk_snapshot(self.tasks[key]), from_attributes=True
+                            )
+                            for key in risk.task_ids
+                        )
+                    )
+                )
             task = next(
                 (t for t in self.records.tasks if str(t.resource_id) == risk.task_reference), None
             )
             if task is None:
                 self.scope_ok = False
                 return _reject("RISK_CONTEXT_CHANGED")
-            digest = sha256(task.evidence_id.encode()).hexdigest()
-            if risk.expected_fingerprint not in (None, digest):
+            snapshot = _risk_snapshot(task)
+            if risk.expected_fingerprint not in (None, snapshot.fingerprint):
                 return _reject("RISK_CONTEXT_CHANGED")
-            return _ok(
-                RiskToolOutput(
-                    task_id=task.resource_id,
-                    task_version=1,
-                    risk_assessment_id=None,
-                    version=1,
-                    fingerprint=digest,
-                    state="UNAVAILABLE",
-                    score=None,
-                    band=None,
-                    scope="MANAGER",
-                    permitted_sources=(),
-                    observations=(),
-                    rationale="",
-                    limitations=("No stored assessment.",),
-                    recommendations=(),
-                    affected_week_ids=(),
-                )
-            )
+            return _ok(snapshot)
         if tool == "work.read_resource":
             ref = ReadResourceInput.model_validate(args).root
             for item in (self.records.project, *self.records.tasks, *self.records.edges):
@@ -233,9 +265,10 @@ class OrchidReads:
                 size = 3
             selected = rows[(page - 1) * size : page * size]
             ids = {
-                row.fields.get(field)
+                value
                 for row in selected
                 for field in ("task_id", "predecessor_task_id", "successor_task_id")
+                if isinstance(value := row.fields.get(field), str)
             }
             endpoints = tuple(t for t in self.records.tasks if str(t.resource_id) in ids)
             return _ok(

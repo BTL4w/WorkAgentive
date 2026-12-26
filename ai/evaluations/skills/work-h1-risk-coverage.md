@@ -1,5 +1,7 @@
 # H1 · Kiểm tra đánh giá Risk của từng việc trong dự án
 
+[H5](work-h5-batch-risk.md) cập nhật cách đọc điểm theo nhóm. Các số liệu dưới đây thuộc phiên bản trước H5.
+
 [T7](work-t7-risk-coverage.md) và [giai đoạn G](v18-synthesis.md) cho thấy Work có thể kết thúc sau khi mới đọc 6 hoặc 9 đánh giá trên 10 việc. Kiểm tra nguồn chỉ xác nhận đã dùng Risk. Việc gọi theo từng nhóm còn phụ thuộc cách model chọn ID, chia nhóm và dành ngân sách cho xác minh.
 
 ## Hành vi

@@ -75,6 +75,7 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
     resolve_contract,
 )
+from work_management_ai.tools.risk.contracts import RiskToolInput
 
 _AGENT_PACKAGE = "work_management_ai.agents.work_intelligence"
 _WORK_MANIFESTS = {
@@ -312,7 +313,12 @@ class WorkIntelligenceHarness:
         ):
             return self._failure("WORK_TOOL_NOT_ALLOWED")
         try:
-            input_contract = cast(type[BaseModel], resolve_contract(tool_manifest.input_contract))
+            # The legacy model plan can only request a single task.
+            input_contract = (
+                RiskToolInput
+                if plan.tool_id == "risk.read"
+                else cast(type[BaseModel], resolve_contract(tool_manifest.input_contract))
+            )
             validated_input = input_contract.model_validate(plan.tool_input).model_dump(mode="json")
         except (AttributeError, TypeError, ValidationError, ValueError):
             return self._failure("WORK_TOOL_INPUT_INVALID")

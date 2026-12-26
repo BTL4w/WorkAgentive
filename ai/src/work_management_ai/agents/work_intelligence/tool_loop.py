@@ -40,6 +40,7 @@ from work_management_ai.agents.work_intelligence.evidence import (
     context_reference,
     read_envelope,
     related_tasks,
+    score_evidence,
 )
 from work_management_ai.agents.work_intelligence.evidence import (
     select_fallback_records as select_fallback_records,
@@ -105,7 +106,11 @@ from work_management_ai.runtime.specialist_tool_loop import (
     SpecialistToolLoop,
     ToolObservation,
 )
-from work_management_ai.tools.risk.contracts import RiskToolInput
+from work_management_ai.tools.risk.contracts import (
+    MAX_RISK_BATCH,
+    RiskScoreBatchInput,
+    RiskToolInput,
+)
 from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersInput
 from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
@@ -823,7 +828,7 @@ class WorkInvestigation:
                     "Finish if further reads would not change the answer."
                     f" Soft limit {self.policy.initial}, available slots: {remaining}."
                     f" Already reserved for Risk verification: {self._verification_slots()}."
-                    " Each new Risk read costs two available slots including verification."
+                    " Each individual Risk read costs two available slots including verification."
                     f" At most {min(MAX_TOOL_CALLS_PER_STEP, remaining // 2)} new Risk reads"
                     " in this batch if no other reads. Finish with limitations if the"
                     " remaining checks cannot fit."
@@ -852,7 +857,8 @@ class WorkInvestigation:
                 guidance += (
                     " For scores of every project task, finish with check_all_task_risks=true "
                     "instead of issuing individual Risk calls. Include work__read_project_tasks "
-                    "and risk__read in sources, exhaustive=true. Leave two slots per unread task."
+                    "and risk__read in sources, exhaustive=true. Reserve one group read "
+                    "plus one verification per unread task."
                 )
         budget = ToolItem(
             kind="message",
@@ -1395,7 +1401,7 @@ class WorkInvestigation:
             "optional detail. STALE, PENDING and UNAVAILABLE already count as read. "
             "Schedule impact alone does not require scores. "
             f"Visible tasks: {len(tasks)}. Unread assessments: {len(missing)}. "
-            f"Slots needed for all remaining assessments: {2 * len(missing)}. "
+            f"Slots for individual reads including verification: {2 * len(missing)}. "
             f"Next eligible task_reference values: {json.dumps(missing[:capacity])}."
         )
 
@@ -1823,7 +1829,7 @@ class WorkInvestigation:
 
     async def _read_project_for_scores(self) -> WorkReadCoverage:
         # Only the pinned project can supply targets. A second page already exceeds
-        # the Work 1.7 allowance for a complete set of paired reads and checks.
+        # the Work 1.7 allowance including per-task verification.
         observation = await self._execute_read(
             ToolCall(
                 name="work__read_project_tasks",
@@ -1872,12 +1878,16 @@ class WorkInvestigation:
         checked = {
             row.resource_id for row in self.evidence.values() if row.resource_type == "RISK_CONTEXT"
         }
-        for task in tasks:
-            if task in checked or str(task) in self.attempted_risks:
-                continue
-            # Recompute after each read, retaining a fingerprint check for every success.
-            if self.remaining_read_slots() < 2:
-                break
+        pending = tuple(
+            task for task in tasks if task not in checked and str(task) not in self.attempted_risks
+        )
+        # Reserve one dispatch and one independent fingerprint check per returned row.
+        capacity = min(MAX_RISK_BATCH, max(0, self.remaining_read_slots() - 1))
+        targets = pending[:capacity]
+        if not targets:
+            return checked.issuperset(tasks)
+        if len(targets) == 1:
+            task = targets[0]
             outcome = await self._execute_read(
                 ToolCall(
                     name="risk__read",
@@ -1888,7 +1898,42 @@ class WorkInvestigation:
             )
             if outcome.succeeded:
                 checked.add(task)
+        else:
+            checked.update(await self._read_project_scores(targets))
         return checked.issuperset(tasks)
+
+    async def _read_project_scores(self, targets: tuple[UUID, ...]) -> tuple[UUID, ...]:
+        """Only the runtime can build this request from complete, scoped task pages."""
+        await self.authorize(tool="risk.read@1")
+        if not all(
+            self.target_in_scope("risk.read", {"task_reference": str(key)}) for key in targets
+        ):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        batch = RiskScoreBatchInput(task_ids=targets)
+        self.attempted_risks.update(map(str, targets))
+        result = await self.read("risk.read", "project-risk:scores", batch.model_dump(mode="json"))
+        if result.status != "SUCCEEDED":
+            return ()
+        try:
+            rows = score_evidence(result.typed_output)
+        except ValidationError:
+            raise SpecialistLoopStop("WORK_TOOL_OUTPUT_INVALID") from None
+        if (
+            tuple(row.resource_id for row in rows) != targets
+            or any(
+                row.resource_version != self.versions["TASK", str(row.resource_id)] for row in rows
+            )
+            or any(
+                ref.organization_id != self.handoff.actor.organization_id for ref in result.evidence
+            )
+        ):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        for row in rows:
+            fingerprint = row.evidence_id.rsplit(":", 1)[1]
+            self.observe(row, context_reference(row, self.handoff.actor, fingerprint=fingerprint))
+        self.sources.add("risk__read")
+        self.actions.add("work.answer_question")
+        return targets
 
     async def _verify_investigation(
         self, candidate: InvestigationFinal, requested: RequestedHandoff | None
@@ -2104,8 +2149,7 @@ class WorkInvestigation:
                 for item in risks:
                     request = self._risk_request(item)
                     result = await checked.execute(request)
-                    if result.status != "SUCCEEDED":
-                        raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+                    self._check_risk_result(item, result)
         except BudgetError as error:
             raise SpecialistLoopStop(
                 "WORK_TOOL_BUDGET_EXHAUSTED",
@@ -2114,6 +2158,22 @@ class WorkInvestigation:
         except ValueError:
             raise SpecialistLoopStop("WORK_CONTEXT_CHANGED") from None
         await self.authorize()
+
+    def _check_risk_result(self, item: EvidenceItem, result: ToolExecutionResult) -> None:
+        if result.status != "SUCCEEDED":
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        if self.goal_reads:
+            # Compare the compact score against the independently authorized full read.
+            try:
+                current = read_envelope("risk.read", result.typed_output).evidence[0]
+            except ValidationError:
+                raise SpecialistLoopStop("WORK_CONTEXT_CHANGED") from None
+            if (
+                current.evidence_id != item.evidence_id
+                or current.resource_version != item.resource_version
+                or any(current.fields[k] != item.fields.get(k) for k in ("state", "scope", "score"))
+            ):
+                raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
     def _risk_request(self, item: EvidenceItem) -> ToolExecutionRequest:
         receipt = str(uuid5(self.run_id, f"revalidate:{item.evidence_id}"))
@@ -2142,8 +2202,7 @@ class WorkInvestigation:
                 "expected_fingerprint": item.evidence_id.rsplit(":", 1)[1],
             },
         )
-        if checked.status != "SUCCEEDED":
-            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        self._check_risk_result(item, checked)
 
         if self.live or self.manifest.agent.version == SKILL_WORK_VERSION:
             # Access can change while the final risk verification is in flight.

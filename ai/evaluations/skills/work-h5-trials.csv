@@ -1,0 +1,5 @@
+case,trial,http_seconds,http,stop,tools,tasks,checked,verified,groups,grouped_tasks,decisions,receipts,input,output,usd
+5,1,16.304,4,WORK_INVESTIGATION_VERIFIED,15,10,10,10,1,10,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read|scores,4,46328,3762,0.002620772
+5,2,6.124,2,WORK_INVESTIGATION_VERIFIED,12,10,10,10,1,10,work__read_project_tasks|scores,2,16847,1462,0.000698609
+5,3,4.587,1,WORK_INVESTIGATION_VERIFIED,12,10,10,10,1,10,scores,1,6420,1134,0.000444096
+1,1,8.306,2,WORK_INVESTIGATION_VERIFIED,4,10,0,0,0,0,work__read_resource+work__read_project_tasks+work__read_project_dependencies+work__read_project_blockers|final,2,21960,2407,0.00152073

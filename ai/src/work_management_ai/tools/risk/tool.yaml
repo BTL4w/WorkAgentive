@@ -5,8 +5,8 @@ owner: risk-agent
 tenant_scope: actor_membership
 roles: [ADMIN, MANAGER, EMPLOYEE]
 risk_level: READ_ONLY
-input_contract: work_management_ai.tools.risk.contracts.RiskToolInput
-output_contract: work_management_ai.tools.risk.contracts.RiskToolOutput
+input_contract: work_management_ai.tools.risk.contracts.RiskReadInput
+output_contract: work_management_ai.tools.risk.contracts.RiskReadOutput
 timeout_seconds: 15
 max_attempts: 1
 retry_policy: NONE
@@ -17,7 +17,9 @@ freshness_output: true
 trace_metadata: [tool_id, duration_ms, result_status, evidence_count]
 description: >-
   Read the current stored risk assessment and permitted evidence
-  for one Task.
+  for one Task. For a project-wide score request the runtime can group
+  2–20 authorized Task IDs and return only score snapshots in request
+  order. A denied or missing Task rejects the whole group.
 
   Use this tool when a user asks why a Task is at risk or which
   verified observations support its assessment.
@@ -25,7 +27,7 @@ description: >-
   Do not use this tool to calculate a new score, change an assessment,
   or revise the plan.
 
-  Returns the assessment state, available score and band, evidence,
+  For one Task, returns the assessment state, available score and band, evidence,
   rationale, limitations, and recommendations.
 
   This tool is read-only. An ambiguous Task must be resolved before

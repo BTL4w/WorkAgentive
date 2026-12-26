@@ -1,5 +1,7 @@
 # H4 · Chi phí từng bước và kiểm tra điểm toàn dự án
 
+[H5](work-h5-batch-risk.md) cập nhật cách đọc điểm theo nhóm. Các số liệu dưới đây thuộc phiên bản trước H5.
+
 27/12/2026 · [Benchmark v18 và v19](v19-live.md) · [Kết quả thử riêng Work](work-h4-trials.csv)
 
 **Giữ lựa chọn A trong Work 1.7 để tiếp tục đánh giá.** Trong ba lượt ca 5 trên bộ dữ liệu giả lập, Work dùng 6 lần gọi model, giảm từ 18. Chỉ một lượt kiểm tra đủ 10 việc. Chưa đạt điều kiện phát hành. Giữ nguyên cấu hình mặc định của Orchestrator.

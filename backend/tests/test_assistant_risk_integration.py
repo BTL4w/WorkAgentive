@@ -828,9 +828,12 @@ async def test_work_group_revalidates_each_risk_once(harness: Harness) -> None:
     from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
     from app.modules.work.application.task_service import TaskService
     from work_management_ai.runtime.contracts import ToolExecutionRequest
+    from work_management_ai.tools.risk.contracts import RiskScoreBatchOutput
 
     ids = [UUID(await seed_task(harness)) for _ in range(10)]
-    _, _, _, manager = await setup(harness)
+    _, service, _, manager = await setup(harness)
+    await service.refresh(manager, ids[0], uuid4())
+    assert await service.run_once(manager)
     reads = reader(harness)
     rows = await reads.read_many(manager, dict.fromkeys(ids))
     assert set(rows) == set(ids)
@@ -842,7 +845,7 @@ async def test_work_group_revalidates_each_risk_once(harness: Harness) -> None:
         async def resolve(
             self, *, organization_id: UUID, membership_id: UUID
         ) -> AuthenticatedActor | None:
-            return manager
+            return harness.actor if membership_id == harness.actor.membership_id else manager
 
     sessions = async_sessionmaker(
         bind=harness.connection,
@@ -854,6 +857,38 @@ async def test_work_group_revalidates_each_risk_once(harness: Harness) -> None:
         actors=Actors(), tasks=TaskService(SqlAlchemyTaskTransactionFactory(sessions)), reads=reads
     )
     ref = manager_ref(manager)
+    group = ToolExecutionRequest(
+        agent_run_id=uuid4(),
+        actor=ref,
+        tool_id="risk.read",
+        tool_version="1.0.0",
+        call_id="scores",
+        idempotency_key="scores",
+        typed_input={"task_ids": [str(key) for key in ids]},
+    )
+    result = await adapter.execute(group)
+    assert result.status == "SUCCEEDED"
+    scores = RiskScoreBatchOutput.model_validate(result.typed_output).scores
+    assert [(s.task_id, s.task_version, s.fingerprint) for s in scores] == [
+        (key, *expected[key]) for key in ids
+    ]
+    assert scores[0].state == "READY" and scores[0].score == rows[ids[0]].score is not None
+    assert all(s.state == "UNAVAILABLE" and s.score is None for s in scores[1:])
+    employee = group.model_copy(update={"actor": manager_ref(harness.actor)})
+    own = await adapter.execute(employee)
+    assert own.status == "SUCCEEDED"
+    assert all(
+        s.scope == "OWN_WORK" and s.score is None
+        for s in RiskScoreBatchOutput.model_validate(own.typed_output).scores
+    )
+    other = await seed_task(harness, manager.membership_id)
+    for invalid_request in (
+        employee.model_copy(update={"typed_input": {"task_ids": [str(ids[0]), other]}}),
+        group.model_copy(update={"actor": manager_ref(harness.foreign)}),
+        group.model_copy(update={"typed_input": {"task_ids": [str(ids[0]), str(uuid4())]}}),
+    ):
+        denied = await adapter.execute(invalid_request)
+        assert denied.status == "REJECTED" and denied.typed_output == {}
     with pytest.raises(ValueError, match="ACTOR_UNAVAILABLE"):
         await adapter.verify_many(ref.model_copy(update={"organization_id": uuid4()}), expected)
     for invalid in ((999, "0" * 64), (999, rows[ids[1]].fingerprint)):

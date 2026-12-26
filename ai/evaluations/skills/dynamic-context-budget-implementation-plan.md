@@ -142,6 +142,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H4](work-h4-call-profile.md) phân tích 132 yêu cầu ở 18 lượt tính điểm. Khi được bàn giao một dự án, Work 1.7 có thể chọn kiểm tra điểm toàn bộ ngay từ quyết định đầu. Ba lần thử riêng Work giảm từ 18 xuống 6 lượt model, chỉ một lần đủ 10 việc. Chưa mở rộng phát hành.
 
+### H5. Đọc điểm Risk theo nhóm
+
+[Đánh giá H5](work-h5-batch-risk.md) ghi nhận 3/3 lượt thử riêng Work xác minh đủ 10 việc trong ngân sách 22 lượt. Tổng lượt công cụ giảm từ 64 xuống 39 so với H4 A, tổng lượt model tăng từ 6 lên 7. Chưa đo lại toàn bộ luồng xuất bản.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

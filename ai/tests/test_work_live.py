@@ -1979,18 +1979,26 @@ async def test_visible_task_risk_coverage_under_live_budget(
     async def mixed(request: ToolExecutionRequest) -> ToolExecutionResult:
         if request.tool_id != "risk.read":
             return await execute(request)
+        if "task_ids" in request.typed_input:
+            response = await execute(request)
+            for row in cast(list[dict[str, Any]], response.typed_output["scores"]):
+                apply_state(ids.index(row["task_id"]), row)
+            return response
         index = ids.index(str(request.typed_input["task_reference"]))
         if failed_read and index == 7:
             return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
         response = await execute(request)
+        apply_state(index, response.typed_output)
+        return response
+
+    def apply_state(index: int, row: dict[str, Any]) -> None:
         state = ("READY", "STALE", "PENDING", "UNAVAILABLE", "READY")[index % 5]
         # Stale and unauthorized scores must not cross the Work boundary.
-        response.typed_output.update(
+        row.update(
             state=state,
             score="0" if index % 5 == 0 else None if index % 5 == 4 else "71",
             scope="OWN_WORK" if index == 5 else "MANAGER",
         )
-        return response
 
     steps: list[dict[str, object]] = [
         {"tool_call": goal_call(tasks, "tasks", project, None, "START")}
@@ -2013,7 +2021,7 @@ async def test_visible_task_risk_coverage_under_live_budget(
         result = await loop.run(model)
     assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
     assert "x" * 601 not in str(result.typed_output)
-    assert result.tool_calls_used == (18 if failed_read else 21)
+    assert result.tool_calls_used == (16 if complete else 18 if failed_read else 21)
     assert "Unread assessments: 6" in str(model.step_requests[2].items[-1].content)
     view = cast(
         dict[str, Any],
@@ -2087,17 +2095,21 @@ async def test_complete_project_risks_within_existing_allowance(previous: int) -
     model = gateway(*steps, all_task_risks())
     result = await loop.run(model)
     assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
-    assert result.tool_calls_used == 22
+    assert result.tool_calls_used == 2 + previous + 1 + 10
     assert sorted(map(str, verified)) == sorted(ids)
     assert len(model.step_requests) == len(steps) + 1
     risks = [r for r in reads.requests if r.tool_id == "risk.read"]
-    for checking in (False, True):
-        targets = [
-            str(r.typed_input["task_reference"])
-            for r in risks
-            if bool(r.typed_input.get("expected_fingerprint")) == checking
-        ]
-        assert sorted(targets) == sorted(ids)
+    initial = [r.typed_input for r in risks if not r.typed_input.get("expected_fingerprint")]
+    assert [r["task_reference"] for r in initial[:previous]] == ids[:previous]
+    if previous == 9:
+        assert initial[-1] == {"task_reference": ids[-1]}
+    else:
+        assert initial[-1] == {"task_ids": ids[previous:]}
+    assert sorted(
+        str(r.typed_input["task_reference"])
+        for r in risks
+        if r.typed_input.get("expected_fingerprint")
+    ) == sorted(ids)
     view = cast(
         dict[str, Any],
         WorkEvidenceProjection()("work", result.model_dump(mode="json"), result.evidence),
@@ -2112,7 +2124,7 @@ async def test_project_risk_completion_fails_closed_or_reports_partial(scenario:
     from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
 
     loop, reads = checkout(resource="agent.v1_7.yaml")
-    loop.max_calls = 20 if scenario == "short" else 21
+    loop.max_calls = 11 if scenario == "short" else 21
     project = {"project_id": str(reads.project_ref.resource_id)}
     task = str(reads.records.tasks[0].resource_id)
     first = goal_call("work__read_project_tasks", "tasks", project, None, "START")
@@ -2136,6 +2148,14 @@ async def test_project_risk_completion_fails_closed_or_reports_partial(scenario:
 
     async def controlled(request: ToolExecutionRequest) -> ToolExecutionResult:
         if request.tool_id == "risk.read":
+            if "task_ids" in request.typed_input:
+                attempted.extend(cast(list[str], request.typed_input["task_ids"]))
+                result = await execute(request)
+                if scenario == "changed":
+                    cast(list[dict[str, Any]], result.typed_output["scores"])[0]["task_id"] = str(
+                        reads.records.tasks[1].resource_id
+                    )
+                return result
             target = str(request.typed_input["task_reference"])
             verifying = bool(request.typed_input.get("expected_fingerprint"))
             if not verifying:
@@ -2144,10 +2164,6 @@ async def test_project_risk_completion_fails_closed_or_reports_partial(scenario:
                 return ToolExecutionResult(
                     status="REJECTED", typed_output={}, safe_error_code="DENIED"
                 )
-            result = await execute(request)
-            if scenario == "changed":
-                result.typed_output["task_id"] = str(reads.records.tasks[1].resource_id)
-            return result
         return await execute(request)
 
     with patch.object(reads, "execute", side_effect=controlled):
@@ -2160,7 +2176,7 @@ async def test_project_risk_completion_fails_closed_or_reports_partial(scenario:
         return
     assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
     assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
-    assert result.tool_calls_used == (19 if scenario == "short" else 20)
+    assert result.tool_calls_used == (11 if scenario == "short" else 13)
     view = cast(
         dict[str, Any],
         WorkEvidenceProjection()("work", result.model_dump(mode="json"), result.evidence),
@@ -2191,7 +2207,7 @@ async def test_project_risks_require_complete_pages_and_explicit_request(complet
     )
     result = await loop.run(model)
     assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
-    assert result.tool_calls_used == (22 if complete else 2)
+    assert result.tool_calls_used == (13 if complete else 2)
     assert [
         "check_all_task_risks" in req.response_schema.model_fields for req in model.step_requests
     ] == [True, False, True]
@@ -2255,28 +2271,28 @@ async def test_project_score_decision_before_optional_reads(extra_reads: int) ->
         steps.append({"tool_calls": group})
     model = gateway(*steps, all_task_risks())
     result = await loop.run(model)
-    expected = 9 if extra_reads else 10
+    expected = 10
+    assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
     assert result.status == AgentRunStatus.COMPLETED
     assert len(model.step_requests) == 1 + len(steps)
-    assert result.tool_calls_used == (extra_reads or 1) + 2 * expected
+    assert result.tool_calls_used == (extra_reads or 1) + 1 + expected
     assert reads.scope_ok
     if not extra_reads:
         assert reads.requests[0].tool_id == "work.read_project_tasks"
         assert reads.requests[0].typed_input["project_id"] == project
-    for verifying in (False, True):
-        targets = [
-            str(r.typed_input["task_reference"])
-            for r in reads.requests
-            if r.tool_id == "risk.read"
-            and bool(r.typed_input.get("expected_fingerprint")) == verifying
-        ]
-        assert len(targets) == len(set(targets)) == expected
-        assert set(targets) == {str(t.resource_id) for t in reads.records.tasks[:expected]}
+    ids = [str(t.resource_id) for t in reads.records.tasks]
+    risks = [r.typed_input for r in reads.requests if r.tool_id == "risk.read"]
+    assert risks[0] == {"task_ids": ids}
+    assert sorted(
+        str(r["task_reference"]) for r in risks[1:] if r.get("expected_fingerprint")
+    ) == sorted(ids)
+    schema = next(t for t in model.step_requests[0].tools if t.wire_name == "risk__read")
+    assert "task_reference" in str(schema.parameters) and "task_ids" not in str(schema.parameters)
     view = cast(
         dict[str, Any],
         WorkEvidenceProjection()("work", result.model_dump(mode="json"), result.evidence),
     )
-    assert view["work_coverage"]["visible_task_risk"]["unchecked"] == 10 - expected
+    assert view["work_coverage"]["visible_task_risk"]["unchecked"] == 0
 
 
 @pytest.mark.asyncio
@@ -2285,7 +2301,7 @@ async def test_direct_scores_use_only_complete_authorized_task_pages(scenario: s
     from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
 
     loop, reads = checkout(resource="agent.v1_7.yaml")
-    loop.max_calls = 20 if scenario == "short" else 22
+    loop.max_calls = 11 if scenario == "short" else 22
     execute = reads.execute
 
     async def page(request: ToolExecutionRequest) -> ToolExecutionResult:
@@ -2307,7 +2323,7 @@ async def test_direct_scores_use_only_complete_authorized_task_pages(scenario: s
     with patch.object(reads, "execute", side_effect=page):
         result = await loop.run(gateway(all_task_risks()))
     if scenario == "short":
-        assert result.tool_calls_used == 19
+        assert result.tool_calls_used == 11
         assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
         assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
         return
@@ -2354,7 +2370,10 @@ async def test_direct_project_scores_keep_values_and_recheck_access() -> None:
 
     async def ready(request: ToolExecutionRequest) -> ToolExecutionResult:
         result = await execute(request)
-        if request.tool_id == "risk.read":
+        if "task_ids" in request.typed_input:
+            for row in cast(list[dict[str, Any]], result.typed_output["scores"]):
+                row.update(state="READY", score=scores[row["task_id"]])
+        elif request.tool_id == "risk.read":
             target = str(request.typed_input["task_reference"])
             result.typed_output.update(state="READY", score=scores[target])
         return result
@@ -2364,9 +2383,107 @@ async def test_direct_project_scores_keep_values_and_recheck_access() -> None:
         result = await loop.run(only)
     assert len(only.step_requests) == 1
     assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
-    assert result.tool_calls_used == 21
+    assert result.tool_calls_used == 12
     assert {
         row["resource_id"]: row["fields"]["score"]
         for row in cast(list[dict[str, Any]], result.typed_output["evidence"])
         if row["resource_type"] == "RISK_CONTEXT"
     } == scores
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["denied", "missing", "version", "foreign", "malformed", "score"]
+)
+async def test_score_group_never_publishes_unverified_rows(scenario: str) -> None:
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    execute = reads.execute
+
+    async def changed(request: ToolExecutionRequest) -> ToolExecutionResult:
+        result = await execute(request)
+        if "task_ids" not in request.typed_input:
+            return result
+        rows = cast(list[dict[str, Any]], result.typed_output["scores"])
+        if scenario == "denied":
+            return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
+        if scenario == "missing":
+            rows.pop()
+        elif scenario == "version":
+            rows[-1]["task_version"] += 1
+        elif scenario == "foreign":
+            foreign = reads.project_ref.model_copy(update={"organization_id": uuid4()})
+            return result.model_copy(update={"evidence": (foreign,)})
+        elif scenario == "malformed":
+            rows[-1]["fingerprint"] = "invalid"
+        else:
+            rows[0].update(state="READY", score="88")
+        return result
+
+    with patch.object(reads, "execute", side_effect=changed):
+        result = await loop.run(gateway(all_task_risks()))
+    assert sum("task_ids" in r.typed_input for r in reads.requests) == 1
+    assert not any(ref.resource_type == "RISK_CONTEXT" for ref in result.evidence)
+    if scenario == "denied":
+        assert result.tool_calls_used == 2
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+    else:
+        assert result.status == AgentRunStatus.FAILED
+        assert result.stop_reason == (
+            "WORK_TOOL_OUTPUT_INVALID" if scenario == "malformed" else "WORK_CONTEXT_CHANGED"
+        )
+
+
+def test_score_group_contract_limits_and_single_read_compatibility() -> None:
+    from pydantic import ValidationError
+
+    from work_management_ai.tools.risk.contracts import (
+        RiskReadInput,
+        RiskScoreBatchInput,
+        RiskToolInput,
+    )
+
+    ids = [str(uuid4()) for _ in range(21)]
+    single = {"task_reference": ids[0], "expected_fingerprint": None}
+    assert RiskReadInput.model_validate(single).model_dump(mode="json") == single
+    assert isinstance(
+        RiskReadInput.model_validate({"task_ids": ids[:20]}).root, RiskScoreBatchInput
+    )
+    for invalid in ([], ids[:1], ids, [ids[0], ids[0]], ["not-an-id", ids[1]]):
+        with pytest.raises(ValidationError):
+            RiskReadInput.model_validate({"task_ids": invalid})
+    with pytest.raises(ValidationError):
+        RiskReadInput.model_validate({**single, "task_ids": ids[:2]})
+    with pytest.raises(ValidationError):
+        RiskToolInput.model_validate({"task_ids": ids[:2]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2, 20, 21])
+async def test_direct_score_page_boundaries(count: int) -> None:
+    from dataclasses import replace
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 22
+    original = reads.records.tasks[0]
+    keys = [uuid4() for _ in range(count)]
+    tasks = tuple(
+        original.model_copy(update={"resource_id": key, "evidence_id": f"TASK:{key}:1"})
+        for key in keys
+    )
+    reads.records = replace(reads.records, tasks=tasks)
+    reads.tasks = {row.resource_id: row for row in tasks}
+    result = await loop.run(gateway(all_task_risks()))
+    if count > 20:
+        assert result.tool_calls_used == 1
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+        return
+    assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+    assert result.tool_calls_used == count + 2
+    assert reads.requests[1].typed_input == (
+        {"task_reference": str(keys[0])} if count == 1 else {"task_ids": list(map(str, keys))}
+    )
+    assert {r.resource_id for r in result.evidence if r.resource_type == "RISK_CONTEXT"} == set(
+        keys
+    )

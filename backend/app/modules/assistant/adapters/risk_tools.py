@@ -19,7 +19,13 @@ from work_management_ai.runtime.contracts import (
     ToolExecutionResult,
 )
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
-from work_management_ai.tools.risk.contracts import RiskToolInput
+from work_management_ai.tools.risk.contracts import (
+    RiskReadInput,
+    RiskScore,
+    RiskScoreBatchInput,
+    RiskScoreBatchOutput,
+    RiskToolInput,
+)
 from work_management_ai.workflows.planning.planning_review_signals import (
     REVIEW_SIGNAL_RESOURCE,
     ReviewSignalResult,
@@ -234,7 +240,18 @@ class RiskToolAdapter:
             if request.tool_id != "risk.read":
                 raise ValueError("TOOL_NOT_ALLOWED")
             actor = await self._resolve_actor(request.actor)
-            value = RiskToolInput.model_validate(request.typed_input)
+            value = RiskReadInput.model_validate(request.typed_input).root
+            if isinstance(value, RiskScoreBatchInput):
+                rows = await self.reads.read_many(actor, dict.fromkeys(value.task_ids))
+                batch = RiskScoreBatchOutput(
+                    scores=tuple(
+                        RiskScore.model_validate(rows[key], from_attributes=True)
+                        for key in value.task_ids
+                    )
+                )
+                return ToolExecutionResult(
+                    status="SUCCEEDED", typed_output=batch.model_dump(mode="json")
+                )
             try:
                 task_id = UUID(value.task_reference)
             except ValueError:

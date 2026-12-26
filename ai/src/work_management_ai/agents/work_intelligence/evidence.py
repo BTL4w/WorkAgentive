@@ -12,6 +12,7 @@ from work_management_ai.agents.work_intelligence.contracts import (
     ReadToolEnvelope,
 )
 from work_management_ai.runtime.contracts import ActorReference, ContextReference, JsonValue
+from work_management_ai.tools.risk.contracts import RiskScoreBatchOutput
 
 _TASK_LINKS = {
     "BLOCKER": ("task_id",),
@@ -112,6 +113,27 @@ def select_fallback_records(
         if item.evidence_id not in groups:
             keep.add(item.evidence_id)
     return tuple(item for item in recent if item.evidence_id in keep)
+
+
+def score_evidence(output: dict[str, JsonValue]) -> tuple[EvidenceItem, ...]:
+    batch = RiskScoreBatchOutput.model_validate(output)
+    now = datetime.now(UTC)
+    return tuple(
+        EvidenceItem(
+            evidence_id=f"RISK_CONTEXT:{row.task_id}:{row.fingerprint}",
+            resource_type="RISK_CONTEXT",
+            resource_id=row.task_id,
+            resource_version=row.task_version,
+            observed_at=now,
+            fields={
+                "score": row.score,
+                "state": row.state,
+                "scope": row.scope,
+                "limitations": list(row.limitations),
+            },
+        )
+        for row in batch.scores
+    )
 
 
 def read_envelope(tool_id: str, output: dict[str, JsonValue]) -> ReadToolEnvelope:
