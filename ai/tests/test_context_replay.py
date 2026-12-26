@@ -4,8 +4,10 @@ from copy import deepcopy
 from typing import Any, cast
 
 import pytest
+from fixtures.checkout_history import assert_checkout_tables
 from fixtures.context_replay import replay
 
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import CONCISE_PROMPT_VERSION
 from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.model_gateway.tool_contracts import ToolModelRequest
 from work_management_ai.runtime.request_budget import RequestBudget
@@ -80,10 +82,6 @@ def test_calibration_tracks_direction_missing_usage_and_provider_change() -> Non
     assert metrics([dict(estimate=50, actual=None, provider=None)])["max_under"] is None
 
 
-def _unpack(table: dict[str, Any]) -> list[dict[str, Any]]:
-    return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
-
-
 @pytest.mark.parametrize("case", ["board23", "board24"])
 def test_tables_round_trip_authoritative_values_and_source_ids(case: str) -> None:
     full: list[ToolModelRequest[ModelFinalResponse]] = []
@@ -97,37 +95,11 @@ def test_tables_round_trip_authoritative_values_and_source_ids(case: str) -> Non
 
     work, risk = results(sent)
     source, risk_source = results(full[0])
-    coverage = work["work_coverage"]
     data = work["typed_output"]
     assert work["evidence_set_ref"] == source["evidence_set_ref"]
     assert work["evidence_set_summary"] == source["evidence_set_summary"]
     assert data["read_coverage"] == source["typed_output"]["read_coverage"]
-    tasks = _unpack(data["task_table"])
-    edges = _unpack(data["dependency_table"])
-    ids = {t["local_task"]: t["resource_id"] for t in tasks}
-    assert len(ids) == len(tasks) == 10 and len(edges) == 11
-    assert any(t["fields"].get("due_date") == "2026-12-22" for t in tasks)
-    for task in tasks:
-        task["resource_type"] = "TASK"
-        for k in ("project_id", "is_assigned"):
-            if "visible_tasks_" + k in coverage:
-                task["fields"][k] = coverage["visible_tasks_" + k]
-    for edge in edges:
-        edge["resource_type"] = "DEPENDENCY"
-        edge["fields"] = dict(
-            predecessor_task_id=ids[edge["predecessor_local_task"]],
-            successor_task_id=ids[edge["successor_local_task"]],
-        )
-    rows = [*tasks, *edges, *data["evidence"]]
-    blockers = [row["fields"] for row in rows if row["resource_type"] == "BLOCKER"]
-    assert len(blockers) == 2 and sum(b["status"] == "OPEN" for b in blockers) == 1
-    assert all(b["task_id"] in ids.values() for b in blockers)
-    by_ref = {r["reference_id"]: r for r in rows}
-    assert len(by_ref) == len(rows) == len(source["typed_output"]["evidence"])
-    for original in source["typed_output"]["evidence"]:
-        decoded = by_ref[original["reference_id"]]
-        for key in ("resource_type", "resource_id", "resource_version", "observed_at", "fields"):
-            assert decoded[key] == original[key]
+    assert_checkout_tables(work, source)
     restored = deepcopy(risk)
     restored["artifact_refs"] = restored["evidence"]
     card = restored["typed_output"]
@@ -137,6 +109,36 @@ def test_tables_round_trip_authoritative_values_and_source_ids(case: str) -> Non
         if entry.pop("text_from_observation", False):
             entry["text"] = texts[entry["observation_ids"][0]]
     assert restored == risk_source
+
+
+@pytest.mark.parametrize("case", ["board23", "board24"])
+def test_blocker_exposure_survives_table_encoding(case: str) -> None:
+    full: list[ToolModelRequest[ModelFinalResponse]] = []
+    report, sent = replay(case, capture_full=full, prompt_version=CONCISE_PROMPT_VERSION)
+    assert report.current and report.current.history_bytes is not None
+    assert report.current.history_bytes <= 24573
+    assert not report.omitted_work_rows and report.fit_checks <= 5
+    original = cast(dict[str, Any], full[0].items[-3].content)
+    compact = cast(dict[str, Any], sent.items[-3].content)
+    assert_checkout_tables(compact, original)
+    assert report.visible_work_rows["BLOCKER"] == 2
+    coverage = compact["work_coverage"]
+    assert "visible_project_paths" not in coverage
+    assert coverage["blocker_exposure"]["completion_rule"] == "ALL_PREDECESSORS_REQUIRED"
+    assert coverage["blocker_exposure"] == original["work_coverage"]["blocker_exposure"]
+
+
+@pytest.mark.parametrize("budget", [24000, 22000])
+def test_blocker_exposure_is_discarded_before_source_rows(budget: int) -> None:
+    report, req = replay("board24", history_bytes=budget, prompt_version=CONCISE_PROMPT_VERSION)
+    assert report.current and report.current.history_bytes is not None
+    assert report.current.history_bytes <= budget
+    coverage = cast(dict[str, Any], req.items[-3].content)["work_coverage"]
+    assert "blocker_exposure" not in coverage
+    if budget == 24000:
+        assert not report.omitted_work_rows and report.visible_work_rows["DEPENDENCY"] == 11
+    else:
+        assert report.omitted_work_rows and coverage["scope"] == "PARTIAL"
 
 
 def test_tighter_budget_reports_partial_evidence_or_stops() -> None:

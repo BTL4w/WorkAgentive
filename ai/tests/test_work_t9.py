@@ -138,6 +138,28 @@ async def test_checkout_release_evidence(case: int, version: str, all_ready: boo
     assert not coverage["unread_next_pages"]
     paths = coverage["visible_project_paths"]
     assert ("direct_successors" in paths) == (version != INVESTIGATION_PROMPT_VERSION)
+    if version != CONCISE_PROMPT_VERSION:
+        assert "blocker_exposure" not in coverage
+    elif case in (7, 8):
+        exposure = coverage["blocker_exposure"]
+        (group,) = exposure["groups"]
+        assert group["task_with_unresolved_blocker"] == "Kích hoạt sandbox ngân hàng"
+        assert group["task_status"] == "IN_PROGRESS" and group["blocker_statuses"] == ["OPEN"]
+        risks = {
+            row[0]: dict(zip(exposure["columns"], row, strict=True))
+            for row in group["downstream_risk_only"]
+        }
+        assert len(risks) == 6
+        callback = risks["Tích hợp callback thanh toán"]
+        assert callback["status"] == "IN_PROGRESS" and callback["on_every_path"] is True
+        for target in ("Nghiệm thu thanh toán QR", "Triển khai thử tại 5 cửa hàng"):
+            assert risks[target] == {
+                "task": target,
+                "status": "TO_DO",
+                "paths_via_required_input": 2,
+                "total_root_paths": 3,
+                "on_every_path": False,
+            }
     if case == 1:
         assert coverage["visible_task_counts"]["overdue"] == 6
         assert sum(task["fields"]["status"] == "DONE" for task in tasks.values()) == 3

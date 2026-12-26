@@ -1,6 +1,7 @@
 """Synthetic checkout turn. Narrative lengths approximate the v16 UI observations."""
 
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid5
@@ -414,6 +415,45 @@ class CheckoutTurn:
         return BackendToolResult(output=output, evidence=refs)
 
 
+def _unpack(table: dict[str, Any]) -> list[dict[str, Any]]:
+    return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
+
+
+def assert_checkout_tables(work: dict[str, Any], source: dict[str, Any]) -> None:
+    """Check task and edge values by source reference after column encoding."""
+    coverage = work["work_coverage"]
+    data = deepcopy(work["typed_output"])
+    tasks = _unpack(data["task_table"])
+    edges = _unpack(data["dependency_table"])
+    ids = {t["local_task"]: t["resource_id"] for t in tasks}
+    assert len(ids) == len(tasks) == 10 and len(edges) == 11
+    assert any(t["fields"].get("due_date") == "2026-12-22" for t in tasks)
+    for task in tasks:
+        task["resource_type"] = "TASK"
+        for k in ("project_id", "is_assigned"):
+            if "visible_tasks_" + k in coverage:
+                task["fields"][k] = coverage["visible_tasks_" + k]
+    for edge in edges:
+        edge["resource_type"] = "DEPENDENCY"
+        edge["fields"] = dict(
+            predecessor_task_id=ids[edge["predecessor_local_task"]],
+            successor_task_id=ids[edge["successor_local_task"]],
+        )
+    rows = [*tasks, *edges, *data["evidence"]]
+    if "all_rows_observed_at" in coverage:
+        for row in rows:
+            row["observed_at"] = coverage["all_rows_observed_at"]
+    blockers = [row["fields"] for row in rows if row["resource_type"] == "BLOCKER"]
+    assert len(blockers) == 2 and sum(b["status"] == "OPEN" for b in blockers) == 1
+    assert all(b["task_id"] in ids.values() for b in blockers)
+    by_ref = {r["reference_id"]: r for r in rows}
+    assert len(by_ref) == len(rows) == len(source["typed_output"]["evidence"])
+    for original in source["typed_output"]["evidence"]:
+        decoded = by_ref[original["reference_id"]]
+        for key in ("resource_type", "resource_id", "resource_version", "observed_at", "fields"):
+            assert decoded[key] == original[key]
+
+
 def observe_projection(
     monkeypatch: pytest.MonkeyPatch,
     gateway: MockModelGateway,
@@ -538,19 +578,22 @@ def observe_projection(
                     len({row["reference_id"] for row in tasks if not row["risk_context_in_call"]})
                     == 7
                 )
-            for before, after in zip(
-                results["work"]["typed_output"]["evidence"],
-                work["typed_output"]["evidence"],
-                strict=True,
-            ):
-                for key in (
-                    "fields",
-                    "reference_id",
-                    "resource_id",
-                    "resource_type",
-                    "resource_version",
+            if "task_table" in work["typed_output"]:
+                assert_checkout_tables(work, results["work"])
+            else:
+                for before, after in zip(
+                    results["work"]["typed_output"]["evidence"],
+                    work["typed_output"]["evidence"],
+                    strict=True,
                 ):
-                    assert before[key] == after[key]
+                    for key in (
+                        "fields",
+                        "reference_id",
+                        "resource_id",
+                        "resource_type",
+                        "resource_version",
+                    ):
+                        assert before[key] == after[key]
             if case.startswith("board"):
                 assert measures["risk_sent"] < measures["risk"]
                 risk = visible["risk"]

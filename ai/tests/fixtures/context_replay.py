@@ -49,6 +49,7 @@ def replay(
     counter: RequestBudget[ModelFinalResponse] | None = None,
     *,
     history_bytes: int = 24573,
+    prompt_version: str = GROUNDED_PROMPT_VERSION,
     capture_full: list[ToolModelRequest[ModelFinalResponse]] | None = None,
 ) -> tuple[history.HistoryDiagnostics, ToolModelRequest[ModelFinalResponse]]:
     """Use the recorded byte envelope or an isolated counter on a fresh projection."""
@@ -71,7 +72,7 @@ def replay(
         (0, (ToolItem(kind="message", role="user", content=data["question"]),))
     ]
     evidence: list[ContextReference] = []
-    view = WorkEvidenceProjection(grounded=True)
+    view = WorkEvidenceProjection.for_prompt(prompt_version)
     compactable: dict[str, history._CompactRead] = {}
     for i, entry in enumerate(data["calls"], 1):
         ref = entry["tool"]
@@ -150,7 +151,7 @@ def replay(
         system = build_conversation_prompt(
             skills=(),
             specialist_agents=SPECIALISTS,
-            prompt_version=GROUNDED_PROMPT_VERSION,
+            prompt_version=prompt_version,
             has_compacted_observations=compact,
             remaining=balance.available,
         )

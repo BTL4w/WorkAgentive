@@ -128,6 +128,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H1](work-h1-risk-coverage.md) kiểm tra việc Work 1.7 bổ sung các đánh giá còn thiếu trên danh sách dự án đã đọc đủ trang. Giữ nguyên ngân sách và xác minh từng việc. Chưa chạy lại ca 5 trên provider live.
 
+### H2. Phân biệt điều kiện hoàn thành và rủi ro từ blocker
+
+[Đánh giá H2](work-h2-blocker-exposure.md) kiểm tra số đường đi, trạng thái từng việc và phạm vi ảnh hưởng của blocker trong dữ liệu gửi cho Orchestrator v18. Cả hai ca replay giữ đủ bằng chứng ở mức 24.573 byte. Vẫn tắt v18 mặc định và chưa chạy lại ca 7, 8 trên provider live.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

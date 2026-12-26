@@ -1,4 +1,4 @@
-"""Checkout synthesis and evidence preservation across the v16 and v17 prompts."""
+"""Checkout synthesis and evidence preservation across the v16 through v18 prompts."""
 
 from typing import Any, cast
 
@@ -6,6 +6,8 @@ import pytest
 from fixtures.checkout_history import CASES, CheckoutTurn, observe_projection
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    CONCISE_PROMPT_VERSION,
+    GROUNDED_PROMPT_VERSION,
     INVESTIGATION_PROMPT_VERSION,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
@@ -14,7 +16,9 @@ from work_management_ai.runtime.contracts import AgentId
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [INVESTIGATION_PROMPT_VERSION, "orchestrator-tool-loop.v17"])
+@pytest.mark.parametrize(
+    "version", [INVESTIGATION_PROMPT_VERSION, GROUNDED_PROMPT_VERSION, CONCISE_PROMPT_VERSION]
+)
 @pytest.mark.parametrize("case", CASES)
 async def test_checkout_history(version: str, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     turn = CheckoutTurn(case)

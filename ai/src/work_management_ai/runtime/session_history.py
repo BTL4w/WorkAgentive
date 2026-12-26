@@ -53,8 +53,9 @@ class _Contract(BaseModel):
 
 # Arguments are the complete retained history and the two system prompt flags.
 type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool | RequestCapacity]
+type HistoryEncoding = Literal["table", "evidence_only"]
 type HistoryReducer = Callable[
-    [tuple[ToolItem, ...], int | Literal["table"] | None],
+    [tuple[ToolItem, ...], int | HistoryEncoding | None],
     tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]],
 ]
 type HistoryReference = PayloadReference | ContextReference
@@ -647,10 +648,12 @@ def _history_items(
         # Retry only the ephemeral view. Never reload payloads or repeat a tool.
         # Keep the existing path summaries when they fit. For tighter budgets
         # try tables with the original read pairs before the reduced read view.
-        options: list[tuple[_CurrentHistory, Literal["table"] | None]] = [(history, None)]
+        options: list[tuple[_CurrentHistory, HistoryEncoding | None]] = [(history, None)]
         if original is not history:
             options.append((original, "table"))
         options.append((history, "table"))
+        # Discard optional analysis before removing any evidence rows.
+        options.append((history, "evidence_only"))
         for base, mode in options:
             if len(base.items) > limits.max_items:
                 continue

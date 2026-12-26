@@ -4,11 +4,14 @@ import json
 from collections import Counter
 from datetime import date
 from graphlib import CycleError, TopologicalSorter
-from typing import Literal
 from uuid import UUID
 
 from pydantic import ValidationError
 
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    CONCISE_PROMPT_VERSION,
+    GROUNDED_PROMPT_VERSIONS,
+)
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
 from work_management_ai.agents.work_intelligence.contracts import (
     EvidenceItem,
@@ -23,7 +26,7 @@ from work_management_ai.agents.work_intelligence.evidence import (
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue, RequestedHandoff
 from work_management_ai.runtime.evidence_sets import EvidenceSummary, verified_work
-from work_management_ai.runtime.session_history import ToolResultPayload
+from work_management_ai.runtime.session_history import HistoryEncoding, ToolResultPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
 from work_management_ai.runtime.tool_loop_contracts import RunScope
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
@@ -63,6 +66,87 @@ def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str
     }
 
 
+def _active_blockers(
+    joined: list[tuple[ContextReference, dict[str, JsonValue]]],
+    tasks: dict[tuple[UUID, str], tuple[str, str]],
+) -> dict[str, list[str]]:
+    """Use current structured states from this single-tenant Work result only."""
+    seen: set[tuple[str, UUID]] = set()
+    active: dict[str, list[str]] = {}
+    for ref, row in joined:
+        if ref.resource_type not in ("TASK", "DEPENDENCY", "BLOCKER"):
+            continue
+        key = ref.resource_type, ref.resource_id
+        if ref.version is None or key in seen:
+            return {}
+        seen.add(key)
+        if ref.resource_type != "BLOCKER":
+            continue
+        fields = row["fields"]
+        assert isinstance(fields, dict)
+        owner, status = fields.get("task_id"), fields.get("status")
+        if (
+            isinstance(owner, str)
+            and fields.get("archived") is False
+            and isinstance(status, str)
+            and status in ("OPEN", "ACKNOWLEDGED")
+            and (task := tasks.get((ref.organization_id, owner)))
+            and fields.get("project_id", task[0]) == task[0]
+        ):
+            active.setdefault(owner, []).append(status)
+    return active
+
+
+def _blocker_exposure(
+    blockers: dict[str, list[str]],
+    titles: dict[str, str],
+    statuses: dict[str, str],
+    via: dict[str, Counter[str]],
+) -> dict[str, JsonValue] | None:
+    """A blocker belongs to its task. Only structural exposure follows the arrows."""
+    groups: list[JsonValue] = []
+    for source in sorted(blockers.keys() & via.keys()):
+        if statuses[source] == "DONE":
+            continue
+        rows: list[JsonValue] = []
+        for target, paths in via.items():
+            if target == source or source not in paths or statuses[target] == "DONE":
+                continue
+            # Required for completion even when another route bypasses this input.
+            rows.append(
+                [
+                    titles[target],
+                    statuses[target],
+                    paths[source],
+                    paths[target],
+                    paths[source] == paths[target],
+                ]
+            )
+        if rows:
+            groups.append(
+                {
+                    "task_with_unresolved_blocker": titles[source],
+                    "task_status": statuses[source],
+                    "blocker_statuses": list[JsonValue](sorted(blockers[source])),
+                    "downstream_risk_only": rows,
+                }
+            )
+    if not groups:
+        return None
+    table: dict[str, JsonValue] = {
+        "completion_rule": "ALL_PREDECESSORS_REQUIRED",
+        "columns": [
+            "task",
+            "status",
+            "paths_via_required_input",
+            "total_root_paths",
+            "on_every_path",
+        ],
+        "groups": groups,
+    }
+    return table if len(json.dumps(table, ensure_ascii=False).encode()) <= 1024 else None
+
+
 def _project_paths(
     reads: list[WorkReadCoverage],
     tasks: dict[tuple[UUID, str], tuple[str, str]],
@@ -71,6 +155,7 @@ def _project_paths(
     statuses: dict[str, str],
     *,
     grounded: bool,
+    blockers: dict[str, list[str]],
 ) -> dict[str, JsonValue]:
     """Summarize one complete visible DAG only. Avoid exponential path enumeration."""
     graph = [r for r in reads if r.tool == "work.read_project_dependencies"]
@@ -79,7 +164,7 @@ def _project_paths(
     project = graph[0].filters.get("project_id")
     if not isinstance(project, str) or any(r.filters.get("project_id") != project for r in graph):
         return {}
-    if sum(r.shown for r in graph) != len(set(edges)):
+    if len(edges) != len(set(edges)) or sum(r.shown for r in graph) != len(edges):
         return {}
     titles = {
         key: title
@@ -177,6 +262,12 @@ def _project_paths(
         if len(json.dumps(direct_successors, ensure_ascii=False).encode()) <= 1024:
             summary["direct_successors"] = direct_successors
     if parents.keys() <= statuses.keys():
+        if (
+            blockers
+            and len(titles) == len(tasks)
+            and (exposure := _blocker_exposure(blockers, titles, statuses, via))
+        ):
+            summary["blocker_exposure"] = exposure
         # A shared ancestor reached through multiple branches counts only once.
         unfinished = {node for node in parents if statuses[node] != "DONE"}
         direct = Counter(p for node in unfinished for p in parents[node])
@@ -364,6 +455,7 @@ def _compact_work_view(
             _compact_task_fields(rows, coverage)
         coverage["omitted_from_model_view"] = removed
         coverage["scope"] = "PARTIAL"
+        coverage.pop("blocker_exposure", None)
         coverage["visible_rows"] = len(rows)
         coverage.pop("visible_project_paths", None)
         pages = data.get("read_coverage")
@@ -528,8 +620,16 @@ def _compact_risk(output: dict[str, JsonValue]) -> dict[str, JsonValue]:
 class WorkEvidenceProjection:
     """Rebuild from ordered, retained tool pairs on every history projection."""
 
-    def __init__(self, *, grounded: bool = False) -> None:
+    @classmethod
+    def for_prompt(cls, version: str) -> "WorkEvidenceProjection":
+        return cls(
+            grounded=version in GROUNDED_PROMPT_VERSIONS,
+            blocker_impact=version == CONCISE_PROMPT_VERSION,
+        )
+
+    def __init__(self, *, grounded: bool = False, blocker_impact: bool = False) -> None:
         self._grounded = grounded
+        self._blocker_impact = blocker_impact
         self._compactable: dict[str, tuple[EvidenceItem, ...]] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
@@ -564,13 +664,18 @@ class WorkEvidenceProjection:
         return self(descriptor.call_id, visible, payload.references)
 
     def reduce(
-        self, items: tuple[ToolItem, ...], limit: int | Literal["table"] | None
+        self, items: tuple[ToolItem, ...], limit: int | HistoryEncoding | None
     ) -> tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]]:
         """Try representation-only compaction first, then rebuild from retained rows."""
-        table = limit == "table"
+        if limit == "evidence_only" and not self._blocker_impact:
+            return items, ()
+        table = limit in ("table", "evidence_only")
         if table and not self._grounded:
             return items, ()
-        fresh = WorkEvidenceProjection(grounded=self._grounded)
+        fresh = WorkEvidenceProjection(
+            grounded=self._grounded,
+            blocker_impact=self._blocker_impact and limit in (None, "table"),
+        )
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
         pinned: set[str] = set()
@@ -837,8 +942,18 @@ class WorkEvidenceProjection:
                     reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
                 )
                 if paths := _project_paths(
-                    reads, tasks, edges, refs[0].organization_id, statuses, grounded=self._grounded
+                    reads,
+                    tasks,
+                    edges,
+                    refs[0].organization_id,
+                    statuses,
+                    grounded=self._grounded,
+                    blockers=_active_blockers(joined, tasks)
+                    if self._blocker_impact and not unverified_edges
+                    else {},
                 ):
+                    if "blocker_exposure" in paths:
+                        summary["blocker_exposure"] = paths.pop("blocker_exposure")
                     summary["visible_project_paths"] = paths
                     if "direct_successors" in paths:
                         for row in projected:

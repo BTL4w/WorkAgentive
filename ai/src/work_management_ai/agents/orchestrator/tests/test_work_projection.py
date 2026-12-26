@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import CONCISE_PROMPT_VERSION
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
@@ -398,6 +399,7 @@ def test_risk_coverage_is_scoped_to_task_and_version(match: str) -> None:
         "cycle",
         "cross_project",
         "duplicate_title",
+        "duplicate_edge",
         "large_titles",
         "missing_start",
     ],
@@ -441,6 +443,9 @@ def test_project_paths_require_complete_unambiguous_visible_graph(
             "next_page": 2 if case == "pending" else None,
         }
     ]
+    if case == "duplicate_edge":
+        rows[4]["fields"] = rows[3]["fields"].copy()
+        data["read_coverage"][0].update(read=1, shown=1)
     view = cast(dict[str, Any], WorkEvidenceProjection(grounded=grounded)("read", work, refs))
     paths = view["work_coverage"].get("visible_project_paths")
     if case == "complete":
@@ -452,6 +457,94 @@ def test_project_paths_require_complete_unambiguous_visible_graph(
         assert "observed_direct_edge" in view["typed_output"]["evidence"][3]
     else:
         assert paths is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "acknowledged",
+        "resolved",
+        "archived",
+        "unknown_archive",
+        "wrong_owner",
+        "other_project",
+        "other_tenant",
+        "missing_version",
+        "conflicting_version",
+        "unknown_status",
+        "owner_done",
+        "target_done",
+        "oversize",
+        "partial_graph",
+    ],
+)
+def test_blocker_exposure_requires_an_active_scoped_observation(case: str) -> None:
+    tenant, project = uuid4(), str(uuid4())
+    refs = tuple(
+        _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
+        for kind in ("TASK", "TASK", "DEPENDENCY", "BLOCKER")
+    )
+    if case == "other_tenant":
+        refs = (*refs[:3], refs[3].model_copy(update={"organization_id": uuid4()}))
+    if case == "missing_version":
+        refs = (*refs[:2], refs[2].model_copy(update={"version": None}), refs[3])
+    if case == "conflicting_version":
+        refs = (*refs, refs[3].model_copy(update={"reference_id": uuid4(), "version": 3}))
+    work = _work(*refs)
+    data = work["typed_output"]
+    a, b, edge, blocker, *other = data["evidence"]
+    a["fields"] = dict(title="A", project_id=project, status="IN_PROGRESS")
+    b["fields"] = dict(title="B", project_id=project, status="TO_DO")
+    edge["fields"] = dict(predecessor_task_id=a["resource_id"], successor_task_id=b["resource_id"])
+    blocker["fields"] = dict(task_id=a["resource_id"], status="ACKNOWLEDGED", archived=False)
+    if other:
+        other[0]["fields"] = {**blocker["fields"], "status": "RESOLVED"}
+    if case == "resolved":
+        blocker["fields"]["status"] = "RESOLVED"
+    if case == "archived":
+        blocker["fields"]["archived"] = True
+    if case == "unknown_archive":
+        del blocker["fields"]["archived"]
+    if case == "wrong_owner":
+        blocker["fields"]["task_id"] = str(uuid4())
+    if case == "other_project":
+        blocker["fields"]["project_id"] = str(uuid4())
+    if case == "unknown_status":
+        del b["fields"]["status"]
+    if case == "owner_done":
+        a["fields"]["status"] = "DONE"
+    if case == "target_done":
+        b["fields"]["status"] = "DONE"
+    if case == "oversize":
+        a["fields"]["title"] = "ộ" * 160
+        b["fields"]["title"] = "ệ" * 160
+    data["read_coverage"] = [
+        dict(
+            tool="work.read_project_dependencies",
+            resolution="UNIQUE",
+            filters={"project_id": project, "page": 1},
+            read=1,
+            shown=1,
+            omitted=0,
+            next_page=2 if case == "partial_graph" else None,
+        )
+    ]
+    original = deepcopy(work)
+    view = WorkEvidenceProjection.for_prompt(CONCISE_PROMPT_VERSION)
+    result = cast(dict[str, Any], view("read", work, refs))
+    assert work == original
+    coverage = result["work_coverage"]
+    if case == "acknowledged":
+        assert coverage["blocker_exposure"]["groups"] == [
+            {
+                "task_with_unresolved_blocker": "A",
+                "task_status": "IN_PROGRESS",
+                "blocker_statuses": ["ACKNOWLEDGED"],
+                "downstream_risk_only": [["B", "TO_DO", 1, 1, True]],
+            }
+        ]
+    else:
+        assert "blocker_exposure" not in coverage
 
 
 @pytest.mark.parametrize("grounded", [False, True])
@@ -516,6 +609,33 @@ def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) 
                     a: sum(a in path for path in paths[node])
                     for a in set("".join(paths[node])) - {node}
                 }
+        if grounded:
+            # Check every possible blocker source against independently enumerated routes.
+            blockers = tuple(
+                _source().model_copy(update={"organization_id": tenant, "resource_type": "BLOCKER"})
+                for _ in nodes
+            )
+            combined = _work(*refs, *blockers)
+            combined_data = combined["typed_output"]
+            combined_data["read_coverage"] = data["read_coverage"]
+            combined_data["evidence"][: len(rows)] = rows
+            for row, source in zip(combined_data["evidence"][len(rows) :], nodes, strict=True):
+                row["fields"] = dict(task_id=ids[source], status="OPEN", archived=False)
+            h2 = WorkEvidenceProjection.for_prompt(CONCISE_PROMPT_VERSION)
+            result = cast(dict[str, Any], h2("read", combined, refs + blockers))
+            groups = result["work_coverage"]["blocker_exposure"]["groups"]
+            actual = {
+                (group["task_with_unresolved_blocker"], target): (count, total, always)
+                for group in groups
+                for target, _, count, total, always in group["downstream_risk_only"]
+            }
+            expected = {
+                (source, target): (count, len(routes_to_target), count == len(routes_to_target))
+                for source in nodes
+                for target, routes_to_target in paths.items()
+                if (count := sum(source in p[:-1] for p in routes_to_target))
+            }
+            assert actual == expected
         for node, counts in reach.items():
             direct = {b for a, b in edges if a == node}
             downstream = {b for b in nodes if any(node in p[:-1] for p in paths[b])}
