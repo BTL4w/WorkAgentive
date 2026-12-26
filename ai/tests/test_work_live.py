@@ -2194,7 +2194,7 @@ async def test_project_risks_require_complete_pages_and_explicit_request(complet
     assert result.tool_calls_used == (22 if complete else 2)
     assert [
         "check_all_task_risks" in req.response_schema.model_fields for req in model.step_requests
-    ] == [False, False, True]
+    ] == [True, False, True]
     assert any(r.tool_id == "risk.read" for r in reads.requests) == complete
 
 
@@ -2224,4 +2224,149 @@ async def test_no_project_wide_risk_request_outside_scope(scenario: str) -> None
     assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
     assert len(model.step_requests) == 2
     assert "check_all_task_risks" not in model.step_requests[-1].response_schema.model_fields
+    if scenario in ("task_pin", "legacy"):
+        assert "check_all_task_risks" not in model.step_requests[0].response_schema.model_fields
     assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra_reads", [0, 3, 4])
+async def test_project_score_decision_before_optional_reads(extra_reads: int) -> None:
+    """Replay the live allowance with a direct decision or the existing late decision."""
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 22
+    project = str(reads.project_ref.resource_id)
+    steps: list[dict[str, object]] = []
+    if extra_reads:
+        group = [
+            goal_call(f"work__read_project_{name}", name, {"project_id": project}, None, "START")
+            for name in ("tasks", "dependencies", "blockers")
+        ]
+        if extra_reads == 4:
+            group.append(
+                goal_call(
+                    "work__read_resource",
+                    "project",
+                    {"resource_type": "PROJECT", "reference": project},
+                    None,
+                    "START",
+                )
+            )
+        steps.append({"tool_calls": group})
+    model = gateway(*steps, all_task_risks())
+    result = await loop.run(model)
+    expected = 9 if extra_reads else 10
+    assert result.status == AgentRunStatus.COMPLETED
+    assert len(model.step_requests) == 1 + len(steps)
+    assert result.tool_calls_used == (extra_reads or 1) + 2 * expected
+    assert reads.scope_ok
+    if not extra_reads:
+        assert reads.requests[0].tool_id == "work.read_project_tasks"
+        assert reads.requests[0].typed_input["project_id"] == project
+    for verifying in (False, True):
+        targets = [
+            str(r.typed_input["task_reference"])
+            for r in reads.requests
+            if r.tool_id == "risk.read"
+            and bool(r.typed_input.get("expected_fingerprint")) == verifying
+        ]
+        assert len(targets) == len(set(targets)) == expected
+        assert set(targets) == {str(t.resource_id) for t in reads.records.tasks[:expected]}
+    view = cast(
+        dict[str, Any],
+        WorkEvidenceProjection()("work", result.model_dump(mode="json"), result.evidence),
+    )
+    assert view["work_coverage"]["visible_task_risk"]["unchecked"] == 10 - expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["empty", "more", "foreign", "denied", "short"])
+async def test_direct_scores_use_only_complete_authorized_task_pages(scenario: str) -> None:
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 20 if scenario == "short" else 22
+    execute = reads.execute
+
+    async def page(request: ToolExecutionRequest) -> ToolExecutionResult:
+        result = await execute(request)
+        if request.tool_id == "work.read_project_tasks":
+            if scenario == "denied":
+                return ToolExecutionResult(
+                    status="REJECTED", typed_output={}, safe_error_code="DENIED"
+                )
+            if scenario == "empty":
+                result.typed_output["evidence"] = []
+            if scenario == "more":
+                result.typed_output["next_page"] = 2
+            if scenario == "foreign":
+                rows = cast(list[dict[str, Any]], result.typed_output["evidence"])
+                rows[0]["fields"]["project_id"] = str(uuid4())
+        return result
+
+    with patch.object(reads, "execute", side_effect=page):
+        result = await loop.run(gateway(all_task_risks()))
+    if scenario == "short":
+        assert result.tool_calls_used == 19
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+        return
+    assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+    if scenario == "more":
+        assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+    elif scenario == "empty":
+        assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+        assert not result.evidence
+    else:
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not result.evidence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["extra_source", "not_exhaustive", "clarify", "mine", "next"])
+async def test_invalid_direct_score_decisions_do_not_dispatch(invalid: str) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    decision = all_task_risks()
+    fields = cast(dict[str, object], decision["final"])
+    if invalid == "extra_source":
+        fields["sources"] = ["work__read_project_tasks", "risk__read", "work__read_resource"]
+    elif invalid == "not_exhaustive":
+        fields["exhaustive"] = False
+    elif invalid == "clarify":
+        fields["clarification_question"] = "Which project?"
+    elif invalid == "mine":
+        fields["question_kind"] = "MY_TASKS"
+    else:
+        fields["question_kind"] = "NEXT_TASK"
+    result = await loop.run(gateway(decision, decision))
+    assert result.status == AgentRunStatus.FAILED
+    assert not reads.requests and not result.evidence
+
+
+@pytest.mark.asyncio
+async def test_direct_project_scores_keep_values_and_recheck_access() -> None:
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 22
+    scores = {str(row.resource_id): str(i) for i, row in enumerate(reads.records.tasks)}
+    execute = reads.execute
+
+    async def ready(request: ToolExecutionRequest) -> ToolExecutionResult:
+        result = await execute(request)
+        if request.tool_id == "risk.read":
+            target = str(request.typed_input["task_reference"])
+            result.typed_output.update(state="READY", score=scores[target])
+        return result
+
+    only = gateway(all_task_risks())
+    with patch.object(reads, "execute", side_effect=ready):
+        result = await loop.run(only)
+    assert len(only.step_requests) == 1
+    assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+    assert result.tool_calls_used == 21
+    assert {
+        row["resource_id"]: row["fields"]["score"]
+        for row in cast(list[dict[str, Any]], result.typed_output["evidence"])
+        if row["resource_type"] == "RISK_CONTEXT"
+    } == scores

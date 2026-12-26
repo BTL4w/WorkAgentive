@@ -6,11 +6,13 @@
 
 Work 1.7 cho phép model chọn `check_all_task_risks=true` trong [quyết định cuối](../../src/work_management_ai/agents/work_intelligence/contracts.py) khi người dùng yêu cầu điểm đã lưu của mọi việc. Lựa chọn này đòi hỏi `exhaustive=true` và cả hai nguồn `work__read_project_tasks`, `risk__read`. Mặc định là false. Câu hỏi về nguy cơ chậm tiến độ hoặc một việc riêng vẫn có thể dùng các lượt đọc thông thường. Không phân loại câu hỏi bằng chuỗi hay regex.
 
-[Work](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) chỉ đưa lựa chọn vào schema khi có một dự án đã xác định trong bàn giao, không giới hạn vào việc cụ thể, đã đọc hết danh sách không lọc theo người nhận và vẫn có công cụ Risk. Không lấy ID từ mô tả hay từ các đầu mút phụ thuộc. Các bản Work cũ giữ hợp đồng trước. Không cần bật v18 để dùng H1.
+[Work](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) ở H1 chỉ đưa lựa chọn vào schema khi có một dự án đã xác định trong bàn giao, không giới hạn vào việc cụ thể, đã đọc hết danh sách không lọc theo người nhận và vẫn có công cụ Risk. Không lấy ID từ mô tả hay từ các đầu mút phụ thuộc. Các bản Work cũ giữ hợp đồng trước. Không cần bật v18 để dùng H1.
 
 Khi model chọn kiểm tra toàn bộ, runtime đọc tuần tự các việc còn thiếu qua `risk.read@1` trong phạm vi hiện tại. Không đọc lại việc đã thử trong bước bổ sung, kể cả lần đọc bị từ chối. Từng lượt đọc vẫn kiểm tra quyền và ngân sách. Mỗi kết quả thành công giữ một lượt để xác minh phiên bản và fingerprint trước khi trả bằng chứng. Không tính lại điểm hay ghi đánh giá. Điểm chỉ hiện khi trạng thái và quyền cho phép.
 
 Nếu không đủ lượt hoặc có lần đọc bị từ chối, trả `WORK_VERIFIED_EVIDENCE_ONLY` với mã `WORK_RISK_INCOMPLETE` cùng giới hạn phạm vi khi có thể xác minh các dòng đã đọc. Nếu danh tính việc không khớp hoặc xác minh thất bại, không xuất tập bằng chứng đó. Khi tổng hợp, kiểm tra `visible_task_risk.unchecked` và `risk_context_in_call` trên từng việc. Đã kiểm tra không đồng nghĩa có điểm công bố.
+
+[H4](work-h4-call-profile.md) bổ sung lựa chọn ngay trước lượt đọc đầu tiên nếu bàn giao chỉ có một dự án và model chỉ yêu cầu danh sách việc cùng điểm đã lưu. Runtime tự đọc danh sách trước khi lấy bất kỳ điểm nào. Những giới hạn về phạm vi, xác minh và ngân sách vẫn áp dụng.
 
 ## Kết quả kiểm thử ngoại tuyến
 
@@ -23,7 +25,7 @@ Nếu không đủ lượt hoặc có lần đọc bị từ chối, trả `WORK
 | Một lần đọc bị từ chối | 9/10 với 20 lượt. Không tự thử lại việc bị từ chối. |
 | Đổi ID trả về hoặc bị từ chối khi xác minh | Dừng với WORK_CONTEXT_CHANGED, không xuất bằng chứng. |
 
-Giới hạn hiện tại vẫn áp dụng. Khi ngân sách là 22 lượt, đọc hơn hai nguồn khác sẽ không còn đủ cho 10 lần đọc và 10 lần xác minh. Nếu model bỏ qua lựa chọn, hết thời gian hoặc phải thu gọn kết quả, có thể vẫn thiếu dữ liệu. Chưa đo tỷ lệ chọn đúng trên provider live sau lỗi 403 của giai đoạn G. Cần chạy lại ca 5 với câu hỏi gốc của T7, kiểm tra từng ID và số lượt xác minh trên cùng một bàn giao, rồi đối chiếu kết luận của Orchestrator với các việc chưa đọc.
+Giới hạn hiện tại vẫn áp dụng. Khi ngân sách là 22 lượt, đọc hơn hai nguồn khác sẽ không còn đủ cho 10 lần đọc và 10 lần xác minh. Nếu model bỏ qua lựa chọn, hết thời gian hoặc phải thu gọn kết quả, có thể vẫn thiếu dữ liệu. [Đối chứng live ngày 27/12](v19-live.md) ghi nhận 9/10 việc được đọc và xác minh ở cả sáu lượt ca 5. Mỗi lượt Work dùng 3–4 lần đọc ngoài Risk nên không đủ chỗ cho cặp đọc và xác minh thứ mười. Chưa xác định tỷ lệ model chọn kiểm tra toàn bộ từ những kết quả này.
 
 ## Chạy lại
 

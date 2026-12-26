@@ -16,7 +16,7 @@ Một lượt kiểm tra dùng chung ngân sách số lần gọi, thời gian v
 
 - [Kiểm thử AI](../../tests/test_work_review.py) dùng phản hồi mô phỏng để đối chiếu bản nháp và kết quả đã lưu, gồm cả trường hợp giữ nguyên, sửa hoặc xóa một đoạn, nguồn sai, trích dẫn mơ hồ, đoạn chồng lấn, mất quyền và hết ngân sách. Với cùng dữ liệu, ca nhiều việc dùng ba lượt model ở v18 và bốn lượt ở v19. Cả hai gọi công cụ hai lần.
 - [Kiểm thử worker PostgreSQL](../../../backend/tests/test_orchestrator_tool_loop_worker_integration.py) khởi động lại sau khi Work đã trả kết quả, tắt cờ thử nghiệm, rồi chạy tiếp theo phiên bản đã lưu. Ca v19 ghi đúng câu trả lời đã sửa, chỉ gọi Work một lần và đóng các khoản ngân sách. Thu hồi quyền ngăn xuất bản.
-- Kiểm tra mã lượt đọc và vị trí đoạn trích không chứng minh nội dung thay thế đúng. Cùng model có thể bỏ sót mâu thuẫn hoặc sửa sai một nhận định đúng. Chưa đo chất lượng, thời gian và chi phí live. Cần đối chứng v18 với v19 trên cùng dữ liệu, lặp ca 5, 7, 8 và ghi riêng lỗi bỏ sót, sửa sai, lượt bị chặn, token và độ trễ.
+- Kiểm tra mã lượt đọc và vị trí đoạn trích không chứng minh nội dung thay thế đúng. Cùng model có thể bỏ sót mâu thuẫn hoặc sửa sai một nhận định đúng. [Đối chứng live](v19-live.md) ghi nhận các lần sửa đúng về đường đi và phạm vi dữ liệu, đồng thời cho thấy bước kiểm tra có thể hết token trước khi trả kết quả. Giữ v19 tắt mặc định.
 
 ## Bật thử và quay lui
 

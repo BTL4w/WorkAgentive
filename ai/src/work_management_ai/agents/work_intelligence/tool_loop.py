@@ -836,13 +836,24 @@ class WorkInvestigation:
         response_schema: type[InvestigationFinal | WorkLoopFinal] = (
             InvestigationFinal if self.live else WorkLoopFinal
         )
-        if any(tool.reference == "risk.read@1" for tool in tools) and self._project_risk_tasks():
-            response_schema = ProjectRiskFinal
-            guidance += (
-                " For scores of every project task, finish with check_all_task_risks=true "
-                "instead of issuing individual Risk calls. Include work__read_project_tasks "
-                "and risk__read in sources, exhaustive=true. Leave two slots per unread task."
-            )
+        if any(tool.reference == "risk.read@1" for tool in tools):
+            if self._can_start_project_risks():
+                response_schema = ProjectRiskFinal
+                guidance += (
+                    " If asked for every task's stored score, you can submit the final "
+                    "assessment immediately with check_all_task_risks=true, exhaustive=true "
+                    "and only work__read_project_tasks and risk__read in sources. Work reads "
+                    "the task list (including assignment and due dates) and verifies the scores. "
+                    "These records cannot prove a certain delay or exact finish date. "
+                    "For other required sources, investigate normally."
+                )
+            elif self._project_risk_tasks():
+                response_schema = ProjectRiskFinal
+                guidance += (
+                    " For scores of every project task, finish with check_all_task_risks=true "
+                    "instead of issuing individual Risk calls. Include work__read_project_tasks "
+                    "and risk__read in sources, exhaustive=true. Leave two slots per unread task."
+                )
         budget = ToolItem(
             kind="message",
             role="developer",
@@ -1370,14 +1381,6 @@ class WorkInvestigation:
         }
         if pinned:
             tasks = pinned
-        if not tasks and len(self.project_scope) == 1 and not self.calls:
-            return (
-                " If stored scores are requested for every project task, establish the task "
-                "list before optional reads. Then request check_all_task_risks in the final "
-                "assessment. Reserve two slots per task. Assignment status "
-                "is on the task list. Dependencies and blockers cannot establish a certain "
-                "finish date. For schedule exposure alone, no score reads are required."
-            )
         if len(tasks) < 2:
             return ""
         observed = {
@@ -1807,6 +1810,40 @@ class WorkInvestigation:
             ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
 
+    def _can_start_project_risks(self) -> bool:
+        return (
+            self.goal_reads
+            and not self.calls
+            and len(self.project_scope) == 1
+            and len(self.handoff.context_references) == 1
+            and self.handoff.evidence_set_ref is None
+            and {"work__read_project_tasks", "risk__read"} <= self.declarations.keys()
+            and self.remaining_read_slots() >= 3
+        )
+
+    async def _read_project_for_scores(self) -> WorkReadCoverage:
+        # Only the pinned project can supply targets. A second page already exceeds
+        # the Work 1.7 allowance for a complete set of paired reads and checks.
+        observation = await self._execute_read(
+            ToolCall(
+                name="work__read_project_tasks",
+                call_id="project-risk:tasks",
+                arguments={"project_id": next(iter(self.project_scope)), "limit": 20},
+            ),
+            final_check=True,
+        )
+        if not observation.succeeded:
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        page, ids = self.pages[-1]
+        if page.resolution != "UNIQUE" or any(
+            self.evidence[key].resource_type != "TASK"
+            or self.evidence[key].fields.get("project_id") != page.filters["project_id"]
+            for key in ids
+        ):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+        self._finish_reads(self.attempts, 1, 1)
+        return page
+
     def _project_risk_tasks(self) -> tuple[UUID, ...]:
         """Bind project-wide checks to complete pages, never to incidental graph rows."""
         if (
@@ -1884,16 +1921,26 @@ class WorkInvestigation:
             )
         sources = {name.replace(".", "__") for name in candidate.sources}
         if complete_risks:
-            tasks = self._project_risk_tasks()
-            if (
-                not tasks
-                or not candidate.exhaustive
-                or not {"work__read_project_tasks", "risk__read"} <= sources
-            ):
+            required = {"work__read_project_tasks", "risk__read"}
+            if not candidate.exhaustive or not required <= sources:
                 raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
-            self._check_sources(sources - {"risk__read"}, True)
-            if not await self._complete_project_risks(tasks):
-                return await self._finish_records("WORK_RISK_INCOMPLETE")
+            if self._can_start_project_risks():
+                if sources != required or candidate.question_kind == WorkQuestionKind.MY_TASKS:
+                    raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
+                page = await self._read_project_for_scores()
+                if not page.covered([page]):
+                    return await self._finish_records("WORK_RISK_INCOMPLETE")
+                if not page.read:
+                    # An authorized empty list needs no Risk calls.
+                    await self.authorize()
+                    sources.remove("risk__read")
+            if "risk__read" in sources:
+                tasks = self._project_risk_tasks()
+                if not tasks:
+                    raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
+                self._check_sources(sources - {"risk__read"}, True)
+                if not await self._complete_project_risks(tasks):
+                    return await self._finish_records("WORK_RISK_INCOMPLETE")
         self._check_sources(sources, candidate.exhaustive)
         if self.empty_blocker_refs:
             return self._empty_blocker_result()

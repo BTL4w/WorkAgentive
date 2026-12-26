@@ -126,15 +126,21 @@ fits = measured_input <= effective_limit
 
 ### H1. Kiểm tra Risk cho toàn bộ công việc
 
-[Đánh giá H1](work-h1-risk-coverage.md) kiểm tra việc Work 1.7 bổ sung các đánh giá còn thiếu trên danh sách dự án đã đọc đủ trang. Giữ nguyên ngân sách và xác minh từng việc. Chưa chạy lại ca 5 trên provider live.
+[Đánh giá H1](work-h1-risk-coverage.md) kiểm tra việc Work 1.7 bổ sung các đánh giá còn thiếu trên danh sách dự án đã đọc đủ trang. Giữ nguyên ngân sách và xác minh từng việc. Xem [kết quả live ca 5](v19-live.md) về giới hạn số lượt đọc và xác minh.
 
 ### H2. Phân biệt điều kiện hoàn thành và rủi ro từ blocker
 
-[Đánh giá H2](work-h2-blocker-exposure.md) kiểm tra số đường đi, trạng thái từng việc và phạm vi ảnh hưởng của blocker trong dữ liệu gửi cho Orchestrator v18. Cả hai ca replay giữ đủ bằng chứng ở mức 24.573 byte. Vẫn tắt v18 mặc định và chưa chạy lại ca 7, 8 trên provider live.
+[Đánh giá H2](work-h2-blocker-exposure.md) kiểm tra số đường đi, trạng thái từng việc và phạm vi ảnh hưởng của blocker trong dữ liệu gửi cho Orchestrator v18. Cả hai ca replay giữ đủ bằng chứng ở mức 24.573 byte. [Kết quả live](v19-live.md) cho thấy cả ba báo cáo v18 vẫn có suy diễn. Giữ v18 tắt mặc định.
 
 ### H3. Đối chiếu bản nháp với bằng chứng trước khi xuất bản
 
-[Đánh giá H3](work-h3-answer-review.md) kiểm tra cơ chế sửa từng đoạn của câu trả lời Markdown về nhiều việc. Bản thử nghiệm v19 dùng thêm tối đa một lượt model trong ngân sách hiện tại. Giữ v19 tắt mặc định cho đến khi đo được độ chính xác, chi phí và độ trễ trên provider live.
+[Đánh giá H3](work-h3-answer-review.md) kiểm tra cơ chế sửa từng đoạn của câu trả lời Markdown về nhiều việc. Bản thử nghiệm v19 dùng thêm tối đa một lượt model trong ngân sách hiện tại. Giữ v19 tắt mặc định vì chưa đạt điều kiện phát hành.
+
+[Đối chứng ngoại tuyến v18 và v19](v19-replay.md) đo lượng đầu vào tăng thêm ở ca 5, 7, 8 và ghi nhận giới hạn khi bản nháp dài 20.000 ký tự. [Đối chứng live](v19-live.md) đo riêng số lượt xuất bản, độ đúng, token, chi phí và thời gian qua ba cặp thử nghiệm.
+
+### H4. Đo chi phí từng bước và kiểm tra điểm toàn dự án
+
+[Đánh giá H4](work-h4-call-profile.md) phân tích 132 yêu cầu ở 18 lượt tính điểm. Khi được bàn giao một dự án, Work 1.7 có thể chọn kiểm tra điểm toàn bộ ngay từ quyết định đầu. Ba lần thử riêng Work giảm từ 18 xuống 6 lượt model, chỉ một lần đủ 10 việc. Chưa mở rộng phát hành.
 
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 

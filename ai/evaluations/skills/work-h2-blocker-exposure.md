@@ -23,7 +23,7 @@ Trong [đợt đánh giá v18](v18-synthesis.md), ca 7 gán sandbox cho mọi đ
 | board24 | 24.000 | 37.460 → 23.802 | 10 / 11 / 2 | Bỏ trước khi cắt dữ liệu |
 | board24 | 22.000 | 37.460 → 21.935 | 5 / 3 / 2 | Phạm vi một phần |
 
-[Runtime](../../src/work_management_ai/runtime/session_history.py) thử thêm một lần mã hóa bỏ bảng H2 khi cần giữ đủ bằng chứng. Giữ nguyên ngân sách, prompt và số lần gọi công cụ, model trong replay. Số byte lịch sử không đo số token hay chất lượng văn bản cuối. Chưa chạy lại ca 7 và 8 trên provider live. Giữ v18 tắt mặc định.
+[Runtime](../../src/work_management_ai/runtime/session_history.py) thử thêm một lần mã hóa bỏ bảng H2 khi cần giữ đủ bằng chứng. Giữ nguyên ngân sách, prompt và số lần gọi công cụ, model trong replay. Số byte lịch sử không đo số token hay chất lượng văn bản cuối. [Đối chứng live ca 7 và 8](v19-live.md) ghi nhận báo cáo đúng số đường đi nhưng vẫn quy toàn bộ chậm trễ cho ngân hàng. Giữ v18 tắt mặc định.
 
 Chạy lại từ thư mục `ai` với lệnh sau.
 

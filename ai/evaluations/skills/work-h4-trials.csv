@@ -1,0 +1,12 @@
+variant,case,trial,http_seconds,http,stop,tools,tasks,checked,verified,decisions,receipts,input,output,usd
+A,1,1,9.157,3,WORK_INVESTIGATION_VERIFIED,5,10,0,0,work__read_resource+work__read_project_tasks+work__read_project_dependencies+work__read_project_blockers|work__read_project_blockers|final,3,37509,2171,0.002192281
+B,1,1,23.021,4,WORK_INVESTIGATION_VERIFIED,5,10,0,0,work__read_project_tasks+work__read_project_dependencies+work__read_project_blockers|work__read_resource|work__read_resource|final,4,52509,6485,0.003858701
+A,5,1,11.683,2,WORK_VERIFIED_EVIDENCE_ONLY,21,10,9,9,work__read_project_tasks+work__read_project_dependencies+work__read_project_blockers|scores,2,21557,3421,0.002057285
+A,5,2,11.901,3,WORK_VERIFIED_EVIDENCE_ONLY,22,10,9,9,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|scores,3,32484,2231,0.001326926
+A,5,3,5.447,1,WORK_INVESTIGATION_VERIFIED,21,10,10,10,scores,1,6379,1208,0.000439265
+B,5,1,24.739,7,WORK_INVESTIGATION_VERIFIED,22,10,9,9,work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read+risk__read+risk__read+risk__read|risk__read+risk__read+risk__read+risk__read|risk__read|work__read_resource|final,7,99175,6247,0.005338887
+B,5,2,5.616,1,WORK_INVESTIGATION_VERIFIED,21,10,10,10,scores,1,6391,1584,0.000503253
+B,5,3,10.735,4,WORK_VERIFIED_EVIDENCE_ONLY,22,10,9,9,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read+risk__read|scores,4,48773,2766,0.002218883
+base,5,1,26.710,6,REQUESTED_HANDOFF,22,10,9,9,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read+risk__read+risk__read+risk__read|risk__read+risk__read+risk__read+risk__read|risk__read|final,6,82397,5872,0.005699623
+base,5,2,21.715,6,WORK_INVESTIGATION_VERIFIED,22,10,9,9,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read+risk__read+risk__read+risk__read|risk__read+risk__read+risk__read+risk__read|risk__read|final,6,80215,5332,0.004873325
+base,5,3,20.268,6,WORK_INVESTIGATION_VERIFIED,22,10,9,9,work__read_resource+work__read_project_tasks|work__read_project_dependencies+work__read_project_blockers|risk__read+risk__read+risk__read+risk__read|risk__read+risk__read+risk__read+risk__read|risk__read|final,6,82044,5797,0.004931418
