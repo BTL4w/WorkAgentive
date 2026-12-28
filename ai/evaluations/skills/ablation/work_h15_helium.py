@@ -44,8 +44,10 @@ def command_for(key: str) -> list[str]:
     return review_command(prepare(case), case.question)
 
 
-def review_command(review: WorkReview, question: str) -> list[str]:
-    system, data = request_for(review, question, "H15C").items
+def review_command(
+    review: WorkReview, question: str, *, arm: Literal["H15C", "H19"] = "H15C"
+) -> list[str]:
+    system, data = request_for(review, question, arm).items
     assert isinstance(system.content, str) and isinstance(data.content, str)
     return [
         "agy",
@@ -68,9 +70,11 @@ def review_case(key: str) -> dict[str, object]:
     return run_review(key, prepare(case), case.question)
 
 
-def run_review(key: str, review: WorkReview, question: str) -> dict[str, object]:
+def run_review(
+    key: str, review: WorkReview, question: str, *, arm: Literal["H15C", "H19"] = "H15C"
+) -> dict[str, object]:
     """No workspace context, model fallback, retries, or grading in this step."""
-    args = review_command(review, question)
+    args = review_command(review, question, arm=arm)
     with TemporaryDirectory() as folder:
         start = monotonic()
         result = subprocess.run(

@@ -1,4 +1,4 @@
-"""H13 through H15 review-only views of a single verified H10 Work result.
+"""Review-only views of a single verified H10 Work result.
 
 Keep trusted instructions, the retained WorkReview and its edit checks separate
 from the untrusted text sent to the reviewer. No business tools are exposed.
@@ -20,7 +20,7 @@ from work_management_ai.model_gateway.tool_contracts import (
 )
 from work_management_ai.runtime.contracts import JsonValue
 
-type Arm = Literal["A", "B", "C", "D", "H14", "H15A", "H15B", "H15C"]
+type Arm = Literal["A", "B", "C", "D", "H14", "H15A", "H15B", "H15C", "H19"]
 type View = Literal["full", "compact", "selective", "classified"]
 type Row = dict[str, JsonValue]
 
@@ -33,6 +33,7 @@ _VIEWS: dict[Arm, View] = {
     "H15A": "selective",
     "H15B": "classified",
     "H15C": "classified",
+    "H19": "classified",
 }
 
 _CONTROLS = {i: f"\\u{i:04x}" for i in (*range(32), *range(127, 160), 0x2028, 0x2029)}
@@ -122,7 +123,7 @@ def _section(tag: str, body: str) -> str:
     return f"<{tag}>\n{body}\n</{tag}>"
 
 
-def _evidence(rows: list[JsonValue], *, view: View) -> tuple[str, list[str]]:
+def _evidence(rows: list[JsonValue], *, view: View, dates_unchecked: bool) -> tuple[str, list[str]]:
     """Only join by task ID in one source. Never infer an edge from row order."""
     tasks: dict[str, Row] = {}
     risks: dict[str, Row] = {}
@@ -185,6 +186,10 @@ def _evidence(rows: list[JsonValue], *, view: View) -> tuple[str, list[str]]:
                 "Assigned": fields.get("is_assigned"),
                 "Due": fields.get("due_date"),
             }
+            if dates_unchecked:
+                if "completion_date" in fields or "completion_date_status" in fields:
+                    raise ValueError("CONFLICTING_COMPLETION_COVERAGE")
+                display["task.completion_date_status"] = "UNCHECKED"
             for name, value in fields.items():
                 if name in ("title", "status", "is_assigned", "due_date"):
                     continue
@@ -262,8 +267,9 @@ def _local_page(page: JsonValue, project: str) -> JsonValue:
     return {**page, "filters": {**filters, "project_id": "P1"}}
 
 
-def _render(review: WorkReview, question: str, payload: Row, *, view: View) -> str:
+def _render(review: WorkReview, question: str, payload: Row, *, arm: Arm) -> str:
     """Render the H7 evidence shape, refusing unsupported layouts or ambiguous joins."""
+    view = _VIEWS[arm]
     if review.schema is not WorkScoreReview or len(review.observations) != 1:
         raise ValueError("EXPECTED_SINGLE_SCORE_REVIEW")
     call_id, observation = next(iter(review.observations.items()))
@@ -281,7 +287,13 @@ def _render(review: WorkReview, question: str, payload: Row, *, view: View) -> s
             view == "full" or k in ("agent_id", "status", "stop_reason", "safe_error_code")
         ):
             origin[f"source.{k}"] = v
-    project, tables = _evidence(evidence, view=view)
+    # Move only an explicit call-wide gap. Missing fields alone say nothing about coverage.
+    dates_unchecked = (
+        arm == "H19" and coverage.get("completion_dates") == "NOT_CHECKED_DUE_DATES_ONLY"
+    )
+    if dates_unchecked:
+        coverage = {k: v for k, v in coverage.items() if k != "completion_dates"}
+    project, tables = _evidence(evidence, view=view, dates_unchecked=dates_unchecked)
     observations = {k: v for k, v in output.items() if k != "evidence"}
     pages = observations.get("read_coverage")
     if view in ("selective", "classified") and isinstance(pages, list):
@@ -322,7 +334,7 @@ def _render(review: WorkReview, question: str, payload: Row, *, view: View) -> s
 def request_for(
     review: WorkReview, question: str, arm: Arm
 ) -> ToolModelRequest[WorkScoreReview | work_h12.LineReview]:
-    """Vary only the rubric and evidence layout for the H15 comparison."""
+    """Vary only the rubric and evidence layout for review comparisons."""
     if arm not in _VIEWS:
         raise ValueError("INVALID_REVIEW_ARM")
     by_line = arm not in ("A", "D")
@@ -330,11 +342,11 @@ def request_for(
     system, user = base.items
     assert isinstance(system.content, str) and isinstance(user.content, str)
     payload = json.loads(user.content)
-    content = _render(review, question, payload, view=_VIEWS[arm])
+    content = _render(review, question, payload, arm=arm)
     if by_line:
         content = _section("draft_id", payload["draft_id"]) + "\n\n" + content
     instructions = system.content + _GUIDE
-    if arm in ("H15A", "H15C"):
+    if arm in ("H15A", "H15C", "H19"):
         instructions += _RUBRIC
     if _VIEWS[arm] == "classified":
         instructions += _PROVENANCE

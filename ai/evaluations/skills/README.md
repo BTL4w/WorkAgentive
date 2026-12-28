@@ -56,6 +56,20 @@ Chỉ lấy `structured_output` cuối cùng khi CLI báo thành công, kiểm t
 
 Nếu quyết định đúng cấu trúc nhưng bộ kiểm tra cục bộ từ chối bản sửa, lệnh ghi quyết định, mã lỗi và `answer: null` ra stdout rồi thoát với mã 1. Giữ lượt này trong mẫu số khi chấm. Không dùng nội dung đề xuất sửa làm câu trả lời.
 
+### H19 · Trạng thái ngày hoàn tất theo công việc
+
+[H19](work-h19-dates.md) dùng lại các ca H18 và hiển thị `UNCHECKED` cạnh hạn chót khi Work xác nhận chưa kiểm tra ngày hoàn tất. Kiểm tra thay đổi trên từng dòng và phát lại quyết định của cả hai cấu hình từ thư mục `ai` mà không dùng hạn mức.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h18.py tests/test_work_h19.py
+```
+
+Để đo mới một ca bằng hạn mức CLI, dùng cùng mã ca như H18. Ví dụ này kiểm tra bản nháp lấy hạn chót của Duyệt ảnh làm ngày hoàn tất.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h19 --live may-date-direct-unchecked-due
+```
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

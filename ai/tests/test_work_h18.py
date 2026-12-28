@@ -10,6 +10,7 @@ import pytest
 from evaluations.skills.ablation import work_h15_helium as helium
 from evaluations.skills.ablation import work_h17 as h17
 from evaluations.skills.ablation import work_h18 as h18
+from evaluations.skills.ablation import work_h19 as h19
 
 ROOT = Path(__file__).resolve().parents[1] / "evaluations" / "skills"
 
@@ -60,7 +61,8 @@ def test_verified_evidence_disambiguates_absence_and_unchecked(
         assert (f"| RECORDED | {actual} |" in target) == (state == "recorded")
 
 
-def test_replay_h18_including_matching_h17_controls() -> None:
+@pytest.mark.parametrize("use_h19", [False, True], ids=["H18", "H19"])
+def test_replay_evidence_grid_including_matching_controls(use_h19: bool) -> None:
     new = (ROOT / "work-h18-evidence.jsonl").read_text(encoding="utf-8").splitlines()
     grid = [json.loads(line) for line in new]
     assert [(row["trial"], row["case"]) for row in grid] == h18.schedule()
@@ -72,6 +74,17 @@ def test_replay_h18_including_matching_h17_controls() -> None:
             if original in controls:
                 grid.append({**row, "case": controls[original]})
 
+    review_case = h18.review_case
+    if use_h19:
+        review_case = h19.review_case
+        updates = (ROOT / "work-h19-dates.jsonl").read_text(encoding="utf-8").splitlines()
+        measured = [json.loads(line) for line in updates]
+        assert [(row["trial"], row["case"]) for row in measured] == h19.schedule()
+        replaced = {(row["trial"], row["case"]) for row in measured}
+        grid = [row for row in grid if (row["trial"], row["case"]) not in replaced]
+        assert len(grid) == 12
+        grid.extend(measured)
+
     expected = {(trial, key) for trial in (1, 2, 3) for key in h18.CASES}
     for row in grid:
         key = row["case"]
@@ -81,12 +94,12 @@ def test_replay_h18_including_matching_h17_controls() -> None:
         with patch("subprocess.run", return_value=response) as run:
             if row["grade"] == "failed":
                 with pytest.raises(helium.ReviewRejected) as rejection:
-                    h18.review_case(key)
+                    review_case(key)
                 result = rejection.value.record
                 assert result["error"] == row["error"]
                 assert result["answer"] is None
             else:
-                result = h18.review_case(key)
+                result = review_case(key)
             run.assert_called_once()
         for field in ("case", "model", "decision", "answer", "command_sha256"):
             assert result[field] == row[field]
