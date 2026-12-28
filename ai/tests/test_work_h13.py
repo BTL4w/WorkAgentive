@@ -70,14 +70,14 @@ def _review(rows: list[JsonValue]) -> WorkReview:
 def _body(review: WorkReview, arm: Arm, question: str = "Hỏi") -> str:
     req = request_for(review, question, arm)
     assert not req.tools and req.model_policy == "work_answer_review"
-    assert req.response_schema is (WorkScoreReview if arm == "A" else LineReview)
+    assert req.response_schema is (WorkScoreReview if arm in ("A", "D") else LineReview)
     assert [i.role for i in req.items] == ["system", "user"]
     body = req.items[-1].content
     assert isinstance(body, str)
     return body
 
 
-@pytest.mark.parametrize("arm", ["A", "B", "C"])
+@pytest.mark.parametrize("arm", ["A", "B", "C", "D"])
 def test_render_joins_by_id_retains_limits_and_never_mutates_evidence(arm: Arm) -> None:
     review = _review(_rows())
     original = review.items("Hỏi", focused=True)
@@ -92,8 +92,8 @@ def test_render_joins_by_id_retains_limits_and_never_mutates_evidence(arm: Arm) 
     assert "| D1 | T1 | T2 |" in body and "| B1 | T2 | Waiting | OPEN |" in body
     assert sections.findtext("verified_table", "").strip() == TABLE
     assert 'L02 | \nL03 | Việc "Sandbox" đã xong.' in body
-    assert ("ref-TASK-a" in body) == (arm != "C")
-    assert ("long description" in body) == (arm != "C")
+    assert ("ref-TASK-a" in body) == (arm in ("A", "B"))
+    assert ("long description" in body) == (arm in ("A", "B"))
     assert review.items("Hỏi", focused=True) == original
 
 
@@ -246,3 +246,55 @@ async def test_budgeted_line_request_preserves_assignment_and_deletes_unfounded_
     with pytest.raises(ModelInvalidOutputError, match="WORK_REVIEW_INVALID_EDIT"):
         await review_lines(gateway, review, request)
     gateway.assert_complete()
+
+
+def test_paired_schedule_covers_the_same_inputs_and_balances_positions() -> None:
+    from collections import Counter
+
+    from evaluations.skills.ablation.work_h13_cases import ARMS, CASES, schedule
+
+    trials = schedule()
+    assert len(trials) == len(set(trials)) == 16 * 4 * 3
+    assert set(trials) == {(case.key, arm, n) for case in CASES for arm in ARMS for n in (1, 2, 3)}
+    for i in range(4):
+        assert Counter(arm for _, arm, _ in trials[i::4]) == dict.fromkeys(ARMS, 12)
+
+
+def test_factorial_comparison_changes_only_evidence_and_edit_contract() -> None:
+    from evaluations.skills.ablation.work_h13_cases import ARMS, CASES, prepare
+
+    for case in CASES:
+        review = prepare(case)
+        req = {a: request_for(review, case.question, a) for a in ARMS}
+        assert req["A"].items[0] == req["D"].items[0]
+        assert req["B"].items[0] == req["C"].items[0]
+        body = {a: _body(review, a, case.question) for a in ARMS}
+        assert body["B"].split("</draft_id>\n\n")[1] == body["A"]
+        assert body["C"].split("</draft_id>\n\n")[1] == body["D"]
+        assert body["B"].split("</draft_id>")[0] == body["C"].split("</draft_id>")[0]
+        for arm, text in body.items():
+            assert case.rubric not in text
+            root = ElementTree.fromstring("<root>" + text + "</root>")
+            assert len(root.findall("draft")) == 1
+            assert root.findtext("question", "").strip() == case.question
+            assert root.findtext("verified_table", "").strip() == review.table
+            assert ("<sources>" in text) == (arm in ("A", "B"))
+            if case.key == "quantity":
+                assert ("240 tem" in text) == (arm in ("A", "B"))
+            if case.key == "audio":
+                assert ("75 giây" in text) == (arm in ("A", "B"))
+            if case.key == "partial":
+                assert "page: 2" in text and "assigned: 2" in text
+            if case.key == "join":
+                assert "ALL_PREDECESSORS_REQUIRED" in text
+            if case.key == "scores":
+                assert review.table and all(
+                    value in review.table
+                    for value in (
+                        "| 0 |",
+                        "Đánh giá đã cũ",
+                        "Đang chờ đánh giá",
+                        "Chưa có đánh giá được lưu",
+                        "Chưa kiểm tra",
+                    )
+                )

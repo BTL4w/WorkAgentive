@@ -20,7 +20,7 @@ from work_management_ai.model_gateway.tool_contracts import (
 )
 from work_management_ai.runtime.contracts import JsonValue
 
-type Arm = Literal["A", "B", "C"]
+type Arm = Literal["A", "B", "C", "D"]
 type Row = dict[str, JsonValue]
 
 _CONTROLS = {i: f"\\u{i:04x}" for i in (*range(32), *range(127, 160), 0x2028, 0x2029)}
@@ -235,15 +235,16 @@ def _render(review: WorkReview, question: str, payload: Row, *, compact: bool) -
 def request_for(
     review: WorkReview, question: str, arm: Arm
 ) -> ToolModelRequest[WorkScoreReview | work_h12.LineReview]:
-    """A uses H10 quotes. B and C share H12 line decisions and validation."""
-    if arm not in ("A", "B", "C"):
+    """A/D use H10 quotes, B/C use H12 line decisions. C/D share compact evidence."""
+    if arm not in ("A", "B", "C", "D"):
         raise ValueError("INVALID_REVIEW_ARM")
-    base = work_h12.request_for(review, question, "H10" if arm == "A" else "B")
+    by_line = arm in ("B", "C")
+    base = work_h12.request_for(review, question, "B" if by_line else "H10")
     system, user = base.items
     assert isinstance(system.content, str) and isinstance(user.content, str)
     payload = json.loads(user.content)
-    content = _render(review, question, payload, compact=arm == "C")
-    if arm != "A":
+    content = _render(review, question, payload, compact=arm in ("C", "D"))
+    if by_line:
         content = _section("draft_id", payload["draft_id"]) + "\n\n" + content
     return ToolModelRequest(
         invocation_key=f"work-h13-{arm}",
