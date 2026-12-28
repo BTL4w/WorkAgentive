@@ -186,6 +186,10 @@ fits = measured_input <= effective_limit
 
 [So sánh H14 với H13 B và C](work-h14-review.md) trên 144 lượt mới cho kết quả B 45/48, H14 42/48 và C 33/48. H14 giữ mô tả và rút gọn mã dự án trong bộ lọc đọc trang. H14 đạt 6/6 lượt cần mô tả, giảm 32,49% token vào so với B và chỉ tăng 0,57% so với C. B vẫn dẫn về độ chính xác. Chỉ thử nghiệm ở bước rà soát, giữ nguyên mặc định.
 
+### H15. Tiêu chí rà soát và nguồn bằng chứng
+
+[So sánh 240 lượt H14 và H15](work-h15-review.md) trên 20 ca cho kết quả H14 đạt 52/60, A thêm tiêu chí đạt 53/60, B tách nguồn đạt 50/60 và C kết hợp đạt 54/60. C tăng 7,86% token vào so với H14. Cả bốn cùng đạt 10/12 lượt trên bốn ca mới, chỉ đúng 1/3 lần khi hỏi ngày hoàn tất thực tế. Giữ nguyên mặc định. Ưu tiên kiểm tra vì sao bản sửa bị cụt ở tên có ngoặc kép và cách biểu đạt dữ liệu chưa kiểm tra.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
