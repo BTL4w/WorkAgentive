@@ -107,6 +107,13 @@ a correction into an explanation or add path counts."""
 _FOCUSED_REVIEW = _review_contract(_QUOTE_TARGET) + _FOCUSED_CHECKS + " Copy quotes verbatim."
 
 
+_INLINE_DATE_CHECKS = """
+
+For actual task completion dates, due_date is only a deadline. Preserve verified status.
+If asked for a date marked UNCHECKED, explicitly say it was not checked.
+Only CHECKED_NOT_RECORDED establishes that no completion date was recorded."""
+
+
 _LEGACY_FORECAST_REVIEW = """
 
 When the user asks for scores and certainty of delay or an exact finish date,
@@ -434,6 +441,8 @@ class WorkReview:
                 if limits := self._forecast_limits():
                     payload["forecast_limits"] = dict[str, JsonValue](limits)
             payload["draft"] = {str(i): line for i, line in enumerate(text.split("\n"), 1)}
+        if inline_dates:
+            instructions += _INLINE_DATE_CHECKS
         return (
             ToolItem(
                 kind="message",

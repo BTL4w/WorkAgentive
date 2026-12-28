@@ -11,6 +11,7 @@ from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceP
 from work_management_ai.agents.orchestrator.work_review import WorkReview
 from work_management_ai.model_gateway.tool_contracts import ToolCall, ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
+from work_management_ai.tools.delegation.contracts import WorkAnswerRequest
 
 type Project = Literal["kho", "may"]
 type Row = dict[str, JsonValue]
@@ -242,6 +243,7 @@ def prepare(
     tasks: tuple[Task, ...] | None = None,
     task_page_size: int | None = None,
     more_tasks: bool = False,
+    compact_request: WorkAnswerRequest | None = None,
 ) -> WorkReview:
     project = str(_id(case.project))
     if tasks is None:
@@ -372,10 +374,13 @@ def prepare(
             )
         page("blockers", 1)
         add("BLOCKER", str(_id(project + "/blocker")), blocker)
+    arguments: Row = {"agent_id": "work_intelligence"}
+    if compact_request is not None:
+        arguments["work_request"] = compact_request.model_dump(mode="json")
     call = ToolCall(
         call_id="call-" + str(_id(case.key)),
         name="delegate_agent",
-        arguments={"agent_id": "work_intelligence"},
+        arguments=arguments,
     )
     output: Row = dict(
         status="COMPLETED",
@@ -383,10 +388,15 @@ def prepare(
         evidence=[r.model_dump(mode="json") for r in refs],
         typed_output=dict(local_date="2026-12-29", evidence=rows, read_coverage=pages),
     )
+    if compact_request is not None:
+        output["stop_reason"] = "WORK_INVESTIGATION_VERIFIED"
+        data = output["typed_output"]
+        assert isinstance(data, dict)
+        data.update(question_kind="PROGRESS", claims=[], needs_clarification=False)
     project_view = WorkEvidenceProjection(
         grounded=True, assignment_counts=True, blocker_impact=True, count_bypasses=True
     )
-    history = (
+    history: tuple[ToolItem, ...] = (
         ToolItem(kind="tool_call", call=call),
         ToolItem(
             kind="tool_result",
@@ -394,10 +404,16 @@ def prepare(
             content=project_view(call.call_id, output, tuple(refs)),
         ),
     )
+    if compact_request is not None:
+        history, dropped = project_view.reduce(history, "table")
+        if dropped:
+            raise ValueError("UNEXPECTED_EVIDENCE_LOSS")
     review = WorkReview.prepare(
         ModelFinalResponse.from_markdown(case.draft), history, score_refs=tuple(refs), locale="vi"
     )
-    if not review or not review.table:
+    if not review or review.request != compact_request:
+        raise ValueError("UNEXPECTED_REVIEW_SCOPE")
+    if (compact_request is None or compact_request.risk_scores) and not review.table:
         raise ValueError("MISSING_VERIFIED_SCORES")
     return review
 

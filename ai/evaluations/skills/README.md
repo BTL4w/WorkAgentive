@@ -92,6 +92,22 @@ Khi Work ghi rõ `NOT_CHECKED_DUE_DATES_ONLY`, bản JSON gửi Reviewer v21 đ�
 
 Bản tổng hợp gốc, quyền truy cập, giới hạn yêu cầu và phạm vi bật v21 giữ nguyên. Các test offline dùng phản hồi lập trình sẵn để kiểm tra dữ liệu gửi đi. Kết quả H20 trên Markdown chưa đo chất lượng mô hình với JSON này.
 
+## H22 — Đánh giá JSON của Reviewer v21 bằng Helium Low
+
+[H22](work-h22-review.md) đối chiếu 62 ca riêng biệt từ H19 và H20, thêm hai ca có `work_request` và bảng nén `task_table`. Mỗi ca có ba lượt cho mỗi phiên bản. Kiểm tra [quyết định đã lưu](work-h22-reviews.jsonl) từ thư mục `ai` mà không dùng hạn mức CLI.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h18.py tests/test_work_h19.py tests/test_work_h20.py tests/test_work_h22.py
+```
+
+Để đo mới một ca bằng hạn mức CLI, dùng mã H19 hoặc H20, `compact-date` hoặc `compact-forecast`. Ca `unknown-date` của H20 dùng chung mã `kho-date-direct-unchecked-due` với H19.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h22 --live kho-date-report-unchecked-due
+```
+
+Lệnh dùng hướng dẫn hiện tại và schema do `WorkReview` chọn. Chỉ dùng quyết định cuối có cấu trúc khi CLI báo thành công. Áp dụng bản sửa bằng `WorkReview.apply`. Giữ lượt bị từ chối trong mẫu số. Bước này chỉ đánh giá Reviewer trên dữ liệu giả lập.
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

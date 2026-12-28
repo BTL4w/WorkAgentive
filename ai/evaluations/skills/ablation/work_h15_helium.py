@@ -14,8 +14,10 @@ from pydantic import BaseModel, ValidationError
 from evaluations.skills.ablation.work_h12 import LineReview, apply_lines
 from evaluations.skills.ablation.work_h13 import request_for
 from evaluations.skills.ablation.work_h13_cases import H15_CASES, prepare
+from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.agents.orchestrator.work_review import WorkReview
 from work_management_ai.model_gateway.answer_text import unique_fields
+from work_management_ai.model_gateway.tool_contracts import ToolItem
 
 MODEL = "gemini-helium-low"
 CASES = {case.key: case for case in H15_CASES}
@@ -28,7 +30,7 @@ INTRO = (
 
 class _ReviewResult(BaseModel):
     status: Literal["SUCCESS"]
-    structured_output: LineReview
+    structured_output: dict[str, object]
 
 
 class ReviewRejected(ValueError):
@@ -47,7 +49,11 @@ def command_for(key: str) -> list[str]:
 def review_command(
     review: WorkReview, question: str, *, arm: Literal["H15C", "H19"] = "H15C"
 ) -> list[str]:
-    system, data = request_for(review, question, arm).items
+    return structured_command(request_for(review, question, arm).items, LineReview)
+
+
+def structured_command(items: tuple[ToolItem, ...], schema: type[BaseModel]) -> list[str]:
+    system, data = items
     assert isinstance(system.content, str) and isinstance(data.content, str)
     return [
         "agy",
@@ -57,7 +63,7 @@ def review_command(
         "--output-format",
         "json",
         "--json-schema",
-        json.dumps(LineReview.model_json_schema(), ensure_ascii=False, separators=(",", ":")),
+        json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":")),
         "--print-timeout",
         "90s",
         "-p",
@@ -75,6 +81,12 @@ def run_review(
 ) -> dict[str, object]:
     """No workspace context, model fallback, retries, or grading in this step."""
     args = review_command(review, question, arm=arm)
+    return run_decision(key, args, LineReview, lambda decision: apply_lines(review, decision))
+
+
+def run_decision[T: BaseModel](
+    key: str, args: list[str], schema: type[T], apply: Callable[[T], ModelFinalResponse]
+) -> dict[str, object]:
     with TemporaryDirectory() as folder:
         start = monotonic()
         result = subprocess.run(
@@ -90,7 +102,7 @@ def run_review(
         raise RuntimeError(f"AGY_EXIT_{result.returncode}")
     # The response text can include intermediate attempts. Only use the final object.
     payload = json.loads(result.stdout, object_pairs_hook=unique_fields)
-    decision = _ReviewResult.model_validate(payload).structured_output
+    decision = schema.model_validate(_ReviewResult.model_validate(payload).structured_output)
     record: dict[str, object] = {
         "case": key,
         "model": MODEL,
@@ -99,7 +111,7 @@ def run_review(
         "decision": decision.model_dump(mode="json"),
     }
     try:
-        answer = apply_lines(review, decision)
+        answer = apply(decision)
     except ValueError as exc:
         if not str(exc).startswith("WORK_REVIEW_"):
             raise
