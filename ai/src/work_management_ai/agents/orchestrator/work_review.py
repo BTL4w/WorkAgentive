@@ -34,8 +34,20 @@ class ScoreSection(BaseModel):
     last_line: int = Field(ge=1, strict=True)
 
 
+class ForecastSection(ScoreSection):
+    scope: Literal["USER_SCENARIO", "MIXED", "RECORDS_ONLY"] = Field(
+        description=(
+            "USER_SCENARIO for any hypothetical dates or assumptions in the question. "
+            "MIXED only if these SAME lines answer a second explicit user request. "
+            "RECORDS_ONLY includes all unrequested explanations, even unsupported claims."
+        )
+    )
+    topic: Literal["DELAY_CAUSE", "FINISH_DATE", "BOTH"]
+
+
 class WorkScoreReview(WorkAnswerReview):
     score_section: ScoreSection | None
+    forecast_section: ForecastSection | None = None
 
 
 _REVIEW_CONTRACT = """Review the draft for factual consistency with the supplied Work and Risk
@@ -87,14 +99,23 @@ _SCORE_REVIEW = (
     _FOCUSED_REVIEW
     + """
 
-STATUS: check scope even when the forecast conclusion is correct. Remove
-claims of project lateness based on overdue tasks. Unobserved milestones,
-durations or calendars are unknown. Correct assertions that they are unset
-or absent from the system to say they are missing from the available data.
+When the user asks for scores and certainty of delay or an exact finish date,
+select the whole forecast answer in forecast_section. Otherwise return null.
+Choose DELAY_CAUSE, FINISH_DATE or BOTH based on the question.
+Classify by what the USER requested, independently of errors in the draft.
+- USER_SCENARIO for a forecast under user-supplied assumptions.
+- MIXED only if another explicit request (e.g. name a route) is answered on
+  the same lines and would be lost. Preserve these answers and correct errors.
+- Default RECORDS_ONLY. Include headings, caveats and unsolicited details
+  about overdue tasks, blockers or paths. Such explanations do not make it
+  MIXED. forecast_limits replaces this entire range. Omit corrections inside it.
+Exclude assignment answers and score rows. Unobserved milestones, durations or calendars \
+are unknown, not absent.
 Risk lookup is read-only. Remove offers to run or refresh assessments.
 PATH: compare each target to blocker_exposure. In route_fractions, via includes
-the blocked task and bypass excludes it. A bypass cannot pass through any task
-whose on_every_path is true for that input. Delete unsupported route details.
+the blocked task and bypass excludes it. Check each step against direct edges.
+Use visible_project_paths.bypass_examples as verified examples, not all paths.
+Delete unsupported route details. Do not invent shortcuts.
 Correct reversed fractions together with their direction. Preserve correct
 conclusions. Do not edit style or fix typos.
 
@@ -112,8 +133,7 @@ verified_table proves no stored assessment. Preserve explicit coverage gaps."""
 )
 
 
-def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
-    """Limit a table edit to the selected table and at most its adjacent introduction."""
+def _selected_lines(text: str, section: ScoreSection) -> tuple[int, str]:
     lines = text.split("\n")
     first, last = section.first_line, section.last_line
     if not 1 <= first <= last <= len(lines):
@@ -121,7 +141,12 @@ def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
     selected = "\n".join(lines[first - 1 : last])
     if not selected.strip():
         raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
-    start = sum(len(line) + 1 for line in lines[: first - 1])
+    return sum(len(line) + 1 for line in lines[: first - 1]), selected
+
+
+def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
+    """Limit a table edit to the selected table and at most its adjacent introduction."""
+    start, selected = _selected_lines(text, section)
     # The reviewer may include earlier, independent answers in its range.
     # Only narrow the range, never extend it beyond the selected lines.
     paragraphs = selected.rstrip("\n").rsplit("\n\n", 2)
@@ -144,6 +169,38 @@ class WorkReview:
     draft: ModelFinalResponse
     observations: dict[str, JsonValue]
     table: str | None = None
+    locale: Literal["vi", "en"] = "en"
+
+    def _forecast_limits(self) -> dict[str, str]:
+        # score_table already requires one version-matched Work result. Bind
+        # these limits to that call's coverage, never to the project as a whole.
+        if self.table is None or not any(
+            isinstance(obs, dict)
+            and obs.get("agent_id") == "work_intelligence"
+            and isinstance(coverage := obs.get("work_coverage"), dict)
+            and coverage.get("completion_dates") == "NOT_CHECKED_DUE_DATES_ONLY"
+            for obs in self.observations.values()
+        ):
+            return {}
+        if self.locale == "vi":
+            cause = (
+                "Dữ liệu đã đọc chưa đủ để xác định công việc nào chắc chắn làm dự án trễ hạn. "
+                "Hạn của từng công việc và điểm rủi ro không chứng minh dự án sẽ trễ."
+            )
+            date = (
+                "Chưa thể dự báo chính xác ngày hoàn thành dự án từ các bản ghi đã đọc. "
+                "Cần xác minh thêm thời lượng còn lại của các công việc và lịch phân bổ nguồn lực."
+            )
+        else:
+            cause = (
+                "The records reviewed do not establish which task will certainly delay the "
+                "project. Task deadlines and risk scores alone cannot establish a project delay."
+            )
+            date = (
+                "The records reviewed do not establish an exact project finish date. "
+                "A forecast requires verified remaining task durations and a resource schedule."
+            )
+        return {"DELAY_CAUSE": cause, "FINISH_DATE": date, "BOTH": f"{cause}\n\n{date}"}
 
     @property
     def schema(self) -> type[WorkAnswerReview]:
@@ -188,7 +245,7 @@ class WorkReview:
         if not multi_task:
             return None
         table = score_table(observations, score_refs, locale) if score_refs else None
-        return cls(draft, observations, table)
+        return cls(draft, observations, table, locale)
 
     def items(self, question: str, *, focused: bool = False) -> tuple[ToolItem, ...]:
         text = self.draft.blocks[0].text
@@ -202,6 +259,8 @@ class WorkReview:
         if self.table is not None:
             instructions = _SCORE_REVIEW
             payload["verified_table"] = self.table
+            if limits := self._forecast_limits():
+                payload["forecast_limits"] = dict[str, JsonValue](limits)
             payload["draft"] = {str(i): line for i, line in enumerate(text.split("\n"), 1)}
         return (
             ToolItem(
@@ -214,18 +273,26 @@ class WorkReview:
 
     def apply(self, review: WorkAnswerReview) -> ModelFinalResponse:
         """Bind every edit to the original draft before applying any of them."""
-        section = review.score_section if isinstance(review, WorkScoreReview) else None
-        if not review.corrections and section is None:
-            return self.draft
         text = self.draft.blocks[0].text
         assert text is not None
         edits: list[tuple[int, int, str]] = []
-        replaced: tuple[int, int] | None = None
-        if section is not None:
+        if isinstance(review, WorkScoreReview) and review.score_section is not None:
             if self.table is None:
                 raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
-            replaced = _score_span(text, section)
-            edits.append((*replaced, self.table))
+            edits.append((*_score_span(text, review.score_section), self.table))
+            # Standalone, mixed and hypothetical answers keep ordinary review semantics.
+            forecast = review.forecast_section
+            if forecast is not None and forecast.scope == "RECORDS_ONLY":
+                limit = self._forecast_limits().get(forecast.topic)
+                start, selected = _selected_lines(text, forecast)
+                if not limit or any(
+                    line.lstrip().startswith("|") for line in selected.splitlines()
+                ):
+                    raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                edits.append((start, start + len(selected), limit))
+        elif not review.corrections:
+            return self.draft
+        sections = tuple(edits)
         for edit in review.corrections:
             start = text.find(edit.quote)
             if (
@@ -233,14 +300,14 @@ class WorkReview:
                 or not edit.quote.strip()
                 # A redundant edit must still bind, but need not invalidate a
                 # verified table replacement. Keep ordinary reviews strict.
-                or (replaced is None and edit.quote == edit.replacement)
+                or (not sections and edit.quote == edit.replacement)
                 or start < 0
             ):
                 raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
             # Repeated cells are harmless only if every occurrence is discarded.
             # Compare the outermost bounds, including overlapping matches.
             last = text.rfind(edit.quote)
-            if replaced and replaced[0] <= start and last + len(edit.quote) <= replaced[1]:
+            if any(lo <= start and last + len(edit.quote) <= hi for lo, hi, _ in sections):
                 continue
             if last != start:
                 raise ValueError("WORK_REVIEW_UNBOUND_EDIT")

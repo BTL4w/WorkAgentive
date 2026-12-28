@@ -379,8 +379,8 @@ and uncertainties. Preserve requested detail and material gaps in either case.""
 
 Use a separate task/score table. Only no_stored_assessment=true proves
 absence. Mark unchecked tasks unverified. Never offer to run new assessments.
-For questions about certainty alone, end with the missing forecast inputs.
-Skip path examples. Distinguish missing evidence from unset milestones
+For certainty alone, give a separate final paragraph on forecast limits.
+Use bypass_examples for requested routes. Distinguish missing evidence from unset milestones
 and overdue tasks from a late project."""
     elif prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """

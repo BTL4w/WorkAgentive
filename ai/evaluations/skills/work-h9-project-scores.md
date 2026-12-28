@@ -4,6 +4,8 @@
 
 **Bản E đạt 60/60 ô điểm và 5/6 câu đúng toàn bộ.** H8 E đạt 55/60 và 3/6. Cả sáu lượt H9 E đều đọc điểm theo nhóm, dùng tối đa 16 lượt công cụ Work mỗi hội thoại. Chưa đạt mục tiêu 6/6 câu đúng toàn bộ. Giữ v21 tắt mặc định.
 
+[H10](work-h10-forecast-paths.md) kiểm tra giới hạn dự báo và ví dụ đường đi vòng trên cùng dữ liệu.
+
 ## Cách Work chọn phạm vi và kiểm tra quyền
 
 Ở H8 E, cả ba lượt đọc nhóm đều đủ điểm. Ba lượt đọc từng việc thiếu tổng cộng năm kết quả. Khi Work được cấp 22 lần gọi công cụ, mười lượt đọc lẻ kèm mười lượt xác minh chỉ để lại hai lượt cho các nguồn khác.

@@ -72,6 +72,163 @@ def _sample() -> tuple[dict[str, Any], tuple[ContextReference, ...]]:
     return {"work": work}, tuple(evidence)
 
 
+@pytest.mark.asyncio
+async def test_review_binds_score_and_forecast_without_another_call() -> None:
+    draft = "Đã giao đủ.\n\nĐiểm\n\nTrễ chắc chắn.\nDự án không có dữ liệu dự báo."
+    decision: dict[str, object] = {
+        "score_section": {"first_line": 3, "last_line": 3},
+        "forecast_section": {
+            "first_line": 5,
+            "last_line": 6,
+            "scope": "RECORDS_ONLY",
+            "topic": "BOTH",
+        },
+        "corrections": [],
+    }
+    _, gateway, _, result, usage = await run_checkout(
+        1, SCORE_PROMPT_VERSION, finals=({"final": draft}, {"final": decision})
+    )
+    check = gateway.step_requests[-1]
+    assert check.response_schema is WorkScoreReview and not check.tools
+    assert isinstance(check.items[-1].content, str)
+    payload = json.loads(check.items[-1].content)
+    limits = payload["forecast_limits"]
+    assert "đã đọc" in limits["DELAY_CAUSE"] and "lịch phân bổ" in limits["FINISH_DATE"]
+    assert limits["BOTH"] == limits["DELAY_CAUSE"] + "\n\n" + limits["FINISH_DATE"]
+    expected = f"Đã giao đủ.\n\n{payload['verified_table']}\n\n{limits['BOTH']}"
+    assert result.output.blocks == (TextResponseBlock(text=expected),)
+    assert usage.root_model_requests == 4
+
+
+@pytest.mark.asyncio
+async def test_checkout_review_sees_complete_bypass_even_without_a_score_request() -> None:
+    draft = "Có một đường không qua sandbox."
+    _, gateway, _, result, _ = await run_checkout(
+        7,
+        SCORE_PROMPT_VERSION,
+        finals=({"final": draft}, {"final": {"score_section": None, "corrections": []}}),
+    )
+    item = gateway.step_requests[-1].items[-1]
+    assert isinstance(item.content, str)
+    (work,) = json.loads(item.content)["observations"].values()
+    paths = work["work_coverage"]["visible_project_paths"]
+    assert {
+        "avoids": "Kích hoạt sandbox ngân hàng",
+        "path": [
+            "Chốt quy tắc ghi nhận giao dịch",
+            "Viết bộ kiểm thử với máy chủ giả lập",
+            "Kiểm thử giao dịch QR đầu cuối",
+            "Nghiệm thu thanh toán QR",
+        ],
+    } in paths["bypass_examples"]
+    assert result.output.blocks == (TextResponseBlock(text=draft),)
+
+
+@pytest.mark.parametrize("scope", ["USER_SCENARIO", "MIXED", "standalone"])
+def test_review_preserves_assumptions_and_mixed_answers(scope: str) -> None:
+    obs, refs = _sample()
+    obs["work"]["work_coverage"]["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
+    draft = ModelFinalResponse.from_markdown("Scores\nAssuming A → B, delivery is Friday.")
+    table = score_table(obs, refs, "en")
+    review = WorkReview(draft, obs, table)
+    standalone = scope == "standalone"
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=None if standalone else dict(first_line=1, last_line=1),
+            forecast_section=dict(
+                first_line=2,
+                last_line=2,
+                scope="RECORDS_ONLY" if standalone else scope,
+                topic="BOTH",
+            ),
+            corrections=[],
+        )
+    )
+    assert review.apply(decision).blocks[0].text == (
+        f"{'Scores' if standalone else table}\nAssuming A → B, delivery is Friday."
+    )
+
+
+def test_mixed_forecast_still_allows_a_bound_path_correction() -> None:
+    obs, refs = _sample()
+    obs["work"]["work_coverage"]["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
+    draft = ModelFinalResponse.from_markdown("Scores\nNo confirmed date. Route A → C.")
+    review = WorkReview(draft, obs, score_table(obs, refs, "en"))
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=dict(first_line=1, last_line=1),
+            forecast_section=dict(first_line=2, last_line=2, scope="MIXED", topic="FINISH_DATE"),
+            corrections=[
+                dict(issue="PATH", call_id="work", quote="A → C", replacement="A → B → C")
+            ],
+        )
+    )
+    assert review.apply(decision).blocks[0].text == (
+        f"{review.table}\nNo confirmed date. Route A → B → C."
+    )
+
+
+@pytest.mark.parametrize("topic", ["DELAY_CAUSE", "FINISH_DATE", "BOTH"])
+def test_forecast_only_replaces_its_bound_lines(topic: str) -> None:
+    obs, refs = _sample()
+    obs["work"]["work_coverage"]["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
+    draft = ModelFinalResponse.from_markdown("Start\nBad\nBad\nEnd")
+    review = WorkReview(draft, obs, score_table(obs, refs, "en"))
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=dict(first_line=1, last_line=1),
+            forecast_section=dict(first_line=2, last_line=3, scope="RECORDS_ONLY", topic=topic),
+            corrections=[dict(issue="STATUS", call_id="work", quote="Bad", replacement="New")],
+        )
+    )
+    text = review.apply(decision).blocks[0].text
+    assert (
+        text
+        and text.startswith("| Task | Stored risk score |")
+        and text.endswith("\nEnd")
+        and "Bad" not in text
+    )
+    assert ("resource schedule" in text) == (topic != "DELAY_CAUSE")
+    assert ("certainly delay" in text) == (topic != "FINISH_DATE")
+
+
+@pytest.mark.parametrize(
+    "case", ["no_coverage", "no_table", "outside", "table", "missing_source", "overlap", "cross"]
+)
+def test_forecast_rejects_unbound_edits(case: str) -> None:
+    obs, refs = _sample()
+    if case != "no_coverage":
+        obs["work"]["work_coverage"]["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"
+    draft = ModelFinalResponse.from_markdown("Assigned\nBad\n| Task | Score |")
+    table = None if case == "no_table" else score_table(obs, refs, "en")
+    review = WorkReview(draft, obs, table)
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=dict(first_line=2, last_line=2)
+            if case == "overlap"
+            else dict(first_line=1, last_line=1),
+            forecast_section=dict(
+                first_line=2,
+                last_line={"table": 3, "outside": 4}.get(case, 2),
+                scope="RECORDS_ONLY",
+                topic="BOTH",
+            ),
+            corrections=[
+                dict(
+                    issue="STATUS",
+                    call_id="other" if case == "missing_source" else "work",
+                    quote="Assigned\nBad" if case == "cross" else "Bad",
+                    replacement="New",
+                )
+            ],
+        )
+    )
+    with pytest.raises(
+        ValueError, match="OVERLAPPING" if case in ("cross", "overlap") else "UNBOUND"
+    ):
+        review.apply(decision)
+
+
 @pytest.mark.parametrize(
     ("state", "scope", "score", "absent", "expected"),
     [

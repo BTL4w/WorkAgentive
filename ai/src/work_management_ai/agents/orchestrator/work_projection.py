@@ -168,6 +168,45 @@ def _blocker_exposure(
     return None
 
 
+def _bypass_examples(
+    parents: dict[str, set[str]],
+    via: dict[str, Counter[str]],
+    titles: dict[str, str],
+    statuses: dict[str, str],
+    blockers: dict[str, list[str]],
+) -> list[JsonValue]:
+    """One concrete root path per reachable target, excluding the blocked input."""
+    examples: list[JsonValue] = []
+    for source in sorted(blockers.keys() & via.keys()):
+        if statuses[source] == "DONE":
+            continue
+        routes: dict[str, tuple[str, ...]] = {}
+        # via is in topological order. Removing the input must not create new roots.
+        for node, counts in via.items():
+            if node == source:
+                continue
+            incoming = parents[node]
+            if not incoming:
+                routes[node] = (node,)
+                continue
+            prefix = min(
+                (routes[p] for p in incoming if p in routes),
+                key=lambda path: (len(path), path),
+                default=None,
+            )
+            if prefix is None:
+                continue
+            routes[node] = (*prefix, node)
+            if statuses[node] != "DONE" and 0 < counts[source] < counts[node]:
+                examples.append(
+                    {
+                        "avoids": titles[source],
+                        "path": list[JsonValue](titles[key] for key in routes[node]),
+                    }
+                )
+    return examples
+
+
 def _project_paths(
     reads: list[WorkReadCoverage],
     tasks: dict[tuple[UUID, str], tuple[str, str]],
@@ -273,6 +312,16 @@ def _project_paths(
         ):
             summary["root_paths"] = detail
             break
+    if (
+        count_bypasses
+        and blockers
+        and len(titles) == len(tasks)
+        and parents.keys() <= statuses.keys()
+        and (examples := _bypass_examples(parents, via, titles, statuses, blockers))
+        # Keep the same graph summary ceiling. Counts take priority over examples.
+        and len(json.dumps({**summary, "bypass_examples": examples}, ensure_ascii=False)) <= 4000
+    ):
+        summary["bypass_examples"] = examples
     if grounded:
         # Group labels once per source so compaction can keep the actual arrows.
         children: dict[str, set[str]] = {title: set() for title in titles.values()}

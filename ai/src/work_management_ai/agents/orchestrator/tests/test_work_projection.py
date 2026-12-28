@@ -608,6 +608,61 @@ def test_blocker_exposure_requires_an_active_scoped_observation(case: str) -> No
         assert "blocker_exposure" not in coverage
 
 
+@pytest.mark.parametrize(
+    "case", ["active", "resolved", "source_done", "target_done", "partial", "size_limit"]
+)
+def test_bypass_examples_require_visible_routes_and_space(case: str) -> None:
+    tenant, project = uuid4(), str(uuid4())
+    refs = tuple(
+        _source().model_copy(update={"organization_id": tenant, "resource_type": kind})
+        for kind in ["TASK"] * 4 + ["DEPENDENCY"] * 4 + ["BLOCKER"]
+    )
+    work = _work(*refs)
+    data = work["typed_output"]
+    rows = data["evidence"]
+    for row, name in zip(rows[:4], "ABCD", strict=True):
+        row["fields"] = dict(
+            title=name + ('"' * 100 if case == "size_limit" else ""),
+            project_id=project,
+            status="TO_DO",
+        )
+    if case == "source_done":
+        rows[1]["fields"]["status"] = "DONE"
+    if case == "target_done":
+        rows[3]["fields"]["status"] = "DONE"
+    edges = [(0, 1), (0, 2), (1, 3), (2, 3)]
+    for edge, (start, end) in zip(rows[4:8], edges, strict=True):
+        edge["fields"] = dict(
+            predecessor_task_id=rows[start]["resource_id"],
+            successor_task_id=rows[end]["resource_id"],
+        )
+    rows[8]["fields"] = dict(
+        task_id=rows[1]["resource_id"],
+        status="RESOLVED" if case == "resolved" else "OPEN",
+        archived=False,
+    )
+    data["read_coverage"] = [
+        dict(
+            tool="work.read_project_dependencies",
+            resolution="UNIQUE",
+            filters={"project_id": project, "page": 1},
+            read=4,
+            shown=4,
+            omitted=0,
+            next_page=2 if case == "partial" else None,
+        )
+    ]
+    view = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
+    coverage = cast(dict[str, Any], view("read", work, refs))["work_coverage"]
+    graph = coverage.get("visible_project_paths", {})
+    if case == "active":
+        assert graph["bypass_examples"] == [{"avoids": "B", "path": ["A", "C", "D"]}]
+    else:
+        assert "bypass_examples" not in graph
+    if case == "size_limit":
+        assert graph["root_paths"][0]["total"] == 2
+
+
 @pytest.mark.parametrize("grounded", [False, True])
 def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) -> None:
     """Compare with all paths for every nonempty subset of six forward edges."""
@@ -699,6 +754,19 @@ def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) 
             assert actual == expected
             scores = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
             scored = cast(dict[str, Any], scores("read", combined, refs + blockers))
+            examples = scored["work_coverage"]["visible_project_paths"].get("bypass_examples", [])
+            assert "bypass_examples" not in result["work_coverage"]["visible_project_paths"]
+            possible = {
+                (source, target)
+                for (source, target), (_, _, always) in expected.items()
+                if not always
+            }
+            assert len(examples) == len(possible)
+            for example in examples:
+                source, path = example["avoids"], example["path"]
+                possible.remove((source, path[-1]))
+                assert source not in path
+                assert "".join(path) in paths[path[-1]]
             impact = scored["work_coverage"]["blocker_exposure"]
             assert impact["columns"][-1] == "route_fractions"
             assert {

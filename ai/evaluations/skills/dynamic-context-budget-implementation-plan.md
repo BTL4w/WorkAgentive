@@ -162,6 +162,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H9](work-h9-project-scores.md) cho phép Work 1.7 ghi nhận yêu cầu đọc điểm ngay khi lấy danh sách công việc và giữ ngân sách xác minh nếu các lượt sau không còn tiến triển. Bản E đạt 60/60 ô điểm và 5/6 câu đúng toàn bộ. Một lượt khẳng định dự án thiếu dữ liệu dự báo khi chỉ biết phạm vi đã đọc. Mô hình vẫn có thể mô tả sai tuyến đi vòng dù tỷ lệ đúng. Giữ v21 tắt mặc định.
 
+### H10. Giới hạn dự báo và đường phụ thuộc
+
+[Đánh giá H10](work-h10-forecast-paths.md) kiểm tra việc giới hạn kết luận theo dữ liệu đã đọc và cung cấp ví dụ đường đi từ đồ thị đã xác minh. Bản D đạt 60/60 ô điểm và 6/6 câu đúng toàn bộ qua API. Khi rà soát riêng, D sửa đúng 3/3 đường đi được hỏi trực tiếp nhưng chỉ loại được 2/3 ví dụ sai tự thêm vào phần dự báo. Giữ v21 tắt mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
