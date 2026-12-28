@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSIONS,
-    FOCUSED_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSIONS,
     GROUNDED_PROMPT_VERSIONS,
 )
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
@@ -625,7 +625,7 @@ class WorkEvidenceProjection:
     def for_prompt(cls, version: str) -> "WorkEvidenceProjection":
         return cls(
             grounded=version in GROUNDED_PROMPT_VERSIONS,
-            assignment_counts=version == FOCUSED_PROMPT_VERSION,
+            assignment_counts=version in FOCUSED_PROMPT_VERSIONS,
             blocker_impact=version in CONCISE_PROMPT_VERSIONS,
         )
 

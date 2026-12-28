@@ -4,6 +4,8 @@
 
 **Giữ v20 tắt mặc định.** Cấu hình E đạt 5/6 câu đúng toàn bộ và đạt 4/6 khi chạy lại, so với 2/6 ở H6. Chưa đạt mục tiêu 6/6. Cả 12 lượt đều trả lời được và xác nhận đúng việc phân công. Sáu lượt có điểm đều trả đủ mười điểm. Chỉ 4/6 lượt có đánh giá cũ nhận diện đúng cả mười bản ghi. Hai lần hệ thống nhầm chưa kiểm tra với chưa có đánh giá. Lượt còn lại suy diễn nguyên nhân trễ.
 
+[H8](work-h8-risk-scores.md) thử lại hai bản nháp nhầm trạng thái và bổ sung đối chứng điểm 0 cùng câu hỏi về đường phụ thuộc.
+
 ## Tiêu chí
 
 Dùng lại câu hỏi ca 5 của [T9](work-t9-release.md), hội thoại demo `2c7bb600`.

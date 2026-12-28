@@ -21,10 +21,11 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
-    FOCUSED_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSIONS,
     INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
     REVIEW_PROMPT_VERSIONS,
+    SCORE_PROMPT_VERSION,
     WORK_PROJECTION_VERSIONS,
     build_conversation_prompt,
     specialist_overview,
@@ -1319,7 +1320,7 @@ class _GraphHandlers:
             invocation_key=request.invocation_key,
             items=request.items,
             tools=(),
-            response_schema=WorkAnswerReview,
+            response_schema=review.schema,
             timeout_seconds=request.timeout_seconds,
             max_output_tokens=request.max_output_tokens,
             # Review needs output space for a structured decision, even when
@@ -1330,7 +1331,7 @@ class _GraphHandlers:
         if result.tool_calls or result.final is None:
             raise ModelInvalidOutputError("WORK_REVIEW_INVALID_DECISION", usage=result.usage)
         try:
-            decision = WorkAnswerReview.model_validate(result.final)
+            decision = review.schema.model_validate(result.final)
             final = review.apply(decision)
         except (ValueError, ModelInvalidOutputError):
             raise ModelInvalidOutputError("WORK_REVIEW_INVALID_EDIT", usage=result.usage) from None
@@ -1971,7 +1972,16 @@ class _GraphHandlers:
                 self._orch.prompt_version in REVIEW_PROMPT_VERSIONS
                 and self._run.review is None
                 and self._run.investigation_refs
-                and (review := WorkReview.prepare(candidate, self._run.step_items))
+                and (
+                    review := WorkReview.prepare(
+                        candidate,
+                        self._run.step_items,
+                        score_refs=self._run.history_evidence
+                        if self._orch.prompt_version == SCORE_PROMPT_VERSION
+                        else (),
+                        locale=self._run.value.locale,
+                    )
+                )
             ):
                 # Check only the visible evidence. Re-enter the same budgeted dispatch
                 # and revalidate access again before publishing the reviewed answer.
@@ -1982,10 +1992,10 @@ class _GraphHandlers:
                 self._run.parallel_reads = ()
                 self._run.step_items = review.items(
                     self._run.value.message,
-                    focused=self._orch.prompt_version == FOCUSED_PROMPT_VERSION,
+                    focused=self._orch.prompt_version in FOCUSED_PROMPT_VERSIONS,
                 )
                 # The Markdown counter profile does not cover native structured output.
-                schema_bytes = len(json.dumps(WorkAnswerReview.model_json_schema()).encode())
+                schema_bytes = len(json.dumps(review.schema.model_json_schema()).encode())
                 size = model_history_bytes(self._run.step_items)
                 self._run.request_bytes = size + schema_bytes + _REQUEST_FRAMING_BYTES
                 if (

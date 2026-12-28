@@ -452,10 +452,12 @@ async def _interrupt_work(
     return child
 
 
-@pytest.mark.parametrize("profile", ["historical", "grounded", "concise", "review", "focused"])
+@pytest.mark.parametrize(
+    "profile", ["historical", "grounded", "concise", "review", "focused", "score"]
+)
 @pytest.mark.parametrize("case", ["compact", "revoked"])
 async def test_work_release_recovery_across_rollback(
-    profile: Literal["historical", "grounded", "concise", "review", "focused"],
+    profile: Literal["historical", "grounded", "concise", "review", "focused", "score"],
     case: RecoveryCase,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
@@ -466,7 +468,7 @@ async def test_work_release_recovery_across_rollback(
         record_property,
         restart=case,
         investigation=True,
-        trial=profile in ("grounded", "concise", "review", "focused"),
+        trial=profile in ("grounded", "concise", "review", "focused", "score"),
         profile=profile,
     )
 
@@ -477,7 +479,8 @@ async def _run_work_result(
     record_property: Callable[[str, object], None],
     *,
     restart: RecoveryCase | None = None,
-    profile: Literal["historical", "grounded", "concise", "review", "focused"] | None = None,
+    profile: Literal["historical", "grounded", "concise", "review", "focused", "score"]
+    | None = None,
     investigation: bool = False,
     trial: bool = False,
     clarification: bool = False,
@@ -521,6 +524,7 @@ async def _run_work_result(
         orchestrator_grounded_organizations=(organization_id,) if profile == "grounded" else (),
         orchestrator_concise_organizations=(organization_id,) if profile == "concise" else (),
         orchestrator_review_organizations=(organization_id,) if profile == "review" else (),
+        orchestrator_score_organizations=(organization_id,) if profile == "score" else (),
         orchestrator_focused_organizations=(organization_id,) if profile == "focused" else (),
     )
     engine = create_database_engine(settings)
@@ -530,8 +534,8 @@ async def _run_work_result(
         transactions = PostgreSQLAssistantTransactionFactory(sessions)
         actors = CurrentActorService(SqlAlchemyAuthTransactionFactory(sessions))
         artifacts = build_candidate_artifacts()
-        reviewed = profile in ("review", "focused")
-        grounded = profile in ("grounded", "concise", "review", "focused")
+        reviewed = profile in ("review", "focused", "score")
+        grounded = profile in ("grounded", "concise", "review", "focused", "score")
         release = WORK_GOAL_RELEASE if clarification or grounded else WORK_AUTO_RELEASE
         admission = DriverAdmission(settings, artifacts, demo_release_id=release if trial else None)
         if profile == "historical":
@@ -771,6 +775,7 @@ async def _run_work_result(
                         "orchestrator_concise_organizations": (),
                         "orchestrator_review_organizations": (),
                         "orchestrator_focused_organizations": (),
+                        "orchestrator_score_organizations": (),
                     }
                 ),
                 artifacts,
@@ -811,6 +816,7 @@ async def _run_work_result(
                 )
                 expected_version = {
                     "focused": "v20",
+                    "score": "v21",
                     "review": "v19",
                     "concise": "v18",
                     "grounded": "v17",

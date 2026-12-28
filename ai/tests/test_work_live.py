@@ -1552,8 +1552,13 @@ async def test_goal_reads_compact_final_evidence_once(overflow: str) -> None:
         assert len(output.evidence) == 2
         assert any(page.omitted for page in output.read_coverage)
     (row,) = (r for r in output.evidence if r.resource_type == "RISK_CONTEXT")
-    assert row.fields["limitations"] == ["stale"]
-    assert set(row.fields) == {"score", "state", "scope", "limitations"}
+    assert row.fields == {
+        "score": None,
+        "state": "UNAVAILABLE",
+        "scope": "MANAGER",
+        "limitations": ["stale"],
+        "no_stored_assessment": True,
+    }
     assert "facts" in loop.evidence[row.evidence_id].fields
 
 
@@ -1967,6 +1972,7 @@ def test_work_brief_projection_never_resolves_ambiguous_or_unrelated_ids() -> No
 async def test_visible_task_risk_coverage_under_live_budget(
     failed_read: bool, complete: bool
 ) -> None:
+    from work_management_ai.agents.orchestrator.work_scores import score_table
     from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
 
     loop, reads = checkout(resource="agent.v1_7.yaml")
@@ -1993,6 +1999,8 @@ async def test_visible_task_risk_coverage_under_live_budget(
 
     def apply_state(index: int, row: dict[str, Any]) -> None:
         state = ("READY", "STALE", "PENDING", "UNAVAILABLE", "READY")[index % 5]
+        if index == 8 and "risk_assessment_id" in row:
+            row["risk_assessment_id"] = str(uuid4())
         # Stale and unauthorized scores must not cross the Work boundary.
         row.update(
             state=state,
@@ -2044,6 +2052,14 @@ async def test_visible_task_risk_coverage_under_live_budget(
         for r in rows
         if r["resource_type"] == "RISK_CONTEXT" and r["fields"]["score"] is not None
     } == {ids[0]: "0"}
+    assert {r["resource_id"] for r in rows if r["fields"].get("no_stored_assessment") is True} == {
+        ids[3]
+    }
+    table = score_table({"work": view}, result.evidence, "en")
+    assert table and table.count("No stored assessment") == 1
+    assert table.count("Score restricted") == 1
+    assert table.count("Not checked") == (2 if failed_read else 0)
+    assert table.count("| 0 |") == 1
 
 
 def all_task_risks() -> dict[str, object]:

@@ -417,6 +417,7 @@ class WorkInvestigation:
         self.unproductive = 0
         self.policy = manifest.runtime.work_reads
         self.risk_checks = risk_checks
+        self._missing_assessments: set[str] = set()
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         self.max_steps = min(handoff.budget.max_model_attempts, handoff.budget.max_iterations)
@@ -2175,6 +2176,15 @@ class WorkInvestigation:
             ):
                 raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
 
+            # Only the full, reauthorized manager read distinguishes a missing
+            # assessment from an unavailable one. Batch snapshots omit its ID.
+            if (
+                current.fields["scope"] == "MANAGER"
+                and current.fields["state"] == "UNAVAILABLE"
+                and result.typed_output["risk_assessment_id"] is None
+            ):
+                self._missing_assessments.add(item.evidence_id)
+
     def _risk_request(self, item: EvidenceItem) -> ToolExecutionRequest:
         receipt = str(uuid5(self.run_id, f"revalidate:{item.evidence_id}"))
         return ToolExecutionRequest(
@@ -2413,8 +2423,17 @@ class WorkInvestigation:
         requested: RequestedHandoff | None = None,
     ) -> GoalDirectedAgentResult:
         if self.live and status is AgentRunStatus.COMPLETED and output.evidence:
+            evidence = tuple(
+                item.model_copy(update={"fields": {**item.fields, "no_stored_assessment": True}})
+                if item.evidence_id in self._missing_assessments
+                else item
+                for item in output.evidence
+            )
             output = output.model_copy(
-                update={"local_date": datetime.now(ZoneInfo(self.handoff.timezone)).date()}
+                update={
+                    "local_date": datetime.now(ZoneInfo(self.handoff.timezone)).date(),
+                    "evidence": evidence,
+                }
             )
         if self.pages and status is not AgentRunStatus.FAILED:
             coverage = self.coverage({item.evidence_id for item in output.evidence})

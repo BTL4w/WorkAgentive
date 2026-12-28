@@ -18,7 +18,9 @@ GROUNDED_PROMPT_VERSION = "orchestrator-tool-loop.v17"
 CONCISE_PROMPT_VERSION = "orchestrator-tool-loop.v18"
 REVIEW_PROMPT_VERSION = "orchestrator-tool-loop.v19"
 FOCUSED_PROMPT_VERSION = "orchestrator-tool-loop.v20"
-REVIEW_PROMPT_VERSIONS = frozenset((REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION))
+SCORE_PROMPT_VERSION = "orchestrator-tool-loop.v21"
+FOCUSED_PROMPT_VERSIONS = frozenset((FOCUSED_PROMPT_VERSION, SCORE_PROMPT_VERSION))
+REVIEW_PROMPT_VERSIONS = frozenset((REVIEW_PROMPT_VERSION, *FOCUSED_PROMPT_VERSIONS))
 CONCISE_PROMPT_VERSIONS = frozenset((CONCISE_PROMPT_VERSION, *REVIEW_PROMPT_VERSIONS))
 GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, *CONCISE_PROMPT_VERSIONS))
 WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, *GROUNDED_PROMPT_VERSIONS))
@@ -230,7 +232,7 @@ def build_conversation_prompt(
                 f"Shared tool calls left: {remaining.total_tool_calls}. "
                 f"Handoffs left: {remaining.handoffs}."
             )
-    if prompt_version == FOCUSED_PROMPT_VERSION:
+    if prompt_version in FOCUSED_PROMPT_VERSIONS:
         rules += f"\n{_FOCUSED_WORK_RULES}"
     elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
@@ -285,7 +287,7 @@ earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass
 the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
-    if prompt_version in GROUNDED_PROMPT_VERSIONS and prompt_version != FOCUSED_PROMPT_VERSION:
+    if prompt_version in GROUNDED_PROMPT_VERSIONS and prompt_version not in FOCUSED_PROMPT_VERSIONS:
         rules += """
 
 For per-task scores, reconcile visible_task_risk with each task. For unchecked
@@ -355,7 +357,7 @@ in business language without internal field names, codes or IDs."""
             + "\n".join(entries)
         )
 
-    if prompt_version == FOCUSED_PROMPT_VERSION:
+    if prompt_version in FOCUSED_PROMPT_VERSIONS:
         system += """
 
 ## Final answer
@@ -365,6 +367,13 @@ If a forecast or attribution cannot be established, state why and stop there.
 Omit speculative alternatives, dependency analysis and advice unless requested.
 For analysis or reports, explain the decision, supporting facts, tradeoffs
 and uncertainties. Preserve requested detail and material gaps in either case."""
+        if prompt_version == SCORE_PROMPT_VERSION:
+            system += """
+
+Keep requested per-task stored scores in one separate section with a task/score
+table. State other findings separately. Only no_stored_assessment=true proves
+no stored assessment in a Work row. Unavailable or restricted results cannot
+establish absence. Leave unchecked tasks explicitly unverified in every row."""
     elif prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """
 

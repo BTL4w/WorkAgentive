@@ -173,7 +173,7 @@ _COMPACT_FIELDS = {
     "DEPENDENCY": {"predecessor_task_id", "successor_task_id"},
     "BLOCKER": {"task_id", "status", "severity"},
     "ACCEPTANCE_CRITERION": {"task_id", "status"},
-    "RISK_CONTEXT": {"state", "score", "scope", "limitations"},
+    "RISK_CONTEXT": {"state", "score", "scope", "limitations", "no_stored_assessment"},
 }
 
 
