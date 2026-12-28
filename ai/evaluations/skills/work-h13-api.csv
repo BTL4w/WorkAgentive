@@ -1,0 +1,10 @@
+arm,state,trial,run,stop,work_tools,grouped_tasks,verified,returned,work_calls,reviews,http,receipts,input,output,cached,elapsed_s,known_usd,http_429,http_400,matched,grade,sample,review_input,review_output,review_cached,review_usd,h10_review_input,h10_review_output,h10_review_cached,h10_review_usd,h10_review_429,h10_grade,same_answer
+H13C,ready,1,c5363e36,BUDGET_EXHAUSTED,17,10,10,10,5,0,8,7,75787,5224,33792,130,0.001970556,1,0,0,failed,setup,,,,,,,,,,,
+H13C,ready,2,a8a77028,BUDGET_EXHAUSTED,13,10,10,10,3,0,6,6,50186,3813,28800,107,0.001327420,0,0,0,failed,setup,,,,,,,,,,,
+H13C,ready,3,5aa61d00,ANSWERED,15,10,10,10,3,1,7,7,72313,8120,34304,174,0.002189652,0,0,10,pass,primary,7354,344,1664,0.000178152,14075,120,1664,0.000290172,0,pass,1
+H13C,ready,4,6b4b4138,ANSWERED,13,10,10,10,3,1,7,7,53369,3945,23552,137,0.001414776,0,0,10,pass,primary,4011,143,1664,0.000091192,8328,120,1664,0.000175232,1,pass,1
+H13C,ready,5,2140a7c8,ANSWERED,15,10,10,10,3,1,7,7,69184,4992,35456,108,0.001811968,0,0,10,pass,primary,6428,145,1664,0.000139732,12295,120,1664,0.000254572,0,pass,1
+H13C,stale,1,7d5f9abb,BUDGET_EXHAUSTED,16,10,10,10,3,0,6,6,64233,4905,35456,69,0.001704248,0,0,0,failed,setup,,,,,,,,,,,
+H13C,stale,2,7f029555,ANSWERED,16,10,10,10,5,1,9,8,88568,10019,35456,141,0.002702348,1,0,10,pass,primary,6658,485,1664,0.000178332,12489,200,1664,0.000266452,0,pass,1
+H13C,stale,3,a19b6afc,ANSWERED,13,10,10,10,4,1,8,7,54041,3074,36864,78,0.001314492,1,0,10,partial,primary,4324,132,1664,0.000096352,8515,120,1536,0.000179228,1,pass,0
+H13C,stale,4,68b912f9,ANSWERED,16,10,10,10,4,1,8,8,87612,7635,39936,119,0.002435868,0,0,10,pass,primary,6527,320,1664,0.000159212,12391,120,1536,0.000256748,0,pass,1

@@ -176,6 +176,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H12](work-h12-review.md) gồm 108 lượt rà soát riêng. Trên 12 bản nháp chính, H10 D và A đạt 10/12, B đạt 11/12, C đạt 12/12. A tách bản nháp khỏi JSON vẫn gặp lỗi trích dẫn. B sửa theo số dòng có thể làm mất thông tin cần trả lời. C nén bằng chứng, đạt 5/6 qua API với một lỗi trước bước rà soát. Trên năm bản nháp mới, C giảm 10,98% token vào ở bước rà soát so với H10 D, tương đương khoảng 1,55% trên sáu hội thoại nếu giữ nguyên các bước khác. Giữ các biến thể trong bộ đánh giá và v21 tắt mặc định.
 
+### H13. Dùng thẻ, bảng và dòng đánh số khi rà soát
+
+[Đánh giá H13](work-h13-review.md) so sánh năm nhóm trên 150 lượt rà soát. A đạt 12/12 câu đúng trên mẫu chính và 4/6 khi lặp lại các bản nháp từng gặp lỗi. B đạt 10/12 và 6/6. C lược bớt trường, đạt 10/12 và 4/6. Sáu hội thoại C qua API trả đúng cả 60 ô điểm hoặc trạng thái và 5/6 câu đúng toàn bộ. Trên cùng sáu bản nháp mới, C giảm 48,16% token vào ở bước rà soát so với H10 D, tương đương 7,16% toàn luồng nếu giữ nguyên các bước khác. Còn lỗi chọn vùng dự báo mà không chọn vùng điểm. Giữ H10 D làm đối chứng và v21 tắt mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
