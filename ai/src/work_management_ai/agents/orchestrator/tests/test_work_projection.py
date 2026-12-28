@@ -994,6 +994,7 @@ def test_local_task_numbers_never_join_by_title_or_across_scopes(case: str) -> N
     work["stop_reason"] = "WORK_INVESTIGATION_VERIFIED"
     data = work["typed_output"]
     data.update(question_kind="PROGRESS", claims=[], needs_clarification=False)
+    data["local_date"] = "2026-12-29"
     project = str(uuid4())
     for row in data["evidence"]:
         row["evidence_id"] = (
@@ -1017,6 +1018,20 @@ def test_local_task_numbers_never_join_by_title_or_across_scopes(case: str) -> N
             str(a.reference_id),
             str(b.reference_id),
         ]
+        from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+        from work_management_ai.agents.orchestrator.work_review import WorkReview
+
+        before = deepcopy(result)
+        review = WorkReview.prepare(ModelFinalResponse.from_markdown("Draft"), packed)
+        assert review
+        raw = review.items("Progress?", inline_dates=True)[-1].content
+        assert isinstance(raw, str)
+        observed = json.loads(raw)["observations"]["read"]["typed_output"]
+        table = observed["task_table"]
+        index = table["columns"].index("fields")
+        for cells in table["rows"]:
+            assert cells[index].pop("completion_date_status") == "UNCHECKED"
+        assert observed == visible and result == before
     else:
         assert "dependency_table" not in visible
         assert result["work_coverage"]["unverified_dependency_endpoints"] == 1

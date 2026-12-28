@@ -86,6 +86,12 @@ Nếu quyết định đúng cấu trúc nhưng bộ kiểm tra cục bộ từ 
 
 Các bảng 100 dòng là dữ liệu giả lập đưa thẳng vào bước rà soát. Một kết quả Work của ứng dụng hiện có giới hạn 64 bản ghi.
 
+## H21 — Trạng thái ngày hoàn thành trong Reviewer v21
+
+Khi Work ghi rõ `NOT_CHECKED_DUE_DATES_ONLY`, bản JSON gửi Reviewer v21 đặt `completion_date_status: UNCHECKED` cạnh `due_date` trên từng công việc có trường dữ liệu, kể cả trong `task_table`. Hạn chót không xác nhận ngày hoàn thành. Nếu có dòng tham chiếu thiếu trường, bản gửi vẫn giữ cảnh báo chung. Dữ liệu mâu thuẫn dẫn đến `CONTEXT_UNAVAILABLE`.
+
+Bản tổng hợp gốc, quyền truy cập, giới hạn yêu cầu và phạm vi bật v21 giữ nguyên. Các test offline dùng phản hồi lập trình sẵn để kiểm tra dữ liệu gửi đi. Kết quả H20 trên Markdown chưa đo chất lượng mô hình với JSON này.
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

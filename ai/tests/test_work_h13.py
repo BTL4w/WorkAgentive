@@ -195,11 +195,11 @@ async def test_real_checkout_h10_score_review_can_be_rendered_without_more_reads
     raw = original.items[-1].content
     assert isinstance(raw, str)
     q = json.loads(raw)["question"]
-    assert review.items(q, focused=True) == original.items
+    assert review.items(q, focused=True, inline_dates=True) == original.items
     for arm in ("C", "H15C"):
         body = _body(review, arm, q)
         assert "<tasks>" in body and "<draft>" in body and "Chốt quy tắc" in body
-    assert review.items(q, focused=True) == original.items
+    assert review.items(q, focused=True, inline_dates=True) == original.items
 
 
 @pytest.mark.asyncio

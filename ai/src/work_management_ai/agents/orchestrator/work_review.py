@@ -1,6 +1,7 @@
 """One bounded consistency check over the Work evidence visible during synthesis."""
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Literal
 
@@ -213,6 +214,69 @@ def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
     return start, end
 
 
+class CompletionCoverageConflict(ValueError):
+    """Task evidence contradicts the scope of the Work read."""
+
+
+def _review_observation(source: JsonValue) -> JsonValue:
+    """Place a verified call-wide gap on visible task fields only, including compact tables."""
+    if not isinstance(source, dict) or source.get("agent_id") != "work_intelligence":
+        return source
+    coverage = source.get("work_coverage")
+    if (
+        not isinstance(coverage, dict)
+        or coverage.get("completion_dates") != "NOT_CHECKED_DUE_DATES_ONLY"
+    ):
+        return source
+    data = deepcopy(source.get("typed_output"))
+    if not isinstance(data, dict):
+        return source
+
+    def annotate(fields: JsonValue) -> bool:
+        if not isinstance(fields, dict):
+            return False
+        if "completion_date" in fields or "completion_date_status" in fields:
+            raise CompletionCoverageConflict("CONFLICTING_COMPLETION_COVERAGE")
+        ordered: dict[str, JsonValue] = {}
+        for name, value in fields.items():
+            ordered[name] = value
+            if name == "due_date":
+                ordered["completion_date_status"] = "UNCHECKED"
+        ordered.setdefault("completion_date_status", "UNCHECKED")
+        fields.clear()
+        fields.update(ordered)
+        return True
+
+    annotated: list[bool] = []
+    evidence = data.get("evidence")
+    if isinstance(evidence, list):
+        for row in evidence:
+            if isinstance(row, dict) and row.get("resource_type") == "TASK":
+                annotated.append(annotate(row.get("fields")))
+    table = data.get("task_table")
+    if isinstance(table, dict):
+        columns, rows = table.get("columns"), table.get("rows")
+        if (
+            not isinstance(columns, list)
+            or columns.count("fields") != 1
+            or not isinstance(rows, list)
+        ):
+            raise CompletionCoverageConflict("INVALID_TASK_TABLE")
+        index = columns.index("fields")
+        for cells in rows:
+            if not isinstance(cells, list) or len(cells) != len(columns):
+                raise CompletionCoverageConflict("INVALID_TASK_TABLE")
+            annotated.append(annotate(cells[index]))
+
+    # A repeated row can refer to an earlier call with no fields of its own.
+    # Keep the original marker when any visible row cannot carry the hint.
+    if not any(annotated):
+        return source
+    if all(annotated):
+        coverage = {k: v for k, v in coverage.items() if k != "completion_dates"}
+    return {**source, "typed_output": data, "work_coverage": coverage}
+
+
 @dataclass(frozen=True)
 class WorkReview:
     draft: ModelFinalResponse
@@ -340,12 +404,18 @@ class WorkReview:
                 table = None
         return cls(draft, observations, table, locale, request)
 
-    def items(self, question: str, *, focused: bool = False) -> tuple[ToolItem, ...]:
+    def items(
+        self, question: str, *, focused: bool = False, inline_dates: bool = False
+    ) -> tuple[ToolItem, ...]:
         text = self.draft.blocks[0].text
         assert text is not None
         payload: dict[str, JsonValue] = {
             "question": question,
-            "observations": self.observations,
+            "observations": {
+                key: _review_observation(obs) for key, obs in self.observations.items()
+            }
+            if inline_dates
+            else self.observations,
             "draft": text,
         }
         instructions = _FOCUSED_REVIEW if focused else _INSTRUCTIONS

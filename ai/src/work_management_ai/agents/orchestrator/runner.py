@@ -42,7 +42,11 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     validate_publication_limits,
 )
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
-from work_management_ai.agents.orchestrator.work_review import WorkAnswerReview, WorkReview
+from work_management_ai.agents.orchestrator.work_review import (
+    CompletionCoverageConflict,
+    WorkAnswerReview,
+    WorkReview,
+)
 from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
@@ -1996,6 +2000,7 @@ class _GraphHandlers:
                 self._run.step_items = review.items(
                     self._run.value.message,
                     focused=self._orch.prompt_version in FOCUSED_PROMPT_VERSIONS,
+                    inline_dates=self._orch.prompt_version == SCORE_PROMPT_VERSION,
                 )
                 # The Markdown counter profile does not cover native structured output.
                 schema_bytes = len(json.dumps(review.schema.model_json_schema()).encode())
@@ -2021,6 +2026,12 @@ class _GraphHandlers:
                     for block in published.output.blocks
                 ]
             validate_publication_limits(publication["output"]["blocks"])
+        except CompletionCoverageConflict:
+            return {
+                "fallback_code": "CONTEXT_UNAVAILABLE",
+                "fallback_stop_reason": "CONTEXT_UNAVAILABLE",
+                "route": "fallback",
+            }
         except (FinalVerificationError, MarkdownLimitError) as exc:
             await self._run.abort_preview()
             if isinstance(exc, MarkdownLimitError):

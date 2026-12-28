@@ -78,6 +78,9 @@ async def test_independent_arms_reuse_the_h10_input_and_provider_contract() -> N
     original_text = original.items[-1].content
     assert isinstance(original_text, str)
     question = json.loads(original_text)["question"]
+    legacy = review.items(question, focused=True)
+    legacy_text = legacy[-1].content
+    assert isinstance(legacy_text, str)
     gateway = ChatCompletionsToolGateway(
         model_name=MODEL_1214, api_key=SecretStr("mock"), provider="openrouter"
     )
@@ -88,13 +91,13 @@ async def test_independent_arms_reuse_the_h10_input_and_provider_contract() -> N
         assert not req.tools and req.model_policy == original.model_policy
         assert gateway.input_payload(req)["tools"]
         if arm == "H10":
-            assert req.items == original.items
+            assert req.items == legacy
         if arm == "B":
             content = req.items[-1].content
             assert isinstance(content, str)
             data = json.loads(content)
-            assert len(data.pop("draft_id")) == 12 and data == json.loads(original_text)
-    assert review.items(question, focused=True) == original.items
+            assert len(data.pop("draft_id")) == 12 and data == json.loads(legacy_text)
+    assert review.items(question, focused=True, inline_dates=True) == original.items
 
 
 def test_numbered_view_preserves_quotes_and_keeps_untrusted_labels_inside_lines() -> None:

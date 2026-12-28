@@ -88,6 +88,29 @@ async def test_request_reaches_review_from_the_work_call_without_an_extra_model_
     assert isinstance(review.items[-1].content, str)
     payload = json.loads(review.items[-1].content)
     assert payload["work_request"] == request.model_dump()
+    source = next(
+        i
+        for i in synthesis.items
+        if i.kind == "tool_result"
+        and isinstance(i.content, dict)
+        and i.content.get("agent_id") == "work_intelligence"
+    )
+    work = payload["observations"][source.call_id]
+    assert "completion_dates" not in work["work_coverage"]
+    assert "NOT_CHECKED_DUE_DATES_ONLY" in str(source.content)
+    assert "completion_date_status" not in str(source.content)
+    tasks = 0
+    for row in work["typed_output"]["evidence"]:
+        fields = row["fields"]
+        if row["resource_type"] == "TASK":
+            tasks += 1
+            assert fields["completion_date_status"] == "UNCHECKED"
+            assert (
+                list(fields).index("completion_date_status") == list(fields).index("due_date") + 1
+            )
+        else:
+            assert "completion_date_status" not in fields
+    assert tasks == 10
     assert "forecast_limits" not in payload
     limit = payload["forecast_limit"]
     assert "ngày hoàn thành" in limit and "chắc chắn làm" not in limit
@@ -246,3 +269,54 @@ async def test_forecast_range_cannot_consume_the_only_assignment_answer() -> Non
     block = result.output.blocks[0]
     assert isinstance(block, TextResponseBlock)
     assert block.text.startswith("|") and block.text.endswith(answer)
+
+
+def test_inline_dates_preserve_partial_coverage_and_call_boundaries() -> None:
+    partial: dict[str, JsonValue] = {
+        "agent_id": "work_intelligence",
+        "work_coverage": {"completion_dates": "NOT_CHECKED_DUE_DATES_ONLY", "scope": "PARTIAL"},
+        "typed_output": {
+            "evidence": [
+                {"resource_type": "TASK", "fields": {"due_date": None}},
+                {"resource_type": "TASK", "same_fields_as_call": "earlier"},
+            ]
+        },
+    }
+    review = WorkReview(
+        ModelFinalResponse.from_markdown("Draft"),
+        {
+            "partial": partial,
+            "earlier": {**partial, "work_coverage": {}},
+            "risk": {**partial, "agent_id": "risk"},
+        },
+    )
+    legacy = review.items("Progress?")
+    raw = review.items("Progress?", inline_dates=True)[-1].content
+    assert isinstance(raw, str)
+    observations = json.loads(raw)["observations"]
+    rows = observations["partial"]["typed_output"]["evidence"]
+    assert rows[0]["fields"].pop("completion_date_status") == "UNCHECKED"
+    assert observations == review.observations
+    assert review.items("Progress?") == legacy
+
+
+@pytest.mark.parametrize("field", ["completion_date", "completion_date_status"])
+def test_inline_dates_reject_contradictory_task_evidence(field: str) -> None:
+    from work_management_ai.agents.orchestrator.work_review import CompletionCoverageConflict
+
+    review = WorkReview(
+        ModelFinalResponse.from_markdown("Draft"),
+        {
+            "work": {
+                "agent_id": "work_intelligence",
+                "work_coverage": {"completion_dates": "NOT_CHECKED_DUE_DATES_ONLY"},
+                "typed_output": {
+                    "evidence": [
+                        {"resource_type": "TASK", "fields": {field: "2026-12-28"}},
+                    ]
+                },
+            },
+        },
+    )
+    with pytest.raises(CompletionCoverageConflict):
+        review.items("Progress?", inline_dates=True)
