@@ -190,6 +190,18 @@ fits = measured_input <= effective_limit
 
 [So sánh 240 lượt H14 và H15](work-h15-review.md) trên 20 ca cho kết quả H14 đạt 52/60, A thêm tiêu chí đạt 53/60, B tách nguồn đạt 50/60 và C kết hợp đạt 54/60. C tăng 7,86% token vào so với H14. Cả bốn cùng đạt 10/12 lượt trên bốn ca mới, chỉ đúng 1/3 lần khi hỏi ngày hoàn tất thực tế. Giữ nguyên mặc định. Ưu tiên kiểm tra vì sao bản sửa bị cụt ở tên có ngoặc kép và cách biểu đạt dữ liệu chưa kiểm tra.
 
+### H16. Xác định nơi mất nội dung khi tên chứa dấu ngoặc kép
+
+[Đo tám lượt với ca quoted](work-h16-quoted.md) cho thấy cả năm bản sửa bị cụt đều đã thiếu nội dung trong phản hồi HTTP của OpenRouter. LangChain và gateway giữ nguyên giá trị ở 8/8 lượt. Chưa phân biệt được lỗi sinh của model với lỗi xử lý tại nhà cung cấp. Ba bản sửa cụt vẫn được áp dụng vì hợp lệ về cấu trúc. Giữ nguyên mặc định và ưu tiên đánh giá cách tham chiếu tên theo mã công việc.
+
+### H16.1. So sánh endpoint trước khi đổi hợp đồng sửa
+
+[Đối chứng 40 lượt cùng ca quoted và cấu hình H15 C](work-h16-1-providers.md) cho kết quả Wafer MXFP4 và Morph FP8 đều đạt 10/10, PrimaLabs MXFP4 đạt 2/10 và Ornn FP8 đạt 0/10 khi cần giữ đủ tên. Đối số đã bị cụt ngay trong phản hồi HTTP ở 17 lượt. Chưa thể quy lỗi cho riêng model, lượng tử hóa hay bộ phân tích. Ưu tiên kiểm tra Wafer và Morph trên bộ ca đầy đủ trước khi thay đổi mặc định.
+
+### H16.2. Rà soát độc lập trên đủ 20 ca với Helium Low
+
+[Chạy lại H15 C qua Antigravity CLI](work-h15-helium-full.md) đạt 59/60, có 19/20 ca đúng cả ba lần. DeepSeek trên PrimaLabs đã lưu đạt 54/60. Helium giữ đủ tên có ngoặc kép 3/3 lần nhưng vẫn có một lần khẳng định ngày hoàn tất chưa được ghi nhận khi chưa kiểm tra. Dùng Helium Low mặc định cho bài rà soát độc lập trên dữ liệu giả lập. Tạm hoãn đo thêm endpoint trả phí, giữ nguyên cấu hình ứng dụng. Đề xuất H17 kiểm tra khả năng phân biệt dữ liệu chưa đọc, đã xác nhận thiếu và đã có giá trị trên các ca mới.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

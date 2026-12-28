@@ -10,6 +10,22 @@ Xem [trạng thái P0](p0-results.md) và [lịch seed 17](p0-dry-run.json). M�
 
 B và C cùng dùng chính sách forced. Phép đo này chưa kiểm tra khả năng model tự chọn Skill. A giữ trần input của manifest cũ là 24.000 token. B và C có trần 508.000 token. Khi lượng bằng chứng chạm trần cũ, cần xét cả ảnh hưởng của giới hạn này khi giải thích chênh lệch với A.
 
+## Rà soát bản nháp Work độc lập trên dữ liệu giả lập
+
+Mặc định dùng [Antigravity CLI ở chế độ headless](https://antigravity.google/docs/cli/headless/) với `gemini-helium-low` cho bước này. Ưu tiên [kết quả H15 C đã lưu](work-h15-helium-full.md) khi cần đối chiếu. Từ thư mục `ai`, kiểm tra lại các quyết định đã lưu mà không gọi model.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h15_helium.py
+```
+
+Khi cần đo mới, đăng nhập `agy`, xem hạn mức bằng `agy usage` rồi chọn một ca H15. Lệnh sau dùng hạn mức cho một nhiệm vụ độc lập.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h15_helium --live quoted
+```
+
+Chỉ lấy `structured_output` cuối cùng khi CLI báo thành công, kiểm tra `LineReview` rồi áp dụng bản sửa cục bộ. Nếu có lỗi thì dừng, không tự chuyển sang API trả phí. Theo [FAQ của Google](https://antigravity.google/docs/faq/), không dùng CLI làm proxy model cho vòng lặp agent bên ngoài. Cấu hình này chỉ áp dụng cho đánh giá độc lập, giữ nguyên cách ứng dụng gọi model và quy trình P0 bên dưới.
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.
