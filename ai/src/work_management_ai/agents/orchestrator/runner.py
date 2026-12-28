@@ -1321,7 +1321,9 @@ class _GraphHandlers:
             response_schema=WorkAnswerReview,
             timeout_seconds=request.timeout_seconds,
             max_output_tokens=request.max_output_tokens,
-            model_policy=request.model_policy,
+            # Review needs output space for a structured decision, even when
+            # the preceding investigation opted into reasoning for tool calls.
+            model_policy="work_answer_review",
         )
         result = await self._orch.gateway.generate_step(check)
         if result.tool_calls or result.final is None:

@@ -19,7 +19,9 @@ from work_management_ai.agents.orchestrator.work_review import WorkAnswerReview,
 from work_management_ai.evaluation.tool_loop_harness import AllowContextAccess, make_harness
 from work_management_ai.model_gateway.answer_text import DSML_MARKER
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
-from work_management_ai.model_gateway.errors import ModelTimeoutError
+from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
+from work_management_ai.model_gateway.deepseek_counter import MODEL_1214
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelTimeoutError
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import AgentId, TextResponseBlock
 from work_management_ai.runtime.session_history import HistoryLimits, RevalidatedContext
@@ -106,6 +108,35 @@ async def test_review_corrects_only_the_bound_span(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("effort", [None, "off", "minimal", "low"])
+async def test_review_reasoning_is_independent_of_native_tool_calls(
+    effort: ReasoningEffort | None,
+) -> None:
+    orch, value, scope, lease, gateway, *_ = _harness(
+        "scores", "Chưa kiểm tra đủ điểm.", {"final": {"corrections": []}}
+    )
+    await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    gateway.assert_complete()
+    synth, review = gateway.step_requests[-2:]
+    assert synth.model_policy == "native_tool_calling"
+    assert review.model_policy == "work_answer_review"
+    assert review.max_output_tokens == synth.max_output_tokens
+    policies: dict[str, ReasoningEffort] = {"native_tool_calling": "low"}
+    if effort is not None:
+        policies["work_answer_review"] = effort
+    transport = ChatCompletionsToolGateway(
+        model_name=MODEL_1214,
+        api_key=SecretStr("test"),
+        provider="openrouter",
+        openrouter_reasoning_by_policy=policies,
+    )
+    assert transport.openrouter_payload(synth)["reasoning"] == {"effort": "low", "exclude": True}
+    assert transport.openrouter_payload(review)["reasoning"] == (
+        {"enabled": False} if effort in (None, "off") else {"effort": effort, "exclude": True}
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("version", [CONCISE_PROMPT_VERSION, REVIEW_PROMPT_VERSION])
 async def test_approved_answer_stays_intact_and_only_v19_spends_one_request(version: str) -> None:
     draft = "Chưa đủ căn cứ kết luận các việc khác đã dừng."
@@ -142,6 +173,23 @@ async def test_failed_review_never_publishes_the_draft_or_repeats_a_tool(decisio
     assert isinstance(result, PublishedResponse) and result.output.blocks[0].kind == "safe_error"
     assert all(record.kind != "turn.completed" for record in store.records)
     assert len(gateway.step_requests) == 4
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+async def test_truncated_review_charges_tokens_without_retry_or_publication() -> None:
+    error = ModelInvalidOutputError(
+        "length", usage=ModelUsage(input_tokens=10694, output_tokens=8192)
+    )
+    orch, value, scope, lease, gateway, store, *_ = _harness("scores", "Draft", error)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+    assert result.output.blocks[0].kind == "safe_error"
+    assert all(record.kind != "turn.completed" for record in store.records)
+    usage = (await orch.budget.remaining(scope)).usage
+    assert usage.output_tokens == 8192
+    assert usage.root_model_requests == len(gateway.step_requests) == 4
     gateway.assert_complete()
 
 

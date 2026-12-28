@@ -144,7 +144,11 @@ fits = measured_input <= effective_limit
 
 ### H5. Đọc điểm Risk theo nhóm
 
-[Đánh giá H5](work-h5-batch-risk.md) ghi nhận 3/3 lượt thử riêng Work xác minh đủ 10 việc trong ngân sách 22 lượt. Tổng lượt công cụ giảm từ 64 xuống 39 so với H4 A, tổng lượt model tăng từ 6 lên 7. Chưa đo lại toàn bộ luồng xuất bản.
+[Đánh giá H5](work-h5-batch-risk.md) ghi nhận 3/3 lượt thử riêng Work xác minh đủ 10 việc trong ngân sách 22 lượt. Tổng lượt công cụ giảm từ 64 xuống 39 so với H4 A, tổng lượt model tăng từ 6 lên 7.
+
+### H6. Kiểm tra câu trả lời sau H5
+
+[Đánh giá H6](work-h6-answer-review.md) tách cấu hình reasoning của bước kiểm tra. Khi tắt reasoning ở riêng bước này, cả sáu lượt ca 5 đều trả lời được và phản ánh đúng tình trạng điểm của 10 việc. Vẫn còn suy diễn sai về phụ thuộc và nguyên nhân. Giữ v19 tắt mặc định.
 
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 

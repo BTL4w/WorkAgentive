@@ -1,5 +1,7 @@
 # H3 · Đối chiếu câu trả lời với bằng chứng Work
 
+[H6](work-h6-answer-review.md) tách cấu hình reasoning của bước kiểm tra khỏi cấu hình dùng khi gọi công cụ. Hợp đồng sửa và điều kiện công bố dưới đây vẫn áp dụng.
+
 [Ca 5, 7 và 8 của v18](v18-synthesis.md) từng có kết luận vượt phạm vi điểm đã đọc, nhầm điều kiện bắt buộc với đường đi chung và quy nguyên nhân chờ cho các việc vẫn đang thực hiện. [H1](work-h1-risk-coverage.md) và [H2](work-h2-blocker-exposure.md) cải thiện dữ liệu đầu vào. Bước kiểm tra trích dẫn hiện có chỉ xác nhận danh tính nguồn. Muốn phát hiện mâu thuẫn trong câu văn còn cần đọc nghĩa của bản nháp.
 
 ## Bản thử nghiệm v19

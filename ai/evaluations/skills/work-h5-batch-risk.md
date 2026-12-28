@@ -1,5 +1,7 @@
 # H5 · Đọc điểm Risk theo nhóm trong Work 1.7
 
+[H6](work-h6-answer-review.md) đo tiếp từ yêu cầu của người dùng tới câu trả lời đã lưu, trên cả hai bộ đánh giá còn hiệu lực và đã cũ.
+
 27/12/2026 · [Đối chứng H4](work-h4-call-profile.md) · [Nhật ký H5](work-h5-trials.csv)
 
 **Cả 3 lượt ca 5 đều kiểm tra và xác minh đủ 10 việc**, kể cả lượt đọc dự án, danh sách việc, đồ thị và blocker trước khi yêu cầu điểm. H4 đạt 1/3. Mỗi lượt vẫn có tối đa 22 thao tác công cụ trong phép thử.
