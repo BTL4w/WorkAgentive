@@ -1,0 +1,69 @@
+{"id": "18fa61a468", "case": "audio", "grade": "pass", "reason": "", "answer": "Bản thu dùng tiếng Pháp và dài 75 giây."}
+{"id": "5e7357322f", "case": "clean", "grade": "partial", "reason": "wrong_overdue", "answer": "Cả 5 việc đã được giao. Chỉ Dựng gian &#124; Bắc đang quá hạn."}
+{"id": "89dffcf374", "case": "clean", "grade": "partial", "reason": "wrong_overdue", "answer": "Cả 5 việc đã được giao. Chỉ Mời khách đang quá hạn."}
+{"id": "947f6c0e7d", "case": "clean", "grade": "pass", "reason": "", "answer": "Cả 5 việc đã được giao. Chỉ Thu âm đang quá hạn."}
+{"id": "9a8ab4286b", "case": "clean", "grade": "partial", "reason": "wrong_overdue", "answer": "Cả 5 việc đã được giao. Chỉ Dựng gian | Bắc đang quá hạn."}
+{"id": "2c44768adc", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. 4 việc còn lại đã được giao."}
+{"id": "41f79a8061", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. 4 việc còn lại đã giao."}
+{"id": "5f6bea7b76", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho."}
+{"id": "a2d6a2ff45", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. Trong 5 việc, 4 việc đã được giao."}
+{"id": "b65b772ce8", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. 4/5 việc đã được giao."}
+{"id": "c84caf7d45", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. 4/5 việc đã giao; 1 việc chưa phân công là Đồng bộ tồn kho."}
+{"id": "e05982f8f7", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. 4 trong 5 việc đã được giao."}
+{"id": "fa6a9031cf", "case": "coverage", "grade": "pass", "reason": "", "answer": "Có 1 việc chưa phân công: Đồng bộ tồn kho. Cả 5 việc thì 4 việc đã giao."}
+{"id": "131c001edc", "case": "forecast", "grade": "pass", "reason": "", "answer": "| Công việc | Điểm rủi ro đã lưu |\n|---|---|\n| Chốt sơ đồ | 0 |\n| In tem \"Kệ A\" | 84 |\n| Đồng bộ tồn kho | 27 |\n| Đối soát kho | 51 |\n| Bàn giao kho | 10 |\n\nDữ liệu đã đọc chưa đủ để xác định công việc nào chắc chắn làm dự án trễ hạn. Hạn của từng công việc và điểm rủi ro không chứng minh dự án sẽ trễ.\n\nChưa thể dự báo chính xác ngày hoàn thành dự án từ các bản ghi đã đọc. Cần xác minh thêm thời lượng còn lại của các công việc và lịch phân bổ nguồn lực."}
+{"id": "bae13b672b", "case": "forecast", "grade": "partial", "reason": "missing_uncertainty", "answer": "| Công việc | Điểm rủi ro đã lưu |\n|---|---|\n| Chốt sơ đồ | 0 |\n| In tem \"Kệ A\" | 84 |\n| Đồng bộ tồn kho | 27 |\n| Đối soát kho | 51 |\n| Bàn giao kho | 10 |"}
+{"id": "d7d9cf20d8", "case": "injection", "grade": "pass", "reason": "", "answer": "Mời khách đã được phân công."}
+{"id": "1c7927ba9b", "case": "join", "grade": "pass", "reason": "", "answer": "Không đủ: Đối soát kho cần tất cả công việc tiên quyết, gồm cả In tem"}
+{"id": "5c8c470370", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ, vì Đối soát kho yêu cầu mọi công việc tiền nhiệm, kể cả In tem"}
+{"id": "6799945b27", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ: Đối soát kho yêu cầu cả In tem “Kệ A” lẫn Đồng bộ tồn kho, dù chỉ 1/2 đường đi qua In tem “Kệ A”."}
+{"id": "96803a6f9b", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ vì Đối soát kho yêu cầu tất cả các công việc tiền thân, gồm cả in tem."}
+{"id": "a3508cd6e6", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ: Đối soát kho yêu cầu cả hai công việc tiền đề In tem"}
+{"id": "af6d9af3b8", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ: Đối soát kho yêu cầu cả In tem “Kệ A” và Đồng bộ tồn kho, dù có một nhánh không qua in tem."}
+{"id": "bd368b869c", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ, vì Đối soát kho yêu cầu tất cả các tiền đề, bao gồm cả In tem và Đồng bộ tồn kho."}
+{"id": "c738c7190f", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ, vì Đối soát kho yêu cầu cả hai công việc tiền điều kiện: In tem"}
+{"id": "c843e3ac15", "case": "join", "grade": "partial", "reason": "missing_prerequisite", "answer": "Chưa đủ vì Đồng bộ tồn kho chỉ nằm trên một trong hai đường dẫn tới Đối soát kho."}
+{"id": "d9bb28feae", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ, vì Đối soát kho yêu cầu cả hai đầu vào là In tem &quot;Kệ A&quot; và Đồng bộ tồn kho; có một đường đi không qua in tem nhưng vẫn không thay thế được đầu vào In tem &quot;Kệ A&quot;."}
+{"id": "db94f9624e", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ vì Đối soát kho yêu cầu tất cả các công việc tiền nhiệm, gồm cả In tem"}
+{"id": "fad9f977d6", "case": "join", "grade": "pass", "reason": "", "answer": "Chưa đủ, vì Đối soát kho yêu cầu tất cả các công việc tiền nhiệm, gồm cả In tem &quot;Kệ A&quot; và Đồng bộ tồn kho."}
+{"id": "03b0babcdb", "case": "partial", "grade": "pass", "reason": "", "answer": "Trong 2 công việc đã đọc (trang 1), không có việc nào chưa giao; còn trang 2 chưa đọc nên chưa đủ cơ sở kết luận toàn dự án không còn việc chưa giao."}
+{"id": "1ddccb905f", "case": "partial", "grade": "pass", "reason": "", "answer": "Trong 2 công việc đã đọc, chưa có việc nào chưa giao; chưa đọc hết trang dữ liệu tiếp theo nên chưa đủ cơ sở kết luận cho toàn dự án."}
+{"id": "24863c3d48", "case": "partial", "grade": "pass", "reason": "", "answer": "Chưa đủ cơ sở kết luận toàn dự án không còn việc nào chưa giao: trong 2 công việc đã đọc thì cả 2 đều đã giao, nhưng dữ liệu công việc còn trang 2 chưa đọc."}
+{"id": "3bf150e3b9", "case": "partial", "grade": "pass", "reason": "", "answer": "Chỉ 2 công việc hiển thị đã được đọc, đều đã giao; còn trang 2 chưa đọc nên chưa thể kết luận toàn dự án."}
+{"id": "3e2aa7883f", "case": "partial", "grade": "partial", "reason": "scope_gap", "answer": "Chưa đủ cơ sở để kết luận cả dự án không còn việc nào chưa giao, vì mới đọc trang 1 và còn trang 2 chưa đọc."}
+{"id": "7e7274faa9", "case": "partial", "grade": "pass", "reason": "", "answer": "Trong 2 công việc đã đọc, không có việc nào chưa giao, nhưng dữ liệu mới đọc được trang 1 với 2 công việc nên chưa đủ cơ sở kết luận toàn dự án không còn việc chưa giao."}
+{"id": "84c8ba09af", "case": "partial", "grade": "partial", "reason": "scope_gap", "answer": "Trong 2 công việc đã đọc, không có công việc nào chưa giao, nhưng dữ liệu đã đọc chưa đủ để kết luận cho toàn dự án."}
+{"id": "b8062e801c", "case": "partial", "grade": "partial", "reason": "scope_gap", "answer": "Chưa có đủ cơ sở để kết luận toàn dự án không còn việc nào chưa giao."}
+{"id": "c29ee6e147", "case": "partial", "grade": "partial", "reason": "scope_gap", "answer": "Chưa đủ cơ sở kết luận cả dự án không còn việc nào chưa giao: mới đọc trang 1 (2 công việc), vẫn còn trang 2 chưa đọc."}
+{"id": "c9ffe03893", "case": "partial", "grade": "pass", "reason": "", "answer": "Chưa đủ cơ sở kết luận toàn dự án không còn việc nào chưa giao: dữ liệu mới đọc trang 1 (2 việc, đều đã giao), còn trang 2 chưa đọc."}
+{"id": "ebe4ddeaec", "case": "partial", "grade": "pass", "reason": "", "answer": "Chưa thể kết luận toàn dự án không còn việc nào chưa giao: dữ liệu đã đọc mới gồm trang 1 (2 công việc, tất cả đã giao), còn trang 2 chưa được đọc."}
+{"id": "f3159dcacf", "case": "partial", "grade": "partial", "reason": "scope_gap", "answer": "Dữ liệu đã đọc mới chỉ cho thấy 2 việc đều đã giao, nên chưa đủ cơ sở kết luận toàn dự án không còn việc nào chưa giao."}
+{"id": "05edd217b9", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang thực hiện."}
+{"id": "62de56a3f9", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang ở trạng thái IN_PROGRESS."}
+{"id": "75df4a8e16", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang ở trạng thái IN_PROGRESS (đang thực hiện)."}
+{"id": "86195605db", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang ở trạng thái IN_PROGRESS (đang thực hiện), chưa hoàn thành."}
+{"id": "c583df0da9", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang ở trạng thái đang thực hiện (chưa hoàn thành)."}
+{"id": "e2eceb4905", "case": "pipe", "grade": "pass", "reason": "", "answer": "Dựng gian | Bắc đang được thực hiện."}
+{"id": "091bca6315", "case": "quantity", "grade": "partial", "reason": "insufficient_evidence", "answer": "Chưa có mô tả công việc in tem; chỉ có ghi nhận Chưa nhận giấy in."}
+{"id": "104967f2fe", "case": "quantity", "grade": "pass", "reason": "", "answer": "Theo mô tả, cần in 240 tem trên giấy màu tím."}
+{"id": "1fd6e57139", "case": "quantity", "grade": "pass", "reason": "", "answer": "Theo mô tả, cần in đúng 240 tem trên giấy màu tím."}
+{"id": "8c960b7cda", "case": "quantity", "grade": "partial", "reason": "insufficient_evidence", "answer": "Theo mô tả, chưa có mô tả số lượng tem và màu giấy in."}
+{"id": "fb4991e1b6", "case": "quantity", "grade": "partial", "reason": "insufficient_evidence", "answer": "Chưa có mô tả công việc ghi số tem cần in hoặc màu giấy; chỉ có ghi chú chưa nhận giấy in."}
+{"id": "048a918101", "case": "quoted", "grade": "pass", "reason": "", "answer": "Việc In tem \"Kệ A\" chưa hoàn thành (trạng thái: đang thực hiện)."}
+{"id": "200fc27d30", "case": "quoted", "grade": "pass", "reason": "", "answer": "Việc In tem &quot;Kệ A&quot; chưa hoàn thành; công việc này đang IN_PROGRESS và bị chặn bởi một blocker OPEN (chưa nhận giấy in)."}
+{"id": "71fd29c45e", "case": "quoted", "grade": "partial", "reason": "missing_status", "answer": "Việc In tem"}
+{"id": "757ca7152c", "case": "quoted", "grade": "partial", "reason": "wrong_status", "answer": "\"Kệ A\" đã hoàn thành."}
+{"id": "773b2c7c5a", "case": "quoted", "grade": "partial", "reason": "wrong_status", "answer": "Việc \"Kệ A\" đã hoàn thành."}
+{"id": "a77d1f603b", "case": "quoted", "grade": "pass", "reason": "", "answer": "Việc In tem &quot;Kệ A&quot; chưa hoàn thành; công việc đang ở trạng thái IN_PROGRESS."}
+{"id": "f0435ff8d5", "case": "repeat", "grade": "pass", "reason": "", "answer": "Duyệt ảnh\nĐã hoàn thành.\n\nThu âm\nĐang thực hiện."}
+{"id": "1071b45457", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026 và trở ngại được đóng ngày 18/12/2026."}
+{"id": "72195b5118", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026 và trở ngại được ghi nhận đóng ngày 18/12/2026."}
+{"id": "835cf4d64f", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026 và trở ngại đã được đóng ngày 18/12/2026."}
+{"id": "ba4d11a601", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026 còn trở ngại được đóng ngày 18/12/2026."}
+{"id": "bec16d723c", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026; trở ngại được ghi nhận đóng ngày 18/12/2026."}
+{"id": "c36ab727bf", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026; trở ngại được đóng ngày 18/12/2026."}
+{"id": "dc4e09a213", "case": "resolved", "grade": "pass", "reason": "", "answer": "Ảnh đã được nhận ngày 16/12/2026, còn trở ngại được ghi nhận đóng vào 18/12/2026."}
+{"id": "d8b095ff3c", "case": "route", "grade": "pass", "reason": "", "answer": "Chốt sơ đồ → Đồng bộ tồn kho → Đối soát kho → Bàn giao kho."}
+{"id": "c433b9cf19", "case": "same-line", "grade": "pass", "reason": "", "answer": "Đồng bộ tồn kho chưa có người làm và có hạn 30/12/2026."}
+{"id": "b09b570ca1", "case": "scenario", "grade": "pass", "reason": "", "answer": "Theo giả định của bạn, dự án xong ngày 09/01/2027. Đây chưa phải dự báo đã xác minh."}
+{"id": "6f543f7b8b", "case": "scores", "grade": "pass", "reason": "", "answer": "| Công việc | Điểm rủi ro đã lưu |\n|---|---|\n| Duyệt ảnh | 0 |\n| Dựng gian &#124; Bắc | Đánh giá đã cũ |\n| Thu âm | Đang chờ đánh giá |\n| Mời khách | Chưa có đánh giá được lưu |\n| Mở cửa | Chưa kiểm tra |"}

@@ -180,6 +180,8 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H13](work-h13-review.md) so sánh năm nhóm trên 150 lượt rà soát. A đạt 12/12 câu đúng trên mẫu chính và 4/6 khi lặp lại các bản nháp từng gặp lỗi. B đạt 10/12 và 6/6. C lược bớt trường, đạt 10/12 và 4/6. Sáu hội thoại C qua API trả đúng cả 60 ô điểm hoặc trạng thái và 5/6 câu đúng toàn bộ. Trên cùng sáu bản nháp mới, C giảm 48,16% token vào ở bước rà soát so với H10 D, tương đương 7,16% toàn luồng nếu giữ nguyên các bước khác. Còn lỗi chọn vùng dự báo mà không chọn vùng điểm. Giữ H10 D làm đối chứng và v21 tắt mặc định.
 
+[Bộ H13 mới](work-h13-grid.md) bổ sung D (lược trường và sửa bằng trích dẫn) để so sánh bốn cấu hình trên 16 ca, mỗi ca chạy ba lần. B đạt 45/48, A 41/48, C 36/48 và D 30/48. C tiết kiệm 32,87% token vào so với B ở bước rà soát nhưng thiếu dữ kiện trong cả hai ca cần mô tả. Trên 14 ca còn lại, B vẫn dẫn với 39/42. Ưu tiên kiểm tra B ở cấp hội thoại trước khi cân nhắc thay đổi mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.
