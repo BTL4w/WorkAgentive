@@ -21,9 +21,10 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
     verify_final_candidate,
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    FOCUSED_PROMPT_VERSION,
     INVESTIGATION_VERSIONS,
     PROMPT_VERSION,
-    REVIEW_PROMPT_VERSION,
+    REVIEW_PROMPT_VERSIONS,
     WORK_PROJECTION_VERSIONS,
     build_conversation_prompt,
     specialist_overview,
@@ -1967,7 +1968,7 @@ class _GraphHandlers:
                 source_invocation_id=self._run.last_invocation_id,
             )
             if (
-                self._orch.prompt_version == REVIEW_PROMPT_VERSION
+                self._orch.prompt_version in REVIEW_PROMPT_VERSIONS
                 and self._run.review is None
                 and self._run.investigation_refs
                 and (review := WorkReview.prepare(candidate, self._run.step_items))
@@ -1979,7 +1980,10 @@ class _GraphHandlers:
                 self._run.review = review
                 self._run.step_tools = ()
                 self._run.parallel_reads = ()
-                self._run.step_items = review.items(self._run.value.message)
+                self._run.step_items = review.items(
+                    self._run.value.message,
+                    focused=self._orch.prompt_version == FOCUSED_PROMPT_VERSION,
+                )
                 # The Markdown counter profile does not cover native structured output.
                 schema_bytes = len(json.dumps(WorkAnswerReview.model_json_schema()).encode())
                 size = model_history_bytes(self._run.step_items)

@@ -1,5 +1,6 @@
 """Sao Mai release checks at the model boundary, independent of prose quality."""
 
+import json
 from typing import Any, cast
 
 import pytest
@@ -9,10 +10,13 @@ from fixtures.work_review_replay import Scenario, compare
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSION,
     INVESTIGATION_PROMPT_VERSION,
+    REVIEW_PROMPT_VERSION,
     build_conversation_prompt,
 )
+from work_management_ai.agents.orchestrator.work_review import WorkAnswerReview
 
 
 @pytest.mark.asyncio
@@ -128,6 +132,61 @@ def test_concise_prompt_preserves_grounding_and_repair_priority(tools: bool) -> 
     assert brief.startswith(grounded)
     assert "350 words" in brief[len(grounded) :]
     assert system(CONCISE_PROMPT_VERSION, "Fix format").endswith("Fix format")
+    focused = system(FOCUSED_PROMPT_VERSION, "Fix format")
+    assert "350 words" not in focused
+    assert "one short answer per question" in focused
+    assert focused.endswith("Fix format")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "all_ready"),
+    [*((case, False) for case in QUESTIONS), pytest.param(5, True, id="5-all-ready")],
+)
+async def test_focused_answer_preserves_work_evidence_and_one_review(
+    case: int, all_ready: bool
+) -> None:
+    finals: tuple[object, ...] = ({"final": "Bản nháp."}, {"final": {"corrections": []}})
+    _, old, _, previous, before = await run_checkout(
+        case, REVIEW_PROMPT_VERSION, all_ready=all_ready, finals=finals
+    )
+    _, new, _, current, after = await run_checkout(
+        case, FOCUSED_PROMPT_VERSION, all_ready=all_ready, finals=finals
+    )
+    assert previous.output.blocks == current.output.blocks
+    assert before.total_tool_calls == after.total_tool_calls
+    assert before.total_model_requests == after.total_model_requests
+    for baseline, trial in zip(old.step_requests, new.step_requests, strict=True):
+        assert [t.model_dump() for t in baseline.tools] == [t.model_dump() for t in trial.tools]
+        assert baseline.response_schema is trial.response_schema
+    synth, review = new.step_requests[-2:]
+    assert review.response_schema is WorkAnswerReview and not review.tools
+    assert isinstance(review.items[-1].content, str)
+    observations = json.loads(review.items[-1].content)["observations"]
+    assert observations == {
+        i.call_id: i.content
+        for i in synth.items
+        if i.kind == "tool_result"
+        and isinstance(i.content, dict)
+        and i.content.get("agent_id") in ("work_intelligence", "risk")
+    }
+    previous_review = old.step_requests[-1].items[-1].content
+    assert isinstance(previous_review, str)
+    prior = json.loads(previous_review)["observations"]
+    coverage = observations["work".ljust(48, "0")]["work_coverage"]
+    assert coverage.pop("visible_task_assignment") == {
+        "assigned": 10,
+        "unassigned": 0,
+        "unknown": 0,
+    }
+    assert observations == prior
+    assert len(str(synth.items[0].content).encode()) < len(
+        str(old.step_requests[-2].items[0].content).encode()
+    )
+    assert "Scope of Work answers" in str(synth.items[0].content)
+    assert "Scope of Work answers" not in str(old.step_requests[-2].items[0].content)
+    assert "Audit claims already in the draft" in str(review.items[0].content)
+    assert "Audit claims already in the draft" not in str(old.step_requests[-1].items[0].content)
 
 
 @pytest.mark.asyncio

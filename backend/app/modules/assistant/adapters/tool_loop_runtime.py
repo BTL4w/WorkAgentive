@@ -79,6 +79,7 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
 )
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSIONS,
     INVESTIGATION_PROMPT_VERSION,
@@ -616,7 +617,9 @@ class DriverAdmission:
                 approved_release(release_id).check_policy(actor, policy)
                 prompt = INVESTIGATION_PROMPT_VERSION
                 if release_id == WORK_GOAL_RELEASE and not self._demo_release_id:
-                    if actor.organization_id in settings.orchestrator_review_organizations:
+                    if actor.organization_id in settings.orchestrator_focused_organizations:
+                        prompt = FOCUSED_PROMPT_VERSION
+                    elif actor.organization_id in settings.orchestrator_review_organizations:
                         prompt = REVIEW_PROMPT_VERSION
                     elif actor.organization_id in settings.orchestrator_concise_organizations:
                         prompt = CONCISE_PROMPT_VERSION

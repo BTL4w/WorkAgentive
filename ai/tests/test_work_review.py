@@ -1,4 +1,4 @@
-"""Exercise the v19 consistency pass with scripted decisions, without a provider."""
+"""Exercise Work answer checks with scripted decisions, without a provider."""
 
 import json
 from typing import Any
@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSION,
     REVIEW_PROMPT_VERSION,
 )
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
@@ -57,6 +58,7 @@ def _harness(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION])
 @pytest.mark.parametrize(
     ("case", "issue", "claim", "correction"),
     [
@@ -68,12 +70,12 @@ def _harness(
     ],
 )
 async def test_review_corrects_only_the_bound_span(
-    case: str, issue: str, claim: str, correction: str
+    case: str, issue: str, claim: str, correction: str, version: str
 ) -> None:
     prefix = "## Sao Mai\n"
     draft = prefix + claim
     review = {"final": {"corrections": [_check(issue, claim, correction)]}}
-    orch, value, scope, lease, gateway, store, *_ = _harness(case, draft, review)
+    orch, value, scope, lease, gateway, store, *_ = _harness(case, draft, review, version=version)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWERED"
     block = result.output.blocks[0]
@@ -137,11 +139,13 @@ async def test_review_reasoning_is_independent_of_native_tool_calls(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [CONCISE_PROMPT_VERSION, REVIEW_PROMPT_VERSION])
-async def test_approved_answer_stays_intact_and_only_v19_spends_one_request(version: str) -> None:
+@pytest.mark.parametrize(
+    "version", [CONCISE_PROMPT_VERSION, REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION]
+)
+async def test_approved_answer_stays_intact_with_one_request_per_review(version: str) -> None:
     draft = "Chưa đủ căn cứ kết luận các việc khác đã dừng."
     reviews: tuple[object, ...] = (
-        ({"final": {"corrections": []}},) if version == REVIEW_PROMPT_VERSION else ()
+        ({"final": {"corrections": []}},) if version != CONCISE_PROMPT_VERSION else ()
     )
     orch, value, scope, lease, gateway, *_ = _harness("work", draft, *reviews, version=version)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
@@ -155,6 +159,7 @@ async def test_approved_answer_stays_intact_and_only_v19_spends_one_request(vers
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION])
 @pytest.mark.parametrize(
     "decision",
     [
@@ -167,8 +172,10 @@ async def test_approved_answer_stays_intact_and_only_v19_spends_one_request(vers
         ModelTimeoutError("timeout"),
     ],
 )
-async def test_failed_review_never_publishes_the_draft_or_repeats_a_tool(decision: object) -> None:
-    orch, value, scope, lease, gateway, store, *_ = _harness("work", "A", decision)
+async def test_failed_review_never_publishes_the_draft_or_repeats_a_tool(
+    decision: object, version: str
+) -> None:
+    orch, value, scope, lease, gateway, store, *_ = _harness("work", "A", decision, version=version)
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.blocks[0].kind == "safe_error"
     assert all(record.kind != "turn.completed" for record in store.records)
@@ -194,8 +201,13 @@ async def test_truncated_review_charges_tokens_without_retry_or_publication() ->
 
 
 @pytest.mark.asyncio
-async def test_no_remaining_review_request_does_not_publish_unchecked_markdown() -> None:
-    orch, value, scope, lease, gateway, store, *_ = _harness("work", "A", requests=3)
+@pytest.mark.parametrize("version", [REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION])
+async def test_no_remaining_review_request_does_not_publish_unchecked_markdown(
+    version: str,
+) -> None:
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", "A", requests=3, version=version
+    )
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "BUDGET_EXHAUSTED"
     assert all(record.kind != "turn.completed" for record in store.records)
@@ -204,9 +216,10 @@ async def test_no_remaining_review_request_does_not_publish_unchecked_markdown()
 
 
 @pytest.mark.asyncio
-async def test_recheck_access_after_review() -> None:
+@pytest.mark.parametrize("version", [REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION])
+async def test_recheck_access_after_review(version: str) -> None:
     orch, value, scope, lease, gateway, store, *_ = _harness(
-        "work", "A", {"final": {"corrections": []}}
+        "work", "A", {"final": {"corrections": []}}, version=version
     )
 
     class Revoked(AllowContextAccess):
@@ -262,9 +275,10 @@ async def test_oversize_review_never_silently_drops_evidence_or_the_draft() -> N
 
 
 @pytest.mark.asyncio
-async def test_v19_direct_answer_uses_no_review() -> None:
+@pytest.mark.parametrize("version", [REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION])
+async def test_direct_answer_uses_no_review(version: str) -> None:
     orch, value, scope, lease, gateway, *_ = make_harness(
-        responses=({"final": "Xin chào!"},), prompt_version=REVIEW_PROMPT_VERSION
+        responses=({"final": "Xin chào!"},), prompt_version=version
     )
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWERED"

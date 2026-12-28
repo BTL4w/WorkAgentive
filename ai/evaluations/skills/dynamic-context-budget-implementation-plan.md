@@ -150,6 +150,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H6](work-h6-answer-review.md) tách cấu hình reasoning của bước kiểm tra. Khi tắt reasoning ở riêng bước này, cả sáu lượt ca 5 đều trả lời được và phản ánh đúng tình trạng điểm của 10 việc. Vẫn còn suy diễn sai về phụ thuộc và nguyên nhân. Giữ v19 tắt mặc định.
 
+### H7. Độ chính xác của câu trả lời Work
+
+[Đánh giá H7](work-h7-answer-accuracy.md) ghi nhận 5/6 câu đúng toàn bộ ở bản E của v20 và 4/6 khi chạy lại, so với 2/6 ở H6. Cả 12 lượt đều trả được câu trả lời. Hai lượt nhầm việc chưa kiểm tra với việc chưa có đánh giá. Một lượt suy diễn nguyên nhân gây trễ. Giữ v20 tắt mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

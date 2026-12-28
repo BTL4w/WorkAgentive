@@ -8,7 +8,11 @@ from uuid import uuid4
 
 import pytest
 
-from work_management_ai.agents.orchestrator.prompts.conversation_v1 import CONCISE_PROMPT_VERSION
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+    CONCISE_PROMPT_VERSION,
+    FOCUSED_PROMPT_VERSION,
+    REVIEW_PROMPT_VERSION,
+)
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
@@ -50,6 +54,54 @@ def _work(*refs: ContextReference) -> dict[str, Any]:
             ],
         },
     }
+
+
+def test_assignment_summary_recomputed_from_explicit_flags_on_retained_tasks() -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+
+    a = _source()
+    refs = (
+        a,
+        *(_source().model_copy(update={"organization_id": a.organization_id}) for _ in range(4)),
+    )
+    output = _work(*refs)
+    output["stop_reason"] = "WORK_VERIFIED_EVIDENCE_ONLY"
+    data = output["typed_output"]
+    data.update(question_kind="EVIDENCE", claims=[])
+    for row, flag in zip(data["evidence"][:4], (True, False, 0, "true"), strict=True):
+        row["fields"]["is_assigned"] = flag
+    saved = deepcopy(output)
+    project = WorkEvidenceProjection.for_prompt(FOCUSED_PROMPT_VERSION)
+    view = project("read", output, refs)
+    assert isinstance(view, dict)
+    assert cast(dict[str, Any], view["work_coverage"])["visible_task_assignment"] == {
+        "assigned": 1,
+        "unassigned": 1,
+        "unknown": 3,
+    }
+    legacy = WorkEvidenceProjection.for_prompt(REVIEW_PROMPT_VERSION)
+    assert "visible_task_assignment" not in str(legacy("read", output, refs))
+    # Invalid scalar types are not part of the strict compactable record contract.
+    pair = _work(*refs[:2])
+    pair["stop_reason"] = output["stop_reason"]
+    pair["typed_output"] = {**data, "evidence": data["evidence"][:2]}
+    item = ToolItem(kind="tool_result", call_id="pair", content=project("pair", pair, refs[:2]))
+    reduced, dropped = project.reduce((item,), 1)
+    assert dropped == (refs[1],)
+    coverage = cast(dict[str, Any], reduced[0].content)["work_coverage"]
+    assert coverage["scope"] == "PARTIAL"
+    assert coverage["visible_task_assignment"] == {"assigned": 1, "unassigned": 0, "unknown": 0}
+    assert output == saved
+
+
+@pytest.mark.parametrize("ambiguous", ["tenant", "duplicate"])
+def test_assignment_counts_skip_ambiguous_scope(ambiguous: str) -> None:
+    a, b = _source(), _source()
+    if ambiguous == "duplicate":
+        b = a.model_copy(update={"reference_id": b.reference_id})
+    project = WorkEvidenceProjection.for_prompt(FOCUSED_PROMPT_VERSION)
+    view = project("read", _work(a, b), (a, b))
+    assert "visible_task_assignment" not in str(view)
 
 
 def test_work_replay_preserves_new_sources_and_original_records() -> None:

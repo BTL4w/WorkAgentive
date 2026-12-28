@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSIONS,
+    FOCUSED_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSIONS,
 )
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
@@ -624,10 +625,18 @@ class WorkEvidenceProjection:
     def for_prompt(cls, version: str) -> "WorkEvidenceProjection":
         return cls(
             grounded=version in GROUNDED_PROMPT_VERSIONS,
+            assignment_counts=version == FOCUSED_PROMPT_VERSION,
             blocker_impact=version in CONCISE_PROMPT_VERSIONS,
         )
 
-    def __init__(self, *, grounded: bool = False, blocker_impact: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        grounded: bool = False,
+        blocker_impact: bool = False,
+        assignment_counts: bool = False,
+    ) -> None:
+        self._assignment_counts = assignment_counts
         self._grounded = grounded
         self._blocker_impact = blocker_impact
         self._compactable: dict[str, tuple[EvidenceItem, ...]] = {}
@@ -674,6 +683,7 @@ class WorkEvidenceProjection:
             return items, ()
         fresh = WorkEvidenceProjection(
             grounded=self._grounded,
+            assignment_counts=self._assignment_counts,
             blocker_impact=self._blocker_impact and limit in (None, "table"),
         )
         omitted: list[ContextReference] = []
@@ -843,6 +853,7 @@ class WorkEvidenceProjection:
         scored = 0
         edges: list[tuple[str, str]] = []
         statuses: dict[str, str] = {}
+        assigned = unassigned = 0
         overdue = done = not_due = 0
         projected: list[JsonValue] = []
         repeated = 0
@@ -883,6 +894,9 @@ class WorkEvidenceProjection:
                     ref.resource_id,
                     ref.version,
                 ) in checked
+                if self._assignment_counts:
+                    assigned += task_fields.get("is_assigned") is True
+                    unassigned += task_fields.get("is_assigned") is False
                 status = task_fields.get("status")
                 if isinstance(status, str) and status in {"TO_DO", "IN_PROGRESS", "DONE"}:
                     statuses[str(ref.resource_id)] = status
@@ -983,6 +997,13 @@ class WorkEvidenceProjection:
                         item["has_blocker_read_in_this_call"] = (
                             str(ref.resource_id) in blocker_reads
                         )
+        # Count only the retained tasks, before shared fields are folded into coverage.
+        if self._assignment_counts and single_org and counts and len(counts) == len(task_keys):
+            summary["visible_task_assignment"] = {
+                "assigned": assigned,
+                "unassigned": unassigned,
+                "unknown": len(counts) - assigned - unassigned,
+            }
         if len(task_keys) > 1 and single_org:
             summary["visible_task_risk"] = {
                 "tasks": len(task_keys),

@@ -2,6 +2,8 @@
 
 28/12/2026 · [H5](work-h5-batch-risk.md) · [Kết quả từng lượt](work-h6-trials.csv) · [Thử riêng bước kiểm tra](work-h6-probes.csv)
 
+[H7](work-h7-answer-accuracy.md) so sánh v19 với các bản thử v20 trên cùng câu hỏi về phân công, điểm rủi ro và khả năng dự báo.
+
 **Giữ v19 tắt mặc định.** Khi tắt reasoning riêng ở bước kiểm tra, người dùng nhận được đủ 10 điểm trong cả ba lần có điểm và được báo chính xác rằng cả 10 đánh giá đã cũ trong ba lần còn lại. Chỉ 2/6 câu đạt toàn bộ tiêu chí. Lỗi chính còn lại là diễn giải sai quan hệ phụ thuộc hoặc suy đoán nguyên nhân.
 
 ## Từ dữ liệu đến câu trả lời

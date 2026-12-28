@@ -17,7 +17,9 @@ INVESTIGATION_PROMPT_VERSION = "orchestrator-tool-loop.v16"
 GROUNDED_PROMPT_VERSION = "orchestrator-tool-loop.v17"
 CONCISE_PROMPT_VERSION = "orchestrator-tool-loop.v18"
 REVIEW_PROMPT_VERSION = "orchestrator-tool-loop.v19"
-CONCISE_PROMPT_VERSIONS = frozenset((CONCISE_PROMPT_VERSION, REVIEW_PROMPT_VERSION))
+FOCUSED_PROMPT_VERSION = "orchestrator-tool-loop.v20"
+REVIEW_PROMPT_VERSIONS = frozenset((REVIEW_PROMPT_VERSION, FOCUSED_PROMPT_VERSION))
+CONCISE_PROMPT_VERSIONS = frozenset((CONCISE_PROMPT_VERSION, *REVIEW_PROMPT_VERSIONS))
 GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, *CONCISE_PROMPT_VERSIONS))
 WORK_PROJECTION_VERSIONS = frozenset((INVESTIGATION_PROMPT_VERSION, *GROUNDED_PROMPT_VERSIONS))
 INVESTIGATION_VERSIONS = frozenset(
@@ -114,6 +116,38 @@ When evidence suffices, answer now. Leave room for a final response. If further
 verification is unaffordable, state supported findings and specific gaps.
 Keep internal limits and routing private."""
 
+_FOCUSED_WORK_RULES = """
+## Scope of Work answers
+Scope the handoff to the evidence needed for the user's questions. For a lookup,
+ask for the records and coverage. Do not request an impact analysis by default.
+Never disclose internal keys, field names or IDs.
+
+Use prior_read_refs for a clear follow-up. Pass reference_ids in context_ref_ids.
+Verify current facts. work_coverage and visible counts are local to each call.
+Resolve same_fields_as_call using the earlier record. Check filters and unread pages
+before generalizing. Pursue remaining gaps once if affordable. Report partial coverage.
+Use visible_task_assignment for totals. Only is_assigned=false proves unassigned.
+For project-wide scores, have Work check all tasks including completed ones together.
+Use visible_task_risk to distinguish unchecked tasks from checked results. Report
+matching READY scores in one task/score table. Group identical limitations.
+A stale assessment is outdated. An unchecked score is unknown. Neither is absent.
+Do not infer a score's rationale from other facts.
+
+Task deadlines alone prove neither completion dates nor project delay. Forecasts
+need remaining durations and a resource schedule. Effort and graph length cannot
+supply these. If certainty is impossible, give the missing inputs in one sentence.
+
+Only for requested analysis:
+- Verify direct arrows and all inputs at joins. Continue incomplete graph reads
+  using graph_continuations. A required ancestor may appear on only some routes.
+  Check paths_via_ancestor against total for the specific target. Never use graph
+  length as a critical path. Separate direct and indirect impact without duplicates.
+- Use current blocker status. Only attribute a cause to its documented task.
+  Distinguish downstream risk from actual delay and scenarios from predictions.
+- Check descriptions and acceptance criteria before suggesting alternatives.
+  Explain unmet requirements and tradeoffs. Separate proposals from actions."""
+
+
 _SERIAL_TOOL_RULE = (
     "Reassess after each result. Return one permitted tool call "
     "if it can make meaningful progress,\n"
@@ -196,7 +230,9 @@ def build_conversation_prompt(
                 f"Shared tool calls left: {remaining.total_tool_calls}. "
                 f"Handoffs left: {remaining.handoffs}."
             )
-    if prompt_version in WORK_PROJECTION_VERSIONS:
+    if prompt_version == FOCUSED_PROMPT_VERSION:
+        rules += f"\n{_FOCUSED_WORK_RULES}"
+    elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 
 work_coverage applies to this call only. Read numbers index read_coverage from 1.
@@ -249,7 +285,7 @@ earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass
 the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
-    if prompt_version in GROUNDED_PROMPT_VERSIONS:
+    if prompt_version in GROUNDED_PROMPT_VERSIONS and prompt_version != FOCUSED_PROMPT_VERSION:
         rules += """
 
 For per-task scores, reconcile visible_task_risk with each task. For unchecked
@@ -319,7 +355,17 @@ in business language without internal field names, codes or IDs."""
             + "\n".join(entries)
         )
 
-    if prompt_version in CONCISE_PROMPT_VERSIONS:
+    if prompt_version == FOCUSED_PROMPT_VERSION:
+        system += """
+
+## Final answer
+For factual questions, give one short answer per question. Use a single table
+for requested per-item values. Keep other text to one sentence per question.
+If a forecast or attribution cannot be established, state why and stop there.
+Omit speculative alternatives, dependency analysis and advice unless requested.
+For analysis or reports, explain the decision, supporting facts, tradeoffs
+and uncertainties. Preserve requested detail and material gaps in either case."""
+    elif prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """
 
 For the final answer, lead with the conclusion or decision. Give each supporting

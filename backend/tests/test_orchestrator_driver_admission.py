@@ -781,6 +781,17 @@ def test_grounded_work_rollout_and_rollback_preserve_saved_pins(
     assert reviewed == baseline.model_copy(update={"prompt_version": "orchestrator-tool-loop.v19"})
     assert select(review, brief) == brief
     assert select(demo_settings, reviewed) == reviewed
+    focused = review.model_copy(
+        update={"orchestrator_focused_organizations": (actor.organization_id,)}
+    )
+    selected = select(focused)
+    assert selected == baseline.model_copy(update={"prompt_version": "orchestrator-tool-loop.v20"})
+    assert select(focused, reviewed) == reviewed
+    assert select(demo_settings, selected) == selected
+    assert (
+        select(focused.model_copy(update={"orchestrator_focused_organizations": (uuid4(),)}))
+        == reviewed
+    )
     assert (
         select(review.model_copy(update={"orchestrator_review_organizations": (uuid4(),)})) == brief
     )
