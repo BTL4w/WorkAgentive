@@ -236,9 +236,10 @@ def _id(value: str) -> UUID:
     return uuid5(NAMESPACE_URL, "work-h13-grid/" + value)
 
 
-def prepare(case: Case) -> WorkReview:
+def prepare(case: Case, *, tasks: tuple[Task, ...] | None = None) -> WorkReview:
     project = str(_id(case.project))
-    tasks = PROJECTS[case.project]
+    if tasks is None:
+        tasks = PROJECTS[case.project]
     partial = case.key == "partial"
     visible = tasks[:2] if partial else tasks
     ids = [str(_id(f"{project}/{i}")) for i in range(len(visible))]

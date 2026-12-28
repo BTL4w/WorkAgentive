@@ -3,6 +3,8 @@
 import argparse
 import json
 import subprocess
+from collections.abc import Callable, Collection
+from hashlib import sha256
 from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Literal
@@ -12,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from evaluations.skills.ablation.work_h12 import LineReview, apply_lines
 from evaluations.skills.ablation.work_h13 import request_for
 from evaluations.skills.ablation.work_h13_cases import H15_CASES, prepare
+from work_management_ai.agents.orchestrator.work_review import WorkReview
 from work_management_ai.model_gateway.answer_text import unique_fields
 
 MODEL = "gemini-helium-low"
@@ -28,9 +31,21 @@ class _ReviewResult(BaseModel):
     structured_output: LineReview
 
 
+class ReviewRejected(ValueError):
+    """Keep the validated decision for replay when local edit checks reject it."""
+
+    def __init__(self, code: str, record: dict[str, object]) -> None:
+        super().__init__(code)
+        self.record = {**record, "answer": None, "error": code}
+
+
 def command_for(key: str) -> list[str]:
     case = CASES[key]
-    system, data = request_for(prepare(case), case.question, "H15C").items
+    return review_command(prepare(case), case.question)
+
+
+def review_command(review: WorkReview, question: str) -> list[str]:
+    system, data = request_for(review, question, "H15C").items
     assert isinstance(system.content, str) and isinstance(data.content, str)
     return [
         "agy",
@@ -49,8 +64,13 @@ def command_for(key: str) -> list[str]:
 
 
 def review_case(key: str) -> dict[str, object]:
+    case = CASES[key]
+    return run_review(key, prepare(case), case.question)
+
+
+def run_review(key: str, review: WorkReview, question: str) -> dict[str, object]:
     """No workspace context, model fallback, retries, or grading in this step."""
-    args = command_for(key)
+    args = review_command(review, question)
     with TemporaryDirectory() as folder:
         start = monotonic()
         result = subprocess.run(
@@ -67,22 +87,39 @@ def review_case(key: str) -> dict[str, object]:
     # The response text can include intermediate attempts. Only use the final object.
     payload = json.loads(result.stdout, object_pairs_hook=unique_fields)
     decision = _ReviewResult.model_validate(payload).structured_output
-    answer = apply_lines(prepare(CASES[key]), decision)
-    return {
+    record: dict[str, object] = {
         "case": key,
         "model": MODEL,
+        "command_sha256": sha256(json.dumps(args, ensure_ascii=False).encode()).hexdigest(),
         "wall_s": elapsed,
         "decision": decision.model_dump(mode="json"),
-        "answer": (answer.blocks[0].text or "").strip(),
     }
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", required=True, choices=CASES, help="Run one case using CLI quota")
     try:
-        print(json.dumps(review_case(parser.parse_args().live), ensure_ascii=False))
+        answer = apply_lines(review, decision)
+    except ValueError as exc:
+        if not str(exc).startswith("WORK_REVIEW_"):
+            raise
+        raise ReviewRejected(str(exc), record) from exc
+    return {**record, "answer": (answer.blocks[0].text or "").strip()}
+
+
+def run_cli(
+    description: str | None,
+    cases: Collection[str],
+    reviewer: Callable[[str], dict[str, object]],
+) -> None:
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--live", required=True, choices=cases, help="Run one case using CLI quota")
+    try:
+        print(json.dumps(reviewer(parser.parse_args().live), ensure_ascii=False))
+    except ReviewRejected as exc:
+        print(json.dumps(exc.record, ensure_ascii=False))
+        parser.exit(1, f"{exc}\n")
     except (OSError, subprocess.TimeoutExpired, ValidationError, json.JSONDecodeError) as exc:
         parser.exit(1, f"{type(exc).__name__}\n")
     except (ValueError, RuntimeError) as exc:
         parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    run_cli(__doc__, CASES, review_case)

@@ -26,6 +26,36 @@ Khi cần đo mới, đăng nhập `agy`, xem hạn mức bằng `agy usage` r�
 
 Chỉ lấy `structured_output` cuối cùng khi CLI báo thành công, kiểm tra `LineReview` rồi áp dụng bản sửa cục bộ. Nếu có lỗi thì dừng, không tự chuyển sang API trả phí. Theo [FAQ của Google](https://antigravity.google/docs/faq/), không dùng CLI làm proxy model cho vòng lặp agent bên ngoài. Cấu hình này chỉ áp dụng cho đánh giá độc lập, giữ nguyên cách ứng dụng gọi model và quy trình P0 bên dưới.
 
+### H17 · Ngày hoàn tất thực tế
+
+[H17](work-h17-dates.md) dùng cùng câu hỏi với ba trạng thái bằng chứng và bốn bản nháp. Chạy lại 36 quyết định đã lưu từ thư mục `ai` mà không dùng hạn mức.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h17.py
+```
+
+Để đo mới một ca, dùng mã `<bằng chứng>-<bản nháp>`. Ví dụ sau kiểm tra việc sửa một bản nháp khẳng định chưa có ngày lưu khi hệ thống chưa kiểm tra ngày đó.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h17 --live unchecked-absent
+```
+
+### H18 · Ngày hoàn tất và điểm rủi ro
+
+[H18](work-h18-evidence.md) đo cùng một lỗi suy diễn trên hai công việc, hai cách hỏi và hai loại bằng chứng. Chạy lại các quyết định đã lưu, gồm cả đối chứng H17, từ thư mục `ai` mà không gọi model.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h18.py
+```
+
+Để đo mới một ca bằng hạn mức CLI, dùng mã `<dự án>-<loại dữ liệu>-<cách hỏi>-<bằng chứng>-<bản nháp>`. Ví dụ dưới đây hỏi điểm rủi ro của Duyệt ảnh để ghi vào báo cáo. Bản nháp đưa ra một con số dù điểm chưa được kiểm tra.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h18 --live may-risk-report-unchecked-value
+```
+
+Nếu quyết định đúng cấu trúc nhưng bộ kiểm tra cục bộ từ chối bản sửa, lệnh ghi quyết định, mã lỗi và `answer: null` ra stdout rồi thoát với mã 1. Giữ lượt này trong mẫu số khi chấm. Không dùng nội dung đề xuất sửa làm câu trả lời.
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.
