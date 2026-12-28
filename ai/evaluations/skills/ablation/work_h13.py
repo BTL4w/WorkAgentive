@@ -1,4 +1,4 @@
-"""H13 review-only views of a single verified H10 Work result.
+"""H13 and H14 review-only views of a single verified H10 Work result.
 
 Keep trusted instructions, the retained WorkReview and its edit checks separate
 from the untrusted text sent to the reviewer. No business tools are exposed.
@@ -20,8 +20,17 @@ from work_management_ai.model_gateway.tool_contracts import (
 )
 from work_management_ai.runtime.contracts import JsonValue
 
-type Arm = Literal["A", "B", "C", "D"]
+type Arm = Literal["A", "B", "C", "D", "H14"]
+type View = Literal["full", "compact", "selective"]
 type Row = dict[str, JsonValue]
+
+_VIEWS: dict[Arm, View] = {
+    "A": "full",
+    "B": "full",
+    "C": "compact",
+    "D": "compact",
+    "H14": "selective",
+}
 
 _CONTROLS = {i: f"\\u{i:04x}" for i in (*range(32), *range(127, 160), 0x2028, 0x2029)}
 _GUIDE = """
@@ -80,7 +89,7 @@ def _section(tag: str, body: str) -> str:
     return f"<{tag}>\n{body}\n</{tag}>"
 
 
-def _evidence(rows: list[JsonValue], *, compact: bool) -> list[str]:
+def _evidence(rows: list[JsonValue], *, view: View) -> tuple[str, list[str]]:
     """Only join by task ID in one source. Never infer an edge from row order."""
     tasks: dict[str, Row] = {}
     risks: dict[str, Row] = {}
@@ -146,7 +155,9 @@ def _evidence(rows: list[JsonValue], *, compact: bool) -> list[str]:
             for name, value in fields.items():
                 if name in ("title", "status", "is_assigned", "due_date"):
                     continue
-                if not compact or name not in ("description", "project_id"):
+                if view != "full" and name == "project_id":
+                    continue
+                if view != "compact" or name != "description":
                     display[f"task.{name}"] = value
             for name, value in risk_fields.items():
                 if name not in ("score", "state"):
@@ -187,14 +198,26 @@ def _evidence(rows: list[JsonValue], *, compact: bool) -> list[str]:
             )
         else:
             raise ValueError("UNSUPPORTED_EVIDENCE")
-        if not compact:
+        if view == "full":
             groups["sources"].append(
                 {"Local": label, **{k: v for k, v in row.items() if k != "fields"}}
             )
-    return [_section(name, _table(group)) for name, group in groups.items() if group]
+    return projects[0], [_section(name, _table(group)) for name, group in groups.items() if group]
 
 
-def _render(review: WorkReview, question: str, payload: Row, *, compact: bool) -> str:
+def _local_page(page: JsonValue, project: str) -> JsonValue:
+    """Shorten only a verified project filter, never text or user-provided IDs."""
+    if not isinstance(page, dict):
+        return page
+    filters = page.get("filters")
+    if not isinstance(filters, dict) or "project_id" not in filters:
+        return page
+    if filters["project_id"] != project:
+        raise ValueError("AMBIGUOUS_PROJECT")
+    return {**page, "filters": {**filters, "project_id": "P1"}}
+
+
+def _render(review: WorkReview, question: str, payload: Row, *, view: View) -> str:
     """Render the H7 evidence shape, refusing unsupported layouts or ambiguous joins."""
     if review.schema is not WorkScoreReview or len(review.observations) != 1:
         raise ValueError("EXPECTED_SINGLE_SCORE_REVIEW")
@@ -210,15 +233,20 @@ def _render(review: WorkReview, question: str, payload: Row, *, compact: bool) -
     origin: Row = {"call_id": call_id}
     for k, v in observation.items():
         if k not in ("typed_output", "work_coverage") and (
-            not compact or k in ("agent_id", "status", "stop_reason", "safe_error_code")
+            view == "full" or k in ("agent_id", "status", "stop_reason", "safe_error_code")
         ):
             origin[f"source.{k}"] = v
+    project, tables = _evidence(evidence, view=view)
+    observations = {k: v for k, v in output.items() if k != "evidence"}
+    pages = observations.get("read_coverage")
+    if view == "selective" and isinstance(pages, list):
+        observations["read_coverage"] = [_local_page(page, project) for page in pages]
     parts = [
         _section("question", _text(question)),
         _section("observation", _pairs(origin)),
         _section("coverage", _pairs(coverage)),
-        *_evidence(evidence, compact=compact),
-        _section("observations", _pairs({k: v for k, v in output.items() if k != "evidence"})),
+        *tables,
+        _section("observations", _pairs(observations)),
     ]
     assert review.table is not None
     parts.append(_section("verified_table", "\n".join(map(_text, review.table.split("\n")))))
@@ -235,19 +263,19 @@ def _render(review: WorkReview, question: str, payload: Row, *, compact: bool) -
 def request_for(
     review: WorkReview, question: str, arm: Arm
 ) -> ToolModelRequest[WorkScoreReview | work_h12.LineReview]:
-    """A/D use H10 quotes, B/C use H12 line decisions. C/D share compact evidence."""
-    if arm not in ("A", "B", "C", "D"):
+    """H14 keeps descriptions in the compact view and uses the B/C line contract."""
+    if arm not in _VIEWS:
         raise ValueError("INVALID_REVIEW_ARM")
-    by_line = arm in ("B", "C")
+    by_line = arm in ("B", "C", "H14")
     base = work_h12.request_for(review, question, "B" if by_line else "H10")
     system, user = base.items
     assert isinstance(system.content, str) and isinstance(user.content, str)
     payload = json.loads(user.content)
-    content = _render(review, question, payload, compact=arm in ("C", "D"))
+    content = _render(review, question, payload, view=_VIEWS[arm])
     if by_line:
         content = _section("draft_id", payload["draft_id"]) + "\n\n" + content
     return ToolModelRequest(
-        invocation_key=f"work-h13-{arm}",
+        invocation_key="work-h14" if arm == "H14" else f"work-h13-{arm}",
         items=(
             ToolItem(kind="message", role="system", content=system.content + _GUIDE),
             ToolItem(kind="message", role="user", content=content),
@@ -264,7 +292,7 @@ async def review_lines(
     review: WorkReview,
     request: ToolModelRequest[ModelFinalResponse],
 ) -> ToolModelResponse[ModelFinalResponse]:
-    """Dispatch an already budgeted B/C step in an isolated evaluation runner.
+    """Dispatch an already budgeted line step in an isolated evaluation runner.
 
     LineReview is a separate contract, so the production quote-only request
     cannot validate it. Preserve the runner's invocation, limits and accounting.

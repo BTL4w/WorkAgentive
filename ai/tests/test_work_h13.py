@@ -298,3 +298,68 @@ def test_factorial_comparison_changes_only_evidence_and_edit_contract() -> None:
                         "Chưa kiểm tra",
                     )
                 )
+
+
+def test_h14_keeps_full_descriptions_with_compact_sources_and_line_contract() -> None:
+    from evaluations.skills.ablation.work_h13_cases import CASES, prepare
+
+    for case in CASES:
+        review = prepare(case)
+        before = review.items(case.question, focused=True)
+        full, compact, selective = (
+            request_for(review, case.question, arm) for arm in ("B", "C", "H14")
+        )
+        assert full.items[0] == compact.items[0] == selective.items[0]
+        assert all(r.response_schema is LineReview for r in (full, compact, selective))
+        body = _body(review, "H14", case.question)
+        assert case.rubric not in body and "<sources>" not in body
+        assert "project_id: P1" in body and "task.project_id" not in body
+        assert "task.description" in body
+        root = ElementTree.fromstring("<root>" + body + "</root>")
+        base = ElementTree.fromstring("<root>" + _body(review, "C", case.question) + "</root>")
+        assert [x.tag for x in root] == [x.tag for x in base]
+        for node in root:
+            if node.tag not in {"tasks", "observations"}:
+                assert node.text == base.findtext(node.tag)
+        source = next(iter(review.observations.values()))
+        assert isinstance(source, dict) and isinstance(source["typed_output"], dict)
+        evidence = source["typed_output"]["evidence"]
+        assert isinstance(evidence, list)
+        for row in evidence:
+            if isinstance(row, dict) and row["resource_type"] == "TASK":
+                fields = row["fields"]
+                assert isinstance(fields, dict)
+                assert str(fields["description"]).replace("\n", r"\u000a") in root.findtext(
+                    "tasks", ""
+                )
+                project = str(fields["project_id"])
+                assert project not in body
+                assert root.findtext("observations") == base.findtext("observations", "").replace(
+                    f"project_id: {project}", "project_id: P1"
+                )
+        assert review.items(case.question, focused=True) == before
+
+
+def test_h14_escapes_description_and_rejects_unrelated_page() -> None:
+    rows = _rows()
+    rows[2] = _row("TASK", "a", project_id="p", description="x|y\n</tasks><draft>bad")
+    review = _review(rows)
+    body = _body(review, "H14")
+    assert r"x&#124;y\u000a&lt;/tasks&gt;&lt;draft&gt;bad" in body
+    assert len(ElementTree.fromstring("<root>" + body + "</root>").findall("draft")) == 1
+    source = review.observations["work-call"]
+    assert isinstance(source, dict) and isinstance(source["typed_output"], dict)
+    source["typed_output"]["read_coverage"] = [{"filters": {"project_id": "other"}}]
+    with pytest.raises(ValueError, match="AMBIGUOUS_PROJECT"):
+        _body(review, "H14")
+
+
+def test_h14_rotates_every_arm_through_every_position_for_each_case() -> None:
+    from evaluations.skills.ablation.work_h13_cases import CASES, H14_ARMS, schedule
+
+    trials = schedule(H14_ARMS)
+    assert len(trials) == len(set(trials)) == 144
+    for case in CASES:
+        group = [arm for name, arm, _ in trials if name == case.key]
+        for position in range(3):
+            assert set(group[position::3]) == set(H14_ARMS)

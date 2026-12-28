@@ -182,6 +182,10 @@ fits = measured_input <= effective_limit
 
 [Bộ H13 mới](work-h13-grid.md) bổ sung D (lược trường và sửa bằng trích dẫn) để so sánh bốn cấu hình trên 16 ca, mỗi ca chạy ba lần. B đạt 45/48, A 41/48, C 36/48 và D 30/48. C tiết kiệm 32,87% token vào so với B ở bước rà soát nhưng thiếu dữ kiện trong cả hai ca cần mô tả. Trên 14 ca còn lại, B vẫn dẫn với 39/42. Ưu tiên kiểm tra B ở cấp hội thoại trước khi cân nhắc thay đổi mặc định.
 
+### H14. Giữ mô tả trong bảng gọn
+
+[So sánh H14 với H13 B và C](work-h14-review.md) trên 144 lượt mới cho kết quả B 45/48, H14 42/48 và C 33/48. H14 giữ mô tả và rút gọn mã dự án trong bộ lọc đọc trang. H14 đạt 6/6 lượt cần mô tả, giảm 32,49% token vào so với B và chỉ tăng 0,57% so với C. B vẫn dẫn về độ chính xác. Chỉ thử nghiệm ở bước rà soát, giữ nguyên mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

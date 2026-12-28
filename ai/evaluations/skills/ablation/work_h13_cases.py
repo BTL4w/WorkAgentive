@@ -15,6 +15,7 @@ from work_management_ai.runtime.contracts import ContextReference, JsonValue
 type Project = Literal["kho", "may"]
 type Row = dict[str, JsonValue]
 ARMS: tuple[Arm, ...] = ("A", "B", "C", "D")
+H14_ARMS: tuple[Arm, ...] = ("B", "C", "H14")
 OBSERVED = datetime(2026, 12, 29, 2, tzinfo=UTC)
 
 
@@ -343,11 +344,11 @@ def prepare(case: Case) -> WorkReview:
     return review
 
 
-def schedule() -> list[tuple[str, Arm, int]]:
+def schedule(arms: tuple[Arm, ...] = ARMS) -> list[tuple[str, Arm, int]]:
     """Balance positions within each round and permute the arms for every case."""
     return [
         (case.key, arm, n + 1)
         for n in range(3)
         for i, case in enumerate(CASES)
-        for arm in ARMS[(i + n) % 4 :] + ARMS[: (i + n) % 4]
+        for arm in arms[(i + n) % len(arms) :] + arms[: (i + n) % len(arms)]
     ]
