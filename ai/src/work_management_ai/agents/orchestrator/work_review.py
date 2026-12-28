@@ -114,6 +114,15 @@ If asked for a date marked UNCHECKED, explicitly say it was not checked.
 Only CHECKED_NOT_RECORDED establishes that no completion date was recorded."""
 
 
+_ASSIGNMENT_CHECKS = """
+
+For project assignment, keep the visible counts. Preserve a supported conclusion
+for the actor's visible project tasks when all unfiltered task pages are covered
+and all assignments are known. If a gap limits that conclusion, name it briefly:
+distinguish unread task pages from omitted task rows. An intermediate next_page
+already read with the same filters is not a gap."""
+
+
 _LEGACY_FORECAST_REVIEW = """
 
 When the user asks for scores and certainty of delay or an exact finish date,
@@ -430,6 +439,8 @@ class WorkReview:
             payload["work_request"] = self.request.model_dump(mode="json")
             if self.table is None:
                 instructions += "\n\n" + _PATH_CHECKS
+                if self.request.assignment_status:
+                    instructions += _ASSIGNMENT_CHECKS
         if self.table is not None:
             payload["verified_table"] = self.table
             if self.request is not None:

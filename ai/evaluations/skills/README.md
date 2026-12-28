@@ -108,6 +108,20 @@ Bản tổng hợp gốc, quyền truy cập, giới hạn yêu cầu và phạm
 
 Lệnh dùng hướng dẫn hiện tại và schema do `WorkReview` chọn. Chỉ dùng quyết định cuối có cấu trúc khi CLI báo thành công. Áp dụng bản sửa bằng `WorkReview.apply`. Giữ lượt bị từ chối trong mẫu số. Bước này chỉ đánh giá Reviewer trên dữ liệu giả lập.
 
+## H23 — Phạm vi phân công và giới hạn dung lượng
+
+[H23](work-h23-review.md) phân biệt danh sách đã đọc đủ, còn trang chưa đọc và đã đọc hết nhưng một số bản ghi bị lược. Chạy lại [các quyết định đã lưu](work-h23-reviews.jsonl) và kiểm tra hồi quy H22 từ thư mục `ai`.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h22.py tests/test_work_h23.py
+```
+
+Để đo mới một ca bằng hạn mức CLI, ghép dạng JSON (`raw`, `compact`), phạm vi (`full`, `partial`, `omitted`) và số việc ban đầu (20, 50, 60, 64). Lệnh dùng hướng dẫn hiện tại. Ví dụ này có 64 việc đã đọc nhưng chỉ 46 bản ghi vừa gói chuyển giao giả lập.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h23 --live compact-omitted-64
+```
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.
