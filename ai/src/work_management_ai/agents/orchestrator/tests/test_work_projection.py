@@ -527,6 +527,7 @@ def test_project_paths_require_complete_unambiguous_visible_graph(
         "unknown_status",
         "owner_done",
         "target_done",
+        "compact_counts",
         "oversize",
         "partial_graph",
     ],
@@ -568,9 +569,10 @@ def test_blocker_exposure_requires_an_active_scoped_observation(case: str) -> No
         a["fields"]["status"] = "DONE"
     if case == "target_done":
         b["fields"]["status"] = "DONE"
-    if case == "oversize":
-        a["fields"]["title"] = "ộ" * 160
-        b["fields"]["title"] = "ệ" * 160
+    if case in ("compact_counts", "oversize"):
+        length = 111 if case == "compact_counts" else 160
+        a["fields"]["title"] = "ộ" * length
+        b["fields"]["title"] = "ệ" * length
     data["read_coverage"] = [
         dict(
             tool="work.read_project_dependencies",
@@ -583,11 +585,17 @@ def test_blocker_exposure_requires_an_active_scoped_observation(case: str) -> No
         )
     ]
     original = deepcopy(work)
-    view = WorkEvidenceProjection.for_prompt(CONCISE_PROMPT_VERSION)
+    view = WorkEvidenceProjection.for_prompt(
+        SCORE_PROMPT_VERSION if case in ("compact_counts", "oversize") else CONCISE_PROMPT_VERSION
+    )
     result = cast(dict[str, Any], view("read", work, refs))
     assert work == original
     coverage = result["work_coverage"]
-    if case == "acknowledged":
+    if case == "compact_counts":
+        impact = coverage["blocker_exposure"]
+        assert impact["columns"][-1] == "paths_bypassing_required_input"
+        assert impact["groups"][0]["downstream_risk_only"][0][2:] == [1, 1, True, 0]
+    elif case == "acknowledged":
         assert coverage["blocker_exposure"]["groups"] == [
             {
                 "task_with_unresolved_blocker": "A",
@@ -692,13 +700,19 @@ def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) 
             scores = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
             scored = cast(dict[str, Any], scores("read", combined, refs + blockers))
             impact = scored["work_coverage"]["blocker_exposure"]
-            assert impact["columns"][-1] == "paths_bypassing_required_input"
+            assert impact["columns"][-1] == "route_fractions"
             assert {
-                (group["task_with_unresolved_blocker"], target): (count, total, always, bypass)
+                (group["task_with_unresolved_blocker"], target): (count, total, always, fractions)
                 for group in impact["groups"]
-                for target, _, count, total, always, bypass in group["downstream_risk_only"]
+                for target, _, count, total, always, fractions in group["downstream_risk_only"]
             } == {
-                (source, target): (*values, sum(source not in p for p in paths[target]))
+                (source, target): (
+                    *values,
+                    {
+                        "via": f"{values[0]}/{values[1]}",
+                        "bypass": f"{sum(source not in p for p in paths[target])}/{values[1]}",
+                    },
+                )
                 for (source, target), values in expected.items()
             }
         for node, counts in reach.items():

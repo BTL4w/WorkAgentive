@@ -198,6 +198,32 @@ def test_repeated_correction_must_be_entirely_inside_replaced_section(outside: s
             review.apply(decision)
 
 
+@pytest.mark.parametrize("scenario", ["bound", "unknown", "ambiguous", "no_section", "overlap"])
+def test_redundant_correction_still_requires_binding(scenario: str) -> None:
+    review = WorkReview(
+        ModelFinalResponse.from_markdown("Assigned\nOld\nEnd End"), {"id": {}}, "Verified"
+    )
+    quote = {"ambiguous": "End", "overlap": "Assigned\nOld"}.get(scenario, "Assigned")
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=None if scenario == "no_section" else dict(first_line=2, last_line=2),
+            corrections=[
+                dict(
+                    issue="CAUSE",
+                    call_id="other" if scenario == "unknown" else "id",
+                    quote=quote,
+                    replacement=quote,
+                )
+            ],
+        )
+    )
+    if scenario == "bound":
+        assert review.apply(decision).blocks[0].text == "Assigned\nVerified\nEnd End"
+    else:
+        with pytest.raises(ValueError, match="OVERLAPPING" if scenario == "overlap" else "UNBOUND"):
+            review.apply(decision)
+
+
 @pytest.mark.parametrize("last", [7, 9])
 def test_oversized_selection_preserves_separate_answers_around_table(last: int) -> None:
     draft = "Assigned\n\nScore summary\n\n| Task | Score |\n|---|---|\n| A | 12 |\n\nEnd"

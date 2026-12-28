@@ -158,6 +158,10 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H8](work-h8-risk-scores.md) thử v21 với bảng điểm dựng từ bằng chứng. Bản E giữ được chín và tám đánh giá cũ ở hai lượt chạm trần công cụ. Qua API, cả sáu lượt trả lời, 55/60 ô khớp dữ liệu và năm ô ghi rõ chưa kiểm tra. Chỉ 3/6 câu đúng toàn bộ, so với 4/6 ở bản B. Rà soát riêng đạt 12/12 ca điểm nhưng chỉ 1/3 ca đảo tỷ lệ đường đi vòng. Giữ v21 tắt mặc định.
 
+### H9. Xác minh điểm rủi ro toàn dự án
+
+[Đánh giá H9](work-h9-project-scores.md) cho phép Work 1.7 ghi nhận yêu cầu đọc điểm ngay khi lấy danh sách công việc và giữ ngân sách xác minh nếu các lượt sau không còn tiến triển. Bản E đạt 60/60 ô điểm và 5/6 câu đúng toàn bộ. Một lượt khẳng định dự án thiếu dữ liệu dự báo khi chỉ biết phạm vi đã đọc. Mô hình vẫn có thể mô tả sai tuyến đi vòng dù tỷ lệ đúng. Giữ v21 tắt mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

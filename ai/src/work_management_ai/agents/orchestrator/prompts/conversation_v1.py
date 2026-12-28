@@ -238,8 +238,9 @@ def build_conversation_prompt(
             rules += """
 
 Pass the project reference in context_ref_ids for every project-wide score
-handoff. Task rows cover assignments and deadlines. Certainty alone needs
-no path analysis."""
+handoff. For a score lookup and a question about certainty, ask Work only
+for task rows and stored scores. A feasibility question about a forecast
+does not require tracing dependencies. Investigate paths when requested."""
     elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 
@@ -377,7 +378,10 @@ and uncertainties. Preserve requested detail and material gaps in either case.""
             system += """
 
 Use a separate task/score table. Only no_stored_assessment=true proves
-absence. Mark unchecked tasks unverified. Lookups cannot refresh scores."""
+absence. Mark unchecked tasks unverified. Never offer to run new assessments.
+For questions about certainty alone, end with the missing forecast inputs.
+Skip path examples. Distinguish missing evidence from unset milestones
+and overdue tasks from a late project."""
     elif prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """
 

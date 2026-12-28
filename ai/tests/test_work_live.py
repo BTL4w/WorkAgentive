@@ -2132,6 +2132,156 @@ async def test_verify_partial_project_before_final_only_step(scenario: str) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["all", "pages", "short", "revoked", "disabled"])
+async def test_project_score_scope_declared_on_task_list(scenario: str) -> None:
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 12 if scenario == "short" else 22
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    tasks, edges = "work__read_project_tasks", "work__read_project_dependencies"
+    first = goal_call(tasks, "first", project, None, "START")
+    args = cast(dict[str, object], first["arguments"])
+    args["check_all_task_risks"] = scenario != "disabled"
+    steps: list[dict[str, object]] = [
+        {"tool_calls": [first, goal_call(edges, "edges", project, None, "START")]}
+    ]
+    if scenario == "pages":
+        args["limit"] = 5
+        second = goal_call(tasks, "second", project, "R1.1")
+        cast(dict[str, object], second["arguments"]).update(page=2, limit=5)
+        steps.append({"tool_call": second})
+    # The final decision need not restate the scope chosen on the first page.
+    model = gateway(*steps, final(tasks, edges))
+    execute = reads.execute
+
+    async def controlled(request: ToolExecutionRequest) -> ToolExecutionResult:
+        if scenario == "revoked" and request.typed_input.get("expected_fingerprint"):
+            return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
+        return await execute(request)
+
+    with patch.object(reads, "execute", side_effect=controlled):
+        result = await loop.run(model)
+    assert len(model.step_requests) == len(steps) + 1
+    assert all("check_all_task_risks" not in req.typed_input for req in reads.requests)
+    risk = [req.typed_input for req in reads.requests if req.tool_id == "risk.read"]
+    if scenario == "disabled":
+        assert not risk and result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+        return
+    assert not any(
+        t.reference == "risk.read@1" for req in model.step_requests[1:] for t in req.tools
+    )
+    expected = 9 if scenario == "short" else 10
+    ids = [str(r.resource_id) for r in reads.records.tasks][:expected]
+    assert risk[0] == {"task_ids": ids}
+    assert result.tool_calls_used <= loop.max_calls
+    if scenario == "revoked":
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not result.evidence
+        return
+    assert sorted(
+        str(r["task_reference"]) for r in risk[1:] if r.get("expected_fingerprint")
+    ) == sorted(ids)
+    assert len(risk) == 1 + expected
+    if scenario == "short":
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+    else:
+        assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
+    if scenario == "all":
+        assert "available slots: 9" in str(model.step_requests[-1].items[-1].content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["complete", "unavailable", "revoked", "expired", "batch"])
+async def test_project_score_reservation_survives_unproductive_followups(scenario: str) -> None:
+    """B STALE 3 stopped before the requested batch despite complete project pages."""
+    from types import SimpleNamespace
+
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    loop.max_calls = 15 if scenario == "batch" else 22
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    sources = (
+        "work__read_project_tasks",
+        "work__read_project_dependencies",
+        "work__read_project_blockers",
+    )
+    calls = [goal_call(name, name, project, None, "START") for name in sources]
+    cast(dict[str, object], calls[0]["arguments"])["check_all_task_risks"] = True
+    ids = [str(row.resource_id) for row in reads.records.tasks]
+    steps: list[dict[str, object]]
+    if scenario == "batch":
+        # Only one exploratory slot remains. Both proposals must be rejected.
+        steps = [
+            {
+                "tool_calls": [
+                    goal_call(
+                        "work__read_resource",
+                        f"task-{step}-{i}",
+                        {"resource_type": "TASK", "reference": key},
+                        "R1.1",
+                    )
+                    for i, key in enumerate(ids[:2])
+                ]
+            }
+            for step in range(2)
+        ]
+    else:
+        steps = [{"tool_call": {**calls[0], "call_id": f"repeat-{i}"}} for i in range(2)]
+    model = gateway({"tool_calls": calls}, *steps)
+    execute = reads.execute
+
+    async def controlled(request: ToolExecutionRequest) -> ToolExecutionResult:
+        if scenario == "unavailable" and "task_ids" in request.typed_input:
+            return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
+        if scenario == "revoked" and request.typed_input.get("expected_fingerprint"):
+            return ToolExecutionResult(status="REJECTED", typed_output={}, safe_error_code="DENIED")
+        return await execute(request)
+
+    with (
+        patch.object(reads, "execute", side_effect=controlled),
+        patch(
+            "work_management_ai.agents.work_intelligence.tool_loop.current_candidate_budget",
+            side_effect=lambda: (
+                SimpleNamespace(investigation_deadline=0)
+                if scenario == "expired" and loop.stalled_batches == 2
+                else None
+            ),
+        ),
+    ):
+        result = await loop.run(model)
+    assert result.model_attempts_used == 3
+    assert result.tool_calls_used <= loop.max_calls
+    if scenario in ("revoked", "expired"):
+        assert not result.evidence and result.status == AgentRunStatus.FAILED
+        if scenario == "expired":
+            assert result.stop_reason == "BUDGET_EXHAUSTED" and len(reads.requests) == 3
+        else:
+            assert result.stop_reason == "WORK_CONTEXT_CHANGED"
+        return
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    codes = result.verifier_results[0].safe_codes
+    assert codes[0] == ("TOOL_BATCH" if scenario == "batch" else "NO_PROGRESS")
+    assert ("WORK_RISK_INCOMPLETE" in codes) == (scenario == "unavailable")
+    if scenario == "unavailable":
+        assert result.tool_calls_used == 4
+        assert all(ref.resource_type != "RISK_CONTEXT" for ref in result.evidence)
+        return
+    assert result.tool_calls_used == len(reads.requests) == 4 + len(ids)
+    assert reads.requests[3].typed_input == {"task_ids": ids}
+    assert {
+        str(req.typed_input["task_reference"])
+        for req in reads.requests[4:]
+        if req.typed_input.get("expected_fingerprint")
+    } == set(ids)
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert output.limitations and not output.claims
+    assert {
+        str(row.resource_id) for row in output.evidence if row.resource_type == "RISK_CONTEXT"
+    } == set(ids)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("previous", [0, 6, 9])
 async def test_complete_project_risks_within_existing_allowance(previous: int) -> None:
     from uuid import UUID
@@ -2292,7 +2442,9 @@ async def test_project_risks_require_complete_pages_and_explicit_request(complet
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["task_pin", "filtered", "final_only", "legacy"])
+@pytest.mark.parametrize(
+    "scenario", ["task_pin", "evidence_set", "filtered", "final_only", "legacy"]
+)
 async def test_no_project_wide_risk_request_outside_scope(scenario: str) -> None:
     loop, reads = checkout(
         resource="agent.v1_6.yaml" if scenario == "legacy" else "agent.v1_7.yaml"
@@ -2303,6 +2455,8 @@ async def test_no_project_wide_risk_request_outside_scope(scenario: str) -> None
         loop.handoff = loop.handoff.model_copy(
             update={"context_references": (reads.project_ref, task)}
         )
+    if scenario == "evidence_set":
+        loop.handoff = loop.handoff.model_copy(update={"evidence_set_ref": uuid4()})
     if scenario == "final_only":
         loop.max_steps = 2
     tasks = "work__read_project_tasks"
@@ -2317,9 +2471,63 @@ async def test_no_project_wide_risk_request_outside_scope(scenario: str) -> None
     assert result.stop_reason == "WORK_INVESTIGATION_VERIFIED"
     assert len(model.step_requests) == 2
     assert "check_all_task_risks" not in model.step_requests[-1].response_schema.model_fields
-    if scenario in ("task_pin", "legacy"):
+    contract = next(
+        t.input_contract
+        for t in model.step_requests[0].tools
+        if t.reference == "work.read_project_tasks@1"
+    )
+    assert contract is not None
+    if scenario in ("task_pin", "legacy", "evidence_set"):
         assert "check_all_task_risks" not in model.step_requests[0].response_schema.model_fields
+        assert "check_all_task_risks" not in contract.model_fields
+    else:
+        from pydantic import ValidationError
+
+        assert "check_all_task_risks" in contract.model_fields
+        query = cast(dict[str, object], args["arguments"])
+        contract.model_validate(query)
+        with pytest.raises(ValidationError):
+            contract.model_validate(
+                {**query, "check_all_task_risks": True if scenario == "filtered" else "true"}
+            )
     assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+
+
+@pytest.mark.asyncio
+async def test_requested_project_scores_require_every_page_even_if_final_omits_tasks() -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    project = {"project_id": str(reads.project_ref.resource_id)}
+    first = goal_call("work__read_project_tasks", "first", project, None, "START")
+    cast(dict[str, object], first["arguments"]).update(limit=5, check_all_task_risks=True)
+    report = final()
+    model = gateway({"tool_call": first}, report, report)
+    result = await loop.run(model)
+    assert result.stop_reason == "WORK_EVIDENCE_INCOMPLETE"
+    assert "WORK_UNREAD_PAGE" in result.verifier_results[0].safe_codes
+    assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["clarify", "MY_TASKS", "NEXT_TASK"])
+async def test_pending_project_scores_need_a_compatible_final_outcome(outcome: str) -> None:
+    loop, reads = checkout(resource="agent.v1_7.yaml")
+    tasks = "work__read_project_tasks"
+    first = goal_call(
+        tasks, "first", {"project_id": str(reads.project_ref.resource_id)}, None, "START"
+    )
+    cast(dict[str, object], first["arguments"])["check_all_task_risks"] = True
+    report = final(tasks)
+    fields = cast(dict[str, object], report["final"])
+    if outcome == "clarify":
+        fields["clarification_question"] = "Which tasks?"
+    else:
+        fields["question_kind"] = outcome
+    result = await loop.run(gateway({"tool_call": first}, report, report))
+    assert [r.tool_id for r in reads.requests] == ["work.read_project_tasks"]
+    if outcome == "clarify":
+        assert result.status == AgentRunStatus.AWAITING_INPUT
+    else:
+        assert result.stop_reason == "WORK_FINAL_OUTCOME_INVALID"
 
 
 @pytest.mark.asyncio

@@ -106,6 +106,7 @@ def _blocker_exposure(
     via: dict[str, Counter[str]],
     *,
     count_bypasses: bool,
+    compact: bool = False,
 ) -> dict[str, JsonValue] | None:
     """A blocker belongs to its task. Only structural exposure follows the arrows."""
     groups: list[JsonValue] = []
@@ -117,16 +118,21 @@ def _blocker_exposure(
             if target == source or source not in paths or statuses[target] == "DONE":
                 continue
             # Required for completion even when another route bypasses this input.
-            rows.append(
-                [
-                    titles[target],
-                    statuses[target],
-                    paths[source],
-                    paths[target],
-                    paths[source] == paths[target],
-                    *([paths[target] - paths[source]] if count_bypasses else []),
-                ]
-            )
+            via_count, total = paths[source], paths[target]
+            row: list[JsonValue] = [
+                titles[target],
+                statuses[target],
+                via_count,
+                total,
+                via_count == total,
+            ]
+            if count_bypasses and compact:
+                row.append(total - via_count)
+            elif count_bypasses:
+                row.append(
+                    {"via": f"{via_count}/{total}", "bypass": f"{total - via_count}/{total}"}
+                )
+            rows.append(row)
         if rows:
             groups.append(
                 {
@@ -146,11 +152,20 @@ def _blocker_exposure(
             "paths_via_required_input",
             "total_root_paths",
             "on_every_path",
-            *(["paths_bypassing_required_input"] if count_bypasses else []),
+            *(
+                ["paths_bypassing_required_input" if compact else "route_fractions"]
+                if count_bypasses
+                else []
+            ),
         ],
         "groups": groups,
     }
-    return table if len(json.dumps(table, ensure_ascii=False).encode()) <= 1024 else None
+    if len(json.dumps(table, ensure_ascii=False).encode()) <= 1024:
+        return table
+    if count_bypasses and not compact:
+        # Keep the original counts when labels would displace a complete table.
+        return _blocker_exposure(blockers, titles, statuses, via, count_bypasses=True, compact=True)
+    return None
 
 
 def _project_paths(

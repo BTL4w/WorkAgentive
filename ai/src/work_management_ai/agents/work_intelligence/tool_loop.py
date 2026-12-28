@@ -14,7 +14,15 @@ from typing import Annotated, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    WithJsonSchema,
+    create_model,
+    model_validator,
+)
 
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
 from work_management_ai.agents.shared import agent_system_prompt
@@ -152,6 +160,26 @@ class _MyTasksRead(ReadMyTasksInput):
     limit: int = Field(ge=1, le=20)
 
 
+class _ProjectTaskRead(ReadProjectTasksInput):
+    """The score request belongs to the investigation, never to the task-list API."""
+
+    check_all_task_risks: bool = Field(
+        default=False,
+        strict=True,
+        description=(
+            "Set true when the brief requests stored scores for every project task, including "
+            "completed tasks. Work batches and verifies scores after all pages are covered. "
+            "Use false for a subset, schedule impact alone or a task list without scores."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def unfiltered_scores(self) -> "_ProjectTaskRead":
+        if self.check_all_task_risks and self.assigned_to_me:
+            raise ValueError("WORK_SCORE_SCOPE_INVALID")
+        return self
+
+
 class InvestigationUpdate(BaseModel):
     """A task-level assessment, never authority to spend or access records."""
 
@@ -220,7 +248,11 @@ def _work_brief_view(handoff: AgentHandoffV2) -> dict[str, JsonValue]:
 
 
 def _read_arguments(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    return {key: value for key, value in arguments.items() if key != "investigation"}
+    return {
+        key: value
+        for key, value in arguments.items()
+        if key not in ("investigation", "check_all_task_risks")
+    }
 
 
 _READS = (
@@ -465,6 +497,7 @@ class WorkInvestigation:
         self.verified_scopes: set[tuple[str, str]] = set()
         self.read_ids: set[tuple[str, UUID, int | None]] = set()
         self.attempted_risks: set[str] = set()
+        self.project_scores_requested = False
         self.staged_reads = 0
         self.excess_calls: set[str] = set()
         self.empty_blocker_refs: tuple[ContextReference, ...] = ()
@@ -727,6 +760,7 @@ class WorkInvestigation:
         if (
             self.goal_reads
             and not remaining
+            and not self.project_scores_requested
             and not repair_hint
             and self._has_project_snapshot()
             and 0 < self._verification_slots() < len(self._project_risk_tasks())
@@ -738,7 +772,10 @@ class WorkInvestigation:
             tools = tuple(
                 schema
                 for schema in self.declarations.values()
-                if (schema.reference != "risk.read@1" or remaining >= 2)
+                if (
+                    schema.reference != "risk.read@1"
+                    or (remaining >= 2 and not self.project_scores_requested)
+                )
                 and (schema.reference != "work.recall_evidence@1" or self._recall_targets())
             )
         elif not self.live and graph and self.attempts + 1 == self.max_steps and not repair_hint:
@@ -826,7 +863,14 @@ class WorkInvestigation:
                     ToolSchema(
                         reference=t.reference,
                         description=t.description,
-                        input_contract=_goal_input(t.input_contract, self.had_success, sources),
+                        input_contract=_goal_input(
+                            _ProjectTaskRead
+                            if t.input_contract is ReadProjectTasksInput
+                            and self._project_score_scope()
+                            else t.input_contract,
+                            self.had_success,
+                            sources,
+                        ),
                     )
                     for t in tools
                     if t.input_contract is not None
@@ -838,19 +882,29 @@ class WorkInvestigation:
                     + " New rows alone are insufficient. "
                     "Finish if further reads would not change the answer."
                     f" Soft limit {self.policy.initial}, available slots: {remaining}."
-                    f" Already reserved for Risk verification: {self._verification_slots()}."
-                    " Each individual Risk read costs two available slots including verification."
-                    f" At most {min(MAX_TOOL_CALLS_PER_STEP, remaining // 2)} new Risk reads"
-                    " in this batch if no other reads. Finish with limitations if the"
-                    " remaining checks cannot fit."
                     " Crossing the soft limit requires ADVANCED and verified progress."
                 )
+                if not self.project_scores_requested:
+                    guidance += (
+                        f" Already reserved for Risk verification: {self._verification_slots()}."
+                        " Each individual Risk read costs two available slots"
+                        " including verification."
+                        f" At most {min(MAX_TOOL_CALLS_PER_STEP, remaining // 2)} new Risk reads"
+                        " in this batch if no other reads. Finish with limitations if the"
+                        " remaining checks cannot fit."
+                    )
             if self.stalled_batches:
                 guidance += " The last batch added no evidence or coverage. Change scope or finish."
         response_schema: type[InvestigationFinal | WorkLoopFinal] = (
             InvestigationFinal if self.live else WorkLoopFinal
         )
-        if any(tool.reference == "risk.read@1" for tool in tools):
+        if self.project_scores_requested:
+            guidance += (
+                " All project scores requested. Work reserves a group read and verification "
+                "at final submission. Complete the task pages and any other required sources, "
+                "then finish. Do not issue individual Risk calls."
+            )
+        elif any(tool.reference == "risk.read@1" for tool in tools):
             if self._can_start_project_risks():
                 response_schema = ProjectRiskFinal
                 guidance += (
@@ -859,7 +913,8 @@ class WorkInvestigation:
                     "and only work__read_project_tasks and risk__read in sources. Work reads "
                     "the task list (including assignment and due dates) and verifies the scores. "
                     "These records cannot prove a certain delay or exact finish date. "
-                    "For other required sources, investigate normally."
+                    "If other sources are needed too, set check_all_task_risks=true on "
+                    "work__read_project_tasks and gather those sources. Do not read scores singly."
                 )
             elif project_tasks := self._project_risk_tasks():
                 response_schema = ProjectRiskFinal
@@ -1422,9 +1477,19 @@ class WorkInvestigation:
     def _verification_slots(self) -> int:
         return sum(item.resource_type == "RISK_CONTEXT" for item in self.evidence.values())
 
-    def remaining_read_slots(self) -> int:
+    def _available_slots(self) -> int:
         used = self.calls if self.policy else max(self.calls, self.staged_reads)
         return max(0, self._read_limit() - used - self._verification_slots())
+
+    def remaining_read_slots(self) -> int:
+        available = self._available_slots()
+        if self.project_scores_requested:
+            # Keep capacity for exactly the pending batch. A partial task page
+            # cannot supply targets and must leave room for pagination.
+            _, targets = self._project_risk_batch(self._project_risk_tasks())
+            if targets:
+                return available - len(targets) - 1
+        return available
 
     def _blockers_already_read(self, query: dict[str, JsonValue]) -> bool:
         """A complete project read covers narrower status and visible task filters."""
@@ -1479,6 +1544,7 @@ class WorkInvestigation:
                 succeeded=False,
                 expose_arguments=False,
             )
+        request_scores = call.arguments.get("check_all_task_risks") is True
         if self.goal_reads:
             call = call.model_copy(update={"arguments": _read_arguments(call.arguments)})
         schema = self.declarations[call.name]
@@ -1579,8 +1645,12 @@ class WorkInvestigation:
                 str(SearchTasksInput.model_validate(call.arguments).project_id)
             )
         if tool_id == "work.read_project_tasks" and envelope.resolution == "UNIQUE":
-            project = ReadProjectTasksInput.model_validate(call.arguments).project_id
-            self.observed_projects.add(str(project))
+            task_query = ReadProjectTasksInput.model_validate(call.arguments)
+            self.observed_projects.add(str(task_query.project_id))
+            if request_scores:
+                if not self._project_score_scope() or task_query.assigned_to_me:
+                    raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+                self.project_scores_requested = True
         if envelope.next_task_id is not None:
             self.next_task_ids.add(str(envelope.next_task_id))
         for item in envelope.evidence:
@@ -1830,16 +1900,17 @@ class WorkInvestigation:
             ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
 
-    def _can_start_project_risks(self) -> bool:
+    def _project_score_scope(self) -> bool:
         return (
             self.goal_reads
-            and not self.calls
             and len(self.project_scope) == 1
             and len(self.handoff.context_references) == 1
             and self.handoff.evidence_set_ref is None
             and {"work__read_project_tasks", "risk__read"} <= self.declarations.keys()
-            and self.remaining_read_slots() >= 3
         )
+
+    def _can_start_project_risks(self) -> bool:
+        return self._project_score_scope() and not self.calls and self.remaining_read_slots() >= 3
 
     async def _read_project_for_scores(self) -> WorkReadCoverage:
         # Only the pinned project can supply targets. A second page already exceeds
@@ -1866,12 +1937,7 @@ class WorkInvestigation:
 
     def _project_risk_tasks(self) -> tuple[UUID, ...]:
         """Bind project-wide checks to complete pages, never to incidental graph rows."""
-        if (
-            not self.goal_reads
-            or "risk__read" not in self.declarations
-            or len(self.project_scope) != 1
-            or any(ref.resource_type.upper() == "TASK" for ref in self.handoff.context_references)
-        ):
+        if not self._project_score_scope():
             return ()
         project = next(iter(self.project_scope))
         pages = [page for page, _ in self.pages]
@@ -1897,7 +1963,7 @@ class WorkInvestigation:
             task for task in tasks if task in missing and str(task) not in self.attempted_risks
         )
         # Reserve one dispatch and one independent fingerprint check per returned row.
-        capacity = min(MAX_RISK_BATCH, max(0, self.remaining_read_slots() - 1))
+        capacity = min(MAX_RISK_BATCH, max(0, self._available_slots() - 1))
         return missing, pending[:capacity]
 
     async def _complete_project_risks(self, tasks: tuple[UUID, ...]) -> bool:
@@ -1983,27 +2049,37 @@ class WorkInvestigation:
                 requested=requested,
             )
         sources = {name.replace(".", "__") for name in candidate.sources}
-        if complete_risks:
+        if self.project_scores_requested or complete_risks:
             required = {"work__read_project_tasks", "risk__read"}
-            if not candidate.exhaustive or not required <= sources:
+            if candidate.question_kind in (WorkQuestionKind.MY_TASKS, WorkQuestionKind.NEXT_TASK):
+                raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
+            if self.project_scores_requested:
+                # The read declared the scope even if the final assessment omits it.
+                sources.update(required)
+            elif not candidate.exhaustive or not required <= sources:
                 raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
             if self._can_start_project_risks():
-                if sources != required or candidate.question_kind == WorkQuestionKind.MY_TASKS:
+                if sources != required:
                     raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
                 page = await self._read_project_for_scores()
                 if not page.covered([page]):
                     return await self._finish_records("WORK_RISK_INCOMPLETE")
-                if not page.read:
-                    # An authorized empty list needs no Risk calls.
-                    await self.authorize()
-                    sources.remove("risk__read")
-            if "risk__read" in sources:
-                tasks = self._project_risk_tasks()
-                if not tasks:
-                    raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
-                self._check_sources(sources - {"risk__read"}, True)
+            self._check_sources(sources - {"risk__read"}, True)
+            tasks = self._project_risk_tasks()
+            if tasks:
                 if not await self._complete_project_risks(tasks):
                     return await self._finish_records("WORK_RISK_INCOMPLETE")
+            else:
+                pages = [
+                    p
+                    for p, _ in self.pages
+                    if p.tool == "work.read_project_tasks" and not p.filters.get("assigned_to_me")
+                ]
+                if not pages or any(p.read or p.resolution != "UNIQUE" for p in pages):
+                    raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
+                # An authorized empty list needs no Risk calls.
+                await self.authorize()
+                sources.remove("risk__read")
         self._check_sources(sources, candidate.exhaustive)
         if self.empty_blocker_refs:
             return self._empty_blocker_result()
@@ -2250,7 +2326,15 @@ class WorkInvestigation:
 
     async def _finish_records(self, reason: str) -> GoalDirectedAgentResult:
         await self.authorize()
+        # A stalled or rejected follow-up ends exploration, not the score check
+        # already requested on the task list. Never replay the rejected calls.
+        incomplete = False
+        if self.project_scores_requested and reason in ("NO_PROGRESS", "TOOL_BATCH"):
+            tasks = self._project_risk_tasks()
+            incomplete = not tasks or not await self._complete_project_risks(tasks)
         records, omitted = self._compact_records(reason)
+        if incomplete:
+            self.evidence_gap += ("WORK_RISK_INCOMPLETE",)
         await self._verify_risks(records)
         return self._record_result(records, omitted)
 
@@ -2293,6 +2377,19 @@ class WorkInvestigation:
         ):
             # The investigation stalled. Publish only revalidated observations,
             # never a claim that the specialist completed the brief.
+            if safe_code == "NO_PROGRESS" and self.project_scores_requested:
+                # SpecialistToolLoop has left its deadline context before fallback.
+                binding = current_candidate_budget()
+                cutoff = binding.investigation_deadline if binding else None
+                if cutoff is not None and cutoff <= asyncio.get_running_loop().time():
+                    return self._failed("BUDGET_EXHAUSTED")
+                try:
+                    async with asyncio.timeout_at(cutoff):
+                        return await self._finish_records(safe_code)
+                except TimeoutError:
+                    return self._failed("BUDGET_EXHAUSTED")
+                except SpecialistLoopStop as error:
+                    return self._failed(error.safe_code)
             self.evidence_gap = (safe_code,)
             recover = True
         if self.live and not recover:
@@ -2350,7 +2447,7 @@ class WorkInvestigation:
         self, evidence: tuple[EvidenceItem, ...], omitted: int = 0
     ) -> GoalDirectedAgentResult:
         omissions = ()
-        batch_limited = self.evidence_gap == ("TOOL_BATCH",)
+        batch_limited = "TOOL_BATCH" in self.evidence_gap
         size_limited = self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
         if size_limited:
             omissions = (
@@ -2358,7 +2455,7 @@ class WorkInvestigation:
                 if self.handoff.locale == "vi"
                 else "Evidence compacted to fit the output limit. Use only the returned fields.",
             )
-        if self.evidence_gap == ("WORK_RISK_INCOMPLETE",):
+        if "WORK_RISK_INCOMPLETE" in self.evidence_gap and not batch_limited:
             omissions = (
                 "Chưa kiểm tra đủ đánh giá rủi ro cho từng công việc. Không suy ra rằng "
                 "công việc chưa kiểm tra không có điểm."

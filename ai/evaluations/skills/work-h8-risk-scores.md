@@ -4,6 +4,8 @@
 
 **Giữ v21 tắt mặc định.** Bản E trong mã nguồn trả được 6/6 câu, nhưng chỉ 3/6 câu có đủ mười điểm hoặc trạng thái đánh giá đúng, giảm so với 4/6 câu đúng toàn bộ ở bản B. Trong 60 ô, E trả đúng 55 giá trị đã xác minh và ghi rõ năm ô chưa kiểm tra. Hai lượt chạm trần công cụ vẫn giữ được lần lượt chín và tám đánh giá cũ. Chưa đạt mục tiêu 6/6.
 
+[H9](work-h9-project-scores.md) kiểm tra cách dành ngân sách cho điểm ngay khi lấy danh sách công việc và xử lý khi các lượt đọc sau không còn tiến triển.
+
 ## Vì sao cần thay đổi
 
 Ở H7, một câu trả lời ghi chín việc chưa được kiểm tra là chưa có đánh giá. Lần khác, phần tóm tắt đã được sửa nhưng bảng vẫn sai. Việc sửa từng câu yêu cầu trích dẫn duy nhất và chỉ cho phép tám đoạn. Chín ô sai giống nhau không thể sửa độc lập theo cách đó.
