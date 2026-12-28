@@ -20,6 +20,7 @@ from work_management_ai.agents.work_intelligence.tests.test_harness import (
 from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentHandoffV2,
+    ContextReference,
     ToolExecutionRequest,
     ToolExecutionResult,
 )
@@ -164,12 +165,19 @@ def _risk_snapshot(task: EvidenceItem) -> RiskToolOutput:
 
 
 class OrchidReads:
-    def __init__(self, actor: ActorReference, records: ProjectRecords = _ORCHID):
+    def __init__(
+        self,
+        actor: ActorReference,
+        records: ProjectRecords = _ORCHID,
+        *,
+        prior_reads: tuple[ContextReference, ...] = (),
+    ):
         self.records = records
         self.tasks = {t.resource_id: t for t in records.tasks}
         self.actor = actor
         self.project_ref = context_reference(records.project, actor)
         self._observed = {self.project_ref.reference_id: self.project_ref}
+        self._observed.update((ref.reference_id, ref) for ref in prior_reads)
         self.requests: list[ToolExecutionRequest] = []
         self.delivered: dict[str, EvidenceItem] = {}
         self.scope_ok = True

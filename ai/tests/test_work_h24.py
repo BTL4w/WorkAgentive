@@ -1,0 +1,117 @@
+"""Replay H24 from tool calls and typed finals, without model or database access."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from evaluations.skills.ablation import work_h24 as h24
+from work_management_ai.model_gateway.contracts import ModelUsage
+from work_management_ai.model_gateway.errors import (
+    ModelInvalidOutputError,
+    ModelRequestRejectedError,
+)
+from work_management_ai.model_gateway.mock import MockModelGateway
+from work_management_ai.model_gateway.tool_contracts import ToolModelRequest, ToolModelResponse
+from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+
+MODEL = "openrouter:deepseek/deepseek-v4.1-flash-1214"
+RECORDS = Path(__file__).resolve().parents[1] / "evaluations/skills/work-h24-flow.jsonl"
+TRIALS = [json.loads(line) for line in RECORDS.read_text().splitlines()]
+
+
+class Replay:
+    def __init__(self, steps: list[dict[str, Any]]) -> None:
+        self.pending = list(steps)
+
+    async def generate_step[T: BaseModel](
+        self, request: ToolModelRequest[T]
+    ) -> ToolModelResponse[T]:
+        step = self.pending.pop(0).copy()
+        assert step.pop("stage") == request.response_schema.__name__
+        if step.get("error") == "TOOL_TIMEOUT":
+            # The real parent tool deadline cancelled an in-flight decision.
+            raise ToolPolicyError("TOOL_TIMEOUT", stop_segment=True)
+        if step.get("error") == "ModelRequestRejectedError":
+            assert step["http_status"] == 400
+            raise ModelRequestRejectedError("recorded HTTP 400")
+        usage = ModelUsage(**step.pop("usage"))
+        if step.get("error") == "ModelInvalidOutputError":
+            raise ModelInvalidOutputError(
+                "recorded invalid output",
+                usage=usage,
+                content_error=step["content_error"],
+                schema_issues=tuple((field, rule) for field, rule in step["issues"]),
+            )
+        if isinstance(step.get("final"), dict):
+            step["final"] = request.response_schema.model_validate_json(json.dumps(step["final"]))
+        gateway = MockModelGateway(
+            fixtures={request.invocation_key: step},
+            usage_fixtures={request.invocation_key: usage},
+            model_ref=MODEL,
+        )
+        return await gateway.generate_step(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", TRIALS, ids=[f"{r['case']}-{r['trial']}" for r in TRIALS])
+async def test_recorded_turn(row: dict[str, Any]) -> None:
+    replay = Replay(row["steps"])
+    actual = await h24.run_case(
+        row["case"], replay, MODEL, work_timeout=row["handoff_seconds"] == 90
+    )
+    assert not replay.pending
+    assert actual == {
+        k: v for k, v in row.items() if k not in {"trial", "steps", "seconds", "handoff_seconds"}
+    }
+    for child in row["children"]:
+        assert child["visible"] <= child["observed"] <= h24.CASES[row["case"]].size
+        assert child["scope_ok"]
+
+
+@pytest.mark.parametrize("key", h24.CASES)
+def test_synthetic_truth(key: str) -> None:
+    turn = h24.Turn(key, Replay([]))
+    tasks = turn.records.tasks
+    assert len(tasks) == len({t.resource_id for t in tasks}) == h24.CASES[key].size
+    assert turn.project.resource_id == turn.records.project.resource_id
+    assert all(t.fields["project_id"] == str(turn.project.resource_id) for t in tasks)
+    unassigned = [t.fields["title"] for t in tasks if not t.fields["is_assigned"]]
+    assert unassigned == {"last": ["Kiểm tra quầy 24"], "large": ["Dựng màn hình quét mã QR"]}.get(
+        key, []
+    )
+    if key == "date":
+        done = [t for t in tasks if t.fields["status"] == "DONE"]
+        assert len(done) == 3
+        (rules,) = [t for t in done if t.fields["title"] == "Chốt quy tắc ghi nhận giao dịch"]
+        assert rules.fields["due_date"] == "2026-12-08"
+        assert "completed_at" not in rules.fields
+
+
+def test_trials_cover_each_case_once_per_round() -> None:
+    scheduled = {(key, trial) for key in h24.CASES for trial in range(1, 6)}
+    scheduled.update(("date", trial) for trial in range(6, 9))
+    assert {(r["case"], r["trial"]) for r in TRIALS} == scheduled
+    assert all(r["handoff_seconds"] == (30 if r["trial"] <= 5 else 90) for r in TRIALS)
+    assert len(TRIALS) == len(scheduled)
+
+
+@pytest.mark.asyncio
+async def test_unobserved_project_cannot_start_work() -> None:
+    turn = h24.Turn("complete", Replay([]))
+    _, delegation, _ = turn.responses()
+    replay = Replay(
+        [
+            dict(
+                stage="ModelFinalResponse",
+                tool_calls=[delegation["tool_call"]],
+                usage=dict(input_tokens=500, output_tokens=100),
+            )
+        ]
+    )
+    result = await h24.run_case("complete", replay, MODEL)
+    assert not replay.pending
+    assert result["children"] == []
+    assert result["stop"] == "WORK_CONTEXT_CHANGED"
