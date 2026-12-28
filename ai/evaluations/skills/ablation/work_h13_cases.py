@@ -236,7 +236,13 @@ def _id(value: str) -> UUID:
     return uuid5(NAMESPACE_URL, "work-h13-grid/" + value)
 
 
-def prepare(case: Case, *, tasks: tuple[Task, ...] | None = None) -> WorkReview:
+def prepare(
+    case: Case,
+    *,
+    tasks: tuple[Task, ...] | None = None,
+    task_page_size: int | None = None,
+    more_tasks: bool = False,
+) -> WorkReview:
     project = str(_id(case.project))
     if tasks is None:
         tasks = PROJECTS[case.project]
@@ -247,16 +253,16 @@ def prepare(case: Case, *, tasks: tuple[Task, ...] | None = None) -> WorkReview:
     refs: list[ContextReference] = []
     pages: list[JsonValue] = []
 
-    def page(tool: str, n: int, more: bool = False) -> None:
+    def page(tool: str, n: int, more: bool = False, *, number: int = 1, limit: int = 20) -> None:
         pages.append(
             dict(
                 tool="work.read_project_" + tool,
-                filters=dict(project_id=project, page=1, limit=2 if more else 20),
+                filters=dict(project_id=project, page=number, limit=limit),
                 resolution="UNIQUE",
                 read=n,
                 shown=n,
                 omitted=0,
-                next_page=2 if more else None,
+                next_page=number + 1 if more else None,
             )
         )
 
@@ -285,7 +291,20 @@ def prepare(case: Case, *, tasks: tuple[Task, ...] | None = None) -> WorkReview:
             )
         )
 
-    page("tasks", len(visible), partial)
+    # Explicit task pages omit the five-task fixture's unrelated graph and blocker reads.
+    tasks_only = partial or task_page_size is not None or more_tasks
+    limit = task_page_size if task_page_size is not None else (2 if partial else 20)
+    if not 1 <= limit <= 20 or ((partial or more_tasks) and len(visible) % limit):
+        raise ValueError("INVALID_TASK_PAGE_SIZE")
+    for start in range(0, len(visible), limit):
+        count = min(limit, len(visible) - start)
+        page(
+            "tasks",
+            count,
+            start + count < len(visible) or partial or more_tasks,
+            number=start // limit + 1,
+            limit=limit,
+        )
     for key, task in zip(ids, visible, strict=True):
         desc = task.description
         if case.key == "conflict" and key == ids[3]:
@@ -321,7 +340,7 @@ def prepare(case: Case, *, tasks: tuple[Task, ...] | None = None) -> WorkReview:
                     no_stored_assessment=risk == "ABSENT",
                 ),
             )
-    if not partial:
+    if not tasks_only:
         if case.project == "kho":
             edges = ((0, 1), (0, 2), (1, 3), (2, 3), (3, 4))
             page("dependencies", len(edges))

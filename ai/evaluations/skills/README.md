@@ -70,6 +70,22 @@ Nếu quyết định đúng cấu trúc nhưng bộ kiểm tra cục bộ từ 
 .venv/bin/python -m evaluations.skills.ablation.work_h19 --live may-date-direct-unchecked-due
 ```
 
+### H20 · Bảng dài, phạm vi đọc và kiểm tra hồi quy
+
+[H20](work-h20-review.md) áp dụng cách trình bày H19 cho 20 ca H15 và 15 ca mới. Từ thư mục `ai`, kiểm tra các trang, bảng gửi cho model và phát lại quyết định đã lưu mà không gọi model.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h15_helium.py tests/test_work_h19.py tests/test_work_h20.py
+```
+
+Để đo mới một ca bằng hạn mức CLI, dùng mã H15 hoặc ghép `date`, `injection`, `mixed`, `full`, `partial` với số dòng 20, 50 hoặc 100. Ví dụ này yêu cầu phân biệt ba công việc có tên gần giống nhau và ba trạng thái ngày hoàn tất.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h20 --live mixed-50
+```
+
+Các bảng 100 dòng là dữ liệu giả lập đưa thẳng vào bước rà soát. Một kết quả Work của ứng dụng hiện có giới hạn 64 bản ghi.
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.
