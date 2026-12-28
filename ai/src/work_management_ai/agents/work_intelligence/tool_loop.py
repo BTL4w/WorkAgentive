@@ -722,6 +722,16 @@ class WorkInvestigation:
     ) -> ToolModelRequest[WorkLoopFinal | InvestigationFinal]:
         await self.authorize()
         remaining = self.remaining_read_slots()
+        # With only reserved checks left, another generation cannot close a Risk
+        # gap. Use the remaining time to verify the partial project snapshot.
+        if (
+            self.goal_reads
+            and not remaining
+            and not repair_hint
+            and self._has_project_snapshot()
+            and 0 < self._verification_slots() < len(self._project_risk_tasks())
+        ):
+            raise SpecialistLoopStop("WORK_RISK_INCOMPLETE")
         graph = pending_graph_pages([page for page, _ in self.pages]) if remaining else []
         tools: tuple[ToolSchema, ...] = ()
         if remaining and self.attempts + 1 < self.max_steps:
@@ -835,8 +845,6 @@ class WorkInvestigation:
                     " remaining checks cannot fit."
                     " Crossing the soft limit requires ADVANCED and verified progress."
                 )
-                if any(t.reference == "risk.read@1" for t in tools):
-                    guidance += self._risk_read_progress(remaining)
             if self.stalled_batches:
                 guidance += " The last batch added no evidence or coverage. Change scope or finish."
         response_schema: type[InvestigationFinal | WorkLoopFinal] = (
@@ -853,14 +861,19 @@ class WorkInvestigation:
                     "These records cannot prove a certain delay or exact finish date. "
                     "For other required sources, investigate normally."
                 )
-            elif self._project_risk_tasks():
+            elif project_tasks := self._project_risk_tasks():
                 response_schema = ProjectRiskFinal
+                missing, targets = self._project_risk_batch(project_tasks)
                 guidance += (
-                    " For scores of every project task, finish with check_all_task_risks=true "
-                    "instead of issuing individual Risk calls. Include work__read_project_tasks "
-                    "and risk__read in sources, exhaustive=true. Reserve one group read "
-                    "plus one verification per unread task."
+                    f" Project tasks: {len(project_tasks)}. Unread assessments: {len(missing)}."
+                    f" A single group can cover {len(targets)} more including verification."
+                    " For all project scores, submit check_all_task_risks=true now once "
+                    "other required sources are covered. Include work__read_project_tasks "
+                    "and risk__read in sources, exhaustive=true. Only use individual "
+                    "Risk calls for selected tasks."
                 )
+            elif self.goal_reads:
+                guidance += self._risk_read_progress(remaining)
         budget = ToolItem(
             kind="message",
             role="developer",
@@ -1875,18 +1888,22 @@ class WorkInvestigation:
                 tasks[row.resource_id] = None
         return tuple(tasks)
 
-    async def _complete_project_risks(self, tasks: tuple[UUID, ...]) -> bool:
-        checked = {
+    def _project_risk_batch(self, tasks: tuple[UUID, ...]) -> tuple[set[UUID], tuple[UUID, ...]]:
+        """Use the same eligibility and verification allowance for guidance and dispatch."""
+        missing = set(tasks) - {
             row.resource_id for row in self.evidence.values() if row.resource_type == "RISK_CONTEXT"
         }
         pending = tuple(
-            task for task in tasks if task not in checked and str(task) not in self.attempted_risks
+            task for task in tasks if task in missing and str(task) not in self.attempted_risks
         )
         # Reserve one dispatch and one independent fingerprint check per returned row.
         capacity = min(MAX_RISK_BATCH, max(0, self.remaining_read_slots() - 1))
-        targets = pending[:capacity]
+        return missing, pending[:capacity]
+
+    async def _complete_project_risks(self, tasks: tuple[UUID, ...]) -> bool:
+        missing, targets = self._project_risk_batch(tasks)
         if not targets:
-            return checked.issuperset(tasks)
+            return not missing
         if len(targets) == 1:
             task = targets[0]
             outcome = await self._execute_read(
@@ -1898,10 +1915,10 @@ class WorkInvestigation:
                 final_check=True,
             )
             if outcome.succeeded:
-                checked.add(task)
+                missing.remove(task)
         else:
-            checked.update(await self._read_project_scores(targets))
-        return checked.issuperset(tasks)
+            missing.difference_update(await self._read_project_scores(targets))
+        return not missing
 
     async def _read_project_scores(self, targets: tuple[UUID, ...]) -> tuple[UUID, ...]:
         """Only the runtime can build this request from complete, scoped task pages."""
@@ -2269,7 +2286,11 @@ class WorkInvestigation:
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
         recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
-        if self.goal_reads and safe_code == "NO_PROGRESS" and self._has_project_snapshot():
+        if (
+            self.goal_reads
+            and safe_code in ("NO_PROGRESS", "WORK_RISK_INCOMPLETE")
+            and self._has_project_snapshot()
+        ):
             # The investigation stalled. Publish only revalidated observations,
             # never a claim that the specialist completed the brief.
             self.evidence_gap = (safe_code,)

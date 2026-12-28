@@ -234,6 +234,12 @@ def build_conversation_prompt(
             )
     if prompt_version in FOCUSED_PROMPT_VERSIONS:
         rules += f"\n{_FOCUSED_WORK_RULES}"
+        if prompt_version == SCORE_PROMPT_VERSION:
+            rules += """
+
+Pass the project reference in context_ref_ids for every project-wide score
+handoff. Task rows cover assignments and deadlines. Certainty alone needs
+no path analysis."""
     elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 
@@ -370,10 +376,8 @@ and uncertainties. Preserve requested detail and material gaps in either case.""
         if prompt_version == SCORE_PROMPT_VERSION:
             system += """
 
-Keep requested per-task stored scores in one separate section with a task/score
-table. State other findings separately. Only no_stored_assessment=true proves
-no stored assessment in a Work row. Unavailable or restricted results cannot
-establish absence. Leave unchecked tasks explicitly unverified in every row."""
+Use a separate task/score table. Only no_stored_assessment=true proves
+absence. Mark unchecked tasks unverified. Lookups cannot refresh scores."""
     elif prompt_version in CONCISE_PROMPT_VERSIONS:
         system += """
 

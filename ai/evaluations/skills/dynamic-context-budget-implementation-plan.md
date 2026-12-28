@@ -156,7 +156,7 @@ fits = measured_input <= effective_limit
 
 ### H8. Phân biệt trạng thái điểm rủi ro
 
-[Đánh giá H8](work-h8-risk-scores.md) thử v21 với bảng điểm dựng từ bằng chứng. Bản B đạt 15/15 ca rà soát riêng và 4/6 câu đúng toàn bộ qua API. Cả năm bảng đã trả đều đúng. Một câu đảo tỷ lệ đường đi qua sandbox, một lượt hết thời gian rồi hết ngân sách trước khi có kết quả Work. Giữ v21 tắt mặc định.
+[Đánh giá H8](work-h8-risk-scores.md) thử v21 với bảng điểm dựng từ bằng chứng. Bản E giữ được chín và tám đánh giá cũ ở hai lượt chạm trần công cụ. Qua API, cả sáu lượt trả lời, 55/60 ô khớp dữ liệu và năm ô ghi rõ chưa kiểm tra. Chỉ 3/6 câu đúng toàn bộ, so với 4/6 ở bản B. Rà soát riêng đạt 12/12 ca điểm nhưng chỉ 1/3 ca đảo tỷ lệ đường đi vòng. Giữ v21 tắt mặc định.
 
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 

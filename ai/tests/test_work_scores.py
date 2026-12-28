@@ -179,11 +179,31 @@ def test_verified_section_boundaries(first: int, last: int, quote: str, error: s
         )
 
 
-def test_oversized_selection_preserves_separate_answer_before_table() -> None:
+@pytest.mark.parametrize("outside", ["before", "after", "none"])
+def test_repeated_correction_must_be_entirely_inside_replaced_section(outside: str) -> None:
+    before = "Old" if outside == "before" else "Assigned"
+    after = "Old" if outside == "after" else "End"
+    draft = "\n".join([before, *(["| Old |"] * 9), after])
+    review = WorkReview(ModelFinalResponse.from_markdown(draft), {"id": {}}, "Verified")
+    decision = WorkScoreReview.model_validate(
+        dict(
+            score_section=dict(first_line=2, last_line=10),
+            corrections=[dict(issue="COVERAGE", call_id="id", quote="Old", replacement="New")],
+        )
+    )
+    if outside == "none":
+        assert review.apply(decision).blocks[0].text == "Assigned\nVerified\nEnd"
+    else:
+        with pytest.raises(ValueError, match="WORK_REVIEW_UNBOUND_EDIT"):
+            review.apply(decision)
+
+
+@pytest.mark.parametrize("last", [7, 9])
+def test_oversized_selection_preserves_separate_answers_around_table(last: int) -> None:
     draft = "Assigned\n\nScore summary\n\n| Task | Score |\n|---|---|\n| A | 12 |\n\nEnd"
     review = WorkReview(ModelFinalResponse.from_markdown(draft), {"id": {}}, "Verified")
     decision = WorkScoreReview.model_validate(
-        dict(score_section=dict(first_line=1, last_line=7), corrections=[])
+        dict(score_section=dict(first_line=1, last_line=last), corrections=[])
     )
     assert review.apply(decision).blocks[0].text == "Assigned\n\nVerified\n\nEnd"
 

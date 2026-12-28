@@ -12,6 +12,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSIONS,
     FOCUSED_PROMPT_VERSIONS,
     GROUNDED_PROMPT_VERSIONS,
+    SCORE_PROMPT_VERSION,
 )
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
 from work_management_ai.agents.work_intelligence.contracts import (
@@ -103,6 +104,8 @@ def _blocker_exposure(
     titles: dict[str, str],
     statuses: dict[str, str],
     via: dict[str, Counter[str]],
+    *,
+    count_bypasses: bool,
 ) -> dict[str, JsonValue] | None:
     """A blocker belongs to its task. Only structural exposure follows the arrows."""
     groups: list[JsonValue] = []
@@ -121,6 +124,7 @@ def _blocker_exposure(
                     paths[source],
                     paths[target],
                     paths[source] == paths[target],
+                    *([paths[target] - paths[source]] if count_bypasses else []),
                 ]
             )
         if rows:
@@ -142,6 +146,7 @@ def _blocker_exposure(
             "paths_via_required_input",
             "total_root_paths",
             "on_every_path",
+            *(["paths_bypassing_required_input"] if count_bypasses else []),
         ],
         "groups": groups,
     }
@@ -157,6 +162,7 @@ def _project_paths(
     *,
     grounded: bool,
     blockers: dict[str, list[str]],
+    count_bypasses: bool,
 ) -> dict[str, JsonValue]:
     """Summarize one complete visible DAG only. Avoid exponential path enumeration."""
     graph = [r for r in reads if r.tool == "work.read_project_dependencies"]
@@ -266,7 +272,11 @@ def _project_paths(
         if (
             blockers
             and len(titles) == len(tasks)
-            and (exposure := _blocker_exposure(blockers, titles, statuses, via))
+            and (
+                exposure := _blocker_exposure(
+                    blockers, titles, statuses, via, count_bypasses=count_bypasses
+                )
+            )
         ):
             summary["blocker_exposure"] = exposure
         # A shared ancestor reached through multiple branches counts only once.
@@ -626,6 +636,7 @@ class WorkEvidenceProjection:
         return cls(
             grounded=version in GROUNDED_PROMPT_VERSIONS,
             assignment_counts=version in FOCUSED_PROMPT_VERSIONS,
+            count_bypasses=version == SCORE_PROMPT_VERSION,
             blocker_impact=version in CONCISE_PROMPT_VERSIONS,
         )
 
@@ -635,7 +646,9 @@ class WorkEvidenceProjection:
         grounded: bool = False,
         blocker_impact: bool = False,
         assignment_counts: bool = False,
+        count_bypasses: bool = False,
     ) -> None:
+        self._count_bypasses = count_bypasses
         self._assignment_counts = assignment_counts
         self._grounded = grounded
         self._blocker_impact = blocker_impact
@@ -684,6 +697,7 @@ class WorkEvidenceProjection:
         fresh = WorkEvidenceProjection(
             grounded=self._grounded,
             assignment_counts=self._assignment_counts,
+            count_bypasses=self._count_bypasses,
             blocker_impact=self._blocker_impact and limit in (None, "table"),
         )
         omitted: list[ContextReference] = []
@@ -962,6 +976,7 @@ class WorkEvidenceProjection:
                     refs[0].organization_id,
                     statuses,
                     grounded=self._grounded,
+                    count_bypasses=self._count_bypasses,
                     blockers=_active_blockers(joined, tasks)
                     if self._blocker_impact and not unverified_edges
                     else {},

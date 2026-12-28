@@ -12,6 +12,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSION,
     FOCUSED_PROMPT_VERSION,
     REVIEW_PROMPT_VERSION,
+    SCORE_PROMPT_VERSION,
 )
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
@@ -688,6 +689,18 @@ def test_project_path_summary_matches_enumeration_on_small_dags(grounded: bool) 
                 if (count := sum(source in p[:-1] for p in routes_to_target))
             }
             assert actual == expected
+            scores = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
+            scored = cast(dict[str, Any], scores("read", combined, refs + blockers))
+            impact = scored["work_coverage"]["blocker_exposure"]
+            assert impact["columns"][-1] == "paths_bypassing_required_input"
+            assert {
+                (group["task_with_unresolved_blocker"], target): (count, total, always, bypass)
+                for group in impact["groups"]
+                for target, _, count, total, always, bypass in group["downstream_risk_only"]
+            } == {
+                (source, target): (*values, sum(source not in p for p in paths[target]))
+                for (source, target), values in expected.items()
+            }
         for node, counts in reach.items():
             direct = {b for a, b in edges if a == node}
             downstream = {b for b in nodes if any(node in p[:-1] for p in paths[b])}
