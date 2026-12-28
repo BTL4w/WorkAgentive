@@ -5,7 +5,15 @@ from typing import Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from work_management_ai.runtime.contracts import (
@@ -482,6 +490,18 @@ class DelegateAgentInput(_StrictContract):
         return self
 
 
+class WorkAnswerRequest(_StrictContract):
+    """The parent model's reading of the question, with no authority over Work reads."""
+
+    assignment_status: StrictBool = Field(description="Whether any tasks are unassigned.")
+    risk_scores: StrictBool = Field(description="Stored risk scores for all listed tasks.")
+    delay_cause: StrictBool = Field(description="Which task will certainly delay the project.")
+    finish_date: StrictBool = Field(description="An exact project completion date.")
+    dependency_paths: StrictBool = Field(description="Explicit dependency or route analysis.")
+    user_assumptions: StrictBool = Field(description="User-supplied scheduling assumptions.")
+    other_requested: StrictBool = Field(description="Any further requested facts or analysis.")
+
+
 class DelegateAgentInputV2(_StrictContract):
     agent_id: AgentId = Field(description="Target Specialist from the offered list.")
     objective: str = Field(
@@ -514,6 +534,15 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=500,
         description="Short description of the expected result.",
     )
+    work_request: WorkAnswerRequest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "For work_intelligence, mark what the user explicitly wants in the final answer "
+            "before investigating. Exclude supporting reads and unsolicited explanations. "
+            "Use null for other Specialists or unclear scope. Guides review only."
+        ),
+    )
 
     @field_validator("objective", "expected_result")
     @classmethod
@@ -534,6 +563,8 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
+        if self.work_request is not None and self.agent_id != AgentId.WORK_INTELLIGENCE:
+            raise ValueError("WORK_REQUEST_TARGET_INVALID")
         if self.evidence_set_ref is None:
             return self
 

@@ -166,6 +166,16 @@ fits = measured_input <= effective_limit
 
 [Đánh giá H10](work-h10-forecast-paths.md) kiểm tra việc giới hạn kết luận theo dữ liệu đã đọc và cung cấp ví dụ đường đi từ đồ thị đã xác minh. Bản D đạt 60/60 ô điểm và 6/6 câu đúng toàn bộ qua API. Khi rà soát riêng, D sửa đúng 3/3 đường đi được hỏi trực tiếp nhưng chỉ loại được 2/3 ví dụ sai tự thêm vào phần dự báo. Giữ v21 tắt mặc định.
 
+### H11. Ghi nhận yêu cầu trước khi Work điều tra
+
+[Đánh giá H11](work-h11-request-scope.md) tách yêu cầu ban đầu khỏi nội dung bản nháp trong v21. Khi gán trước phạm vi đúng cho 60 quyết định của H10 D, ứng dụng loại được ví dụ đường đi sai còn sót lại, giữ nguyên 58 câu trả lời và từ chối một đoạn trích không khớp như trước. Khi chạy trực tiếp trên PrimaLabs, mô hình tự khai báo đúng cả bảy cờ trong 16/24 lượt thử riêng. Cả 24 bản nháp sau rà soát đều đạt mục tiêu từng ca. Đợt chính qua API đạt 2/6 câu đúng toàn bộ, bốn lượt còn lại dừng sau HTTP 429. Bốn hội thoại bổ sung có hai câu đúng toàn bộ, một câu nhầm ngày đóng trở ngại và một lỗi 429. Giữ v21 tắt mặc định.
+
+[Đối chứng cùng cấu hình PrimaLabs](work-h10-h11-primalabs.md) ngày 29/12 ghi nhận H10 D đạt 5/6 và H11 đạt 2/6 câu đúng toàn bộ. Ba lượt lỗi đều có trích dẫn không khớp bản nháp khi rà soát. Hai lượt HTTP 429 đều phục hồi. Giữ H10 D làm đối chứng và v21 tắt mặc định.
+
+### H12. Tách cách trình bày bản nháp, chọn dòng sửa và nén bằng chứng
+
+[Đánh giá H12](work-h12-review.md) gồm 108 lượt rà soát riêng. Trên 12 bản nháp chính, H10 D và A đạt 10/12, B đạt 11/12, C đạt 12/12. A tách bản nháp khỏi JSON vẫn gặp lỗi trích dẫn. B sửa theo số dòng có thể làm mất thông tin cần trả lời. C nén bằng chứng, đạt 5/6 qua API với một lỗi trước bước rà soát. Trên năm bản nháp mới, C giảm 10,98% token vào ở bước rà soát so với H10 D, tương đương khoảng 1,55% trên sáu hội thoại nếu giữ nguyên các bước khác. Giữ các biến thể trong bộ đánh giá và v21 tắt mặc định.
+
 ## 4. Kiểm chứng trước khi đề xuất phát hành
 
 [Đánh giá live ngày 25/12/2026](dynamic-context-live.md) tại `e940d28` đã hoàn tất 24 lượt trên sáu bản sao demo. **Chưa đạt điều kiện phát hành.** Cả v16 và v17 đạt 0/3 báo cáo ca 8 dù giữ đủ hàng Work. Tiếp tục dùng v16 làm đối chứng. Chưa bật thử nghiệm trên tổ chức đang chạy.

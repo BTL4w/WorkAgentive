@@ -948,11 +948,13 @@ class _GraphHandlers:
             if schema.reference == "delegate_agent@2":
                 if not all_specialists:
                     continue
+                allow_request = self._orch.prompt_version == SCORE_PROMPT_VERSION
                 try:
                     full = filtered_delegate_v2_tool_schema(
                         schema,
                         allowed_specialists=all_specialists,
                         allow_evidence_sets=self._orch.allow_evidence_sets,
+                        allow_work_request=allow_request,
                     )
                     admitted_schemas.append(full)
                     if not specialists:
@@ -964,6 +966,7 @@ class _GraphHandlers:
                             schema,
                             allowed_specialists=specialists,
                             allow_evidence_sets=self._orch.allow_evidence_sets,
+                            allow_work_request=allow_request,
                         )
                     )
                 except DelegationError as exc:

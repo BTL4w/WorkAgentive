@@ -11,6 +11,7 @@ from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.runtime.contracts import AgentId, ContextReference
 from work_management_ai.runtime.session_history import PriorTurn
 from work_management_ai.runtime.tool_loop_contracts import RunScope, ToolLoopLimits, ToolLoopUsage
+from work_management_ai.tools.delegation.contracts import WorkAnswerRequest
 
 DESCRIPTIONS = {
     "Kiểm thử giao dịch QR đầu cuối": "30 giao dịch sandbox, không thu tiền hai lần.",
@@ -30,7 +31,13 @@ QUESTIONS = {
 
 
 async def run_checkout(
-    case: int, version: str, *, all_ready: bool = False, finals: tuple[object, ...] = ()
+    case: int,
+    version: str,
+    *,
+    all_ready: bool = False,
+    finals: tuple[object, ...] = (),
+    work_request: WorkAnswerRequest | None = None,
+    bind_score_fingerprints: bool = False,
 ) -> tuple[
     CheckoutTurn,
     MockModelGateway,
@@ -61,7 +68,20 @@ async def run_checkout(
             for i, task in enumerate(row for row in base if row.resource_type == "TASK")
         )
         turn.work = turn.work.model_copy(update={"evidence": base + scores})
-    responses: tuple[object, ...] = turn.responses()
+    if bind_score_fingerprints:
+        # Match the fingerprint issued by CheckoutTurn.delegate. Earlier fixture
+        # baselines use version-only IDs that cannot back verified score tables.
+        bound = tuple(
+            row.model_copy(update={"evidence_id": f"RISK_CONTEXT:{row.resource_id}:{'b' * 64}"})
+            if row.resource_type == "RISK_CONTEXT"
+            else row
+            for row in turn.work.evidence
+        )
+        turn.work = turn.work.model_copy(update={"evidence": bound})
+    scripted = turn.responses()
+    if work_request is not None:
+        scripted[1]["tool_call"]["arguments"]["work_request"] = work_request.model_dump(mode="json")
+    responses: tuple[object, ...] = scripted
     if finals:
         responses = (*responses[:-1], *finals)
     orch, value, scope, lease, gateway, store, *_ = make_harness(

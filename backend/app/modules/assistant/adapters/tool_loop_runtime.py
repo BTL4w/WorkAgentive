@@ -241,32 +241,50 @@ class CandidateArtifacts:
     specialist_pins: tuple[VersionPin, ...]
 
 
-def _reject_evidence_set(_: object) -> Never:
+def _reject_unsupported_field(_: object) -> Never:
     raise ValueError("FIELD_NOT_SUPPORTED")
 
 
-_HISTORICAL_DELEGATE = create_model(
+_PRE_WORK_REQUEST_DELEGATE = create_model(
     "DelegateAgentInputV2",
     __base__=DelegateAgentInputV2,
+    work_request=(
+        Annotated[SkipJsonSchema[None], BeforeValidator(_reject_unsupported_field)],
+        Field(default=None, exclude=True),
+    ),
+)
+_HISTORICAL_DELEGATE = create_model(
+    "DelegateAgentInputV2",
+    __base__=_PRE_WORK_REQUEST_DELEGATE,
     evidence_set_ref=(
-        Annotated[SkipJsonSchema[None], BeforeValidator(_reject_evidence_set)],
+        Annotated[SkipJsonSchema[None], BeforeValidator(_reject_unsupported_field)],
         Field(default=None, exclude=True),
     ),
 )
 
 
-class _PreEvidenceSetTools(ToolRegistry):
+class _PreWorkRequestTools(ToolRegistry):
     """Reconstruct the historical wire declaration and validate with the same restriction."""
+
+    delegate_input = _PRE_WORK_REQUEST_DELEGATE
 
     def _candidate_input(self, tool: RegisteredTool) -> object:
         current = super()._candidate_input(tool)
         if tool.reference == "delegate_agent@2" and current is DelegateAgentInputV2:
-            return _HISTORICAL_DELEGATE
+            return self.delegate_input
         return current
 
 
-def build_candidate_artifacts(*, pre_evidence_sets: bool = False) -> CandidateArtifacts:
-    registry_type = _PreEvidenceSetTools if pre_evidence_sets else ToolRegistry
+class _PreEvidenceSetTools(_PreWorkRequestTools):
+    delegate_input = _HISTORICAL_DELEGATE
+
+
+def build_candidate_artifacts(
+    *, pre_evidence_sets: bool = False, pre_work_request: bool = False
+) -> CandidateArtifacts:
+    registry_type = _PreWorkRequestTools if pre_work_request else ToolRegistry
+    if pre_evidence_sets:
+        registry_type = _PreEvidenceSetTools
     tools = registry_type.from_resources(_TOOL_RESOURCES)
     skills = SkillRegistry.from_resources(((_SKILL_PACKAGE, "skill.yaml"),))
     evaluators = {**CONTEXT_EXPLORATION_EVALUATORS, **ORCHESTRATOR_TOOL_LOOP_EVALUATORS}
@@ -503,6 +521,9 @@ class DriverAdmission:
     def artifacts_for(self, pin: PinnedDriver) -> CandidateArtifacts:
         if pin.tool_versions == self._artifacts.agent.tool_pins:
             return self._artifacts
+        previous = build_candidate_artifacts(pre_work_request=True)
+        if pin.tool_versions == previous.agent.tool_pins:
+            return previous
         # Only the historical v16 / Work 1.3 comparison arm used this exact bundle.
         if (
             pin.prompt_version == INVESTIGATION_PROMPT_VERSION

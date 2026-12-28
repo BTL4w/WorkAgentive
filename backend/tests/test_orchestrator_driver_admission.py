@@ -816,6 +816,45 @@ def test_grounded_work_rollout_and_rollback_preserve_saved_pins(
     assert select(blocked).prompt_version == "orchestrator-tool-loop.v13"
 
 
+def test_pre_request_pin_resumes_without_accepting_new_scope(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    from app.modules.assistant.adapters.skill_release import WORK_GOAL_RELEASE
+    from work_management_ai.runtime.delegation import filtered_delegate_v2_tool_schema
+
+    settings = demo_settings.model_copy(
+        update={"orchestrator_score_organizations": (actor.organization_id,)}
+    )
+    admission = DriverAdmission(settings, build_candidate_artifacts())
+    latest = admission.select(
+        actor,
+        verified_action=False,
+        continuation_source=None,
+        policy=_policy(actor, WORK_GOAL_RELEASE),
+    )
+    assert latest and latest.prompt_version == "orchestrator-tool-loop.v21"
+    old = build_candidate_artifacts(pre_work_request=True)
+    saved = latest.model_copy(update={"tool_versions": old.agent.tool_pins})
+    delegate = next(item for item in saved.tool_versions if item.reference == "delegate_agent@2")
+    # Measured from the H10 catalog, before the optional Work request was added.
+    assert (
+        delegate.fingerprint == "10ac692c677caaefcc0be05ee931b8174d599d0b08fd23a956747caa1b0624ec"
+    )
+    assert admission.resolve_saved(saved) == saved
+    (schema,) = admission.artifacts_for(saved).tools.candidate_schemas(("delegate_agent@2",))
+    assert schema.input_contract
+    filtered = filtered_delegate_v2_tool_schema(
+        schema,
+        allowed_specialists=((AgentId.WORK_INTELLIGENCE, "Read work"),),
+        allow_work_request=True,
+    )
+    assert "work_request" not in str(filtered.parameters)
+    args = {"agent_id": "work_intelligence", "objective": "Inspect", "expected_result": "Evidence"}
+    assert "work_request" not in schema.input_contract.model_validate(args).model_dump()
+    with pytest.raises(ValidationError):
+        schema.input_contract.model_validate({**args, "work_request": None})
+
+
 def test_historical_delegate_is_restricted_to_the_original_pin(
     admission: DriverAdmission, old_pin_json: dict[str, Any], work_release_pin: PinnedDriver
 ) -> None:

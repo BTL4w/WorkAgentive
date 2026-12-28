@@ -1,0 +1,7 @@
+arm,state,trial,run,stop,work_tools,grouped_tasks,verified,returned,work_calls,reviews,http,receipts,input,output,cached,elapsed_s,known_usd,http_429,http_400,matched,grade,review_input,review_output,review_cached,review_usd,h10_review_input,h10_review_output,h10_review_cached,h10_review_usd,h10_review_429,h10_grade,same_answer
+H12C,ready,1,7ae475d0,ANSWERED,15,10,10,10,3,1,7,7,74729,6565,36992,138,0.002077096,0,0,10,pass,10826,120,1664,0.000225192,12217,120,1664,0.000253012,1,pass,0
+H12C,ready,2,19a8abf8,ANSWERED,16,10,10,10,4,1,8,7,75641,6440,34048,149,0.002088724,1,0,10,pass,10957,120,1664,0.000227812,12346,120,1664,0.000255592,0,pass,1
+H12C,ready,3,a1e2852e,ANSWERED,15,10,10,10,2,1,6,6,59753,4861,26240,104,0.001628680,0,0,10,pass,11043,120,1664,0.000229532,12449,120,1664,0.000257652,0,partial,0
+H12C,stale,1,1d38f889,ANSWERED,12,10,10,10,2,1,6,6,46369,2538,26112,68,0.001128956,0,0,10,pass,7576,120,1664,0.000160192,8448,120,1664,0.000177632,0,pass,1
+H12C,stale,2,6e2c4839,MODEL_UNAVAILABLE,3,0,0,0,3,0,9,7,51699,3335,33536,61,0.001300408,1,1,0,failed,,,,,,,,,,,
+H12C,stale,3,180ecf91,ANSWERED,12,10,10,10,3,1,8,8,67488,4258,33536,68,0.001708488,0,0,10,pass,7658,120,1664,0.000161832,8529,120,1664,0.000179252,0,pass,0

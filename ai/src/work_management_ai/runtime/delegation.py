@@ -320,6 +320,7 @@ def filtered_delegate_v2_tool_schema(
     *,
     allowed_specialists: Iterable[tuple[AgentId, str]],
     allow_evidence_sets: bool = True,
+    allow_work_request: bool = False,
 ) -> ToolSchema:
     """Publish the admitted Specialists without exposing their execution contracts."""
     summaries = dict(allowed_specialists)
@@ -330,6 +331,14 @@ def filtered_delegate_v2_tool_schema(
     agents = sorted(summaries, key=lambda agent: agent.value)
     literal_factory: Any = Literal
     overrides: dict[str, Any] = {}
+    properties = base_schema.parameters.get("properties")
+    if (
+        not allow_work_request
+        or AgentId.WORK_INTELLIGENCE not in summaries
+        or not isinstance(properties, dict)
+        or "work_request" not in properties
+    ):
+        overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
     if not allow_evidence_sets or AgentId.WORK_INTELLIGENCE not in summaries:
         # Preserve the old provider schema and canonical argument hash for other pins.
         overrides["evidence_set_ref"] = (SkipJsonSchema[None], Field(default=None, exclude=True))

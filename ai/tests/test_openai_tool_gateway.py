@@ -5,7 +5,7 @@ import logging
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import httpx
 import pytest
@@ -2159,3 +2159,28 @@ async def test_reasoning_only_markdown_is_rejected_with_usage(
     assert error.value.usage == ModelUsage(10, tokens)
     assert f"reason={reason}" in caplog.text
     assert stub.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_work_request_is_strict_and_scoped_to_eligible_work() -> None:
+    registry = ToolRegistry.from_resources(
+        (("work_management_ai.tools.delegation", "delegate.v2.yaml"),)
+    )
+    (base,) = registry.candidate_schemas(("delegate_agent@2",))
+    for agent in (AgentId.WORK_INTELLIGENCE, AgentId.RISK):
+        schema = filtered_delegate_v2_tool_schema(
+            base, allowed_specialists=((agent, "Read evidence."),), allow_work_request=True
+        )
+        adapter, stub, _ = gateway(final_message())
+        await adapter.generate_step(request().model_copy(update={"tools": (schema,)}))
+        tools = cast(list[dict[str, Any]], stub.binding["tools"])
+        params = tools[0]["function"]["parameters"]
+        if agent == AgentId.RISK:
+            assert "work_request" not in params["properties"]
+            continue
+        assert "work_request" in params["required"]
+        assert {"type": "null"} in params["properties"]["work_request"]["anyOf"]
+        scope = params["$defs"]["WorkAnswerRequest"]
+        assert not scope["additionalProperties"]
+        assert set(scope["required"]) == set(scope["properties"])
+        assert all(field["type"] == "boolean" for field in scope["properties"].values())

@@ -4,6 +4,8 @@
 
 **Chọn D cho thử nghiệm v21, tiếp tục tắt mặc định.** D đạt 60/60 ô điểm và 6/6 câu trả lời đúng toàn bộ qua API. Khi người dùng yêu cầu nêu đường đi, D sửa đúng cả bốn bước trong 3/3 lần thử riêng. Với ví dụ sai mà bản nháp tự thêm vào phần dự báo, D chỉ loại được 2/3 lần. Chưa đạt mục tiêu 3/3 của ca này.
 
+[H11](work-h11-request-scope.md) thử tách yêu cầu ban đầu khỏi nội dung do bản nháp tự thêm. [Đối chứng trên PrimaLabs](work-h10-h11-primalabs.md) chạy lại cả hai bản với cùng cấu hình.
+
 ## Thay đổi trong v21
 
 [Bước tổng hợp](../../src/work_management_ai/agents/orchestrator/prompts/conversation_v1.py) tách phần trả lời về độ chắc chắn của dự báo khỏi bảng điểm. [Bước rà soát](../../src/work_management_ai/agents/orchestrator/work_review.py) vẫn dùng một lượt mô hình. Mô hình chọn dòng, chủ đề và phạm vi theo câu hỏi. Ứng dụng chỉ thay kết luận khi có đủ ba điều kiện.

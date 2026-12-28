@@ -1,0 +1,11 @@
+state,trial,run,stop,work_tools,grouped_tasks,verified,returned,work_calls,reviews,http,receipts,input,output,cached,elapsed_s,known_usd,work_request,sample,matched,http_429,grade
+ready,1,1632194b,ANSWERED,15,10,10,10,3,1,7,7,71529,6175,16128,152,0.002015824,1111000,primary,10,0,pass
+ready,2,c1e78338,ANSWERED,15,10,10,10,2,1,6,6,61504,7042,8576,152,0.001917128,1111000,primary,10,0,pass
+ready,3,869599a0,MODEL_UNAVAILABLE,13,10,10,10,4,0,8,7,60641,3468,3584,126,0.001552452,1111000,primary,0,1,failed
+stale,1,5f66a142,MODEL_RATE_LIMITED,0,0,0,0,2,0,6,2,11034,640,9856,34,0.000264968,1111000,primary,0,4,failed
+stale,2,7e57966b,MODEL_RATE_LIMITED,0,0,0,0,2,0,6,2,11011,516,9856,35,0.000252108,1111100,primary,0,4,failed
+stale,3,25f9d124,MODEL_RATE_LIMITED,0,0,0,0,2,0,6,2,11062,602,9856,35,0.000261728,1100000,primary,0,4,failed
+ready,4,8074a049,MODEL_RATE_LIMITED,0,0,0,0,0,0,3,1,4961,156,4864,29,0.000105092,,additional,0,2,failed
+stale,4,ad23cd40,ANSWERED,16,10,10,10,4,1,8,8,94210,7686,29952,92,0.002592896,1111100,additional,10,0,partial
+stale,5,dcd5cabc,ANSWERED,16,10,10,10,3,1,7,7,72653,6027,18048,79,0.002019664,1111000,additional,10,0,pass
+stale,6,de3733b6,ANSWERED,12,10,10,10,3,1,7,7,57400,4174,23808,60,0.001517784,1111000,additional,10,0,pass
