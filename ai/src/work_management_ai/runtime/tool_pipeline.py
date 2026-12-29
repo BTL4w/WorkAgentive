@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Literal, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -260,11 +261,13 @@ class ToolPipeline:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         parallel_pairs: frozenset[DelegationPair] = frozenset(),
         recovery_pairs: frozenset[DelegationPair] = frozenset(),
+        grouped_sequential: bool = False,
     ):
         self.store, self.policy, self.backends = store, policy, dict(backends)
         self.limits = limits or ToolLoopLimits()
         self._clock = clock
         self.parallel_pairs = parallel_pairs
+        self.grouped_sequential = grouped_sequential
         self.recovery_pairs = recovery_pairs | parallel_pairs
 
     @staticmethod
@@ -485,7 +488,30 @@ class ToolPipeline:
         try:
             async with asyncio.TaskGroup() as group:
                 for call, branch in zip(calls, branches, strict=True):
-                    tasks.append(group.create_task(run(call, branch)))
+                    task = group.create_task(run(call, branch))
+                    tasks.append(task)
+                    if self.grouped_sequential:
+                        result = await task
+                        if isinstance(result, RejectedToolResult) and result.stop_segment:
+                            break
+            # Stop before dispatching the next reserved call. The store rejects
+            # REJECTED for a started invocation, even on recovery after a crash.
+            for skipped in branches[len(tasks) :]:
+                async with journal.lock:
+                    receipt = await self.store.get_invocation(
+                        scope, skipped.descriptor.invocation_id
+                    )
+                    if receipt is None or receipt.descriptor != skipped.descriptor:
+                        raise PendingDelegationGroup("INVOCATION_CONFLICT", stop_segment=True)
+                    if receipt.settlement is None:
+                        # A racing or previously started call must remain pending.
+                        with suppress(InvocationStartedError):
+                            await self.store.settle_invocation(
+                                scope,
+                                receipt,
+                                SettledInvocation(status="REJECTED", safe_code="CANCELLED"),
+                                lease=lease,
+                            )
             if stop is None and any(task.cancelled() for task in tasks):
                 # TaskGroup does not propagate a child that was individually cancelled.
                 raise asyncio.CancelledError

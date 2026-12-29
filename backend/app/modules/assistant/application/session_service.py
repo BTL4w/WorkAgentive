@@ -417,8 +417,7 @@ class SessionService:
             if previous:
                 raise SessionError("INVOCATION_CONFLICT")
         value = StoredSessionEvent(state.scope, state.sequence + 1, await repo.now(), event, digest)
-        await repo.insert_event(value)
-        await repo.save_state(replace(state, sequence=value.sequence))
+        await repo.append_event(value)
         return value
 
     async def append(

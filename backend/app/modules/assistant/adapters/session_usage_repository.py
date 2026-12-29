@@ -30,6 +30,10 @@ _LEDGER = select(*(getattr(Row, field.name) for field in fields(UsageEntry))).wh
     Row.organization_id == bindparam("org"),
     Row.orchestration_run_id == bindparam("run"),
 )
+_ALLOCATIONS = _LEDGER.where(
+    Row.operation_id.in_(bindparam("operations", expanding=True))
+    | Row.allocation_id.in_(bindparam("allocations", expanding=True))
+)
 # Keep the closed receipt for replay and every pending charge that blocks interval close.
 _SETTLEMENT = _LEDGER.where(
     (Row.operation_id == bindparam("target"))
@@ -305,6 +309,20 @@ class PostgreSQLUsageRepository(PostgreSQLSessionRepository):
             params["target"] = settling
             query = _SETTLEMENT
         rows = await self.session.execute(query, params)
+        return tuple(UsageEntry(*row) for row in rows)
+
+    async def allocation_entries(
+        self, scope: SessionScope, allocations: tuple[UUID, ...], *, include: tuple[UUID, ...]
+    ) -> tuple[UsageEntry, ...]:
+        rows = await self.session.execute(
+            _ALLOCATIONS,
+            {
+                "org": scope.organization_id,
+                "run": scope.orchestration_run_id,
+                "operations": (*allocations, *include),
+                "allocations": allocations,
+            },
+        )
         return tuple(UsageEntry(*row) for row in rows)
 
     async def insert_usage(self, scope: SessionScope, entry: UsageEntry) -> None:

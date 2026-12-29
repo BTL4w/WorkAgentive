@@ -219,9 +219,22 @@ async def journal() -> AsyncGenerator[Journal]:
 
 @pytest.mark.asyncio
 async def test_sequence_conflict_and_dedupe(journal: Journal) -> None:
-    _, _, _, recorder, scope, lease, _, _ = journal
+    from sqlalchemy import event as sql_event
+
+    engine, _, _, recorder, scope, lease, _, _ = journal
     event = EventDraft(event_id=uuid4(), kind="turn.started")
-    first = await recorder.append(scope, event, expected_sequence=0, lease=lease)
+    state_reads: list[str] = []
+
+    def observe(conn: object, cursor: object, statement: str, *args: object) -> None:
+        if "FROM orchestration_runtime_states" in statement:
+            state_reads.append(statement)
+
+    sql_event.listen(engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        first = await recorder.append(scope, event, expected_sequence=0, lease=lease)
+    finally:
+        sql_event.remove(engine.sync_engine, "before_cursor_execute", observe)
+    assert len(state_reads) == 1 and "FOR UPDATE" in state_reads[0]
     assert first.sequence == 1
     assert await recorder.append(scope, event, expected_sequence=0, lease=lease) == first
     with pytest.raises(SessionError, match="SEQUENCE_CONFLICT"):
@@ -938,12 +951,21 @@ async def test_candidate_rechecks_actor_and_claim_in_one_transaction(journal: Jo
         nonlocal begins
         begins += 1
 
+    claims: list[str] = []
+
+    def inspect_claim(conn: object, cursor: object, statement: str, *args: object) -> None:
+        if "FROM assistant_jobs" in statement and "FOR UPDATE" in statement:
+            claims.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", inspect_claim)
     event.listen(engine.sync_engine, "begin", begin)
     try:
         await access.ensure_authorized(scope)
     finally:
         event.remove(engine.sync_engine, "begin", begin)
+        event.remove(engine.sync_engine, "before_cursor_execute", inspect_claim)
     assert begins == 1
+    assert len(claims) == 1 and "assistant_jobs.payload" not in claims[0]
 
     async with transactions(actor) as tx:
         assert not await tx.repository.is_current_actor(replace(actor, user_id=uuid4()))
@@ -1029,3 +1051,50 @@ async def test_work_evidence_set_commits_with_result_and_survives_restart(journa
     )
     assert await RunEvidenceStore(scope, fresh, AllowContextAccess()).load(invocation) == snapshot
     assert len(await fresh.read(scope, after_sequence=0)) == 3
+
+
+@pytest.mark.asyncio
+async def test_waiting_append_rechecks_expiry_under_lock(journal: Journal) -> None:
+    from sqlalchemy import event
+
+    engine, _, _, recorder, scope, lease, _, _ = journal
+    waiting = asyncio.Event()
+
+    def blocked(conn: object, cursor: object, statement: str, *args: object) -> None:
+        if "FROM orchestration_runtime_states" in statement and "FOR UPDATE" in statement:
+            waiting.set()
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group, engine.begin() as holder:
+        params = {"run": scope.orchestration_run_id}
+        await holder.execute(
+            text(
+                "SELECT 1 FROM orchestration_runtime_states "
+                "WHERE orchestration_run_id=:run FOR UPDATE"
+            ),
+            params,
+        )
+
+        async def append() -> None:
+            with pytest.raises(SessionError, match="LEASE_LOST"):
+                await recorder.append(
+                    scope,
+                    EventDraft(event_id=uuid4(), kind="turn.started"),
+                    expected_sequence=0,
+                    lease=lease,
+                )
+
+        event.listen(engine.sync_engine, "before_cursor_execute", blocked)
+        try:
+            group.create_task(append())
+            await waiting.wait()
+            await holder.execute(
+                text(
+                    "UPDATE orchestration_runtime_states "
+                    "SET lease_until=clock_timestamp()-interval '1 second' "
+                    "WHERE orchestration_run_id=:run"
+                ),
+                params,
+            )
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", blocked)
+    assert not await recorder.read(scope, after_sequence=0)

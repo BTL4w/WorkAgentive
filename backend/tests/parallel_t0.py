@@ -5,7 +5,9 @@ import json
 import os
 from contextlib import nullcontext, suppress
 from decimal import Decimal
+from functools import partial
 from itertools import pairwise
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 from unittest.mock import patch
@@ -29,6 +31,7 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.risk.adapters.repository import RiskTransactions
 from app.modules.risk.application.risk_service import RiskService
 from tests.parallel_profile import Span, covered_ms, latency_breakdown, profile_worker
+from tests.parallel_sql import branch, trace_sql, trace_waits
 from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot, seed_manager
 from tests.test_skill_policy_integration import SKILL, seed_operator
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -363,7 +366,12 @@ async def main(
     profile: bool = False,
     access_detail: bool = False,
     model_delay_ms: int | None = None,
+    sql_log: Path | None = None,
+    wait_log: Path | None = None,
+    grouped_sequential: bool = False,
 ) -> None:
+    if grouped_sequential and not parallel:
+        raise ValueError("Grouped execution requires an admitted pair")
     if model_delay_ms is not None and (model_delay_ms < 0 or not profile or not comparison):
         raise ValueError("Latency trials require a profiled comparison and nonnegative delay")
     org = uuid4()
@@ -421,7 +429,11 @@ async def main(
             tool: BackendDelegationTool, context: ToolInvocationContext, arguments: BaseModel
         ) -> BackendToolResult:
             start = perf_counter()
-            result = await execute(tool, context, arguments)
+            token = branch.set(str(context.invocation_id))
+            try:
+                result = await execute(tool, context, arguments)
+            finally:
+                branch.reset(token)
             end = perf_counter()
             assert isinstance(result.output, DelegateAgentOutputV2)
             assert context.invocation_id not in script.spans
@@ -467,12 +479,21 @@ async def main(
                             timeline=timeline if model_delay_ms is not None else None,
                         )
                         if profile or access_detail
-                        else nullcontext() as metrics
+                        else nullcontext() as metrics,
+                        trace_sql(sql_log) if sql_log else nullcontext() as trace,
+                        trace_waits(wait_log) if wait_log else nullcontext() as waits,
                     ):
                         start = perf_counter()
-                        assert await assistant_job_service.run_once(
+                        # SKIP LOCKED can return no job on an otherwise idle test tenant.
+                        # Only repoll an empty queue. Never replay a claimed job.
+                        empty_polls = 0
+                        while not await assistant_job_service.run_once(
                             worker_id="t0", organization_id=org
-                        )
+                        ):
+                            if wait_log is None or empty_polls >= 3:
+                                raise AssertionError(f"Unclaimed test run {posted.run.id}")
+                            empty_polls += 1
+                            await asyncio.sleep(0.05 * empty_polls)
                         elapsed = perf_counter() - start
                     pin = posted.run.execution_plan["driver_pin"]
                     assert (
@@ -482,6 +503,12 @@ async def main(
                         + {"": "21", "work": "22", "risk": "23", "mixed": "24"}[parallel]
                     )
                     row = await measure(engine, posted.run.id, script, trial, elapsed)
+                    if waits is not None:
+                        row["waits_ms"] = waits
+                        if empty_polls:
+                            row["empty_polls"] = empty_polls
+                    if trace is not None:
+                        row["trace"] = trace
                     if metrics is not None:
                         spans = [(begin, end) for _, begin, end in script.spans.values()]
                         metrics["specialist_ms"] = covered_ms(spans)
@@ -498,10 +525,17 @@ async def main(
                         row["profile"] = metrics
                     if comparison:
                         row.update(enabled=bool(parallel), prompt=pin["prompt_version"])
+                    if grouped_sequential:
+                        row["grouped_sequential"] = True
                     print(json.dumps(row), flush=True)
             raise Finished
 
         with (
+            patch.object(
+                runtime, "ToolPipeline", partial(runtime.ToolPipeline, grouped_sequential=True)
+            )
+            if grouped_sequential
+            else nullcontext(),
             patch.object(BackendDelegationTool, "execute", timed),
             patch.object(worker, "get_settings", return_value=settings),
             patch.object(worker, "process_tenant_once", run),

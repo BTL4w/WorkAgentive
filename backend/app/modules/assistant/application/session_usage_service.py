@@ -154,7 +154,7 @@ class RunUsageService:
         async with self.transaction(scope, lease) as repo:
             if await repo.has_job(scope, allocation_id):
                 raise SessionError("ALLOCATION_OWNED_BY_JOB")
-            entries = await repo.usage_entries(scope)
+            entries = await repo.allocation_entries(scope, (allocation_id,), include=(interval_id,))
             await self.active(repo, entries, interval_id, allocation_id, lease)
             return self._child_available(entries, allocation_id)
 
@@ -244,7 +244,20 @@ class RunUsageService:
         claim = (allocation_id, lease) if isinstance(lease, JobClaim) and allocation_id else None
         parent = lease if isinstance(lease, SessionLease) else None
         async with self.transaction(scope, parent, job=claim) as repo:
-            entries = await repo.usage_entries(scope)
+            # Ordinary child charges depend only on their own hold and its members.
+            # Always include the requested IDs, even if bound to another allocation.
+            if (
+                allocation_id is not None
+                and interval_id is not None
+                and kind in {"TOOL", "MODEL"}
+                and retry_of is None
+                and repair_of is None
+            ):
+                entries = await repo.allocation_entries(
+                    scope, (allocation_id,), include=(POOL_ID, operation_id, interval_id)
+                )
+            else:
+                entries = await repo.usage_entries(scope)
             old = next((e for e in entries if e.operation_id == operation_id), None)
             if old is not None:
                 if old.fingerprint != identity or old.job_owned != job:
@@ -496,12 +509,11 @@ class RunUsageService:
             requests = await self._group_requests(repo, scope, group_id)
             if not requests:
                 raise SessionError("INVOCATION_CONFLICT")
-            entries = await repo.usage_entries(scope)
+            operations = tuple(cast(UUID, event.invocation_id) for event in requests)
+            allocations = tuple(uuid5(op, "child-budget") for op in operations)
+            entries = await repo.allocation_entries(scope, allocations, include=operations)
             pending: list[UUID] = []
-            for event in requests:
-                operation = event.invocation_id
-                assert operation is not None
-                allocation_id = uuid5(operation, "child-budget")
+            for operation, allocation_id in zip(operations, allocations, strict=True):
                 hold = self.entry(entries, allocation_id)
                 charge = self.entry(entries, operation)
                 if (

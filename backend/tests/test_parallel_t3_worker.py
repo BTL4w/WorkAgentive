@@ -64,17 +64,31 @@ async def expire_test_claim(organization_id: UUID) -> None:
         await engine.dispose()
 
 
-@pytest.mark.parametrize("case", ["normal", "reserved", "one", "both", "partial", "limit"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "normal",
+        "reserved",
+        "one",
+        "both",
+        "partial",
+        "limit",
+        "serial",
+        "serial_crash",
+        "serial_partial",
+    ],
+)
 async def test_worker_orders_reverse_completions(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
+    serial = case.startswith("serial")
     run_once = AssistantJobService.run_once
     crashed = False
 
     async def reclaim(
         worker: AssistantJobService, *, worker_id: str, organization_id: UUID
     ) -> bool:
-        if case in {"one", "both", "reserved"}:
+        if case in {"one", "both", "reserved", "serial_crash"}:
             with pytest.raises(asyncio.CancelledError):
                 await run_once(worker, worker_id="lost", organization_id=organization_id)
             assert crashed
@@ -115,7 +129,7 @@ async def test_worker_orders_reverse_completions(
             "OrchestratorRunner",
             partial(baseline.runtime.OrchestratorRunner, history_limits=HistoryLimits(max_items=5)),
         )
-    if case == "partial":
+    if case in ("partial", "serial_partial"):
         monkeypatch.setitem(
             baseline.ANSWERS,
             "work-work",
@@ -136,9 +150,10 @@ async def test_worker_orders_reverse_completions(
         assert budget and budget.allocation_id and budget.allowance
         assert handoff.locked_project.resource_id not in allocations
         allocations[handoff.locked_project.resource_id] = budget.allocation_id
-        async with asyncio.timeout(20):
-            await barrier.wait()
-        if case == "partial" and handoff.locked_project.resource_id == ids["B"]:
+        if not serial:
+            async with asyncio.timeout(20):
+                await barrier.wait()
+        if case in ("partial", "serial_partial") and handoff.locked_project.resource_id == ids["B"]:
             return GoalDirectedAgentResult(
                 agent_id=handoff.target_agent_id,
                 agent_version=handoff.target_agent_version,
@@ -148,7 +163,7 @@ async def test_worker_orders_reverse_completions(
                 safe_error_code="WORK_EVIDENCE_INCOMPLETE",
             )
         result = await work(harness, handoff)
-        if handoff.locked_project.resource_id == ids["A"]:
+        if not serial and handoff.locked_project.resource_id == ids["A"]:
             await asyncio.wait_for(second_done.wait(), 20)
         return result
 
@@ -161,9 +176,13 @@ async def test_worker_orders_reverse_completions(
         lease: RunLease,
     ) -> SessionRecord:
         nonlocal crashed
-        if not crashed and receipt.descriptor.call_id == "WA-0" and case in {"one", "both"}:
+        if (
+            not crashed
+            and receipt.descriptor.call_id == "WA-0"
+            and case in {"one", "both", "serial_crash"}
+        ):
             crashed = True
-            if case == "both":
+            if case in ("both", "serial_crash"):
                 await settle(recorder, scope, receipt, value, lease=lease)
             raise asyncio.CancelledError
         record = await settle(recorder, scope, receipt, value, lease=lease)
@@ -211,16 +230,20 @@ async def test_worker_orders_reverse_completions(
         assert len(allocations) == len(set(allocations.values())) == 2, (events, root, ledger)
         assert [row.call_id for row in events if row.kind in ("tool.completed", "tool.failed")][
             -2:
-        ] == [
-            "WB-1",
-            "WA-0",
-        ], (events, root)
+        ] == (["WA-0", "WB-1"] if serial else ["WB-1", "WA-0"]), (events, root)
+        if serial:
+            assert [
+                r.call_id
+                for r in events
+                if r.kind in ("tool.started", "tool.completed", "tool.failed")
+                and r.call_id in ("WA-0", "WB-1")
+            ] == ["WA-0", "WA-0", "WB-1", "WB-1"]
         assert all(row.closed for row in ledger if row.kind != "POOL")
         if case == "limit":
             assert root == ("FAILED", "HISTORY_LIMIT"), root
             assert "WA-0" not in script.results and "WB-1" not in script.results
             return {"ok": True}
-        if case == "partial":
+        if case in ("partial", "serial_partial"):
             assert script.results["WB-1"]["safe_code"] == "WORK_EVIDENCE_INCOMPLETE"
             assert "A1" in script.refs and "B1" not in script.refs
             assert root == ("COMPLETED", "ANSWERED"), root
@@ -249,4 +272,4 @@ async def test_worker_orders_reverse_completions(
         script.case = "work-work"
 
     monkeypatch.setattr(baseline.Script, "reset", reset)
-    await baseline.main(parallel="work")
+    await baseline.main(parallel="work", grouped_sequential=serial)

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Self
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import bindparam, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased, load_only
@@ -49,6 +49,35 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from work_management_ai.runtime.session_history import PriorTurn
 from work_management_ai.runtime.tool_loop_contracts import PayloadReference, RunScope
+
+# Prepare the repeated statement shapes outside the critical section. Always
+# execute against the current transaction, locking job then state before sampling time.
+_STATE = select(StateRow).where(
+    StateRow.organization_id == bindparam("org"),
+    StateRow.orchestration_run_id == bindparam("run"),
+)
+_LOCK_STATE = _STATE.with_for_update()
+_LOCK_JOB = (
+    select(AssistantJobModel.lease_until)
+    .where(
+        AssistantJobModel.organization_id == bindparam("org"),
+        AssistantJobModel.id == bindparam("job"),
+        AssistantJobModel.orchestration_run_id == bindparam("run"),
+        AssistantJobModel.turn_id == bindparam("turn"),
+        AssistantJobModel.conversation_id == bindparam("conversation"),
+        AssistantJobModel.requester_membership_id == bindparam("member"),
+        AssistantJobModel.status == "RUNNING",
+        AssistantJobModel.locked_by == bindparam("worker"),
+        AssistantJobModel.attempt_count == bindparam("attempt"),
+    )
+    .with_for_update()
+)
+_RETENTION_WINDOW = select(func.clock_timestamp(), RetentionPayloadModel.expires_at).where(
+    RetentionPayloadModel.organization_id == bindparam("org"),
+    RetentionPayloadModel.storage_kind == "orchestration_runs",
+    RetentionPayloadModel.owner_id == bindparam("run"),
+    RetentionPayloadModel.purged_at.is_(None),
+)
 
 
 class PostgreSQLSessionRepository:
@@ -206,13 +235,10 @@ class PostgreSQLSessionRepository:
         )
 
     async def state(self, scope: SessionScope, *, lock: bool = False) -> RuntimeState | None:
-        query = select(StateRow).where(
-            StateRow.organization_id == scope.organization_id,
-            StateRow.orchestration_run_id == scope.orchestration_run_id,
+        row = await self.session.scalar(
+            _LOCK_STATE if lock else _STATE,
+            {"org": scope.organization_id, "run": scope.orchestration_run_id},
         )
-        if lock:
-            query = query.with_for_update()
-        row = await self.session.scalar(query)
         if row is None:
             return None
         pins = SessionPins(**{f.name: getattr(row, f.name) for f in fields(SessionPins)})
@@ -329,21 +355,18 @@ class PostgreSQLSessionRepository:
     async def lock_job_expiry(
         self, scope: SessionScope, job_id: UUID, worker_id: str, attempt: int
     ) -> datetime | None:
-        job = AssistantJobModel
         return await self.session.scalar(
-            select(job.lease_until)
-            .where(
-                job.organization_id == scope.organization_id,
-                job.id == job_id,
-                job.orchestration_run_id == scope.orchestration_run_id,
-                job.turn_id == scope.turn_id,
-                job.conversation_id == scope.conversation_id,
-                job.requester_membership_id == scope.membership_id,
-                job.status == "RUNNING",
-                job.locked_by == worker_id,
-                job.attempt_count == attempt,
-            )
-            .with_for_update()
+            _LOCK_JOB,
+            {
+                "org": scope.organization_id,
+                "run": scope.orchestration_run_id,
+                "turn": scope.turn_id,
+                "conversation": scope.conversation_id,
+                "member": scope.membership_id,
+                "job": job_id,
+                "worker": worker_id,
+                "attempt": attempt,
+            },
         )
 
     async def put_payload(self, payload: SessionPayload) -> None:
@@ -371,12 +394,7 @@ class PostgreSQLSessionRepository:
     async def retention_window(self, scope: SessionScope) -> tuple[datetime, datetime]:
         """Read the database clock and the live run deadline in the same statement."""
         result = await self.session.execute(
-            select(func.clock_timestamp(), RetentionPayloadModel.expires_at).where(
-                RetentionPayloadModel.organization_id == scope.organization_id,
-                RetentionPayloadModel.storage_kind == "orchestration_runs",
-                RetentionPayloadModel.owner_id == scope.orchestration_run_id,
-                RetentionPayloadModel.purged_at.is_(None),
-            )
+            _RETENTION_WINDOW, {"org": scope.organization_id, "run": scope.orchestration_run_id}
         )
         row = result.one_or_none()
         if row is None or row[1] <= row[0]:
@@ -454,7 +472,7 @@ class PostgreSQLSessionRepository:
             query = query.where(EventRow.invocation_id == invocation_id)
         return tuple(self._event(scope, row) for row in (await self.session.scalars(query)).all())
 
-    async def insert_event(self, event: StoredSessionEvent) -> None:
+    async def append_event(self, event: StoredSessionEvent) -> None:
         self.session.add(
             EventRow(
                 organization_id=event.scope.organization_id,
@@ -466,6 +484,20 @@ class PostgreSQLSessionRepository:
             )
         )
         await self.session.flush()
+        # The caller has already fenced this state. Only advance its cursor.
+        # Keep the insert visible to the database's journal consistency trigger.
+        advanced = await self.session.scalar(
+            update(StateRow)
+            .where(
+                StateRow.organization_id == event.scope.organization_id,
+                StateRow.orchestration_run_id == event.scope.orchestration_run_id,
+                StateRow.sequence == event.sequence - 1,
+            )
+            .values(sequence=event.sequence)
+            .returning(StateRow.sequence)
+        )
+        if advanced != event.sequence:
+            raise SessionError("SEQUENCE_CONFLICT")
 
 
 class PostgreSQLSessionTransaction:

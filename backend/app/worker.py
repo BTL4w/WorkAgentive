@@ -708,7 +708,6 @@ async def _run_worker_with_tracing(
         build_native_gateway,
     )
     from app.modules.identity.domain.auth import AuthenticatedActor
-    from app.modules.progress.domain.blockers import BlockerError
     from work_management_ai.runtime.contracts import ContextReference
 
     candidate = build_candidate_artifacts()
@@ -760,12 +759,8 @@ async def _run_worker_with_tracing(
             return await assignment_application.verify_workload_reference(
                 actor, ref, project_service
             )
-        if ref.resource_type == "RISK_CONTEXT" and ref.fingerprint is not None:
-            try:
-                current = await risk_backend.reads.read(actor, ref.resource_id, ref.fingerprint)
-            except BlockerError:
-                return False
-            return current.task_version == ref.version
+        if ref.resource_type == "RISK_CONTEXT":
+            return ref in await risk_backend.verify_references(actor, (ref,))
         if ref.resource_type == "DAILY_UPDATE_DRAFT":
             try:
                 draft = await daily_updates.get_draft(actor, ref.resource_id)
@@ -797,6 +792,7 @@ async def _run_worker_with_tracing(
         lease_seconds=settings.worker_lease_seconds,
         reference_check=verify_candidate_ref,
         task_reference_check=work_tool_backend.verify_task_references,
+        risk_reference_check=risk_backend.verify_references,
         block_projector=retrieval_projector,
         session_cache=EncryptedSessionCache(
             RedisReadCache(redis_runtime.client, redis_runtime.namespace),

@@ -77,7 +77,11 @@ def verify_database(rows: Iterable[Row]) -> None:
                     start, end = conn.execute(events, params).all()
                     assert (start.kind, end.kind) == ("tool.started", "tool.completed"), params
                     spans.append((start.sequence, end.sequence))
-                if row["enabled"] and row["case"] != "dependent":
+                if (
+                    row["enabled"]
+                    and not row.get("grouped_sequential")
+                    and row["case"] != "dependent"
+                ):
                     pair = spans[-2:]
                     assert max(s for s, _ in pair) < min(e for _, e in pair), run
                     assert all(e < min(s for s, _ in pair) for _, e in spans[:-2]), run

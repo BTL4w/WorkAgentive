@@ -10,12 +10,15 @@ import pytest
 from sqlalchemy import text
 
 from app.modules.assistant.adapters.candidate_access import CandidateAccess
+from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
 from app.modules.assistant.adapters.transaction import PostgreSQLAssistantTransactionFactory
 from app.modules.assistant.adapters.work_tools import WorkToolExecutor
 from app.modules.assistant.application.context_service import ContextReadService, fingerprint
 from app.modules.identity.adapters.auth_repository import SqlAlchemyAuthTransactionFactory
 from app.modules.identity.application.current_actor_service import CurrentActorService
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.risk.adapters.repository import RiskTransactions
+from app.modules.risk.application.read_service import RiskReadService
 from app.modules.work.adapters.project_repository import SqlAlchemyProjectTransactionFactory
 from app.modules.work.adapters.task_repository import SqlAlchemyTaskTransactionFactory
 from app.modules.work.application.project_service import ProjectService
@@ -63,6 +66,8 @@ async def test_batch_checks_each_observation_and_reloads_on_next_guard(journal: 
         project_service=projects,
         planning_service=Mock(),
     )
+    reads = RiskReadService(RiskTransactions(sessions))
+    risk = RiskToolAdapter(actors=Mock(), tasks=tasks, reads=reads)
     access = CandidateAccess(
         facts=CatalogAccess(
             scope=scope,
@@ -81,6 +86,7 @@ async def test_batch_checks_each_observation_and_reloads_on_next_guard(journal: 
         model_ref="test",
         reference_check=work.verify_reference,
         task_reference_check=work.verify_task_references,
+        risk_reference_check=risk.verify_references,
     )
 
     def ref(kind: str, key: str, digest: str) -> ContextReference:
@@ -93,6 +99,24 @@ async def test_batch_checks_each_observation_and_reloads_on_next_guard(journal: 
             observed_at=now,
             fingerprint=digest,
         )
+
+    risks = tuple(
+        [
+            ref("RISK_CONTEXT", key, (await reads.read(actor, ids[key])).fingerprint)
+            for key in ("B1", "C1")
+        ]
+    )
+    with patch.object(reads, "read_many", wraps=reads.read_many) as risk_reads:
+        await access.assert_refs(scope, risks)
+        risk_reads.assert_awaited_once()
+        for update in (
+            {"version": 2},
+            {"fingerprint": "bad"},
+            {"fingerprint": None},
+            {"organization_id": uuid4()},
+        ):
+            with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
+                await access.assert_refs(scope, (risks[0].model_copy(update=update), *risks))
 
     refs: list[ContextReference] = []
     for name in "BC":
@@ -137,6 +161,8 @@ async def test_batch_checks_each_observation_and_reloads_on_next_guard(journal: 
     # Change data without bumping versions. Each guard must compare live fingerprints.
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE tasks SET title='Changed' WHERE id=:id"), {"id": ids["C1"]})
+    with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
+        await access.assert_refs(scope, risks)
     with pytest.raises(ToolPolicyError, match="CONTEXT_DENIED"):
         await access.assert_refs(scope, batch)
     async with engine.begin() as conn:

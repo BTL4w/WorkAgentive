@@ -470,3 +470,38 @@ async def test_replay_after_one_settlement_rechecks_permission(journal: Journal)
     assert await pair.store.reconcile_group(pair.scope, grant.group_id, lease=pair.lease) == (
         second,
     )
+
+
+async def test_disconnect_during_second_hold_cannot_publish_a_partial_pair(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pair = Pair(journal)
+    await pair.open()
+    before = await pair.store.remaining(pair.scope)
+    insert = PostgreSQLUsageRepository.insert_usage
+    holds = 0
+
+    async def disconnect(
+        repo: PostgreSQLUsageRepository, scope: SessionScope, entry: UsageEntry
+    ) -> None:
+        nonlocal holds
+        await insert(repo, scope, entry)
+        if entry.kind == "ALLOCATION":
+            holds += 1
+            if holds == 2:
+                connection = await repo.session.connection()
+                await connection.invalidate()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PostgreSQLUsageRepository, "insert_usage", disconnect)
+        with pytest.raises(SessionError, match="SESSION_STORAGE_FAILED"):
+            await pair.reserve()
+    assert holds == 2
+    # Check authoritative state after reconnect before allowing another request.
+    assert await pair.store.remaining(pair.scope) == before
+    assert not await pair.recorder.read(pair.scope, after_sequence=0)
+    grants = await asyncio.gather(pair.reserve(), pair.reserve())
+    assert sorted(g.replayed for g in grants) == [False, True]
+    assert grants[0].allocations == grants[1].allocations
+    assert len(await pair.recorder.read(pair.scope, after_sequence=0)) == 2
+    pair.runner.run.assert_not_awaited()

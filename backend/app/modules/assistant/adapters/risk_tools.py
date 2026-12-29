@@ -13,6 +13,7 @@ from work_management_ai.runtime.contracts import (
     ActorReference,
     AgentHandoffV2,
     AgentRunStatus,
+    ContextReference,
     GoalDirectedAgentResult,
     JsonValue,
     ParallelRead,
@@ -86,6 +87,31 @@ class RiskToolAdapter:
         ):
             raise ValueError("ACTOR_UNAVAILABLE")
         return actor
+
+    async def verify_references(
+        self, actor: AuthenticatedActor, refs: tuple[ContextReference, ...]
+    ) -> frozenset[ContextReference]:
+        """Read each task once per guard and compare every original risk observation."""
+        from app.modules.progress.domain.blockers import BlockerError
+
+        if not refs or any(
+            r.organization_id != actor.organization_id
+            or r.resource_type != "RISK_CONTEXT"
+            or r.fingerprint is None
+            for r in refs
+        ):
+            return frozenset()
+        try:
+            rows = await self.reads.read_many(actor, {r.resource_id: r.fingerprint for r in refs})
+        except BlockerError:
+            return frozenset()
+        return frozenset(
+            r
+            for r in refs
+            if (row := rows.get(r.resource_id)) is not None
+            and (row.task_id, row.task_version, row.fingerprint)
+            == (r.resource_id, r.version, r.fingerprint)
+        )
 
     async def verify_many(
         self, reference: ActorReference, expected: dict[UUID, tuple[int, str]]

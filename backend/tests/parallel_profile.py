@@ -150,7 +150,7 @@ def profile_worker(
                 if name == "generate_step" and model_delay_ms:
                     await asyncio.sleep(model_delay_ms / 1000)
                 result = await original(*args, **kwargs)
-                if name == "usage_entries":
+                if name in {"usage_entries", "allocation_entries"}:
                     metrics["usage_rows"] += len(result)
                 return result
             finally:
@@ -168,6 +168,7 @@ def profile_worker(
             track_database(stack, access, spans)
             metrics["usage_rows"] = 0
             instrument(PostgreSQLUsageRepository, "usage_entries")
+            instrument(PostgreSQLUsageRepository, "allocation_entries")
             instrument(PostgreSQLUsageRepository, "settle_usage")
             instrument(CandidateAccess, "revalidate")
             instrument(ContextReadService, "read_project", within_access=True)

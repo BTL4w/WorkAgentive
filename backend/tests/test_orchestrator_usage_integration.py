@@ -308,6 +308,34 @@ async def test_inline_child_available_uses_leased_allocation_balance(journal: Jo
     )
     await store.settle(scope, tool, None)
 
+    from app.modules.assistant.adapters.session_usage_repository import (
+        PostgreSQLUsageTransactionFactory,
+    )
+    from app.modules.assistant.application.session_usage_service import RunUsageService
+
+    current = session_scope(scope)
+    async with PostgreSQLUsageTransactionFactory(sessions)(actor) as tx:
+        repo = tx.repository
+        full = await repo.usage_entries(current)
+        subset = await repo.allocation_entries(current, (allocation_id,), include=(interval_id,))
+        assert len(subset) < len(full)
+        assert {e.operation_id for e in subset} == {
+            allocation_id,
+            interval_id,
+            model.reservation.operation_id,
+            tool.reservation.operation_id,
+        }
+        assert RunUsageService._child_available(  # pyright: ignore[reportPrivateUsage]
+            full, allocation_id
+        ) == RunUsageService._child_available(subset, allocation_id)  # pyright: ignore[reportPrivateUsage]
+        for other in (
+            replace(current, organization_id=uuid4()),
+            replace(current, orchestration_run_id=uuid4()),
+        ):
+            assert not await repo.allocation_entries(
+                other, (allocation_id,), include=(interval_id,)
+            )
+
     assert await store.child_available(
         scope, lease=lease, allocation_id=allocation_id, interval_id=interval_id
     ) == ToolLoopUsage(total_model_requests=1, total_tool_calls=3)

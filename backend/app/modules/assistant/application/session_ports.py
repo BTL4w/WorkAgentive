@@ -45,7 +45,9 @@ class SessionRepository(Protocol):
     async def events(
         self, scope: SessionScope, *, after: int = 0, invocation_id: UUID | None = None
     ) -> tuple[StoredSessionEvent, ...]: ...
-    async def insert_event(self, event: StoredSessionEvent) -> None: ...
+    async def append_event(self, event: StoredSessionEvent) -> None:
+        """Insert and advance the locked cursor by one in the caller's transaction."""
+        ...
 
 
 class SessionTransaction(Protocol):

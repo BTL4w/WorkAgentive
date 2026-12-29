@@ -2058,14 +2058,16 @@ class PostgreSQLAssistantRepository:
         await assert_context_live(self._session, job.organization_id, "assistant_jobs", job.id)
         from app.modules.assistant.domain.models import AssistantJobClaimLost
 
-        model = await self._session.scalar(
-            select(AssistantJobModel)
-            .where(
-                AssistantJobModel.organization_id == job.organization_id,
-                AssistantJobModel.id == job.id,
+        # Only claim metadata is needed. Fetch fresh values even if the session
+        # already holds a job instance. Sample the clock after the row lock.
+        table = AssistantJobModel
+        model = (
+            await self._session.execute(
+                select(table.status, table.locked_by, table.attempt_count, table.lease_until)
+                .where(table.organization_id == job.organization_id, table.id == job.id)
+                .with_for_update()
             )
-            .with_for_update()
-        )
+        ).one_or_none()
         at, organization_active = (
             await self._session.execute(
                 select(func.clock_timestamp(), organization_is_active(job.organization_id))

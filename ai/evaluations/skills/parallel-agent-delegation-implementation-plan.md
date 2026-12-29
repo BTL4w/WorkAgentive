@@ -1,6 +1,6 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Đã đo đến T16 · Ứng dụng mặc định chạy tuần tự
+29/12/2026 · Đã đo T23 và kiểm tra T27 · T28 giữ mặc định cũ, chưa đo live · Ứng dụng mặc định chạy tuần tự
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -135,6 +135,96 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 
 - [x] [Đo 480 lượt](parallel-agent-t16.md) ở 0, 500 và 1.500 ms mỗi lần gọi. Tách thời gian model, SQL, xác minh, chuyên gia và điều phối. Đối chiếu thứ tự các nhánh và số lần chạy job trong PostgreSQL.
 - [x] Giữ mặc định tuần tự. Ba kiểu cặp độc lập đều bớt một lần gọi Orchestrator. Chỉ Risk + Risk có thêm hai lần gọi model chồng thời gian. Mức giảm trung vị tốt nhất là 18,3%, dưới ngưỡng 20% ngay cả trong phạm vi worker. Chưa đo chi phí thực và độ trễ toàn hội thoại.
+
+## P0 · Đo và giảm chi phí database
+
+[Khảo sát DeepSeek Harness, OpenClaw và LangGraph](../../../docs/research/2026-12-29-agentive-harness-comparison.md) đối chiếu [biên nhận T16](parallel-agent-t16.jsonl). Khi bật song song, 162/180 cặp độc lập giảm số lệnh nhưng tăng thời gian tính cho SQL. Chưa xác định được phần tăng do chờ khóa, máy chủ hay phía ứng dụng. T17 phải đi trước. Với T18–T20 và T22, chỉ sửa khi có số liệu, đo lại từng thay đổi riêng và ghi lý do nếu bỏ qua.
+
+### T17 · Xác định nguyên nhân tăng thời gian SQL
+
+- [x] Mở rộng [bộ đo](../../../backend/tests/parallel_profile.py) theo run, nhánh, giai đoạn, giao dịch và mẫu SQL. Đếm lần gọi, số dòng, lần đọc lặp. Tách thời gian cursor, chờ pool, chờ và giữ khóa, độ trễ vòng lặp sự kiện. Không lưu giá trị tham số, prompt hoặc nội dung bằng chứng.
+- [x] Dùng hai chế độ hiện có của [T16](../../../backend/tests/parallel_t16.py). Đo Work + Risk ở 0 ms và Risk + Risk ở 1.500 ms trước, tách một worker với sáu tiến trình. Đảo thứ tự bật/tắt, đo cả chi phí truy vết và thời gian chờ nhận job.
+- [x] Công bố biên nhận, cách chạy lại và bảng xếp hạng chi phí theo đường thực thi. Kiểm tra kế hoạch truy vấn đắt trên dữ liệu thử. Phân biệt tranh chấp trong một run với tranh chấp giữa worker trước khi chọn thay đổi.
+
+[Kết quả T17 trên 36 lượt](parallel-agent-t17.md). Đã thấy chờ khóa ngay cả khi một worker chạy hai nhánh.
+
+**Mục tiêu kỹ thuật tạm thời** cho Work + Risk khi bật ở 0 ms là giảm 30% số lệnh và thời gian SQL so với khoảng 4.195 lệnh và 5.027 ms trung bình ở T16. Phấn đấu giảm 50% thời gian chờ khóa job nếu T17 đo được mức nền đáng kể. Hiệu chỉnh theo T17 và luôn đối chiếu thời gian toàn lượt.
+
+[Thay đổi, kiểm thử và số liệu từng bước T18–T22](parallel-agent-t18-t22.md). Chưa xác nhận giảm thời gian giữ khóa ổn định.
+
+### T18 · Xác minh quyền và bằng chứng
+
+- [x] Đo các lần [assert_refs](../../../backend/app/modules/assistant/adapters/candidate_access.py) kiểm tra lặp trong cùng phạm vi. Thử gom đọc tại dịch vụ sở hữu hoặc chỉ lấy metadata khi đủ để xác minh.
+- [x] Kiểm tra cùng ID khác phiên bản, fingerprint thay đổi, khác tổ chức, thu hồi quyền giữa hai nhánh và khi tiếp tục. Không dùng lại quyết định cấp quyền qua các thời điểm này.
+
+### T19 · Rút ngắn giao dịch giữ khóa
+
+- [x] Xếp hạng giao dịch giữ khóa job và trạng thái phiên. Đưa chuẩn bị dữ liệu thuần túy ra ngoài khóa khi an toàn. Giữ thứ tự khóa, kiểm tra lease và sequence trước khi ghi.
+- [x] Đo lại thời gian chờ và giữ khóa. Thử deadlock, hết lease trong lúc chờ và worker khác tiếp quản.
+
+### T20 · Giảm chi phí đọc sổ ngân sách
+
+- [x] Đo [remaining, reserve và reconcile_group](../../../backend/app/modules/assistant/application/session_usage_service.py) theo kích thước sổ. Nếu cần, thử tổng hợp trong cùng giao dịch và so khớp với cách đọc đầy đủ.
+- [x] Kiểm tra đặt trước đồng thời, quyết toán lặp, đóng sớm và nhánh dùng quá hạn mức. Giữ kết quả tối ưu quyết toán của [T7](parallel-agent-t7.md).
+
+## P1 · Lựa chọn cách thực thi
+
+### T21 · Thử gộp quyết định và chạy lần lượt
+
+- [x] Bổ sung chế độ B trong bộ đo trước. Sau khi [pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) chấp nhận và cấp ngân sách cho cùng một cặp như C, thực thi từng nhánh theo thứ tự. Không giữ khóa database để ép tuần tự.
+- [x] Giữ nguyên hợp đồng, quyền, biên nhận, giới hạn và thứ tự kết quả đưa về model. Kiểm thử hủy, lỗi một phần, dừng trước nhánh sau, đối soát khoản chưa dùng và tiếp tục sau gián đoạn.
+
+### T22 · Giảm số lần ghi nhật ký
+
+- [x] Dùng số liệu T17 để phân loại sự kiện hiển thị và bản ghi cần cho phục hồi. Thử gộp thao tác tương thích trong cùng giao dịch. Đo số lần trao đổi với database và p95 worker.
+- [x] Không trì hoãn biên nhận, giữ chỗ, audit hoặc checkpoint bắt buộc. Kiểm tra thứ tự nhật ký, phát lại và gián đoạn trước hoặc sau commit.
+
+### T23 · So sánh ba chế độ thực thi
+
+| Chế độ | Quyết định của Orchestrator cho cặp độc lập | Thực thi |
+|---|---|---|
+| A | Hai quyết định riêng | Tuần tự |
+| B | Một quyết định cho cả cặp | Tuần tự |
+| C | Một quyết định cho cả cặp | Song song |
+
+- [x] Chạy Work + Work, Work + Risk, Risk + Risk và ca phụ thuộc ở 0, 500 và 1.500 ms. Ca phụ thuộc luôn giữ thứ tự ở cả ba cấu hình. Tối thiểu 3 × 4 × 3 × 20 = 720 lượt mỗi cấu hình tải. Đảo thứ tự cân bằng và giữ mọi lượt lỗi.
+- [x] Cố định đầu vào và ngân sách. B/C dùng cùng prompt và số lần gọi model mô phỏng. So A với B để đo lợi ích gộp quyết định kèm chi phí quản lý nhóm, B với C để đo riêng tác động chạy đồng thời. Báo p50, p95, SQL, khóa, độ đúng và số lần gọi theo thao tác.
+- [x] Ghi quyết định cho từng loại cặp. Nếu không có lợi ích đáng tin cậy, giữ mặc định tuần tự. Dựa trên kết quả để quyết định có cần P2.
+
+## P2 · Kiểm soát tải và mở rộng có điều kiện
+
+[Kết quả T23 và quyết định T24–T26](parallel-agent-t23.md). Tạm hoãn các nhánh có điều kiện bên dưới. Chưa chứng minh nghẽn giữa các tenant, lợi ích của bộ chọn động hoặc mức giảm 20% cho hai nhánh.
+
+### T24 · Giới hạn số nhóm hoạt động theo tổ chức
+
+- [ ] Chỉ thử khi có bằng chứng nghẽn do nhiều run. Đo thông lượng, độ trễ hàng đợi và ảnh hưởng giữa các tổ chức khi tăng worker. Thử hạn mức dùng chung giữa các worker, kể cả khi worker chết hoặc mất lease.
+
+### T25 · Chọn cách thực thi theo tài nguyên
+
+- [ ] Nếu T23 cho thấy khác biệt ổn định, dùng thông tin capability, quan hệ phụ thuộc và tải đã đo để chọn cách chạy trong runtime. Giữ tuần tự khi thiếu căn cứ. Không phân tích từ khóa người dùng hoặc thêm model chọn lịch.
+- [ ] So với chiến lược cố định tốt nhất ở từng mức tải. Bỏ cơ chế chọn động nếu không cải thiện kết quả.
+
+### T26 · Đánh giá thêm chuyên gia và nhánh thứ ba
+
+- [ ] Chỉ thử riêng sau khi T23–T25 chứng minh đủ điều kiện mở rộng. Đánh giá Assignment và Retrieve theo [kiểm toán T10](parallel-agent-t10.md). Kiểm tra từng cặp mới trước khi xét ba nhánh.
+- [ ] Kiểm tra cách ly nguồn, ngân sách tổng và từng nhánh, kết quả một phần, hủy, phục hồi và chi phí tổng hợp. Giữ giới hạn hai nhánh trong ứng dụng đến khi qua T27–T28.
+
+## P3 · Kiểm tra bắt buộc trước phát hành
+
+Kiểm thử an toàn ngay ở từng thay đổi. Nếu bỏ qua P2, vẫn thực hiện T27–T28 cho mọi cấu hình đề nghị phát hành.
+
+### T27 · Kiểm thử lỗi và phục hồi
+
+- [x] Mở rộng [kiểm thử phục hồi](../../../backend/tests/test_parallel_t2_integration.py) với worker dừng sau nhánh đầu, mất xác nhận sau commit, timeout, mất kết nối database, quyền bị thu hồi, hai worker tiếp quản và tắt cờ giữa lượt.
+- [x] Xác nhận không chạy lại nhánh đã hoàn thành, không dùng nguồn hết quyền, không mất kết quả và không quyết toán hai lần. Đối soát tác động chưa rõ trước khi thử lại.
+
+[T27](parallel-agent-t23.md#t27--phục-hồi) đã kiểm tra gián đoạn kết nối thật trong giao dịch thử, tiếp quản và đối soát từng nhánh.
+
+### T28 · Đối chứng cuối và quyết định phát hành
+
+- [x] [Đối chiếu T16 và ma trận cùng build](parallel-agent-t23.md) bằng 720 lượt T23, gồm cả hai cấu hình cũ A/C.
+- [ ] Chưa chạy hội thoại thật hoặc đo chi phí provider. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
+- [x] Áp dụng [ngưỡng phát hành](#kiểm-thử-và-phát-hành) cho từng capability. Ghi quyết định bật hoặc giữ tuần tự theo tổ chức, cách tắt và cách xử lý nhóm đang chạy.
 
 ## Kiểm thử và phát hành
 
