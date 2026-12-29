@@ -3,7 +3,7 @@
 import json
 from statistics import median
 from time import perf_counter_ns
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -16,15 +16,17 @@ from work_management_ai.agents.work_intelligence.contracts import (
 )
 from work_management_ai.agents.work_intelligence.evidence import context_reference
 from work_management_ai.evaluation.tool_loop_harness import FIXTURE_TIME, AllowContextAccess
-from work_management_ai.runtime.delegation import (
-    _build_output,  # pyright: ignore[reportPrivateUsage]
-)
+from work_management_ai.runtime.delegation import DelegationAdapterV2, work_delegation_output
 from work_management_ai.runtime.evidence_sets import EvidenceLevel, RunEvidenceStore
 from work_management_ai.runtime.tool_pipeline import tool_output_limit, tool_output_size_bytes
-from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+from work_management_ai.tools.delegation.contracts import DelegateAgentInputV2
 from work_management_ai.tools.work.read_project_tasks.contracts import ReadProjectTasksInput
 
-from .test_delegate_agent import _scope  # pyright: ignore[reportPrivateUsage]
+from .test_delegate_agent import (
+    _agent_registry,  # pyright: ignore[reportPrivateUsage]
+    _context,  # pyright: ignore[reportPrivateUsage]
+    _scope,  # pyright: ignore[reportPrivateUsage]
+)
 from .test_evidence_sets import _settle_work  # pyright: ignore[reportPrivateUsage]
 
 LEVELS: tuple[EvidenceLevel, ...] = ("SUMMARY", "COMPACT", "DETAIL")
@@ -78,14 +80,32 @@ async def test_paged_publication(size: int, limit: int) -> None:
     recent = tuple(reversed(tuple(loop.evidence.values())))
     selected = loop._bounded_records(recent)  # pyright: ignore[reportPrivateUsage]
     result = loop._record_result(selected, len(recent) - len(selected))  # pyright: ignore[reportPrivateUsage]
-    envelope = _build_output(capability="work", child_run_id=loop.run_id, result=result)
-    sample = DelegateAgentOutputV2.model_validate(
-        {
-            **envelope.model_dump(exclude={"capability", "artifact_refs"}),
-            "resolved_action": result.resolved_action,
-        }
-    )
+    sample = work_delegation_output(loop.run_id, result)
     assert tool_output_size_bytes(sample) <= tool_output_limit(sample)
+    if size == 50:
+        # The actual adapter first validates the full row/reference mirror,
+        # then uses the same compact wire encoding as Work's byte preflight.
+        assert "task_fields_by_ref" in sample.typed_output and len(selected) == size
+        adapter = DelegationAdapterV2(
+            scope=scope,
+            parent_agent_run_id=uuid4(),
+            actor_role="MANAGER",
+            locale="vi",
+            timezone="UTC",
+            agent_registry=_agent_registry(),
+            specialist_pins=(),
+            runners={},
+        )
+        args = DelegateAgentInputV2(
+            agent_id=result.agent_id, objective="Inspect tasks", expected_result="Coverage"
+        )
+        context = _context(scope, args, version="2.0.0").model_copy(
+            update={"tool_reference": "delegate_agent@2"}
+        )
+        settled = await adapter._normalize(  # pyright: ignore[reportPrivateUsage]
+            context, loop.manifest, (loop.run_id, result)
+        )
+        assert settled.output == sample and settled.evidence == result.evidence
     assert 0 < len(selected) <= min(WORK_EVIDENCE_LIMIT, len(recent))
     assert len(selected) >= min(35, size)
     assert len(recent) == min(size, limit * min(loop.max_calls, WORK_READ_COVERAGE_LIMIT))

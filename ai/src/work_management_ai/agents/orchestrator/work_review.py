@@ -452,6 +452,16 @@ class WorkReview:
                 if limits := self._forecast_limits():
                     payload["forecast_limits"] = dict[str, JsonValue](limits)
             payload["draft"] = {str(i): line for i, line in enumerate(text.split("\n"), 1)}
+        if any(
+            isinstance(obs, dict)
+            and isinstance(coverage := obs.get("work_coverage"), dict)
+            and "complete_project_assignment" in coverage
+            for obs in self.observations.values()
+        ):
+            instructions += (
+                "\nFor assignment counts, complete_project_assignment covers all checked "
+                "project pages even when only some rows are displayed. Keep unknowns separate."
+            )
         if inline_dates:
             instructions += _INLINE_DATE_CHECKS
         return (

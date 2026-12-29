@@ -132,6 +132,20 @@ Lệnh dùng hướng dẫn hiện tại và schema do `WorkReview` chọn. Ch�
 
 Để đo mới, [run_case](ablation/work_h24.py) nhận tên ca (`complete`, `last`, `large`, `date`), một `NativeToolGateway` và `model_ref`. Mặc định bộ kiểm thử giới hạn mỗi lần giao việc ở 30 giây. Nhánh đối chứng `work_timeout=True` dùng thời hạn trong manifest Work. Chỉ truyền gateway trả phí khi đã có ngân sách và kiểm soát chi phí bên ngoài. Cấu hình này chỉ áp dụng cho phép đo tích hợp.
 
+## H25 — Chuyển giao số đếm phân công
+
+[H25](work-h25-handoff.md) kiểm tra giới hạn 32.768 byte, số đếm sau khi thu gọn lịch sử, quyền truy cập và [21 quyết định đã lưu](work-h25-reviews.jsonl). Chạy ngoại tuyến từ thư mục `ai`.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h24.py tests/test_work_h25.py tests/runtime/test_evidence_set_scale.py
+```
+
+Để đo mới một bản nháp giả lập có số đếm sai khi chỉ hiển thị 12/60 việc, dùng hạn mức Antigravity cho một lượt Reviewer độc lập.
+
+```bash
+.venv/bin/python -m evaluations.skills.ablation.work_h25 --live reduced-wrong
+```
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

@@ -27,7 +27,11 @@ from work_management_ai.agents.work_intelligence.evidence import (
 )
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import ContextReference, JsonValue, RequestedHandoff
-from work_management_ai.runtime.evidence_sets import EvidenceSummary, verified_work
+from work_management_ai.runtime.evidence_sets import (
+    EvidenceSummary,
+    unpack_work_tasks,
+    verified_work,
+)
 from work_management_ai.runtime.session_history import HistoryEncoding, ToolResultPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
 from work_management_ai.runtime.tool_loop_contracts import RunScope
@@ -374,7 +378,7 @@ def _project_paths(
 
 def _compactable_records(
     source: dict[str, JsonValue], refs: tuple[ContextReference, ...]
-) -> tuple[EvidenceItem, ...]:
+) -> WorkIntelligenceOutput | None:
     """Check the row mirror before compacting the model view, never for authorization."""
     data = source["typed_output"]
     assert isinstance(data, dict)
@@ -383,16 +387,16 @@ def _compactable_records(
         try:
             request = RequestedHandoff.model_validate(source.get("requested_handoff"))
         except ValidationError:
-            return ()
+            return None
         if request.typed_input or request.target_capability != "risk.explain":
-            return ()
+            return None
     elif source.get("requested_handoff") is not None:
-        return ()
+        return None
     elif reason == "WORK_VERIFIED_EVIDENCE_ONLY" and data.get("question_kind") == "EVIDENCE":
         # Older read-only responses predate the explicit clarification flag.
         data = {"needs_clarification": False, **data}
     elif reason != "WORK_INVESTIGATION_VERIFIED":
-        return ()
+        return None
     if (
         source.get("artifact_refs") not in (None, [], source["evidence"])
         or len({ref.organization_id for ref in refs}) != 1
@@ -408,16 +412,59 @@ def _compactable_records(
             )
         )
     ):
-        return ()
+        return None
     try:
         work = WorkIntelligenceOutput.model_validate_json(json.dumps(data), strict=True)
     except ValidationError:
-        return ()
+        return None
     if work.claims or work.needs_clarification:
-        return ()
+        return None
     if len({row.evidence_id for row in work.evidence}) != len(refs):
-        return ()
-    return work.evidence
+        return None
+    return work
+
+
+def _project_assignment(work: WorkIntelligenceOutput) -> dict[str, JsonValue] | None:
+    """Count one complete, unfiltered task list before reducing the model history."""
+    pages, records = work.read_coverage, work.evidence
+    if not pages or sum(p.read for p in pages) != len(records):
+        return None
+    project = pages[0].filters.get("project_id")
+    limit = pages[0].filters.get("limit")
+    if not isinstance(project, str) or type(limit) is not int or not 1 <= limit <= 20:
+        return None
+    filters = {"project_id": project, "limit": limit, "assigned_to_me": False}
+    numbers: set[int] = set()
+    for page in pages:
+        number = page.filters.get("page")
+        if (
+            page.tool != "work.read_project_tasks"
+            or type(number) is not int
+            or number in numbers
+            or page.filters.get("assigned_to_me") is not False
+            or page.filters != {**filters, "page": number}
+            or page.omitted
+            or page.read > limit
+            or (page.next_page is not None and page.next_page != number + 1)
+            or not page.covered(pages)
+        ):
+            return None
+        numbers.add(number)
+    if len({r.resource_id for r in records}) != len(records) or any(
+        r.resource_type != "TASK"
+        or r.resource_version is None
+        or r.fields.get("project_id") != project
+        for r in records
+    ):
+        return None
+    assigned = sum(r.fields.get("is_assigned") is True for r in records)
+    unassigned = sum(r.fields.get("is_assigned") is False for r in records)
+    return {
+        "project_id": project,
+        "assigned": assigned,
+        "unassigned": unassigned,
+        "unknown": len(records) - assigned - unassigned,
+    }
 
 
 def _retained_ids(
@@ -427,6 +474,7 @@ def _retained_ids(
     limit: int,
     *,
     grounded: bool,
+    prioritize_unassigned: bool,
 ) -> set[str]:
     """Keep explicit targets and version-bound scores even at the smallest level."""
     tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
@@ -458,6 +506,14 @@ def _retained_ids(
             required.add(row.evidence_id)
             required.update(t.evidence_id for t in links.get(row.evidence_id, ()))
     if required and limit <= len(required):
+        return required
+    if prioritize_unassigned:
+        # A single complete task list. Fit names around explicit pins without
+        # forcing the entire inventory into history when many tasks lack owners.
+        for task in sorted(records, key=lambda row: row.fields.get("is_assigned") is not False):
+            if len(required) == limit:
+                break
+            required.add(task.evidence_id)
         return required
     if grounded and tasks:
         # Retain the task inventory before spending remaining slots on edges.
@@ -716,7 +772,7 @@ class WorkEvidenceProjection:
         self._assignment_counts = assignment_counts
         self._grounded = grounded
         self._blocker_impact = blocker_impact
-        self._compactable: dict[str, tuple[EvidenceItem, ...]] = {}
+        self._compactable: dict[str, WorkIntelligenceOutput | None] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
@@ -786,12 +842,14 @@ class WorkEvidenceProjection:
             data = source["typed_output"]
             assert isinstance(data, dict)
             removed = 0
+            assignment = None
             omissions = None
             rows = data["evidence"]
             assert isinstance(rows, list)
             if call_id not in self._compactable:
                 self._compactable[call_id] = _compactable_records(source, refs)
-            records = self._compactable[call_id]
+            work = self._compactable[call_id]
+            records = work.evidence if work else ()
             # A pending handoff may depend on any row. Only deduplicate its representation.
             if (
                 records
@@ -805,7 +863,16 @@ class WorkEvidenceProjection:
                     if ref.resource_type == "TASK"
                     and (ref.organization_id, ref.resource_id, ref.version) in self._risk_tasks
                 )
-                keep = _retained_ids(records, refs, pinned, limit, grounded=self._grounded)
+                if self._assignment_counts and work:
+                    assignment = _project_assignment(work)
+                keep = _retained_ids(
+                    records,
+                    refs,
+                    pinned,
+                    limit,
+                    grounded=self._grounded,
+                    prioritize_unassigned=assignment is not None,
+                )
                 if keep and len(keep) < len(records):
                     mask = [r.evidence_id in keep for r in records]
                     dropped = [ref for ref, kept in zip(refs, mask, strict=True) if not kept]
@@ -826,6 +893,10 @@ class WorkEvidenceProjection:
             view = fresh(call_id, source, refs)
             if records and isinstance(view, dict):
                 _compact_work_view(view, removed, omissions=omissions)
+                if removed and assignment:
+                    coverage = view["work_coverage"]
+                    assert isinstance(coverage, dict)
+                    coverage["complete_project_assignment"] = assignment
                 if table:
                     _edge_table(view)
             result.append(item.model_copy(update={"content": view}))
@@ -856,6 +927,9 @@ class WorkEvidenceProjection:
         data = output.get("typed_output")
         if not isinstance(data, dict):
             return output
+        if "task_fields_by_ref" in data:
+            data = unpack_work_tasks(data, refs)
+            output = {**output, "typed_output": data}
         rows = data.get("evidence")
         if not isinstance(rows, list) or len(rows) != len(refs):
             return output

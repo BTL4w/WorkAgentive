@@ -143,6 +143,8 @@ class AgentHandoffV2(_StrictFrozenModel):
     target_agent_id: AgentId
     target_agent_version: str = Field(min_length=1, max_length=64)
     brief: DelegationBrief
+    # Presentation preference only. It never changes scope or authorizes reads.
+    prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     context_references: tuple[ContextReference, ...] = Field(max_length=64)
     evidence_set_ref: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     actor: ActorReference

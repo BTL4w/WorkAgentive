@@ -55,6 +55,7 @@ from work_management_ai.runtime.contracts import (
 from work_management_ai.runtime.evidence_sets import (
     EvidenceSetError,
     RunEvidenceStore,
+    pack_work_tasks,
     verified_work,
 )
 from work_management_ai.runtime.execution_engine import RecordedAgentRun
@@ -461,7 +462,9 @@ def _build_output(
     )
 
 
-def work_records_fit(child_run_id: UUID, result: GoalDirectedAgentResult) -> bool:
+def work_delegation_output(
+    child_run_id: UUID, result: GoalDirectedAgentResult
+) -> DelegateAgentOutputV2:
     """Preflight a read-only Work handoff without the optional duplicate references."""
     output = _build_output(capability="work", child_run_id=child_run_id, result=result)
     value = DelegateAgentOutputV2.model_validate(
@@ -470,6 +473,11 @@ def work_records_fit(child_run_id: UUID, result: GoalDirectedAgentResult) -> boo
             "resolved_action": result.resolved_action,
         }
     )
+    return pack_work_tasks(value)
+
+
+def work_records_fit(child_run_id: UUID, result: GoalDirectedAgentResult) -> bool:
+    value = work_delegation_output(child_run_id, result)
     return tool_output_size_bytes(value) <= tool_output_limit(value)
 
 
@@ -1556,6 +1564,9 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            prefer_task_assignments=(
+                args.work_request is not None and args.work_request.assignment_status
+            ),
             # The journal retains the selection. Only Work consumes a whole set.
             evidence_set_ref=args.evidence_set_ref
             if args.agent_id is AgentId.WORK_INTELLIGENCE
@@ -1992,7 +2003,7 @@ class DelegationAdapterV2:
                 raise DelegationError(
                     "DELEGATION_UNVERIFIED_RESULT", terminal=True, stop_segment=True
                 )
-            value = _compact_work_references(value)
+            value = pack_work_tasks(_compact_work_references(value))
             if tool_output_size_bytes(value) > tool_output_limit(value):
                 # An inline clarification also finishes the read-only invocation.
                 if any(

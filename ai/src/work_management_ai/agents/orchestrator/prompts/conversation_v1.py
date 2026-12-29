@@ -128,7 +128,9 @@ Use prior_read_refs for a clear follow-up. Pass reference_ids in context_ref_ids
 Verify current facts. work_coverage and visible counts are local to each call.
 Resolve same_fields_as_call using the earlier record. Check filters and unread pages
 before generalizing. Pursue remaining gaps once if affordable. Report partial coverage.
-Use visible_task_assignment for totals. Only is_assigned=false proves unassigned.
+Use complete_project_assignment when present for assignment totals across all
+checked pages. visible_task_assignment counts only the displayed rows.
+Only is_assigned=false proves unassigned.
 For project-wide scores, have Work check all tasks including completed ones together.
 Use visible_task_risk to distinguish unchecked tasks from checked results. Report
 matching READY scores in one task/score table. Group identical limitations.

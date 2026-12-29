@@ -219,6 +219,16 @@ def _goal_input(
 _UUID_TOKEN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 
+def _assignment_row(item: EvidenceItem, *, minimal: bool) -> EvidenceItem:
+    keys = {"project_id", "is_assigned"}
+    if not minimal:
+        keys.update(("title", "status", "due_date"))
+    elif item.fields.get("is_assigned") is False:
+        keys.add("title")
+    fields = {key: value for key, value in item.fields.items() if key in keys}
+    return item.model_copy(update={"fields": fields})
+
+
 def _work_brief_view(handoff: AgentHandoffV2) -> dict[str, JsonValue]:
     """Hide copied binding UUIDs in the prompt only. Never translate tool arguments."""
     brief = handoff.brief.model_dump(mode="json")
@@ -2434,6 +2444,23 @@ class WorkInvestigation:
 
     def _bounded_records(self, recent: tuple[EvidenceItem, ...]) -> tuple[EvidenceItem, ...]:
         limit = min(len(recent), WORK_EVIDENCE_LIMIT)
+        if (
+            self.goal_reads
+            and self.handoff.prefer_task_assignments
+            and self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
+            and recent
+            and all(item.resource_type == "TASK" for item in recent)
+        ):
+            # Keep the assignment inventory and the titles of unassigned tasks
+            # before omitting whole rows. Never modify the authoritative observations.
+            recent = tuple(
+                sorted(recent, key=lambda item: item.fields.get("is_assigned") is not False)
+            )
+            if len(recent) <= limit:
+                for minimal in (False, True):
+                    rows = tuple(_assignment_row(item, minimal=minimal) for item in recent)
+                    if self._records_fit(rows, 0):
+                        return rows
         while limit:
             rows = select_fallback_records(recent, self.project_scope, limit=limit)
             if not rows:
@@ -2557,7 +2584,14 @@ class WorkInvestigation:
             coverage = self.coverage({item.evidence_id for item in output.evidence})
             limits = list(output.limitations)
             vi = self.handoff.locale == "vi"
-            if self.live and stop == "WORK_VERIFIED_EVIDENCE_ONLY":
+            # Trimming task fields to fit the handoff need not leave a page unread.
+            fields_only = (
+                self.handoff.prefer_task_assignments
+                and self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
+                and all(item.resource_type == "TASK" for item in output.evidence)
+                and all(not p.omitted and p.covered(coverage) for p in coverage)
+            )
+            if self.live and stop == "WORK_VERIFIED_EVIDENCE_ONLY" and not fields_only:
                 limits.append(
                     "Chưa xác minh đủ nguồn yêu cầu. Chỉ dùng bản ghi có trong kết quả."
                     if vi

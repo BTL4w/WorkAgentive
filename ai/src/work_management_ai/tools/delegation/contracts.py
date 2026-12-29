@@ -540,7 +540,7 @@ class DelegateAgentInputV2(_StrictContract):
         description=(
             "For work_intelligence, mark what the user explicitly wants in the final answer "
             "before investigating. Exclude supporting reads and unsolicited explanations. "
-            "Use null for other Specialists or unclear scope. Guides review only."
+            "Use null for other Specialists or unclear scope. Guides evidence selection and review."
         ),
     )
 

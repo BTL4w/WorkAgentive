@@ -52,6 +52,7 @@ from work_management_ai.runtime.tool_loop_contracts import PayloadReference, Run
 from work_management_ai.tools.delegation.contracts import (
     DelegateAgentInputV2,
     DelegateAgentOutputV2,
+    WorkAnswerRequest,
 )
 
 from .test_delegate_agent import (
@@ -280,6 +281,15 @@ async def test_work_handoff_resolves_set_again_on_recovery() -> None:
         objective="Check gaps",
         expected_result="Coverage",
         evidence_set_ref=invocation,
+        work_request=WorkAnswerRequest(
+            assignment_status=True,
+            risk_scores=False,
+            delay_cause=False,
+            finish_date=False,
+            dependency_paths=False,
+            user_assumptions=False,
+            other_requested=False,
+        ),
     )
     context = _context(scope, args, version="2.0.0").model_copy(
         update={"tool_reference": "delegate_agent@2"}
@@ -304,6 +314,7 @@ async def test_work_handoff_resolves_set_again_on_recovery() -> None:
     assert isinstance(sent, AgentHandoffV2)
     assert sent.context_references == sample.evidence
     assert sent.evidence_set_ref == invocation
+    assert sent.prefer_task_assignments
     assert "demo" not in sent.model_dump_json()
     with pytest.raises(ValueError, match="too many context references"):
         AgentHandoffV2.model_validate({**sent.model_dump(), "evidence_set_ref": None})

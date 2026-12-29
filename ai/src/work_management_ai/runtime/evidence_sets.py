@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 from work_management_ai.agents.work_intelligence.contracts import (
+    WORK_EVIDENCE_LIMIT,
     EvidenceItem,
     WorkIntelligenceOutput,
     WorkReadCoverage,
@@ -21,6 +22,7 @@ from work_management_ai.runtime.contracts import (
     AgentId,
     AgentRunStatus,
     ContextReference,
+    JsonValue,
 )
 from work_management_ai.runtime.session_history import (
     ContextAccessPort,
@@ -29,12 +31,90 @@ from work_management_ai.runtime.session_history import (
 )
 from work_management_ai.runtime.session_log import SessionLogPort
 from work_management_ai.runtime.tool_loop_contracts import PayloadReference, RunScope
-from work_management_ai.runtime.tool_pipeline import payload_fingerprint
+from work_management_ai.runtime.tool_pipeline import (
+    payload_fingerprint,
+    tool_output_limit,
+    tool_output_size_bytes,
+)
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 
 
 class EvidenceSetError(ValueError):
     """Safe error code only. Never include private records in diagnostics."""
+
+
+def unpack_work_tasks(
+    data: dict[str, JsonValue], refs: tuple[ContextReference, ...]
+) -> dict[str, JsonValue]:
+    """Restore canonical Work rows from the same settlement's versioned references."""
+    if "task_fields_by_ref" not in data:
+        return data
+    fields = data["task_fields_by_ref"]
+    if (
+        not isinstance(fields, dict)
+        or not 0 < len(refs) <= WORK_EVIDENCE_LIMIT
+        or len(fields) != len(refs)
+        or len({ref.reference_id for ref in refs}) != len(refs)
+        or "evidence" in data
+        or len({ref.resource_id for ref in refs}) != len(refs)
+        or len({ref.organization_id for ref in refs}) != 1
+    ):
+        raise EvidenceSetError("EVIDENCE_INVALID")
+    rows: list[JsonValue] = []
+    for ref in refs:
+        task = fields.get(str(ref.reference_id))
+        if ref.resource_type != "TASK" or ref.version is None or not isinstance(task, dict):
+            raise EvidenceSetError("EVIDENCE_INVALID")
+        rows.append(
+            EvidenceItem(
+                evidence_id=f"TASK:{ref.resource_id}:{ref.version}",
+                resource_type="TASK",
+                resource_id=ref.resource_id,
+                resource_version=ref.version,
+                observed_at=ref.observed_at,
+                fields=task,
+            ).model_dump(mode="json")
+        )
+    restored = data.copy()
+    del restored["task_fields_by_ref"]
+    restored["evidence"] = rows
+    return restored
+
+
+def pack_work_tasks(value: DelegateAgentOutputV2) -> DelegateAgentOutputV2:
+    """Deduplicate task identities only if the entire verified result round-trips."""
+    data = value.typed_output
+    refs = value.evidence
+    if (
+        value.agent_id != AgentId.WORK_INTELLIGENCE
+        or value.agent_version != GOAL_WORK_VERSION
+        or value.status != AgentRunStatus.COMPLETED
+        or value.stop_reason not in {"WORK_INVESTIGATION_VERIFIED", "WORK_VERIFIED_EVIDENCE_ONLY"}
+        or value.requested_handoff is not None
+        or value.resolved_action is None
+        or "task_fields_by_ref" in data
+        or not refs
+        or any(ref.resource_type != "TASK" for ref in refs)
+        or tool_output_size_bytes(value) <= tool_output_limit(value)
+    ):
+        return value
+    work = WorkIntelligenceOutput.model_validate(data)
+    if work.claims or len(work.evidence) != len(refs) or any(p.omitted for p in work.read_coverage):
+        return value
+    packed = data.copy()
+    del packed["evidence"]
+    packed["task_fields_by_ref"] = {
+        str(ref.reference_id): row.fields for ref, row in zip(refs, work.evidence, strict=True)
+    }
+    candidate = value.model_copy(update={"typed_output": packed})
+    if tool_output_size_bytes(candidate) > tool_output_limit(candidate):
+        return value
+    try:
+        if unpack_work_tasks(packed, refs) == data:
+            return candidate
+    except EvidenceSetError:
+        pass
+    return value
 
 
 def verified_work(scope: RunScope, result: DelegateAgentOutputV2) -> WorkIntelligenceOutput | None:
@@ -53,8 +133,8 @@ def verified_work(scope: RunScope, result: DelegateAgentOutputV2) -> WorkIntelli
         or not result.evidence
     ):
         return None
-    work = WorkIntelligenceOutput.model_validate(result.typed_output)
     refs = result.evidence
+    work = WorkIntelligenceOutput.model_validate(unpack_work_tasks(result.typed_output, refs))
     if (
         work.needs_clarification
         or work.claims

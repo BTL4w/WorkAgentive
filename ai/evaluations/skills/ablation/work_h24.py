@@ -19,6 +19,7 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     TextResponseBlock,
 )
+from work_management_ai.runtime.delegation import work_delegation_output
 from work_management_ai.runtime.run_budget import BudgetReceipt, UsageReservation
 from work_management_ai.runtime.tool_loop_contracts import (
     BackendToolResult,
@@ -29,7 +30,6 @@ from work_management_ai.runtime.tool_loop_contracts import (
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.tools.delegation.contracts import (
     DelegateAgentInputV2,
-    DelegateAgentOutputV2,
 )
 
 ASSIGNMENT = (
@@ -119,6 +119,9 @@ class Turn(CheckoutTurn):
                     constraints=args.constraints,
                 ),
                 "context_references": refs,
+                "prefer_task_assignments": bool(
+                    args.work_request and args.work_request.assignment_status
+                ),
                 "source_turn_ref": ctx.scope.turn_id,
                 "orchestration_run_id": ctx.scope.orchestration_run_id,
                 "idempotency_key": str(ctx.invocation_id),
@@ -147,25 +150,7 @@ class Turn(CheckoutTurn):
                 scope_ok=reads.scope_ok,
             )
         )
-        output = DelegateAgentOutputV2(
-            agent_id=result.agent_id,
-            agent_version=result.agent_version,
-            child_agent_run_id=work.run_id,
-            status=result.status,
-            interaction_outcome=result.interaction_outcome,
-            resolved_action=result.resolved_action,
-            stop_reason=result.stop_reason,
-            summary=result.stop_reason,
-            safe_error_code=result.safe_error_code,
-            requested_handoff=result.requested_handoff,
-            evidence=result.evidence,
-            typed_output=result.typed_output,
-            usage=dict(
-                tool_calls_used=result.tool_calls_used,
-                iterations_used=result.iterations_used,
-                model_attempts_used=result.model_attempts_used,
-            ),
-        )
+        output = work_delegation_output(work.run_id, result)
         return BackendToolResult(output=output, evidence=result.evidence)
 
 

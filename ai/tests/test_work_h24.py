@@ -1,6 +1,7 @@
 """Replay H24 from tool calls and typed finals, without model or database access."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +26,17 @@ TRIALS = [json.loads(line) for line in RECORDS.read_text().splitlines()]
 class Replay:
     def __init__(self, steps: list[dict[str, Any]]) -> None:
         self.pending = list(steps)
+        self.first_work: dict[str, Any] | None = None
 
     async def generate_step[T: BaseModel](
         self, request: ToolModelRequest[T]
     ) -> ToolModelResponse[T]:
+        if self.first_work is None and request.response_schema.__name__ == "ModelFinalResponse":
+            for item in request.items:
+                data = item.content
+                if isinstance(data, dict) and data.get("agent_id") == "work_intelligence":
+                    self.first_work = data
+                    break
         step = self.pending.pop(0).copy()
         assert step.pop("stage") == request.response_schema.__name__
         if step.get("error") == "TOOL_TIMEOUT":
@@ -63,6 +71,22 @@ async def test_recorded_turn(row: dict[str, Any]) -> None:
         row["case"], replay, MODEL, work_timeout=row["handoff_seconds"] == 90
     )
     assert not replay.pending
+    # Replay keeps the model's decisions fixed, including obsolete retries.
+    # H25 changes the oversized task handoff, not those prerecorded answers.
+    if row["case"] == "large":
+        assert replay.first_work is not None
+        coverage = replay.first_work["work_coverage"]
+        counts = coverage.get("complete_project_assignment", coverage["visible_task_assignment"])
+        assert (counts["assigned"], counts["unassigned"], counts["unknown"]) == (59, 1, 0)
+        tasks = replay.first_work["typed_output"]["evidence"]
+        (missing,) = [task for task in tasks if task["fields"].get("is_assigned") is False]
+        assert missing["reference_id"] and missing["fields"]["title"] == "Dựng màn hình quét mã QR"
+        row = deepcopy(row)
+        for child in row["children"]:
+            if child["visible"] == 48:
+                child.update(stop="WORK_INVESTIGATION_VERIFIED", visible=60, visible_unassigned=1)
+                for page in child["pages"]:
+                    page.update(shown=page["read"], omitted=0)
     assert actual == {
         k: v for k, v in row.items() if k not in {"trial", "steps", "seconds", "handoff_seconds"}
     }
