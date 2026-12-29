@@ -138,7 +138,9 @@ async def test_specialist_pair_preflight(
             call_id=f"call-{i}",
             arguments=DelegateAgentInputV2(
                 agent_id=agent,
-                objective="Review the available evidence",
+                objective="Prepare a daily update draft"
+                if agent is AgentId.DAILY_UPDATE
+                else "Review the available evidence",
                 expected_result="Verified findings",
                 context_ref_ids=(refs[i].reference_id,),
             ).model_dump(mode="json"),

@@ -123,6 +123,12 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 - [x] Với `assignment.analyze_workload`, chỉ gọi `assignment.read_workload@1` cho ID dự án đã chọn. Đối chiếu fingerprint của kết quả và kiểm tra lại từ dữ liệu hiện hành. [Kiểm thử 101 thành viên](../../../backend/tests/test_parallel_t12_workload.py) dùng hai trang và một lần đọc tải mỗi ngày bắt đầu tuần. Thiếu trang, trùng hoặc thiếu dòng, quá 100 tuần hoặc 10.000 dòng đều trả `WORKLOAD_INCOMPLETE`, không công bố số liệu một phần.
 - [ ] Chưa nhận cặp mới trong worker. Hai lượt độc lập không chứng minh quyền gửi một phần của cùng lượt có dữ liệu riêng ra web. Cần ràng buộc chủ đề công khai đã duyệt và đối soát khoản cấp Retrieve của nhóm khi phục hồi. Assignment vẫn có thể chọn hành động ghi ở bước tiếp nhận mục tiêu. Cần ràng buộc thao tác trước khi bước đó chạy.
 
+### T13–T14 · Kiểm tra thao tác và giới hạn nhóm
+
+- [x] [Planning 2.5](../../src/work_management_ai/agents/planning/tests/test_adaptive_harness.py) giải thích đúng phiên bản. Khi đã ràng buộc thao tác đọc, không gọi model chọn lại hành động. Ngân sách một tool không cho mở tra cứu web.
+- [x] [Reporting](../../src/work_management_ai/agents/reporting/tests/test_harness.py) từ chối ghép truy vấn bản chụp với lệnh lập báo cáo. Xác minh ID, dự án, kỳ, múi giờ và quyền trước khi trả thẻ. Kiểm tra bản nháp Daily Update bị từ chối ở cả hai vị trí trong [ma trận](../../../backend/tests/test_parallel_t10_audit.py).
+- [ ] T14 chưa đủ điều kiện mở rộng. Chưa có cặp mới qua khôi phục và đối soát chi phí. [Giữ kiểm thử chặn ba nhánh](../../tests/runtime/test_parallel_delegation.py) trước xác minh dữ liệu và giữ ngân sách.
+
 ## Kiểm thử và phát hành
 
 | Lớp | Nơi đặt test | Ca bắt buộc |

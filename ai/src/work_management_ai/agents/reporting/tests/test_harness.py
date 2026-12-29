@@ -6,7 +6,11 @@ from uuid import uuid4
 
 import pytest
 
-from work_management_ai.agents.reporting.contracts import ReportingContext, ReportingProposal
+from work_management_ai.agents.reporting.contracts import (
+    GoalReportSnapshotQuery,
+    ReportingContext,
+    ReportingProposal,
+)
 from work_management_ai.agents.reporting.harness import ReportingHarness
 from work_management_ai.agents.reporting.tests.fixtures import narrative_wire, snapshot_wire
 from work_management_ai.model_gateway.errors import ModelTimeoutError
@@ -531,3 +535,74 @@ async def test_verify_edit_uses_exact_content_and_only_grounding(locale: str):
         ReportingProposal.model_validate(tools.calls[-1].typed_input).request.mode == "VERIFY_EDIT"
     )
     assert result.requested_handoff is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["exact", "draft", "wrong_capability", "period", "card", "revoked"]
+)
+async def test_snapshot_read_cannot_use_report_preparation(mode: str) -> None:
+    wire, legacy, actors, tools = setup()
+    snapshot = GoalReportSnapshotQuery(
+        snapshot_id=wire["id"], snapshot_fingerprint=wire["snapshot_hash"], locale="en"
+    )
+
+    class Chat:
+        async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+            tools.calls.append(request)
+            if mode == "revoked" and len(tools.calls) == 2:
+                return ToolExecutionResult(status="REJECTED", typed_output={})
+            period = wire["period"]
+            return ToolExecutionResult(
+                status="SUCCEEDED",
+                typed_output={
+                    "resolution": "UNIQUE",
+                    "context": tools.context,
+                    "card": {
+                        "project_id": wire["project_id"],
+                        "project_label": "Test",
+                        "context_run_id": str(request.agent_run_id),
+                        "snapshot_id": wire["id"],
+                        "snapshot_hash": wire["snapshot_hash"],
+                        "period_start": period["local_start"],
+                        "period_end": period["local_end"],
+                        "timezone": period["timezone"],
+                        "report_kind": "WEEKLY" if mode == "card" else period["kind"],
+                        "captured_at": wire["captured_at"],
+                        "metrics": [],
+                        "sources": [],
+                        "limitations": [],
+                    },
+                },
+            )
+
+    handoff = legacy.model_copy(
+        update={
+            "capability": "reporting.prepare_report"
+            if mode in {"draft", "wrong_capability"}
+            else "reporting.explain_snapshot",
+            "budget": legacy.budget.model_copy(update={"max_model_attempts": 0}),
+            "typed_input": {
+                "operation": "PREPARE_REPORT" if mode == "draft" else "EXPLAIN_STATUS",
+                "period_start": "2026-10-04" if mode == "period" else "2026-10-05",
+                "project_reference": "snapshot",
+                "locale": "en",
+            },
+        }
+    )
+    result = await ReportingHarness(
+        model_gateway=MockModelGateway(fixtures={}), tool_executor=Chat(), actor_resolver=actors
+    ).run_chat(handoff, exact_snapshot=snapshot)
+    assert not result.proposed_actions
+    if mode == "exact":
+        assert result.status is AgentRunStatus.COMPLETED
+    else:
+        assert result.status is AgentRunStatus.FAILED and not result.typed_output
+    if mode in {"draft", "wrong_capability"}:
+        assert not tools.calls
+    else:
+        assert all(req.tool_id == "reporting.chat" for req in tools.calls)
+        assert tools.calls[0].typed_input == snapshot.model_dump(mode="json")
+        assert len(tools.calls) == (2 if mode in {"exact", "revoked"} else 1)
+        if len(tools.calls) == 2:
+            assert tools.calls[1].typed_input["operation"] == "REAUTHORIZE"

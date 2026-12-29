@@ -182,7 +182,8 @@ def _queued_output(operation: PlanningOperation) -> PlanningAgentOutput:
 
 
 @pytest.mark.asyncio
-async def test_adaptive_read_explains_exact_history_without_mutating() -> None:
+@pytest.mark.parametrize("mode", ["legacy", "bound", "limited"])
+async def test_adaptive_read_explains_exact_history_without_mutating(mode: str) -> None:
     actor = _actor()
     old = _planning_ref(actor, "planning_proposal", 2)
     app = _AdaptiveApplication(
@@ -199,9 +200,37 @@ async def test_adaptive_read_explains_exact_history_without_mutating() -> None:
     )
 
     latest = old.model_copy(update={"reference_id": uuid4(), "version": 3})
-    result = await _adaptive_harness(actor, app, intent="EXPLAIN", target_version=2).run(
-        _adaptive_handoff(actor, (latest, old))
-    )
+    if mode == "legacy":
+        result = await _adaptive_harness(actor, app, intent="EXPLAIN", target_version=2).run(
+            _adaptive_handoff(actor, (latest, old))
+        )
+    else:
+        handoff = _adaptive_handoff(actor, (latest, old), version="2.5.0")
+        research = _PlanningResearch(actor)
+        if mode == "bound":
+            app.bound = contracts.AdaptivePlanningGoal(
+                operation=PlanningOperation.EXPLAIN, target=old, source_text="Explain version 2"
+            )
+        handoff = handoff.model_copy(
+            update={
+                "budget": handoff.budget.model_copy(
+                    update={"max_tool_calls": 1, "max_model_attempts": 1}
+                )
+            }
+        )
+        gateway = _PlanningResearchModel(
+            {
+                "planning_agent.en.adaptive_goal_intake": {
+                    "operation": "CREATE" if mode == "bound" else "EXPLAIN",
+                    "target_version": 2,
+                }
+            }
+        )
+        result = await _research_harness(actor, app, research, gateway).run(handoff)
+        assert not research.reads and not research.publications
+        assert result.tool_calls_used == 1
+        assert len(gateway.requests) == int(mode == "limited")
+        assert not any(offers_web for _, offers_web, _ in gateway.requests)
 
     assert isinstance(result, GoalDirectedAgentResult)
     assert result.resolved_action == "planning.explain"

@@ -80,6 +80,7 @@ def call(key: str, ref: ContextReference) -> ToolCall:
         "expired",
         "mixed",
         "duplicate_call",
+        "three",
         "old_tool",
         "unapproved_agent",
         "forged_lock",
@@ -195,7 +196,10 @@ async def test_preflight_all_or_none(case: str) -> None:
 
     async def preflight() -> tuple[AgentHandoffV2, ...]:
         return await pipeline.preflight_delegations(
-            scope, (first, second), admitted=catalog, lease=lease
+            scope,
+            (first, second, call("c", project(scope))) if case == "three" else (first, second),
+            admitted=catalog,
+            lease=lease,
         )
 
     if case == "mismatched_lease":

@@ -339,7 +339,9 @@ class ReportingHarness:
                 if intent.operation == "PREPARE_REPORT"
                 else "reporting.explain_snapshot"
             )
-            if capability != handoff.capability:
+            if capability != handoff.capability or (
+                exact_snapshot is not None and intent.operation != "EXPLAIN_STATUS"
+            ):
                 raise ValueError("REPORT_CHAT_MODE")
             async with asyncio.timeout(max(0, runner.deadline - monotonic())):
                 raw = await runner.tool(
@@ -397,6 +399,18 @@ class ReportingHarness:
                     context.snapshot.organization_id != handoff.actor.organization_id
                     or not context.snapshot.verified_hash()
                     or context.snapshot.snapshot_hash != card.snapshot_hash
+                    or context.snapshot.id != card.snapshot_id
+                    or context.snapshot.project_id != card.project_id
+                    or context.snapshot.period.local_start.isoformat() != card.period_start
+                    or context.snapshot.period.local_end.isoformat() != card.period_end
+                    or context.snapshot.period.kind != card.report_kind
+                    or context.snapshot.period.timezone != card.timezone
+                    or (
+                        exact_snapshot is not None
+                        and intent.period_start is not None
+                        and (intent.period_start, intent.kind)
+                        != (context.snapshot.period.local_start, context.snapshot.period.kind)
+                    )
                     or (
                         exact_snapshot is not None
                         and (card.snapshot_id, card.snapshot_hash)
