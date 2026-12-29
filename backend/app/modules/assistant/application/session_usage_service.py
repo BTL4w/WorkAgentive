@@ -740,7 +740,7 @@ class RunUsageService:
         usage: tuple[int, int] | None,
         allocation_id: UUID | None,
     ) -> None:
-        entries = await repo.usage_entries(scope)
+        entries = await repo.usage_entries(scope, settling=operation_id)
         entry = self.entry(entries, operation_id)
         if entry.fingerprint != request_fingerprint or entry.kind in {"POOL", "ALLOCATION"}:
             raise SessionError("RESERVATION_CONFLICT")

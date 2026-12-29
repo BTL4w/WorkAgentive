@@ -50,3 +50,5 @@ done
 - Thời gian cursor tính giữa hai sự kiện `before_cursor_execute` và `after_cursor_execute`. Chỉ số gồm cả việc chờ máy chủ, trình điều khiển và vòng lặp sự kiện. Nó không đo riêng CPU PostgreSQL, chi phí dựng câu lệnh hay chuyển đổi kết quả ORM. Phần Risk là tập con nằm trong `RiskReadService.read_many`.
 - Hậu kiểm trên cụm riêng. Ghép thời điểm PostgreSQL báo đã lấy được khóa với khoảng `started_at` đến `completed_at` của đúng một run, đối chiếu PID với dòng ngữ cảnh ghi tên bảng. Thêm thời lượng vào `lock_waits_ms` theo bảng. Chỉ đếm dòng báo lấy được khóa, tránh đếm lại thông báo đang chờ. Dữ liệu lưu không chứa câu SQL, tham số, PID hay nhật ký thô.
 - Kiểm tra lại từ gốc repo bằng `(cd backend && .venv/bin/python -m pytest -q tests/test_parallel_profile.py)` và `(cd ai && .venv/bin/python -m pytest -q tests/test_parallel_t4.py)`. Các kiểm thử này đọc biên nhận đã lưu, không cần PostgreSQL.
+
+Xem [T7 · Giảm dữ liệu đọc khi quyết toán ngân sách](parallel-agent-t7.md) để đối chiếu số dòng, truy vấn và thời gian giữ khóa.

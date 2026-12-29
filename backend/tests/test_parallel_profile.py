@@ -137,3 +137,30 @@ def test_batch_verification_receipts() -> None:
             assert after["sql"] - after["access_sql"] == before["sql"] - before["access_sql"]
             for label in ("read_project_overviews", "get_tasks"):
                 assert after["calls"][label] > 0
+
+
+def test_ledger_settlement_receipts() -> None:
+    path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills/parallel-agent-t7.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    grid = {(r["case"], r["enabled"], r["trial"], r["ledger"]): r for r in rows}
+    assert len(grid) == len(rows) == len({r["run"] for r in rows}) == 36
+    for case in ("risk-risk", "work-risk"):
+        for enabled in (False, True):
+            for trial in range(1, 4):
+                old = grid[case, enabled, trial, "baseline"]
+                for stage in ("dynamic", "bound"):
+                    new = grid[case, enabled, trial, stage]
+                    assert old["stop"] == new["stop"] == "ANSWERED"
+                    assert old["source_checks"] == new["source_checks"] == 3
+                    assert old["repairs"] == new["repairs"] == old["retries"] == new["retries"] == 0
+                    for key in ("usage", "models", "prompt"):
+                        assert old[key] == new[key]
+                    before, after = old["profile"], new["profile"]
+                    for name in ("usage_entries", "settle_usage", "assert_refs"):
+                        assert before["calls"][name] == after["calls"][name] > 0
+                    assert 0 < after["usage_rows"] < before["usage_rows"]
+                    # Risk rechecks vary with branch order.
+                    saved = (
+                        before["sql"] - before["access_sql"] - (after["sql"] - after["access_sql"])
+                    )
+                    assert saved == after["calls"]["settle_usage"]

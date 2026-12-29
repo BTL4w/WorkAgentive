@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.util.queue import AsyncAdaptedQueue
 
 from app.modules.assistant.adapters.candidate_access import CandidateAccess
+from app.modules.assistant.adapters.session_usage_repository import PostgreSQLUsageRepository
 from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
 from app.modules.assistant.adapters.tool_loop_recorder import PostgreSQLToolLoopRecorder
 from app.modules.assistant.application.context_service import ContextReadService
@@ -107,7 +108,10 @@ def profile_worker(script: type[Any], *, detail: bool = False) -> Generator[dict
             token = access.set(name) if within_access or name == "assert_refs" else None
             start = perf_counter()
             try:
-                return await original(*args, **kwargs)
+                result = await original(*args, **kwargs)
+                if name == "usage_entries":
+                    metrics["usage_rows"] += len(result)
+                return result
             finally:
                 spans[name].append((start, perf_counter()))
                 if token is not None:
@@ -121,6 +125,9 @@ def profile_worker(script: type[Any], *, detail: bool = False) -> Generator[dict
         instrument(CandidateAccess, "assert_refs")
         if detail:
             track_database(stack, access, spans)
+            metrics["usage_rows"] = 0
+            instrument(PostgreSQLUsageRepository, "usage_entries")
+            instrument(PostgreSQLUsageRepository, "settle_usage")
             instrument(CandidateAccess, "revalidate")
             instrument(ContextReadService, "read_project", within_access=True)
             instrument(ContextReadService, "read_project_overviews", within_access=True)

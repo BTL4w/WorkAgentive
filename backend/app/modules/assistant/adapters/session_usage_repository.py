@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Self
 from uuid import UUID
 
-from sqlalchemy import select, text, true
+from sqlalchemy import bindparam, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.adapters.database_models import AssistantTurnModel, OrchestrationRunModel
@@ -24,6 +24,17 @@ from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
 from app.modules.planning_runs.adapters.database_models import WorkflowJobModel, WorkflowRunModel
 from app.modules.reporting.adapters.usage_models import ReportGenerationJobModel
+
+# Reuse only the statement shape. Each execution reads fresh rows under the current lease.
+_LEDGER = select(*(getattr(Row, field.name) for field in fields(UsageEntry))).where(
+    Row.organization_id == bindparam("org"),
+    Row.orchestration_run_id == bindparam("run"),
+)
+# Keep the closed receipt for replay and every pending charge that blocks interval close.
+_SETTLEMENT = _LEDGER.where(
+    (Row.operation_id == bindparam("target"))
+    | ((Row.interval_id == bindparam("target")) & Row.closed.is_(False))
+)
 
 
 class PostgreSQLUsageRepository(PostgreSQLSessionRepository):
@@ -285,19 +296,16 @@ class PostgreSQLUsageRepository(PostgreSQLSessionRepository):
             raise SessionError("EXECUTION_CANCELLED")
         return expires_at
 
-    async def usage_entries(self, scope: SessionScope) -> tuple[UsageEntry, ...]:
-        rows = (
-            await self.session.scalars(
-                select(Row).where(
-                    Row.organization_id == scope.organization_id,
-                    Row.orchestration_run_id == scope.orchestration_run_id,
-                )
-            )
-        ).all()
-        return tuple(
-            UsageEntry(**{field.name: getattr(row, field.name) for field in fields(UsageEntry)})
-            for row in rows
-        )
+    async def usage_entries(
+        self, scope: SessionScope, *, settling: UUID | None = None
+    ) -> tuple[UsageEntry, ...]:
+        params = {"org": scope.organization_id, "run": scope.orchestration_run_id}
+        query = _LEDGER
+        if settling is not None:
+            params["target"] = settling
+            query = _SETTLEMENT
+        rows = await self.session.execute(query, params)
+        return tuple(UsageEntry(*row) for row in rows)
 
     async def insert_usage(self, scope: SessionScope, entry: UsageEntry) -> None:
         self.session.add(
@@ -322,13 +330,22 @@ class PostgreSQLUsageRepository(PostgreSQLSessionRepository):
         return row
 
     async def settle_usage(self, scope: SessionScope, entry: UsageEntry) -> None:
-        row = await self._row(scope, entry.operation_id)
-        row.settled, row.settlement_fingerprint, row.closed = (
-            entry.settled,
-            entry.settlement_fingerprint,
-            True,
+        settled = await self.session.scalar(
+            update(Row)
+            .where(
+                Row.organization_id == scope.organization_id,
+                Row.orchestration_run_id == scope.orchestration_run_id,
+                Row.operation_id == entry.operation_id,
+            )
+            .values(
+                settled=entry.settled,
+                settlement_fingerprint=entry.settlement_fingerprint,
+                closed=True,
+            )
+            .returning(Row.operation_id)
         )
-        await self.session.flush()
+        if settled is None:
+            raise SessionError("BUDGET_OPERATION_NOT_FOUND")
 
     async def close_allocation(self, scope: SessionScope, operation_id: UUID) -> None:
         row = await self._row(scope, operation_id)

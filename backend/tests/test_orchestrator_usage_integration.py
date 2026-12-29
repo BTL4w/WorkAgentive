@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Literal
@@ -415,6 +416,48 @@ async def test_segment_five_denied_and_waits_stop_clock(journal: Journal):
             )
             == 5
         )
+
+
+@pytest.mark.asyncio
+async def test_settlement_reads_only_target_and_pending_members(journal: Journal) -> None:
+    from app.modules.assistant.adapters.session_usage_repository import (
+        PostgreSQLUsageTransactionFactory,
+    )
+
+    _, sessions, actor, _, scope, lease, _, _ = journal
+    store = PostgreSQLRunBudget(sessions, actor)
+    active = await interval(store, scope, lease)
+    interval_id = active.reservation.operation_id
+    first, second = [
+        await store.reserve(
+            scope, UsageReservation(kind="MODEL", interval_id=interval_id), lease=lease
+        )
+        for _ in range(2)
+    ]
+    await store.settle(scope, first, ModelUsage(input_tokens=9, output_tokens=3))
+    target = first.reservation.operation_id
+    current = session_scope(scope)
+    async with PostgreSQLUsageTransactionFactory(sessions)(actor) as tx:
+        repo = tx.repository
+        full = {entry.operation_id: entry for entry in await repo.usage_entries(current)}
+        settled = full[target].settled
+        assert full[target].closed and settled is not None
+        assert settled["input_tokens"] == 9
+        assert await repo.usage_entries(current, settling=target) == (full[target],)
+        members = await repo.usage_entries(current, settling=interval_id)
+        assert {e.operation_id for e in members} == {interval_id, second.reservation.operation_id}
+        for other in (
+            replace(current, organization_id=uuid4()),
+            replace(current, orchestration_run_id=uuid4()),
+        ):
+            assert not await repo.usage_entries(other, settling=target)
+            with pytest.raises(SessionError, match="BUDGET_OPERATION_NOT_FOUND"):
+                await repo.settle_usage(other, full[target])
+    with pytest.raises(SessionError, match="INTERVAL_OPERATIONS_PENDING"):
+        await store.settle(scope, active, None)
+    await store.settle(scope, second, None)
+    await store.settle(scope, active, None)
+    await store.settle(scope, active, None)
 
 
 @pytest.mark.asyncio
