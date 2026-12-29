@@ -121,6 +121,7 @@ from work_management_ai.tools.risk.contracts import (
     RiskScoreBatchInput,
     RiskToolInput,
 )
+from work_management_ai.tools.work.project_scope import SCOPED_READS, allows_project_read
 from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersInput
 from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
@@ -156,6 +157,13 @@ class _ResourceRead(BaseModel):
 
     resource_type: Literal["PROJECT", "TASK", "DEPENDENCY", "ACCEPTANCE_CRITERION"]
     reference: str = Field(min_length=1, max_length=300)
+
+
+class _ScopedResourceRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    resource_type: Literal["PROJECT", "TASK"]
+    reference: UUID
 
 
 class _MyTasksRead(ReadMyTasksInput):
@@ -470,7 +478,7 @@ class WorkInvestigation:
         self.batches = 0
         self.unproductive = 0
         self.policy = manifest.runtime.work_reads
-        self.risk_checks = risk_checks
+        self.risk_checks = risk_checks if handoff.locked_project is None else None
         self._missing_assessments: set[str] = set()
         self._completion_focus: CompletionFocus | None = None
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
@@ -554,6 +562,11 @@ class WorkInvestigation:
             except ValueError:
                 return await self.fallback("WORK_SKILL_UNAVAILABLE")
         for tool_id, module, contract in _READS:
+            if self.handoff.locked_project is not None:
+                if tool_id not in SCOPED_READS:
+                    continue
+                if contract is _ResourceRead:
+                    contract = _ScopedResourceRead
             reference = f"{tool_id}@1"
             if reference not in self.manifest.allowed_tools:
                 continue
@@ -1791,6 +1804,9 @@ class WorkInvestigation:
         }
 
     def target_in_scope(self, tool_id: str, arguments: dict[str, JsonValue]) -> bool:
+        project = self.handoff.locked_project
+        if project is not None and not allows_project_read(project, tool_id, arguments):
+            return False
         projects = self.project_scope or self.observed_projects
         if tool_id == "work.recall_evidence":
             return (
@@ -1861,11 +1877,15 @@ class WorkInvestigation:
                     code="TOOL_CALLS", limit=self.max_calls, used=self.calls, requested=1
                 ),
             )
+        project = self.handoff.locked_project
+        if project is not None and not self.target_in_scope(tool_id, arguments):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
         self.calls += 1
         receipt = str(uuid5(self.run_id, call_id))
         try:
-            return await self.tools.execute(
+            result = await self.tools.execute(
                 ToolExecutionRequest(
+                    locked_project=project,
                     agent_run_id=self.run_id,
                     tool_id=tool_id,
                     tool_version="1.0.0",
@@ -1875,6 +1895,9 @@ class WorkInvestigation:
                     idempotency_key=f"{self.handoff.idempotency_key}:{receipt}",
                 )
             )
+            if project is not None:
+                await self.authorize(resolved_read_action(tool_id, arguments), f"{tool_id}@1")
+            return result
         except BudgetError as error:
             raise SpecialistLoopStop(
                 "WORK_TOOL_BUDGET_EXHAUSTED",
@@ -1882,6 +1905,16 @@ class WorkInvestigation:
             ) from None
 
     def observe(self, item: EvidenceItem, reference: ContextReference) -> None:
+        project = self.handoff.locked_project
+        if project is not None and (
+            (item.resource_type == "PROJECT" and item.resource_id != project.resource_id)
+            or (
+                item.resource_type == "TASK"
+                and item.fields.get("project_id") != str(project.resource_id)
+            )
+            or item.resource_type not in {"PROJECT", "TASK", "DEPENDENCY", "BLOCKER"}
+        ):
+            raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
         if item.resource_type == "PROJECT":
             self.observed_projects.add(str(item.resource_id))
         kind = "TASK" if item.resource_type == "RISK_CONTEXT" else item.resource_type

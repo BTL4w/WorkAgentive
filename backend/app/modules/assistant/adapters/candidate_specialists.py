@@ -174,6 +174,10 @@ class _ReadTools:
     risk: ToolExecutorPort
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+        if request.locked_project is not None and request.tool_id == "risk.read":
+            return ToolExecutionResult(
+                status="REJECTED", typed_output={}, safe_error_code="TOOL_NOT_ALLOWED"
+            )
         return await (self.risk if request.tool_id == "risk.read" else self.work).execute(request)
 
 

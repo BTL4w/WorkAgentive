@@ -151,6 +151,8 @@ class AgentHandoffV2(_StrictFrozenModel):
     )
     context_references: tuple[ContextReference, ...] = Field(max_length=64)
     evidence_set_ref: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Runtime-only binding. Absent on ordinary and historical handoffs.
+    locked_project: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     actor: ActorReference
     source_turn_ref: UUID
     locale: Literal["vi", "en"]
@@ -161,6 +163,18 @@ class AgentHandoffV2(_StrictFrozenModel):
 
     @model_validator(mode="after")
     def bounded_attempts(self) -> "AgentHandoffV2":
+        project = self.locked_project
+        if project is not None and (
+            self.target_agent_id != AgentId.WORK_INTELLIGENCE
+            or self.target_agent_version != "1.7.0"
+            or self.evidence_set_ref is not None
+            or self.context_references != (project,)
+            or project.organization_id != self.actor.organization_id
+            or project.resource_type.upper() != "PROJECT"
+            or project.version is None
+            or not project.freshness_required
+        ):
+            raise ValueError("invalid Work project scope")
         if self.evidence_set_ref is None:
             if len(self.context_references) > 16:
                 raise ValueError("too many context references")
@@ -310,6 +324,7 @@ class SourceTurnTextPort(Protocol):
 
 
 class ToolExecutionRequest(_StrictFrozenModel):
+    locked_project: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     agent_run_id: UUID
     tool_id: str = Field(min_length=1, max_length=100)
     tool_version: str = Field(min_length=1, max_length=64)

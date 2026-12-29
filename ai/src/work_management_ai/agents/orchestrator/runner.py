@@ -147,7 +147,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
     ToolOutcome,
     WaitReference,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPipeline
+from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 from work_management_ai.workflows.planning.planning_review_signals import (
@@ -1672,7 +1672,27 @@ class _GraphHandlers:
                 return {"step": step, "route": "prepare"}
             call = calls[0]
             if len(calls) > 1:
-                if any(call.name not in self._run.parallel_reads for call in calls):
+                delegations = all(c.name == "delegate_agent" for c in calls)
+                if (
+                    delegations
+                    and self._run.admitted is not None
+                    and any(t.reference == "delegate_agent@2" for t in self._run.step_tools)
+                ):
+                    try:
+                        await self._orch.pipeline.preflight_delegations(
+                            self._run.scope,
+                            calls,
+                            admitted=self._run.admitted,
+                            lease=self._run.lease,
+                        )
+                    except ToolPolicyError:
+                        pass
+                    else:
+                        # Group allocation and durable dispatch are not enabled yet.
+                        logging.getLogger(__name__).debug(
+                            "Delegation group eligible, dispatch disabled"
+                        )
+                if delegations or any(call.name not in self._run.parallel_reads for call in calls):
                     await self._run.abort_preview()
                     if await self._can_repair(state, "TOOL_BATCH_REQUIRES_READS"):
                         self._run.single_decision_repair = (

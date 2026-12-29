@@ -620,6 +620,7 @@ def make_harness(
         store=store,
         policy=policy or AllowAllPolicy(),
         backends=all_backends,
+        clock=lambda: FIXTURE_TIME,
         limits=limits or ToolLoopLimits(),
     )
 

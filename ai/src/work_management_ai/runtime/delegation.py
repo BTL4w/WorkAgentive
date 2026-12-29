@@ -1480,13 +1480,9 @@ class DelegationAdapterV2:
             available.append((agent_id, manifest.delegation_summary))
         return tuple(available)
 
-    async def _prepare(
-        self,
-        context: ToolInvocationContext,
-        arguments: BaseModel,
-        *,
-        receipt_read: bool = False,
-    ) -> tuple[AgentHandoffV2, GoalDirectedAgentManifest, GoalSpecialistRunnerPort]:
+    def _validate_target(
+        self, context: ToolInvocationContext, arguments: BaseModel
+    ) -> tuple[DelegateAgentInputV2, GoalDirectedAgentManifest, GoalSpecialistRunnerPort]:
         if context.scope != self._scope or context.lease.scope != self._scope:
             raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
         _check_tool_pin(context, self._tools, "delegate_agent@2")
@@ -1494,6 +1490,76 @@ class DelegationAdapterV2:
         if args != DelegateAgentInputV2.model_validate(context.canonical_arguments.model_dump()):
             raise DelegationError("TOOL_ARGUMENTS_CHANGED", stop_segment=True)
         manifest, runner = self._target(args.agent_id)
+        return args, manifest, runner
+
+    async def preflight_delegations(
+        self, contexts: tuple[ToolInvocationContext, ...]
+    ) -> tuple[AgentHandoffV2, ...]:
+        """Resolve the entire group before yielding to authorization. Never start a child."""
+        binding = current_candidate_budget()
+        if (
+            self._references is None
+            or binding is None
+            or binding.scope != self._scope
+            or binding.allocation_id is not None
+            or len(contexts) != 2
+            or len({ctx.call_id for ctx in contexts}) != 2
+            or len({ctx.invocation_id for ctx in contexts}) != 2
+        ):
+            raise DelegationError("DELEGATION_CONTEXT_DENIED")
+        targets: list[tuple[DelegateAgentInputV2, GoalDirectedAgentManifest]] = []
+        refs: list[ContextReference] = []
+        for ctx in contexts:
+            args, manifest, _ = self._validate_target(ctx, ctx.canonical_arguments)
+            if (
+                ctx.lease != binding.lease
+                or ctx.budget_allocation_id != binding.interval_id
+                or ctx.receipt_id != ctx.invocation_id
+                or args.evidence_set_ref is not None
+                or len(args.context_ref_ids) != 1
+                or args.agent_id is not AgentId.WORK_INTELLIGENCE
+                or manifest.agent.id is not args.agent_id
+                or manifest.agent.version != GOAL_WORK_VERSION
+                or manifest.permissions.risk_ceiling is not RiskLevel.READ_ONLY
+                or manifest.approval.produced_writes != "NEVER"
+                or manifest.runtime.max_handoffs != 0
+                or manifest.runtime.workflow != "work_intelligence.tool_loop.v1"
+            ):
+                raise DelegationError("DELEGATION_CONTEXT_DENIED")
+            key = args.context_ref_ids[0]
+            ref = self._prior_reads.get(key)
+            if ref is None:
+                (ref,) = self._references.recorded(ctx.scope, (key,))
+            if ref.reference_id != key or ref.organization_id != ctx.scope.organization_id:
+                raise DelegationError("DELEGATION_CONTEXT_DENIED")
+            refs.append(ref)
+            targets.append((args, manifest))
+
+        # A risk assessment and its task name the same target, even with different bindings.
+        keys = {
+            (
+                "TASK" if r.resource_type.upper() == "RISK_CONTEXT" else r.resource_type.upper(),
+                r.resource_id,
+            )
+            for r in refs
+        }
+        if len(keys) != len(refs) or any(kind != "PROJECT" for kind, _ in keys):
+            raise DelegationError("DELEGATION_CONTEXT_DENIED")
+        handoffs = tuple(
+            self._handoff(ctx, args, manifest, (ref,), locked_project=ref)
+            for ctx, (args, manifest), ref in zip(contexts, targets, refs, strict=True)
+        )
+        await self._references.revalidate(self._scope, tuple(refs))
+        return handoffs
+
+    async def _prepare(
+        self,
+        context: ToolInvocationContext,
+        arguments: BaseModel,
+        *,
+        receipt_read: bool = False,
+    ) -> tuple[AgentHandoffV2, GoalDirectedAgentManifest, GoalSpecialistRunnerPort]:
+        args, manifest, runner = self._validate_target(context, arguments)
         refs: tuple[ContextReference, ...] = ()
         if args.evidence_set_ref is not None:
             if (
@@ -1552,8 +1618,20 @@ class DelegationAdapterV2:
                 ref.organization_id != context.scope.organization_id for ref in refs
             ):
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
+        return self._handoff(context, args, manifest, refs), manifest, runner
+
+    def _handoff(
+        self,
+        context: ToolInvocationContext,
+        args: DelegateAgentInputV2,
+        manifest: GoalDirectedAgentManifest,
+        refs: tuple[ContextReference, ...],
+        *,
+        locked_project: ContextReference | None = None,
+    ) -> AgentHandoffV2:
         rt = manifest.runtime
-        handoff = AgentHandoffV2(
+        return AgentHandoffV2(
+            locked_project=locked_project,
             orchestration_run_id=context.scope.orchestration_run_id,
             parent_agent_run_id=self._parent_id,
             target_agent_id=args.agent_id,
@@ -1599,7 +1677,6 @@ class DelegationAdapterV2:
             step_id=f"delegate:{context.receipt_id}",
             idempotency_key=f"goal-delegate:{context.receipt_id}",
         )
-        return handoff, manifest, runner
 
     async def execute(
         self, context: ToolInvocationContext, arguments: BaseModel

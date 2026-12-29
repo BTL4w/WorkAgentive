@@ -24,6 +24,7 @@ from app.modules.assistant.adapters.execution_recorder import (
 )
 from app.modules.assistant.adapters.orchestration_tools import ApplicationToolBackend
 from app.modules.assistant.adapters.risk_tools import RiskToolAdapter
+from app.modules.assistant.application.context_service import ContextReadError
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -445,6 +446,7 @@ class BackendDelegationTool:
         self, *, actor: AuthenticatedActor, adapter: DelegationAdapter | DelegationAdapterV2
     ) -> None:
         self._adapter = adapter
+        self._actor = actor
         inner = (
             adapter if isinstance(adapter, DelegationAdapterV2) else DelegationToolBackend(adapter)
         )
@@ -453,6 +455,20 @@ class BackendDelegationTool:
             execute=inner.execute,
             reconcile=inner.reconcile,
         )
+
+    async def preflight_delegations(
+        self, contexts: tuple[ToolInvocationContext, ...]
+    ) -> tuple[AgentHandoffV2, ...]:
+        if not isinstance(self._adapter, DelegationAdapterV2) or any(
+            ctx.scope.organization_id != self._actor.organization_id
+            or ctx.scope.membership_id != self._actor.membership_id
+            for ctx in contexts
+        ):
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+        try:
+            return await self._adapter.preflight_delegations(contexts)
+        except ContextReadError:
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS") from None
 
     async def execute(
         self, context: ToolInvocationContext, arguments: BaseModel

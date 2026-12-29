@@ -2,6 +2,7 @@
 
 import os
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +25,7 @@ from app.modules.work.planning.adapters.manual_repository import (
 from app.modules.work.planning.application.manual_service import ManualPlanningService
 from tests.parallel_t0 import seed
 from tests.test_orchestrator_tool_loop_worker_integration import seed_manager
+from work_management_ai.agents.work_intelligence.evidence import read_envelope
 from work_management_ai.agents.work_intelligence.investigation_skill import GOAL_WORK_MANIFEST
 from work_management_ai.agents.work_intelligence.tool_loop import (
     WorkInvestigation,
@@ -35,10 +37,12 @@ from work_management_ai.runtime.contracts import (
     ContextReference,
     DelegationBrief,
     JsonValue,
+    ResolvedActorContext,
     ToolExecutionRequest,
     ToolExecutionResult,
 )
 from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
+from work_management_ai.runtime.specialist_tool_loop import SpecialistLoopStop
 
 
 @pytest.mark.integration
@@ -108,7 +112,12 @@ async def test_work_project_scope_and_backend_boundary() -> None:
             step_id="work",
             idempotency_key=str(uuid4()),
             brief=DelegationBrief(objective="Review Pilot B", expected_result="Task evidence"),
-            budget=AgentBudget(max_iterations=3, max_tool_calls=8, timeout_seconds=90),
+            budget=AgentBudget(
+                max_iterations=3,
+                max_tool_calls=8,
+                timeout_seconds=90,
+                max_total_tokens=manifest.runtime.max_total_tokens,
+            ),
         )
         work = WorkInvestigation(handoff, manifest, backend, None, None)
 
@@ -152,5 +161,71 @@ async def test_work_project_scope_and_backend_boundary() -> None:
         assert work.target_in_scope("work.read_resource", args)
         relation = await read("read_resource", **args)
         assert [r.resource_id for r in relation.evidence] == [edge]
+
+        # T1 narrows only grouped handoffs, including task IDs learned during the read.
+        scoped = AgentHandoffV2.model_validate({**handoff.model_dump(), "locked_project": project})
+        resolver, access = AsyncMock(), AsyncMock()
+        resolver.resolve.return_value = ResolvedActorContext(
+            **principal.model_dump(), role="MANAGER", is_active=True
+        )
+        branch = WorkInvestigation(scoped, manifest, backend, resolver, access)
+        assert not branch.target_in_scope("work.read_resource", args)
+        assert not branch.target_in_scope("risk.read", {"task_reference": str(ids["B1"])})
+        page_b = await branch.read("work.read_project_tasks", "page", {"project_id": b})
+        assert {r.resource_id for r in page_b.evidence} == visible
+        access.verify.assert_awaited_with(scoped)
+        for row, ref in zip(
+            read_envelope("work.read_project_tasks", page_b.typed_output).evidence,
+            page_b.evidence,
+            strict=True,
+        ):
+            branch.observe(row, ref)
+        discovered: dict[str, JsonValue] = {"task_id": str(ids["B1"]), "direction": "BOTH"}
+        graph = await branch.read("work.read_dependency_graph", "graph", discovered)
+        assert graph.status == "SUCCEEDED" and {r.resource_id for r in graph.evidence} == {
+            ids["B1"]
+        }
+        with pytest.raises(SpecialistLoopStop, match="WORK_CONTEXT_CHANGED"):
+            await branch.read("work.read_resource", "edge", args)
+        access.verify.side_effect = ValueError("CONTEXT_REVOKED")
+        with pytest.raises(SpecialistLoopStop, match="WORK_CONTEXT_CHANGED"):
+            await branch.read("work.read_project_tasks", "revoked", {"project_id": b})
+        request = ToolExecutionRequest(
+            locked_project=project,
+            agent_run_id=branch.run_id,
+            actor=principal,
+            tool_id="work.read_resource",
+            tool_version="1.0.0",
+            call_id=str(uuid4()),
+            idempotency_key=str(uuid4()),
+            typed_input={"resource_type": "TASK", "reference": str(ids["B1"])},
+        )
+        assert (await backend.execute(request)).status == "SUCCEEDED"
+        for tool, target in (
+            ("work.read_resource", args),
+            ("work.read_resource", {"resource_type": "TASK", "reference": str(ids["C1"])}),
+            ("work.read_resource", {"resource_type": "TASK", "reference": "C1"}),
+            ("work.read_resource", {"resource_type": "PROJECT", "reference": c_id}),
+            ("work.read_project_tasks", {"project_id": c_id}),
+            ("work.search_tasks", {"project_id": x, "title": "X1"}),
+            ("work.read_dependency_graph", {"task_id": str(ids["C1"]), "direction": "BOTH"}),
+            ("work.read_my_tasks", {}),
+        ):
+            denied = await backend.execute(
+                request.model_copy(update={"tool_id": tool, "typed_input": target})
+            )
+            assert denied.status == "REJECTED" and not denied.evidence and not denied.typed_output
+
+        for changed in ({"version": 2}, {"organization_id": uuid4()}):
+            stale = request.model_copy(
+                update={"locked_project": project.model_copy(update=changed)}
+            )
+            assert (await backend.execute(stale)).status == "REJECTED"
+
+        # Revoke membership after a successful domain read. Do not expose the result.
+        with patch.object(backend, "_resolve", side_effect=[actor, None]) as resolve:
+            denied = await backend.execute(request)
+            assert resolve.await_count == 2
+            assert denied.status == "REJECTED" and not denied.evidence and not denied.typed_output
     finally:
         await engine.dispose()

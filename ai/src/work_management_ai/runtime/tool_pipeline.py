@@ -8,14 +8,20 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from typing import Literal, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, ValidationError
 
 from work_management_ai.model_gateway.tool_contracts import ToolCall
-from work_management_ai.runtime.contracts import ContextReference, JsonValue, RiskLevel
+from work_management_ai.runtime.contracts import (
+    AgentHandoffV2,
+    ContextReference,
+    JsonValue,
+    RiskLevel,
+)
 from work_management_ai.runtime.run_budget import (
     BudgetError,
     BudgetReceipt,
@@ -125,6 +131,13 @@ class ToolPolicyPort(Protocol):
     ) -> None: ...
 
 
+@runtime_checkable
+class DelegationPreflight(Protocol):
+    async def preflight_delegations(
+        self, contexts: tuple[ToolInvocationContext, ...]
+    ) -> tuple[AgentHandoffV2, ...]: ...
+
+
 class RecoverableToolBackend(Protocol):
     async def execute(
         self, context: ToolInvocationContext, arguments: BaseModel
@@ -171,6 +184,7 @@ _RESERVED = frozenset(
         "fencing_token",
         "receipt_id",
         "budget_allocation_id",
+        "locked_project",
         "source_turn_ref",
         "system_prompt",
         "chain_of_thought",
@@ -230,9 +244,11 @@ class ToolPipeline:
         policy: ToolPolicyPort,
         backends: Mapping[str, RecoverableToolBackend],
         limits: ToolLoopLimits | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         self.store, self.policy, self.backends = store, policy, dict(backends)
         self.limits = limits or ToolLoopLimits()
+        self._clock = clock
 
     @staticmethod
     def invocation_id(scope: RunScope, call_id: str) -> UUID:
@@ -309,6 +325,118 @@ class ToolPipeline:
         ):
             raise ToolPolicyError("TOOL_ARGUMENTS_CHANGED", stop_segment=True)
 
+    async def _prepare_invocation(
+        self,
+        scope: RunScope,
+        call: ToolCall,
+        tool: AdmittedTool,
+        lease: RunLease,
+        allocation_id: UUID,
+        *,
+        batch: ToolBatchPosition | None = None,
+        group: bool = False,
+    ) -> tuple[
+        PreparedTool, BaseModel, ToolArgumentsPayload, InvocationDescriptor, ToolInvocationContext
+    ]:
+        invocation_id = self.invocation_id(scope, call.call_id)
+        _visible(call.arguments, arguments=True)
+        # JSON mode accepts UUID/date strings while retaining strict numeric validation.
+        arguments = tool.input_contract.model_validate_json(_encoded(call.arguments), strict=True)
+        prepared = PreparedTool.model_validate(
+            await self.policy.pre_execute(scope, tool, arguments)
+        )
+        if (batch is not None or group) and prepared.decision == "NEEDS_INPUT":
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_INPUT", stop_segment=True)
+        if any(ref.organization_id != scope.organization_id for ref in prepared.resource_versions):
+            raise ToolPolicyError("TENANT_MISMATCH", stop_segment=True)
+        arguments = tool.input_contract.model_validate_json(
+            prepared.arguments.model_dump_json(), strict=True
+        )
+        raw = arguments.model_dump(mode="json")
+        _visible(raw, arguments=True)
+        body = ToolArgumentsPayload(
+            arguments=raw,
+            references=prepared.resource_versions,
+            policy_version=prepared.policy_version,
+            tool_fingerprint=tool.fingerprint,
+            batch=batch,
+        )
+        descriptor = InvocationDescriptor(
+            invocation_id=invocation_id,
+            call_id=call.call_id,
+            tool_reference=tool.reference,
+            tool_version=tool.version,
+            arguments_fingerprint=payload_fingerprint(body.model_dump(mode="json")),
+        )
+        context = ToolInvocationContext(
+            scope=scope,
+            lease=lease,
+            invocation_id=invocation_id,
+            call_id=call.call_id,
+            tool_reference=tool.reference,
+            tool_version=tool.version,
+            arguments_fingerprint=descriptor.arguments_fingerprint,
+            canonical_arguments=arguments.model_copy(deep=True),
+            policy_version=prepared.policy_version,
+            resource_versions=prepared.resource_versions,
+            receipt_id=invocation_id,
+            budget_allocation_id=allocation_id,
+            limits=self.limits,
+        )
+        return prepared, arguments, body, descriptor, context
+
+    async def preflight_delegations(
+        self,
+        scope: RunScope,
+        calls: tuple[ToolCall, ...],
+        *,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+    ) -> tuple[AgentHandoffV2, ...]:
+        """Check a fresh group without reservations, journal writes or dispatch authority."""
+        binding = current_candidate_budget()
+        backend = self.backends.get("delegate_agent@2")
+        if (
+            binding is None
+            or binding.scope != scope
+            or binding.lease != lease
+            or lease.scope != scope
+            or lease.expires_at <= self._clock()
+            or binding.allocation_id is not None
+            or len(calls) != 2
+            or len({call.call_id for call in calls}) != 2
+            or not isinstance(backend, DelegationPreflight)
+        ):
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+        try:
+            tool = admitted.resolve("delegate_agent")
+            if tool.reference != "delegate_agent@2" or tool.schema.wire_name != "delegate_agent":
+                raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+            contexts: list[ToolInvocationContext] = []
+            for call in calls:
+                call = ToolCall.model_validate(call)
+                if call.name != tool.schema.wire_name or not re.fullmatch(
+                    r"[A-Za-z0-9_-]{1,128}", call.call_id
+                ):
+                    raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+                _, arguments, body, descriptor, context = await self._prepare_invocation(
+                    scope, call, tool, lease, binding.interval_id, group=True
+                )
+                if await self.store.get_invocation(scope, descriptor.invocation_id) is not None:
+                    # Recovery requires the full durable group, never a subset of receipts.
+                    raise ToolPolicyError("INVOCATION_CONFLICT")
+                await self.policy.guard(context, tool, ())
+                self._unchanged(context, arguments, _encoded(body.arguments))
+                contexts.append(context)
+            handoffs = await backend.preflight_delegations(tuple(contexts))
+            self._admission(admitted, "delegate_agent", tool)
+            if lease.expires_at <= self._clock():
+                raise ToolPolicyError("TOOL_RUNTIME_SCOPE_INVALID")
+            return handoffs
+        except (KeyError, ValueError):
+            # No branch identifiers or visibility hints in the model repair.
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS") from None
+
     async def execute(
         self,
         scope: RunScope,
@@ -355,40 +483,10 @@ class ToolPipeline:
             backend = self.backends.get(tool.reference)
             if backend is None:
                 raise ToolPolicyError("TOOL_UNAVAILABLE")
-            _visible(call.arguments, arguments=True)
-            # JSON mode accepts UUID/date strings while retaining strict numeric validation.
-            arguments = tool.input_contract.model_validate_json(
-                _encoded(call.arguments), strict=True
+            prepared, arguments, body, descriptor, context = await self._prepare_invocation(
+                scope, call, tool, lease, binding.allocation_id or binding.interval_id, batch=batch
             )
-            prepared = PreparedTool.model_validate(
-                await self.policy.pre_execute(scope, tool, arguments)
-            )
-            if batch is not None and prepared.decision == "NEEDS_INPUT":
-                raise ToolPolicyError("TOOL_BATCH_REQUIRES_INPUT", stop_segment=True)
-            if any(
-                ref.organization_id != scope.organization_id for ref in prepared.resource_versions
-            ):
-                raise ToolPolicyError("TENANT_MISMATCH", stop_segment=True)
-            arguments = tool.input_contract.model_validate_json(
-                prepared.arguments.model_dump_json(), strict=True
-            )
-            raw = arguments.model_dump(mode="json")
-            _visible(raw, arguments=True)
-            original = _encoded(raw)
-            body = ToolArgumentsPayload(
-                arguments=raw,
-                references=prepared.resource_versions,
-                policy_version=prepared.policy_version,
-                tool_fingerprint=tool.fingerprint,
-                batch=batch,
-            )
-            descriptor = InvocationDescriptor(
-                invocation_id=invocation_id,
-                call_id=call.call_id,
-                tool_reference=tool.reference,
-                tool_version=tool.version,
-                arguments_fingerprint=payload_fingerprint(body.model_dump(mode="json")),
-            )
+            original = _encoded(body.arguments)
             receipt = await self.store.get_invocation(scope, invocation_id)
             if receipt is not None and receipt.descriptor != descriptor:
                 raise ToolPolicyError("INVOCATION_CONFLICT", stop_segment=True)
@@ -444,21 +542,6 @@ class ToolPipeline:
             else:
                 # Expired original arguments cannot be recreated from a loaded copy.
                 await self.store.get_payload(scope, receipt.arguments_ref)
-            context = ToolInvocationContext(
-                scope=scope,
-                lease=lease,
-                invocation_id=invocation_id,
-                call_id=call.call_id,
-                tool_reference=tool.reference,
-                tool_version=tool.version,
-                arguments_fingerprint=descriptor.arguments_fingerprint,
-                canonical_arguments=arguments.model_copy(deep=True),
-                policy_version=prepared.policy_version,
-                resource_versions=prepared.resource_versions,
-                receipt_id=invocation_id,
-                budget_allocation_id=binding.allocation_id or binding.interval_id,
-                limits=self.limits,
-            )
             await self.policy.guard(context, tool, ())
             self._unchanged(context, arguments, original)
             self._admission(admitted, call.name, tool)

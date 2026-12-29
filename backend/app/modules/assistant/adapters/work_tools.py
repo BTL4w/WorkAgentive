@@ -48,6 +48,7 @@ from work_management_ai.runtime.contracts import (
     ToolExecutorPort,
 )
 from work_management_ai.runtime.tool_registry import ToolRegistry, ToolRegistryError
+from work_management_ai.tools.work.project_scope import allows_project_read
 from work_management_ai.tools.work.read_blockers.contracts import ReadBlockersInput
 from work_management_ai.tools.work.read_dependency_graph.contracts import ReadDependencyGraphInput
 from work_management_ai.tools.work.read_my_tasks.contracts import ReadMyTasksInput
@@ -226,21 +227,26 @@ class RecordingToolExecutor:
                             safe_error_code=invocation.safe_error_code,
                         ),
                     )
-                if request.tool_id in {
-                    "risk.read",
-                    "automation.preview",
-                    "reporting.read",
-                    "reporting.chat",
-                    "work.recall_evidence",
-                    "work.search_tasks",
-                    "work.read_project_dependencies",
-                    "work.read_project_blockers",
-                    "work.read_dependency_graph",
-                    "work.read_blockers",
-                    "work.read_project_tasks",
-                } or (
-                    request.tool_id == "work.read_resource"
-                    and request.typed_input.get("resource_type") == "PROJECT"
+                if (
+                    request.locked_project is not None
+                    or request.tool_id
+                    in {
+                        "risk.read",
+                        "automation.preview",
+                        "reporting.read",
+                        "reporting.chat",
+                        "work.recall_evidence",
+                        "work.search_tasks",
+                        "work.read_project_dependencies",
+                        "work.read_project_blockers",
+                        "work.read_dependency_graph",
+                        "work.read_blockers",
+                        "work.read_project_tasks",
+                    }
+                    or (
+                        request.tool_id == "work.read_resource"
+                        and request.typed_input.get("resource_type") == "PROJECT"
+                    )
                 ):
                     # Read replay is operationally idempotent, never cached authority.
                     return await self._backend.execute(request)
@@ -408,6 +414,36 @@ class WorkToolExecutor:
             return self._rejected("ACTOR_CONTEXT_UNAVAILABLE")
         if actor.role.value not in registered.manifest.roles:
             return self._rejected("TOOL_NOT_ALLOWED")
+        project = request.locked_project
+        if project is None:
+            return await self._read(actor, request)
+        if (
+            project.organization_id != actor.organization_id
+            or not allows_project_read(project, request.tool_id, request.typed_input)
+            or not await self._current_project(actor, project)
+        ):
+            return self._rejected("TOOL_NOT_ALLOWED")
+        result = await self._read(actor, request)
+        # A role, membership or the project version can change during a paginated read.
+        current = await self._resolve(request.actor)
+        if (
+            current is None
+            or current.role != actor.role
+            or not await self._current_project(current, project)
+        ):
+            return self._rejected("TOOL_NOT_ALLOWED")
+        return result
+
+    async def _current_project(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
+        try:
+            project = await self._projects.get_project(actor=actor, project_id=ref.resource_id)
+        except ProjectNotFoundError:
+            return False
+        return project.id == ref.resource_id and project.version == ref.version
+
+    async def _read(
+        self, actor: AuthenticatedActor, request: ToolExecutionRequest
+    ) -> ToolExecutionResult:
         if request.tool_id == "work.recall_evidence":
             return await self._recall(actor, request)
         if request.tool_id == "work.read_my_tasks":
@@ -583,6 +619,8 @@ class WorkToolExecutor:
             return self._rejected("TOOL_INPUT_INVALID")
         try:
             task = await self._tasks.get_task(actor=actor, task_id=query.task_id)
+            if request.locked_project and task.project_id != request.locked_project.resource_id:
+                return self._rejected("TOOL_NOT_ALLOWED")
             edges, more, depth_limited = await self._planning.dependency_graph(
                 actor=actor, project_id=task.project_id, **query.model_dump()
             )
@@ -618,10 +656,16 @@ class WorkToolExecutor:
         except ValueError:
             return self._rejected("TOOL_INPUT_INVALID")
         try:
+            if request.locked_project:
+                task = await self._tasks.get_task(actor=actor, task_id=query.task_id)
+                if task.project_id != request.locked_project.resource_id:
+                    return self._rejected("TOOL_NOT_ALLOWED")
             rows = await self._blockers.investigate(
                 actor, task_id=query.task_id, status=query.status, page=query.page
             )
-        except BlockerError:
+            if request.locked_project and any(row.task_id != query.task_id for row, _ in rows):
+                return self._rejected("TOOL_NOT_ALLOWED")
+        except (BlockerError, TaskNotFoundError):
             return self._not_found(actor.organization_id)
         return self._work_result(
             actor,
@@ -807,6 +851,10 @@ class WorkToolExecutor:
                 page_size=limit,
                 title=value.title if isinstance(value, SearchTasksInput) else None,
             )
+            if request.locked_project and any(
+                task.project_id != value.project_id for task in page.items
+            ):
+                return self._rejected("TOOL_NOT_ALLOWED")
             if isinstance(value, SearchTasksInput):
                 matches = ReadToolEnvelope(
                     resolution="NOT_FOUND"
@@ -862,6 +910,8 @@ class WorkToolExecutor:
                 )
             try:
                 task = await self._tasks.get_task(actor=actor, task_id=task_id)
+                if request.locked_project and task.project_id != request.locked_project.resource_id:
+                    return self._rejected("TOOL_NOT_ALLOWED")
             except TaskNotFoundError:
                 return self._success(
                     organization_id=actor.organization_id,

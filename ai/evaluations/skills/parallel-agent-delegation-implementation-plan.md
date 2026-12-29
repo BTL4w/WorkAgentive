@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Mở lại kế hoạch sau H28 · Đã đo T0, chưa bật chạy song song
+29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0 và T1, chưa bật chạy song song
 
-Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T1–T3. H29 nằm cuối kế hoạch, sau T4.
+Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T2 và T3. H29 nằm cuối kế hoạch, sau T4.
 
 ## Quyết định và phạm vi
 
@@ -25,7 +25,7 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 - [Thực nghiệm Sao Mai](work-risk-native-dsml-20261224.md) ghi nhận 15/20 lượt đạt. Trong 9 nhóm bị chặn có 7 nhóm chỉ gọi Risk nhiều lần, 1 nhóm Risk + Risk + Work, 1 nhóm Risk + Reporting. Bốn nhóm phục hồi, năm nhóm dừng sau HTTP 400. Chưa có bằng chứng rằng 9 nhóm đều độc lập. Dùng mẫu này để kiểm tra hồi quy và tách lỗi provider khỏi hiệu quả chạy song song. Đợt đo có thay đổi cục bộ ngoài commit, cần đo lại đối chứng trên cùng bản build.
 - [Runner](../../src/work_management_ai/agents/orchestrator/runner.py) đã dùng `asyncio.TaskGroup` và lưu vị trí gọi. Adaptive hiện để trống `parallel_reads`. `observe_result` có thể trả về sớm khi gặp một nhánh yêu cầu dừng.
-- [Tool pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) kiểm tra lại nhóm đọc, tuần tự hóa ghi sự kiện và chặn kết quả chờ. Giữ nguyên danh sách bốn tool đọc. Quyết định cho phép delegation cần xem cả tham số đã xác minh.
+- [Tool pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) kiểm tra lại nhóm đọc, tuần tự hóa ghi sự kiện và chặn kết quả chờ. Giữ nguyên danh sách bốn tool đọc. T1 kiểm tra riêng nhóm bàn giao theo tham số đã xác minh.
 - [DelegationAdapterV2](../../src/work_management_ai/runtime/delegation.py) đã xác minh scope, phiên bản, nguồn và tạo khóa theo receipt. `_inline_child_budget` đang tính phần cấp cho một nhánh từ số dư. Hai nhánh có thể cùng nhìn thấy một số dư. [PostgreSQL](../../../backend/app/modules/assistant/adapters/session_usage.py) đã xử lý tranh chấp khi cấp riêng lẻ.
 - [Runner PostgreSQL](../../../backend/app/modules/assistant/adapters/delegation_tools.py) phân biệt kết quả đã có với run đang chạy. `supports_inline_goal_recovery` chưa bao gồm Risk. Đọc lại kết quả đã hoàn tất và chạy tiếp sau gián đoạn cần các test riêng.
 
@@ -43,12 +43,20 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 ### T1 · Kiểm tra cả nhóm trước khi thực thi
 
-- [ ] Tách phần xác minh không tạo hiệu ứng từ `DelegationAdapterV2._prepare`. Dùng chung với gọi đơn. Giữ kiểm tra tool pin, hợp đồng [DelegateAgentInputV2](../../src/work_management_ai/tools/delegation/contracts.py), lease, actor, tenant, phiên bản, quyền và freshness. Không cho agent con tự mở thêm nhóm.
-- [ ] Trong [runner](../../src/work_management_ai/agents/orchestrator/runner.py) phân biệt nhóm đọc cũ với nhóm toàn `delegate_agent@2`. Trong pipeline xác minh lại điều kiện bằng trạng thái tin cậy, kể cả khi gọi trực tiếp hay resume. Chỉ cho phép tổ hợp agent và phiên bản đã kiểm chứng chỉ đọc, chạy nội tuyến, không cần chờ.
-- [ ] Phân giải tất cả nguồn từ trạng thái đã công bố trước nhóm. So sánh ID tài nguyên thật sau khi chuẩn hóa TASK và RISK_CONTEXT. Không dùng UUID của reference làm bằng chứng hai đích khác nhau. Cấm tham chiếu tới đầu ra chưa có của nhánh khác. Khi phạm vi có thể chồng nhau hoặc thiếu căn cứ thì từ chối cả nhóm.
-- [ ] Gắn phạm vi đã xác minh vào từng lần đọc của specialist, kể cả tool tự khám phá. Kiểm tra lại quyền khi chạy và trước khi trả bằng chứng. Nếu một nhánh không đủ quyền, không chạy nhánh nào trong nhóm mới. Không tiết lộ đích bị từ chối trong phản hồi sửa lỗi.
+- [x] Tách phần xác minh không tạo hiệu ứng từ `DelegationAdapterV2._prepare`. Dùng chung với gọi đơn. Giữ kiểm tra tool pin, hợp đồng [DelegateAgentInputV2](../../src/work_management_ai/tools/delegation/contracts.py), lease, actor, tenant, phiên bản, quyền và freshness. Không cho agent con tự mở thêm nhóm.
+- [x] Trong [runner](../../src/work_management_ai/agents/orchestrator/runner.py) phân biệt nhóm đọc cũ với nhóm toàn `delegate_agent@2`. Trong pipeline xác minh lại điều kiện bằng trạng thái tin cậy, kể cả khi gọi trực tiếp hay resume. Chỉ cho phép tổ hợp agent và phiên bản đã kiểm chứng chỉ đọc, chạy nội tuyến, không cần chờ.
+- [x] Phân giải tất cả nguồn từ trạng thái đã công bố trước nhóm. So sánh ID tài nguyên thật sau khi chuẩn hóa TASK và RISK_CONTEXT. Không dùng UUID của reference làm bằng chứng hai đích khác nhau. Cấm tham chiếu tới đầu ra chưa có của nhánh khác. Khi phạm vi có thể chồng nhau hoặc thiếu căn cứ thì từ chối cả nhóm.
+- [x] Gắn phạm vi đã xác minh vào từng lần đọc của specialist, kể cả tool tự khám phá. Kiểm tra lại quyền khi chạy và trước khi trả bằng chứng. Nếu một nhánh không đủ quyền, không chạy nhánh nào trong nhóm mới. Không tiết lộ đích bị từ chối trong phản hồi sửa lỗi.
 
 **Hoàn thành khi** các ca cùng đích, alias, tenant khác, nguồn cũ, thiếu quyền, nhóm trộn và phiên bản chưa được bật đều tạo 0 child run. Gọi đơn và nhóm đọc cũ giữ nguyên hành vi.
+
+**Kết quả ngày 29/12** — [Pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) dùng chung bước chuẩn hóa và kiểm tra chính sách với gọi đơn. Chỉ hai Work 1.7.0, mỗi bên có một tham chiếu dự án còn hiệu lực và hai ID dự án khác nhau, mới qua được bước kiểm tra nhóm. T1 chưa cấp ngân sách, ghi sự kiện nhóm hay chạy nhánh. Orchestrator vẫn yêu cầu gọi đơn. Pipeline từ chối gọi riêng một phần tử của nhóm kể cả khi khôi phục.
+
+[Phạm vi đọc](../../src/work_management_ai/tools/work/project_scope.py) do runtime gắn vào handoff và từng yêu cầu đọc. [Backend](../../../backend/app/modules/assistant/adapters/work_tools.py) kiểm tra lại quyền, phiên bản dự án và dự án chứa task. Nhánh được đọc trang dự án, tìm kiếm trong dự án và theo dõi task đã thấy. Các lượt đọc không xác minh được phạm vi như tìm theo tên trên toàn bộ dự án, đọc riêng dependency hoặc tiêu chí nghiệm thu, recall, danh sách cá nhân và Risk vẫn bị chặn trong nhóm. Gọi đơn giữ nguyên quyền hiện tại.
+
+[Kiểm thử nhóm](../../tests/runtime/test_parallel_delegation.py) và [kiểm thử PostgreSQL](../../../backend/tests/test_parallel_t0_integration.py) bao gồm nguồn chưa công bố, alias, mất quyền, phiên bản cũ, gọi lại và đọc chéo dự án. Chạy lại 20 lượt worker với model mô phỏng cho kết quả khớp T0 về thứ tự nhánh, số lượt gọi, ngân sách và trạng thái kết thúc. Không có nhánh nào từ bảy nhóm được chạy.
+
+**Kiểm thử hồi quy T1** — 996 ca AI đạt trong runtime, T0, Orchestrator và Work Intelligence. Trong 98 ca backend, 95 ca đạt ở lượt chạy với PostgreSQL và 3 ca xem trước câu trả lời đạt khi chạy lại với Redis riêng (`verified`, `rejected`, `disabled`).
 
 ### T2 · Cấp ngân sách và ghi nhận nhóm bền vững
 
