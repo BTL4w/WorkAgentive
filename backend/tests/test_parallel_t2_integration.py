@@ -444,3 +444,29 @@ async def test_completed_branch_cannot_borrow_sibling_capacity(journal: Journal)
             ),
             lease=lease,
         )
+
+
+async def test_replay_after_one_settlement_rechecks_permission(journal: Journal) -> None:
+    pair = Pair(journal)
+    await pair.open()
+    grant = await pair.reserve()
+    first, second = await pair.store.reconcile_group(pair.scope, grant.group_id, lease=pair.lease)
+    receipt = await pair.recorder.get_invocation(pair.scope, first)
+    assert receipt
+    await pair.recorder.settle_invocation(
+        pair.scope,
+        receipt,
+        SettledInvocation(status="FAILED", safe_code="READ_FAILED"),
+        lease=pair.lease,
+    )
+    before = await pair.store.remaining(pair.scope)
+    events = await pair.recorder.read(pair.scope, after_sequence=0)
+    pair.policy.deny = True
+    with pytest.raises(ToolPolicyError):
+        await pair.reserve()
+    assert await pair.recorder.read(pair.scope, after_sequence=0) == events
+    assert await pair.store.remaining(pair.scope) == before
+    assert not pair.runner.mock_calls
+    assert await pair.store.reconcile_group(pair.scope, grant.group_id, lease=pair.lease) == (
+        second,
+    )

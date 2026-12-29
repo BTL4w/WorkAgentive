@@ -154,6 +154,7 @@ from work_management_ai.runtime.contracts import (
     RetrievalAnswerResponseBlock,
     TextResponseBlock,
 )
+from work_management_ai.runtime.delegation_budget import pinned_pairs as filter_pinned_pairs
 from work_management_ai.runtime.manifests import (
     canonical_manifest_fingerprint,
     load_agent_manifest_resource,
@@ -1080,7 +1081,10 @@ class ToolLoopTurnExecutor:
             nonlocal deferred_interval
             deferred_interval = receipt
 
-        pinned_pairs = PAIR_VERSIONS.get(pin.prompt_version, frozenset())
+        pinned_pairs = filter_pinned_pairs(
+            PAIR_VERSIONS.get(pin.prompt_version, frozenset()),
+            {(item.reference, item.version) for item in pin.specialist_versions},
+        )
         live_version = self._admission.parallel_version(actor.organization_id)
         live_pairs = PAIR_VERSIONS.get(live_version or "", frozenset())
         orchestrator = OrchestratorRunner(

@@ -105,6 +105,31 @@ class ContextReference(_StrictFrozenModel):
         )
 
 
+class ParallelRead(StrEnum):
+    """Runtime authority derived from verified locks, never from the goal text."""
+
+    PROJECT = "work.read_project"
+    RISK = "risk.explain"
+
+    @property
+    def pin(self) -> tuple[AgentId, str]:
+        return {
+            ParallelRead.PROJECT: (AgentId.WORK_INTELLIGENCE, "1.7.0"),
+            ParallelRead.RISK: (AgentId.RISK, "1.2.0"),
+        }[self]
+
+    @classmethod
+    def for_target(cls, ref: ContextReference) -> "ParallelRead | None":
+        if ref.version is None or not ref.freshness_required:
+            return None
+        kind = ref.resource_type.upper()
+        if kind == "PROJECT":
+            return cls.PROJECT
+        if kind == "TASK" or (kind == "RISK_CONTEXT" and ref.fingerprint):
+            return cls.RISK
+        return None
+
+
 class DelegationBrief(_StrictFrozenModel):
     objective: str = Field(min_length=1, max_length=4000)
     constraints: tuple[str, ...] = Field(default=(), max_length=16)
@@ -162,6 +187,26 @@ class AgentHandoffV2(_StrictFrozenModel):
     step_id: str = Field(min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=1, max_length=255)
 
+    @property
+    def parallel_read(self) -> ParallelRead | None:
+        # Derived so historical fingerprints and ordinary single reads stay unchanged.
+        if (self.locked_project is None) == (self.locked_task is None):
+            return None
+        target = self.locked_project or self.locked_task
+        if (
+            target is None
+            or target.organization_id != self.actor.organization_id
+            or self.evidence_set_ref is not None
+            or self.budget.max_handoffs
+        ):
+            return None
+        operation = ParallelRead.for_target(target)
+        if operation is None or operation.pin != (self.target_agent_id, self.target_agent_version):
+            return None
+        if (operation is ParallelRead.PROJECT) != (self.locked_project is not None):
+            return None
+        return operation
+
     @model_validator(mode="after")
     def bounded_attempts(self) -> "AgentHandoffV2":
         task = self.locked_task
@@ -181,26 +226,11 @@ class AgentHandoffV2(_StrictFrozenModel):
                 or not selected.freshness_required
             ):
                 raise ValueError("invalid Risk task scope")
-        if task is not None and (
-            self.target_agent_id != AgentId.RISK
-            or self.target_agent_version != "1.2.0"
-            or not task.freshness_required
-            or task.organization_id != self.actor.organization_id
-            or task.version is None
-            or task.resource_type.upper() not in {"TASK", "RISK_CONTEXT"}
-            or (task.resource_type.upper() == "RISK_CONTEXT" and not task.fingerprint)
-        ):
+        if task is not None and self.parallel_read is not ParallelRead.RISK:
             raise ValueError("invalid Risk task scope")
         project = self.locked_project
         if project is not None and (
-            self.target_agent_id != AgentId.WORK_INTELLIGENCE
-            or self.target_agent_version != "1.7.0"
-            or self.evidence_set_ref is not None
-            or self.context_references != (project,)
-            or project.organization_id != self.actor.organization_id
-            or project.resource_type.upper() != "PROJECT"
-            or project.version is None
-            or not project.freshness_required
+            self.parallel_read is not ParallelRead.PROJECT or self.context_references != (project,)
         ):
             raise ValueError("invalid Work project scope")
         if self.evidence_set_ref is None:

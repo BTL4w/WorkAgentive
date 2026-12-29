@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from work_management_ai.runtime.contracts import ContextReference, JsonValue
+from work_management_ai.runtime.contracts import ContextReference, JsonValue, ParallelRead
 
 PROJECT_PAGES = frozenset(
     {
@@ -22,12 +22,7 @@ SCOPED_READS = PROJECT_PAGES | {
 def allows_project_read(
     project: ContextReference, tool: str, arguments: dict[str, JsonValue]
 ) -> bool:
-    if (
-        project.resource_type.upper() != "PROJECT"
-        or project.version is None
-        or not project.freshness_required
-        or tool not in SCOPED_READS
-    ):
+    if ParallelRead.for_target(project) is not ParallelRead.PROJECT or tool not in SCOPED_READS:
         return False
     if tool in PROJECT_PAGES:
         return arguments.get("project_id") == str(project.resource_id)

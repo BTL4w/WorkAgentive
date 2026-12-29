@@ -14,8 +14,14 @@ from work_management_ai.evaluation.tool_loop_harness import (
 )
 from work_management_ai.model_gateway.tool_contracts import ToolCall, ToolSchema
 from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredAgent
-from work_management_ai.runtime.contracts import AgentHandoffV2, AgentId, ContextReference
+from work_management_ai.runtime.contracts import (
+    AgentHandoffV2,
+    AgentId,
+    ContextReference,
+    ParallelRead,
+)
 from work_management_ai.runtime.delegation import DelegationAdapterV2, VerifiedDelegationReferences
+from work_management_ai.runtime.delegation_budget import DelegationPair, pair_kind, pinned_pairs
 from work_management_ai.runtime.manifests import load_agent_manifest_resource
 from work_management_ai.runtime.run_budget import CandidateBudget, candidate_budget
 from work_management_ai.runtime.session_history import ToolBatchPosition
@@ -198,6 +204,17 @@ async def test_preflight_all_or_none(case: str) -> None:
         if case == "eligible":
             group = await preflight()
             assert checked == [(a, b)]
+            assert all(h.parallel_read is ParallelRead.PROJECT for h in group)
+            assert pair_kind(group) is DelegationPair.WORK
+            assert "parallel_read" not in group[0].model_dump()
+            for override in (
+                {"target_agent_version": "1.6.0"},
+                {"locked_task": b},
+                {"budget": group[0].budget.model_copy(update={"max_handoffs": 1})},
+                {"parallel_read": "risk.explain"},
+            ):
+                with pytest.raises(ValueError):
+                    AgentHandoffV2.model_validate({**group[0].model_dump(), **override})
             assert [h.locked_project for h in group] == [a, b]
             assert all(h.context_references == (h.locked_project,) for h in group)
             assert AgentHandoffV2.model_validate_json(group[0].model_dump_json()) == group[0]
@@ -247,3 +264,14 @@ async def test_runner_preflights_but_never_dispatches_or_discloses_a_denied_targ
     assert "CONTEXT_DENIED" not in repair
     assert all(str(ref.reference_id) not in repair for ref in refs)
     assert not any(event.kind == "tool.requested" for event in store.records)
+
+
+def test_only_offer_pairs_with_both_supported_versions() -> None:
+    enabled = frozenset(DelegationPair)
+    work = ("work_intelligence", "1.7.0")
+    risk = ("risk", "1.2.0")
+    assert pinned_pairs(enabled, {work, risk}) == enabled
+    assert pinned_pairs(enabled, {work, ("risk", "1.1.0")}) == {DelegationPair.WORK}
+    assert pinned_pairs(enabled, {risk, ("work_intelligence", "1.6.0")}) == {DelegationPair.RISK}
+    assert not pinned_pairs(enabled, {("retrieve", "1.3.0")})
+    assert not pinned_pairs(frozenset(), {work, risk})

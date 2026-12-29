@@ -20,7 +20,9 @@ from work_management_ai.runtime.contracts import (
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["task", "title", "tenant", "batch", "fingerprint", "version"])
+@pytest.mark.parametrize(
+    "case", ["task", "title", "tenant", "batch", "fingerprint", "version", "tool_version", "both"]
+)
 async def test_locked_risk_cannot_expand_scope(case: str) -> None:
     actor = ActorReference(organization_id=uuid4(), membership_id=uuid4())
     actors, tasks, reads = AsyncMock(), AsyncMock(), AsyncMock()
@@ -51,9 +53,10 @@ async def test_locked_risk_cannot_expand_scope(case: str) -> None:
         ToolExecutionRequest(
             actor=actor,
             locked_task=lock,
+            locked_project=lock if case == "both" else None,
             agent_run_id=uuid4(),
             tool_id="risk.read",
-            tool_version="1.0.0",
+            tool_version="1.0.1" if case == "tool_version" else "1.0.0",
             call_id="risk",
             idempotency_key="key",
             typed_input=data,

@@ -1,6 +1,6 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Đã hoàn thành T0–T10 · Ứng dụng mặc định chạy tuần tự
+29/12/2026 · Đã hoàn thành T0–T11 · Ứng dụng mặc định chạy tuần tự
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -110,6 +110,12 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 - [x] Đối chiếu quyền, phạm vi, ngân sách, khả năng khôi phục và tác động của 19 capability thuộc bảy phiên bản đã chọn.
 - [x] Kiểm tra đủ 49 cặp có thứ tự tại bước xác minh trước khi thực thi, bao gồm cả hai vị trí của mỗi chuyên gia và các cặp cùng loại.
 - [x] Ghi [kết quả, giới hạn và điều kiện cho T11–T15](parallel-agent-t10.md). Chưa mở thêm cặp hoặc thay đổi cấu hình.
+
+### T11 · Ràng buộc thao tác đọc theo phiên bản
+
+- [x] [ParallelRead](../../src/work_management_ai/runtime/contracts.py) suy ra quyền từ tham chiếu đã khóa, phiên bản chuyên gia, tổ chức và ngân sách không có handoff con. Không thêm trường vào dữ liệu lưu hoặc cho model tự khai quyền. Work được đọc trong dự án, Risk chỉ giải thích một task.
+- [x] Dùng cùng [bảng cặp](../../src/work_management_ai/runtime/delegation_budget.py) khi lọc phiên bản trước khi đề xuất, xác minh, giữ ngân sách và khôi phục. Adapter kiểm tra phiên bản tool khi có khóa. Vẫn xác minh quan hệ task và dự án tại backend.
+- [x] Kiểm tra phiên bản sai, khóa kép, bí danh, ngân sách thiếu và [thu hồi quyền sau khi một nhánh kết thúc](../../../backend/tests/test_parallel_t2_integration.py). Dùng PostgreSQL riêng ở migration 0065 cho T2–T4. Giữ nguyên ba kiểu cặp T4 và cấu hình mặc định.
 
 ## Kiểm thử và phát hành
 

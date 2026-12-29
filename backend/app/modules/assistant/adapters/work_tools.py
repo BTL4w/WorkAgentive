@@ -404,6 +404,8 @@ class WorkToolExecutor:
         self._evidence_transactions = evidence_transactions
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
+        if request.locked_task or (request.locked_project and request.tool_version != "1.0.0"):
+            return self._rejected("TOOL_NOT_ALLOWED")
         major = request.tool_version.split(".", maxsplit=1)[0]
         reference = f"{request.tool_id}@{major}"
         try:

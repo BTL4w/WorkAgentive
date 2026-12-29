@@ -15,6 +15,7 @@ from work_management_ai.runtime.contracts import (
     AgentRunStatus,
     GoalDirectedAgentResult,
     JsonValue,
+    ParallelRead,
     ToolExecutionRequest,
     ToolExecutionResult,
 )
@@ -237,16 +238,18 @@ class RiskToolAdapter:
 
     async def execute(self, request: ToolExecutionRequest) -> ToolExecutionResult:
         try:
-            if request.tool_id != "risk.read":
+            if (
+                request.tool_id != "risk.read"
+                or request.locked_project is not None
+                or (request.locked_task and request.tool_version != "1.0.0")
+            ):
                 raise ValueError("TOOL_NOT_ALLOWED")
             actor = await self._resolve_actor(request.actor)
             value = RiskReadInput.model_validate(request.typed_input).root
             lock = request.locked_task
             if lock is not None and (
                 lock.organization_id != actor.organization_id
-                or lock.resource_type.upper() not in ("TASK", "RISK_CONTEXT")
-                or not lock.freshness_required
-                or lock.version is None
+                or ParallelRead.for_target(lock) is not ParallelRead.RISK
                 or isinstance(value, RiskScoreBatchInput)
                 or value.task_reference != str(lock.resource_id)
                 or (

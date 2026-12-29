@@ -33,6 +33,7 @@ from work_management_ai.runtime.delegation_budget import (
     GroupGrant,
     delegation_allocation_id,
     investigation_minimum,
+    pair_kind,
 )
 from work_management_ai.runtime.run_budget import (
     BudgetError,
@@ -235,22 +236,18 @@ class PostgreSQLRunBudget:
         expected_sequence: int,
     ) -> GroupGrant:
         calls = [b.descriptor.call_id for b in branches]
-        if len(calls) != 2 or len(set(calls)) != 2:
+        if len(set(calls)) != 2 or pair_kind(tuple(b.handoff for b in branches)) is None:
             raise SessionError("INVOCATION_CONFLICT")
         group_id = uuid5(scope.orchestration_run_id, fingerprint(calls))
         requests: list[GroupRequest] = []
-        targets: set[tuple[str, UUID]] = set()
         for index, branch in enumerate(branches):
             desc, payload = branch.descriptor, branch.payload
             goal = AgentHandoffV2.model_validate(branch.handoff)
-            target = goal.locked_project or goal.locked_task
             args = DelegateAgentInputV2.model_validate(payload.arguments)
             body = payload.model_dump(mode="json")
             batch = payload.batch
             if (
-                target is None
-                or (goal.target_agent_id.value, target.resource_id) in targets
-                or args.context_ref_ids != (goal.context_references[0].reference_id,)
+                args.context_ref_ids != (goal.context_references[0].reference_id,)
                 or (len(goal.context_references) > 1 and args.evidence_set_ref is None)
                 or args.agent_id != goal.target_agent_id
                 or (args.evidence_set_ref is not None and goal.locked_task is None)
@@ -272,7 +269,6 @@ class PostgreSQLRunBudget:
                 or batch.delegation.allocation_id != delegation_allocation_id(desc.invocation_id)
             ):
                 raise SessionError("INVOCATION_CONFLICT")
-            targets.add((goal.target_agent_id.value, target.resource_id))
             budget = goal.budget
             # The ledger tracks token usage as telemetry. Work enforces the pinned
             # pooled token ceiling and individual request limits inside its loop.

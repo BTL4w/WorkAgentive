@@ -6,7 +6,12 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid5
 
-from work_management_ai.runtime.contracts import AgentHandoffV2, AgentId, ContextReference
+from work_management_ai.runtime.contracts import (
+    AgentHandoffV2,
+    AgentId,
+    ContextReference,
+    ParallelRead,
+)
 from work_management_ai.runtime.run_budget import ChildAllocation, RunBudgetPort
 from work_management_ai.runtime.session_history import ToolArgumentsPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
@@ -30,20 +35,33 @@ class DelegationPair(StrEnum):
     MIXED = "work-risk"
 
 
+PAIR_READS = {
+    DelegationPair.WORK: (ParallelRead.PROJECT, ParallelRead.PROJECT),
+    DelegationPair.RISK: (ParallelRead.RISK, ParallelRead.RISK),
+    DelegationPair.MIXED: (ParallelRead.PROJECT, ParallelRead.RISK),
+}
+
+
+def pinned_pairs(
+    enabled: frozenset[DelegationPair], pins: set[tuple[str, str]]
+) -> frozenset[DelegationPair]:
+    return frozenset(pair for pair in enabled if all(op.pin in pins for op in PAIR_READS[pair]))
+
+
 def pair_kind(handoffs: tuple[AgentHandoffV2, ...]) -> DelegationPair | None:
     if len(handoffs) != 2:
         return None
     first, second = handoffs
-    if first.locked_project and second.locked_project:
-        if first.locked_project.resource_id != second.locked_project.resource_id:
-            return DelegationPair.WORK
-    elif first.locked_task and second.locked_task:
-        if first.locked_task.resource_id != second.locked_task.resource_id:
-            return DelegationPair.RISK
-    elif (first.locked_project and second.locked_task) or (
-        second.locked_project and first.locked_task
-    ):
-        return DelegationPair.MIXED
+    if first.actor != second.actor or first.orchestration_run_id != second.orchestration_run_id:
+        return None
+    operations = (first.parallel_read, second.parallel_read)
+    if operations[0] == operations[1]:
+        left, right = (h.locked_project or h.locked_task for h in handoffs)
+        if not left or not right or left.resource_id == right.resource_id:
+            return None
+    for pair, reads in PAIR_READS.items():
+        if operations == reads or operations == reads[::-1]:
+            return pair
     return None
 
 
@@ -63,29 +81,18 @@ def offer_pairs(
         or available.active_seconds < 2 * segment_seconds
     ):
         return frozenset()
-    refs = [ref for ref in evidence if ref.version and ref.freshness_required]
-    projects = {ref.resource_id for ref in refs if ref.resource_type.upper() == "PROJECT"}
-    tasks = {
-        ref.resource_id
-        for ref in refs
-        if (
-            ref.resource_type.upper() == "TASK"
-            or (ref.resource_type.upper() == "RISK_CONTEXT" and ref.fingerprint)
-        )
-    }
-    counts = {AgentId.WORK_INTELLIGENCE: len(projects), AgentId.RISK: len(tasks)}
+    refs = tuple(evidence)
+    targets: dict[ParallelRead, set[UUID]] = {op: set() for op in ParallelRead}
+    for ref in refs:
+        if op := ParallelRead.for_target(ref):
+            targets[op].add(ref.resource_id)
     result: set[DelegationPair] = set()
-    work, risk = AgentId.WORK_INTELLIGENCE, AgentId.RISK
-    for pair, agents in (
-        (DelegationPair.WORK, (work, work)),
-        (DelegationPair.RISK, (risk, risk)),
-        (DelegationPair.MIXED, (work, risk)),
-    ):
+    for pair, reads in PAIR_READS.items():
         if pair not in enabled:
             continue
-        if any(agent not in specialists or counts[agent] < agents.count(agent) for agent in agents):
+        if any(op.pin[0] not in specialists or len(targets[op]) < reads.count(op) for op in reads):
             continue
-        minima = [investigation_minimum(agent, refs) for agent in agents]
+        minima = [investigation_minimum(op.pin[0], refs) for op in reads]
         if available.total_model_requests >= 2 + sum(
             m for m, _ in minima
         ) and available.total_tool_calls >= 2 + sum(t for _, t in minima):

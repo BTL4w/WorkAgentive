@@ -50,12 +50,14 @@ from work_management_ai.runtime.contracts import (
     GoalDirectedAgentResult,
     InteractionOutcome,
     JsonValue,
+    ParallelRead,
     RiskLevel,
 )
 from work_management_ai.runtime.delegation_budget import (
     INVESTIGATION_READS,
     delegation_allocation_id,
     investigation_minimum,
+    pair_kind,
 )
 from work_management_ai.runtime.evidence_sets import (
     EvidenceSetError,
@@ -1318,8 +1320,8 @@ class GoalSpecialistRunnerPort(Protocol):
 def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
     """Exact version with durable, read-only recovery and verified final publication."""
     target = (handoff.target_agent_id, handoff.target_agent_version)
-    if target == (AgentId.RISK, RISK_TOOL_LOOP_VERSION):
-        return handoff.locked_task is not None
+    if handoff.locked_project or handoff.locked_task:
+        return handoff.parallel_read is not None
     return target in _RESUMABLE_RETRIEVE or target in {
         (AgentId.WORK_INTELLIGENCE, SKILL_WORK_VERSION),
         (AgentId.WORK_INTELLIGENCE, ADAPTIVE_WORK_VERSION),
@@ -1515,6 +1517,7 @@ class DelegationAdapterV2:
             args, manifest, _ = self._validate_target(ctx, ctx.canonical_arguments)
             work = args.agent_id is AgentId.WORK_INTELLIGENCE
             risk = args.agent_id is AgentId.RISK
+            operation = ParallelRead.PROJECT if work else ParallelRead.RISK
             if (
                 ctx.lease != binding.lease
                 or ctx.budget_allocation_id != binding.interval_id
@@ -1523,7 +1526,8 @@ class DelegationAdapterV2:
                 or len(args.context_ref_ids) != 1
                 or not (work or risk)
                 or manifest.agent.id is not args.agent_id
-                or manifest.agent.version != (GOAL_WORK_VERSION if work else RISK_TOOL_LOOP_VERSION)
+                or (args.agent_id, manifest.agent.version) != operation.pin
+                or operation.value not in manifest.capabilities
                 or manifest.permissions.risk_ceiling is not RiskLevel.READ_ONLY
                 or manifest.approval.produced_writes != "NEVER"
                 or manifest.runtime.max_handoffs != 0
@@ -1545,16 +1549,6 @@ class DelegationAdapterV2:
             bindings.append(refs)
             targets.append((args, manifest))
 
-        # A risk assessment and its task name the same target, even with different bindings.
-        keys = {
-            (
-                "TASK" if r.resource_type.upper() == "RISK_CONTEXT" else r.resource_type.upper(),
-                r.resource_id,
-            )
-            for r in (group[-1] for group in bindings)
-        }
-        if len(keys) != len(bindings):
-            raise DelegationError("DELEGATION_CONTEXT_DENIED")
         handoffs = tuple(
             self._handoff(
                 ctx,
@@ -1566,6 +1560,8 @@ class DelegationAdapterV2:
             )
             for ctx, (args, manifest), refs in zip(contexts, targets, bindings, strict=True)
         )
+        if pair_kind(handoffs) is None:
+            raise DelegationError("DELEGATION_CONTEXT_DENIED")
         await self._references.revalidate(self._scope, tuple(r for refs in bindings for r in refs))
         return handoffs
 
@@ -1643,7 +1639,7 @@ class DelegationAdapterV2:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
         if context.group_handoff is not None:
             expected = context.group_handoff
-            if not (expected.locked_project or expected.locked_task) or expected != self._handoff(
+            if expected.parallel_read is None or expected != self._handoff(
                 context,
                 args,
                 manifest,
