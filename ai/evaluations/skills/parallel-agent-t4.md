@@ -59,3 +59,5 @@ wait
 Cả ba cặp độc lập đều tiết kiệm một lượt Orchestrator nhưng chưa đạt ngưỡng giảm trung vị 20%. p95 tăng ở hai cặp có Risk. Ca phụ thuộc giữ nguyên số lần gọi và có trung vị tăng 3,1%. Giữ cả ba mức ở trạng thái thử nghiệm.
 
 Chi phí mô phỏng bằng 0 ở cả hai chế độ. Không suy ra tỷ lệ thay đổi chi phí, lỗi HTTP 400, chất lượng câu trả lời hay tốc độ của model thật từ số liệu này. Ca phụ thuộc dùng Pilot A, chưa đo lại hội thoại Sao Mai đầy đủ. Giữ nguyên đường xử lý lỗi provider và cấu hình model ứng dụng.
+
+Xem [phân tích thời gian theo công đoạn](parallel-agent-profile.md) để đối chiếu chi phí xác minh nguồn và thời gian các nhánh chạy trùng nhau.

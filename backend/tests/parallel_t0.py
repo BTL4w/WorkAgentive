@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from decimal import Decimal
 from itertools import pairwise
 from time import perf_counter
@@ -28,6 +28,7 @@ from app.modules.assistant.application.service import AssistantService
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.risk.adapters.repository import RiskTransactions
 from app.modules.risk.application.risk_service import RiskService
+from tests.parallel_profile import covered_ms, profile_worker
 from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot, seed_manager
 from tests.test_skill_policy_integration import SKILL, seed_operator
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -354,7 +355,14 @@ async def measure(
     )
 
 
-async def main(*, parallel: str = "", comparison: str = "", trial_number: int = 1) -> None:
+async def main(
+    *,
+    parallel: str = "",
+    comparison: str = "",
+    trial_number: int = 1,
+    profile: bool = False,
+    access_detail: bool = False,
+) -> None:
     org = uuid4()
     settings = Settings(
         ai_provider="mock",
@@ -447,9 +455,16 @@ async def main(*, parallel: str = "", comparison: str = "", trial_number: int = 
                         request_id=key,
                         idempotency_key=key,
                     )
-                    start = perf_counter()
-                    assert await assistant_job_service.run_once(worker_id="t0", organization_id=org)
-                    elapsed = perf_counter() - start
+                    with (
+                        profile_worker(Script, detail=access_detail)
+                        if profile or access_detail
+                        else nullcontext() as metrics
+                    ):
+                        start = perf_counter()
+                        assert await assistant_job_service.run_once(
+                            worker_id="t0", organization_id=org
+                        )
+                        elapsed = perf_counter() - start
                     pin = posted.run.execution_plan["driver_pin"]
                     assert (
                         isinstance(pin, dict)
@@ -458,6 +473,15 @@ async def main(*, parallel: str = "", comparison: str = "", trial_number: int = 
                         + {"": "21", "work": "22", "risk": "23", "mixed": "24"}[parallel]
                     )
                     row = await measure(engine, posted.run.id, script, trial, elapsed)
+                    if metrics is not None:
+                        spans = [(begin, end) for _, begin, end in script.spans.values()]
+                        metrics["specialist_ms"] = covered_ms(spans)
+                        metrics["overlap_ms"] = round(
+                            sum((end - begin) * 1000 for begin, end in spans)
+                            - metrics["specialist_ms"],
+                            2,
+                        )
+                        row["profile"] = metrics
                     if comparison:
                         row.update(enabled=bool(parallel), prompt=pin["prompt_version"])
                     print(json.dumps(row), flush=True)
