@@ -67,3 +67,5 @@ Kiểm tra lại biên nhận đã lưu từ gốc repo, không cần PostgreSQL
 ```
 
 Xem [T6 · Thời gian chờ khi Work và Risk chạy song song](parallel-agent-t6.md) để đối chiếu thời gian lấy kết nối, chờ khóa và thực thi SQL.
+
+Kết quả đo lại sau [tối ưu ngân sách](parallel-agent-t7.md) và [thiết lập quyền Work](parallel-agent-t8.md) có trong [T9](parallel-agent-t9.md).

@@ -121,7 +121,7 @@ def test_replay_standalone_decisions() -> None:
     assert not grid
 
 
-@pytest.mark.parametrize("stage", ["t4", "t5", "t6"])
+@pytest.mark.parametrize("stage", ["t4", "t5", "t6", "t9"])
 def test_worker_receipts(stage: str) -> None:
     path = Path(__file__).resolve().parents[1] / f"evaluations/skills/parallel-agent-{stage}.jsonl"
     expected = {
