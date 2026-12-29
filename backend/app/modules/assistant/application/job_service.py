@@ -39,12 +39,16 @@ class AssistantJobService:
         organization_scopes: set[UUID],
         lease_seconds: int = 60,
         job_type: str = "assistant.turn.execute",
+        requester_membership_id: UUID | None = None,
+        created_after: datetime | None = None,
     ) -> None:
         self._transactions = transaction_factory
         self._handler = handler
         self._scopes = organization_scopes
         self._lease_seconds = lease_seconds
         self._job_type = job_type
+        self._requester = requester_membership_id
+        self._created_after = created_after
 
     async def run_once(self, *, worker_id: str, organization_id: UUID) -> bool:
         if organization_id not in self._scopes:
@@ -57,6 +61,8 @@ class AssistantJobService:
                 now=now,
                 lease_until=now + timedelta(seconds=self._lease_seconds),
                 job_type=self._job_type,
+                requester_membership_id=self._requester,
+                created_after=self._created_after,
             )
             if job is None:
                 return False

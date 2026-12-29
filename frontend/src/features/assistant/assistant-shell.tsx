@@ -14,6 +14,7 @@ import { navigateWorkspace } from "@/shared/navigation/workspace-location";
 import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
 import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
+import { LocalAgyContext } from "./local-agy-context";
 import { Composer } from "./composer";
 import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
 import type { AssistantBlock, AssistantConversation, ConversationSnapshot, PlanningDraftAction, PostMessageInput } from "./contracts";
@@ -472,6 +473,9 @@ export function AssistantShell({
           onSelectPrompt={(prompt) => { setMessage(prompt); setFocusSignal((n) => n + 1); }}
         />}
         {teamRevisionTarget ? <div className="assistant-revision-context" role="status"><span>{t("teamRecommendation.revisionContext", { version: teamRevisionTarget.recommendation_version })}</span><button type="button" onClick={() => setDrafts({ ...drafts, [conversationScope]: { text: message } })}>{t("teamRecommendation.cancelRevision")}</button></div> : null}
+        {process.env.NEXT_PUBLIC_LOCAL_AGY_MEMBER === membershipId && !resolvingSelection &&
+          <LocalAgyContext key={conversationScope} member={membershipId} value={message}
+            onChange={setMessage} disabled={submitting} />}
         {!resolvingSelection && <Composer
           value={message}
           disabled={submitting}

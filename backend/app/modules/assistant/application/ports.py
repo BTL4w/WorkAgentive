@@ -190,6 +190,8 @@ class AssistantRepository(Protocol):
         now: datetime,
         lease_until: datetime,
         job_type: str = "assistant.turn.execute",
+        requester_membership_id: UUID | None = None,
+        created_after: datetime | None = None,
     ) -> AssistantJob | None: ...
 
     async def begin_orchestration(self, *, job: AssistantJob) -> OrchestrationRun: ...

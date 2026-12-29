@@ -1334,10 +1334,18 @@ class PostgreSQLAssistantRepository:
         now: datetime,
         lease_until: datetime,
         job_type: str = "assistant.turn.execute",
+        requester_membership_id: UUID | None = None,
+        created_after: datetime | None = None,
     ) -> AssistantJob | None:
+        query = select(AssistantJobModel)
+        if requester_membership_id is not None:
+            query = query.where(
+                AssistantJobModel.requester_membership_id == requester_membership_id
+            )
+        if created_after is not None:
+            query = query.where(AssistantJobModel.created_at >= created_after)
         model = await self._session.scalar(
-            select(AssistantJobModel)
-            .where(
+            query.where(
                 AssistantJobModel.organization_id == organization_id,
                 AssistantJobModel.job_type == job_type,
                 live_payload(AssistantJobModel, "assistant_jobs"),
