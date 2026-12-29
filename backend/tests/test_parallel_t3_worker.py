@@ -1,4 +1,4 @@
-"""Run the T0 worker fixture with only the private two-Work dispatch path enabled."""
+"""Exercise Work dispatch under the v22 organization rollout."""
 
 import asyncio
 import os
@@ -32,13 +32,36 @@ from work_management_ai.runtime.session_log import (
     SettledInvocation,
 )
 from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope
-from work_management_ai.runtime.tool_pipeline import ToolPipeline
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
     pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="PostgreSQL opt-in"),
 ]
+
+
+async def expire_test_claim(organization_id: UUID) -> None:
+    engine = create_database_engine(Settings(environment="test"))
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE assistant_jobs SET lease_until=clock_timestamp()"
+                    "-interval '1 second' "
+                    "WHERE organization_id=:org AND locked_by='lost'"
+                ),
+                {"org": organization_id},
+            )
+            await conn.execute(
+                text(
+                    "UPDATE orchestration_runtime_states "
+                    "SET lease_until=clock_timestamp()-interval '1 second' "
+                    "WHERE organization_id=:org"
+                ),
+                {"org": organization_id},
+            )
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.parametrize("case", ["normal", "reserved", "one", "both", "partial", "limit"])
@@ -55,27 +78,7 @@ async def test_worker_orders_reverse_completions(
             with pytest.raises(asyncio.CancelledError):
                 await run_once(worker, worker_id="lost", organization_id=organization_id)
             assert crashed
-            engine = create_database_engine(Settings(environment="test"))
-            try:
-                async with engine.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "UPDATE assistant_jobs SET lease_until=clock_timestamp()"
-                            "-interval '1 second' "
-                            "WHERE organization_id=:org AND locked_by='lost'"
-                        ),
-                        {"org": organization_id},
-                    )
-                    await conn.execute(
-                        text(
-                            "UPDATE orchestration_runtime_states "
-                            "SET lease_until=clock_timestamp()-interval '1 second' "
-                            "WHERE organization_id=:org"
-                        ),
-                        {"org": organization_id},
-                    )
-            finally:
-                await engine.dispose()
+            await expire_test_claim(organization_id)
         return await run_once(worker, worker_id=worker_id, organization_id=organization_id)
 
     monkeypatch.setattr(AssistantJobService, "run_once", reclaim)
@@ -236,7 +239,6 @@ async def test_worker_orders_reverse_completions(
     monkeypatch.setattr(baseline, "PLANS", {"batch": baseline.PLANS["batch"]})
     monkeypatch.setitem(baseline.QUESTIONS, "batch", baseline.QUESTIONS["work-work"])
     monkeypatch.setattr(baseline, "measure", verify)
-    monkeypatch.setattr(baseline.runtime, "ToolPipeline", partial(ToolPipeline, parallel_work=True))
     monkeypatch.setattr(WorkIntelligenceHarness, "run", concurrent)
     monkeypatch.setattr(PostgreSQLToolLoopRecorder, "settle_invocation", reversed_settle)
     original = baseline.Script.reset
@@ -247,4 +249,4 @@ async def test_worker_orders_reverse_completions(
         script.case = "work-work"
 
     monkeypatch.setattr(baseline.Script, "reset", reset)
-    await baseline.main()
+    await baseline.main(parallel="work")

@@ -21,7 +21,7 @@ from work_management_ai.model_gateway.tool_contracts import ToolCall, ToolSchema
 from work_management_ai.runtime.agent_registry import AgentRegistry, RegisteredAgent
 from work_management_ai.runtime.contracts import AgentId, ContextReference
 from work_management_ai.runtime.delegation import DelegationAdapterV2, VerifiedDelegationReferences
-from work_management_ai.runtime.delegation_budget import GroupGrant
+from work_management_ai.runtime.delegation_budget import DelegationPair, GroupGrant
 from work_management_ai.runtime.manifests import load_agent_manifest_resource
 from work_management_ai.runtime.run_budget import (
     BudgetError,
@@ -128,7 +128,10 @@ class Pair:
             ),
         )
         self.pipeline = ToolPipeline(
-            store=self.recorder, policy=self.policy, backends={"delegate_agent@2": adapter}
+            parallel_pairs=frozenset({DelegationPair.WORK}),
+            store=self.recorder,
+            policy=self.policy,
+            backends={"delegate_agent@2": adapter},
         )
 
     async def open(self) -> None:

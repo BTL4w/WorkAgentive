@@ -24,9 +24,11 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.runtime.delegation_budget import (
     DelegationBranch,
+    DelegationPair,
     GroupBudgetPort,
     GroupGrant,
     delegation_allocation_id,
+    pair_kind,
 )
 from work_management_ai.runtime.run_budget import (
     BudgetError,
@@ -256,12 +258,14 @@ class ToolPipeline:
         backends: Mapping[str, RecoverableToolBackend],
         limits: ToolLoopLimits | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        parallel_work: bool = False,
+        parallel_pairs: frozenset[DelegationPair] = frozenset(),
+        recovery_pairs: frozenset[DelegationPair] = frozenset(),
     ):
         self.store, self.policy, self.backends = store, policy, dict(backends)
         self.limits = limits or ToolLoopLimits()
         self._clock = clock
-        self.parallel_work = parallel_work
+        self.parallel_pairs = parallel_pairs
+        self.recovery_pairs = recovery_pairs | parallel_pairs
 
     @staticmethod
     def invocation_id(scope: RunScope, call_id: str) -> UUID:
@@ -437,7 +441,7 @@ class ToolPipeline:
         """Dispatch only the validated pair. Journal writes happen in completion order."""
         binding = current_candidate_budget()
         if (
-            not self.parallel_work
+            not self.recovery_pairs
             or binding is None
             or not isinstance(binding.store, GroupBudgetPort)
         ):
@@ -523,7 +527,22 @@ class ToolPipeline:
             scope, calls, admitted=admitted, lease=lease, replay=True
         )
         async with journal.lock:
-            sequence = len(await journal.refresh())
+            records = await journal.refresh()
+            existing = {
+                row.invocation.invocation_id
+                for row in records
+                if row.kind == "tool.requested"
+                and row.correlation_id
+                and row.invocation
+                and row.invocation.tool_reference == "delegate_agent@2"
+            }
+            if existing and existing != {b.descriptor.invocation_id for b in branches}:
+                raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS", stop_segment=True)
+            permitted = self.recovery_pairs if existing else self.parallel_pairs
+            kind = pair_kind(tuple(b.handoff for b in branches))
+            if kind not in permitted:
+                raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS", stop_segment=True)
+            sequence = len(records)
             grant = await binding.store.reserve_group(
                 scope,
                 branches,

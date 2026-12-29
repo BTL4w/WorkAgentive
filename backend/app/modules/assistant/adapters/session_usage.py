@@ -239,20 +239,21 @@ class PostgreSQLRunBudget:
             raise SessionError("INVOCATION_CONFLICT")
         group_id = uuid5(scope.orchestration_run_id, fingerprint(calls))
         requests: list[GroupRequest] = []
-        projects: set[UUID] = set()
+        targets: set[tuple[str, UUID]] = set()
         for index, branch in enumerate(branches):
             desc, payload = branch.descriptor, branch.payload
             goal = AgentHandoffV2.model_validate(branch.handoff)
-            project = goal.locked_project
+            target = goal.locked_project or goal.locked_task
             args = DelegateAgentInputV2.model_validate(payload.arguments)
             body = payload.model_dump(mode="json")
             batch = payload.batch
             if (
-                project is None
-                or project.resource_id in projects
-                or args.context_ref_ids != (project.reference_id,)
+                target is None
+                or (goal.target_agent_id.value, target.resource_id) in targets
+                or args.context_ref_ids != (goal.context_references[0].reference_id,)
+                or (len(goal.context_references) > 1 and args.evidence_set_ref is None)
                 or args.agent_id != goal.target_agent_id
-                or args.evidence_set_ref is not None
+                or (args.evidence_set_ref is not None and goal.locked_task is None)
                 or goal.orchestration_run_id != scope.orchestration_run_id
                 or goal.source_turn_ref != scope.turn_id
                 or goal.actor.organization_id != scope.organization_id
@@ -271,12 +272,12 @@ class PostgreSQLRunBudget:
                 or batch.delegation.allocation_id != delegation_allocation_id(desc.invocation_id)
             ):
                 raise SessionError("INVOCATION_CONFLICT")
-            projects.add(project.resource_id)
+            targets.add((goal.target_agent_id.value, target.resource_id))
             budget = goal.budget
             # The ledger tracks token usage as telemetry. Work enforces the pinned
             # pooled token ceiling and individual request limits inside its loop.
             if (
-                not budget.max_total_tokens
+                (goal.locked_project is not None and not budget.max_total_tokens)
                 or not budget.max_input_tokens
                 or not budget.max_output_tokens
             ):

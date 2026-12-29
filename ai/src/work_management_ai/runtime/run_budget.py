@@ -200,6 +200,7 @@ class CandidateBudget:
     delegation_brief: DelegationBrief | None = None
     allowance: ToolLoopUsage | None = None
     reserve_final_request: bool = False
+    resumed_interval: bool = False
     # Local monotonic cutoff, rebuilt from the durable root interval on resume.
     investigation_deadline: float | None = None
     # Called after a fresh native reservation, immediately before dispatch.

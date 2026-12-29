@@ -38,6 +38,7 @@ from app.modules.progress.adapters.assessment_repository import SqlAlchemyAssess
 from app.modules.progress.domain.daily_updates import DailyUpdateDraft, DailyUpdateError
 from app.modules.progress.domain.evidence_support import AssessmentJobRef
 from app.modules.work.adapters.database_models import IdempotencyRecordModel, IdempotencyState
+from app.modules.work.domain.tasks import TaskNotFoundError
 from work_management_ai.agents.assignment.contracts import AssignmentGoalReceiptPort
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
 from work_management_ai.runtime.contracts import (
@@ -444,9 +445,14 @@ class BackendDelegationTool:
     """Fenced candidate tool backend bridging delegate_agent to Specialists and receipts."""
 
     def __init__(
-        self, *, actor: AuthenticatedActor, adapter: DelegationAdapter | DelegationAdapterV2
+        self,
+        *,
+        actor: AuthenticatedActor,
+        adapter: DelegationAdapter | DelegationAdapterV2,
+        risk_tools: RiskToolAdapter | None = None,
     ) -> None:
         self._adapter = adapter
+        self._risk_tools = risk_tools
         self._actor = actor
         inner = (
             adapter if isinstance(adapter, DelegationAdapterV2) else DelegationToolBackend(adapter)
@@ -467,8 +473,22 @@ class BackendDelegationTool:
         ):
             raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
         try:
-            return await self._adapter.preflight_delegations(contexts)
-        except ContextReadError:
+            pair = await self._adapter.preflight_delegations(contexts)
+            project = next((h.locked_project for h in pair if h.locked_project), None)
+            target = next((h.locked_task for h in pair if h.locked_task), None)
+            if target and project:
+                if self._risk_tools is None:
+                    raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+                task = await self._risk_tools.tasks.get_task(
+                    actor=self._actor, task_id=target.resource_id
+                )
+                if (task.id, task.version) != (
+                    target.resource_id,
+                    target.version,
+                ) or task.project_id == project.resource_id:
+                    raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
+            return pair
+        except (ContextReadError, TaskNotFoundError):
             raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS") from None
 
     async def execute(

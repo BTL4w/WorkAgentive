@@ -132,6 +132,7 @@ class Script:
     def reset(self, case: str) -> None:
         self.case = case
         plan = PLANS[case]
+        self.plan = plan
         self.steps = list(plan)
         self.spans: dict[UUID, tuple[UUID, float, float]] = {}
         self.repairs = 0
@@ -260,7 +261,10 @@ async def measure(
         (root,) = await rows("SELECT status,stop_reason FROM orchestration_runs WHERE id=:r")
     assert not script.steps and root["status"] == "COMPLETED"
     expected = [
-        step for step in PLANS[case] if isinstance(step, str) and step not in ("A", "B", "X")
+        (step, f"{step}-{index}")
+        for group in script.plan
+        for index, step in enumerate(group if isinstance(group, tuple) else (group,))
+        if step not in ("A", "B", "X") and (case in ANSWERS or isinstance(group, str))
     ]
     assert all(ch["closed"] for ch in charges)
     usage = {
@@ -279,16 +283,20 @@ async def measure(
     # A denied single handoff consumes a reservation before resolving its references.
     assert usage["handoffs"] == len(children) + int(case == "denied")
     assert len(script.spans) == len(expected)
-    assert all(a[2] <= b[1] for a, b in pairwise(script.spans.values()))
+    grouped = case in ANSWERS and isinstance(script.plan[-1], tuple)
+    if not grouped:
+        assert all(a[2] <= b[1] for a, b in pairwise(script.spans.values()))
+    intervals: list[tuple[float, float]] = []
     branches: list[dict[str, Any]] = []
-    for key in expected:
+    for key, call_id in expected:
         (started, ended) = [
             e
             for e in events
-            if e["call_id"] == key + "-0" and e["kind"] in ("tool.started", "tool.completed")
+            if e["call_id"] == call_id and e["kind"] in ("tool.started", "tool.completed")
         ]
         assert started["invocation_id"] == ended["invocation_id"]
         child_id, begin, finish = script.spans[started["invocation_id"]]
+        intervals.append((begin, finish))
         (child,) = [row for row in children if row["id"] == child_id]
         output = child["data"]
         assert child["status"] == "COMPLETED"
@@ -317,6 +325,8 @@ async def measure(
                 ms=round((finish - begin) * 1000, 2),
             )
         )
+    if grouped:
+        assert all(end <= min(begin for begin, _ in intervals[-2:]) for _, end in intervals[:-2])
     if case in ANSWERS:
         assert script.repairs == 0
         assert script.calls[-2:] == ["ModelFinalResponse", "WorkAnswerReview"]
@@ -344,17 +354,21 @@ async def measure(
     )
 
 
-async def main() -> None:
+async def main(*, parallel: str = "", comparison: str = "", trial_number: int = 1) -> None:
     org = uuid4()
     settings = Settings(
         ai_provider="mock",
         ai_model="mock",
         reporting_timezone="UTC",
         orchestrator_driver="tool_loop",
+        planning_risk_review_signals_enabled=bool(comparison) or parallel in ("risk", "mixed"),
         worker_organization_ids=[org],
         orchestrator_tool_loop_organizations=(org,),
         orchestrator_investigation_organizations=(org,),
         orchestrator_score_organizations=(org,),
+        orchestrator_parallel_work_organizations=(org,) if parallel == "work" else (),
+        orchestrator_parallel_risk_organizations=(org,) if parallel == "risk" else (),
+        orchestrator_parallel_mixed_organizations=(org,) if parallel == "mixed" else (),
     )
     if (
         not __debug__
@@ -404,12 +418,22 @@ async def main() -> None:
             return result
 
         async def run(*, assistant_job_service: AssistantJobService, **kwargs: object) -> None:
-            for trial in (1, 2, 3):
-                for case in PLANS:
+            for trial in (trial_number,) if comparison else (1, 2, 3):
+                for case in (comparison,) if comparison else PLANS:
                     if trial > 1 and case not in ANSWERS:
                         continue
                     key = f"{case}-{trial}"
-                    script.reset(case)
+                    plan = case
+                    if comparison and parallel:
+                        plan = {
+                            "work-work": "batch",
+                            "risk-risk": "risk-batch",
+                            "work-risk": "cross-batch",
+                            "dependent": "dependent",
+                        }[case]
+                    script.reset(plan)
+                    if comparison:
+                        script.case = case
                     conversation = await service.create_conversation(
                         actor=actor, locale="en", title=case, request_id=key, idempotency_key=key
                     )
@@ -429,12 +453,14 @@ async def main() -> None:
                     pin = posted.run.execution_plan["driver_pin"]
                     assert (
                         isinstance(pin, dict)
-                        and pin["prompt_version"] == "orchestrator-tool-loop.v21"
+                        and pin["prompt_version"]
+                        == "orchestrator-tool-loop.v"
+                        + {"": "21", "work": "22", "risk": "23", "mixed": "24"}[parallel]
                     )
-                    print(
-                        json.dumps(await measure(engine, posted.run.id, script, trial, elapsed)),
-                        flush=True,
-                    )
+                    row = await measure(engine, posted.run.id, script, trial, elapsed)
+                    if comparison:
+                        row.update(enabled=bool(parallel), prompt=pin["prompt_version"])
+                    print(json.dumps(row), flush=True)
             raise Finished
 
         with (

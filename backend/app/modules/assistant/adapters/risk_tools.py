@@ -241,6 +241,20 @@ class RiskToolAdapter:
                 raise ValueError("TOOL_NOT_ALLOWED")
             actor = await self._resolve_actor(request.actor)
             value = RiskReadInput.model_validate(request.typed_input).root
+            lock = request.locked_task
+            if lock is not None and (
+                lock.organization_id != actor.organization_id
+                or lock.resource_type.upper() not in ("TASK", "RISK_CONTEXT")
+                or not lock.freshness_required
+                or lock.version is None
+                or isinstance(value, RiskScoreBatchInput)
+                or value.task_reference != str(lock.resource_id)
+                or (
+                    lock.resource_type.upper() == "RISK_CONTEXT"
+                    and (not lock.fingerprint or value.expected_fingerprint != lock.fingerprint)
+                )
+            ):
+                raise ValueError("RISK_CONTEXT_CHANGED")
             if isinstance(value, RiskScoreBatchInput):
                 rows = await self.reads.read_many(actor, dict.fromkeys(value.task_ids))
                 batch = RiskScoreBatchOutput(
@@ -271,6 +285,8 @@ class RiskToolAdapter:
                     )
                 task_id = exact[0].id
             context = await self.reads.read(actor, task_id, value.expected_fingerprint)
+            if lock and (context.task_id, context.task_version) != (lock.resource_id, lock.version):
+                raise ValueError("RISK_CONTEXT_CHANGED")
             output = RiskExplanationInput.model_validate(context.model_dump(mode="json"))
             return ToolExecutionResult(
                 status="SUCCEEDED",

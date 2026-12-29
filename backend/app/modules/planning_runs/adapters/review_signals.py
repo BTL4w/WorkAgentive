@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_fence import assert_execution_fence
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
@@ -124,6 +125,9 @@ class PlanningRiskReviewSignals:
             async with self._transactions(actor) as transaction:
                 session = transaction.session
                 assert isinstance(session, AsyncSession)
+                # Match the recorder: lock the active job before the membership.
+                # The planning transaction checks the same fence again on exit.
+                await assert_execution_fence(session)
                 risk = RiskRepository(session, actor, self._timezone)
                 await risk.authenticate()
                 scope = active_actor_scope(actor, manager=True).where(

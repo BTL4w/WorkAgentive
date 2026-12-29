@@ -83,10 +83,14 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     GROUNDED_PROMPT_VERSION,
     GROUNDED_PROMPT_VERSIONS,
     INVESTIGATION_PROMPT_VERSION,
+    MIXED_PAIR_VERSION,
+    PAIR_VERSIONS,
     PROMPT_VERSION,
     REVIEW_PROMPT_VERSION,
+    RISK_PAIR_VERSION,
     SCORE_PROMPT_VERSION,
     SUPPORTED_PROMPT_VERSIONS,
+    WORK_PAIR_VERSION,
     WORK_PROJECTION_VERSIONS,
 )
 from work_management_ai.agents.orchestrator.runner import OrchestratorRunner
@@ -396,6 +400,16 @@ class DriverAdmission:
         self._artifacts = artifacts
         self._demo_release_id = demo_release_id
 
+    def parallel_version(self, organization_id: UUID) -> str | None:
+        settings = self._settings
+        if organization_id in settings.orchestrator_parallel_mixed_organizations:
+            return MIXED_PAIR_VERSION
+        if organization_id in settings.orchestrator_parallel_risk_organizations:
+            return RISK_PAIR_VERSION
+        if organization_id in settings.orchestrator_parallel_work_organizations:
+            return WORK_PAIR_VERSION
+        return None
+
     async def request_budget(
         self, pin: PinnedDriver, gateway: NativeToolGateway
     ) -> RequestBudget[ModelFinalResponse] | None:
@@ -639,7 +653,9 @@ class DriverAdmission:
                 approved_release(release_id).check_policy(actor, policy)
                 prompt = INVESTIGATION_PROMPT_VERSION
                 if release_id == WORK_GOAL_RELEASE and not self._demo_release_id:
-                    if actor.organization_id in settings.orchestrator_score_organizations:
+                    if version := self.parallel_version(actor.organization_id):
+                        prompt = version
+                    elif actor.organization_id in settings.orchestrator_score_organizations:
                         prompt = SCORE_PROMPT_VERSION
                     elif actor.organization_id in settings.orchestrator_focused_organizations:
                         prompt = FOCUSED_PROMPT_VERSION
@@ -1061,6 +1077,9 @@ class ToolLoopTurnExecutor:
             nonlocal deferred_interval
             deferred_interval = receipt
 
+        pinned_pairs = PAIR_VERSIONS.get(pin.prompt_version, frozenset())
+        live_version = self._admission.parallel_version(actor.organization_id)
+        live_pairs = PAIR_VERSIONS.get(live_version or "", frozenset())
         orchestrator = OrchestratorRunner(
             request_budget=await self._admission.request_budget(pin, self._gateway),
             overflow_prompt_size=(
@@ -1071,6 +1090,8 @@ class ToolLoopTurnExecutor:
             gateway=_CandidateGateway(_AuthorizedGateway(self._gateway, access, scope)),
             catalog=catalog,
             pipeline=ToolPipeline(
+                parallel_pairs=pinned_pairs & live_pairs,
+                recovery_pairs=pinned_pairs,
                 store=log,
                 policy=access,
                 backends=backends,

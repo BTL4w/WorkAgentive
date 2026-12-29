@@ -479,6 +479,45 @@ async def test_risk_reuses_only_the_selected_work_target(select: str) -> None:
         assert "demo" not in sent.model_dump_json()
         check.assert_awaited_with(scope, (expected,))
     assert check.await_count == 2
+    if select == "task":
+        first = context.model_copy(update={"receipt_id": context.invocation_id})
+        uid = uuid4()
+        second = first.model_copy(
+            update={
+                "invocation_id": uid,
+                "receipt_id": uid,
+                "call_id": "second",
+                "canonical_arguments": args.model_copy(
+                    update={"context_ref_ids": (other.reference_id,)}
+                ),
+            }
+        )
+        binding = CandidateBudget(
+            scope=scope,
+            lease=first.lease,
+            interval_id=first.budget_allocation_id,
+            store=_FakeBudget(),
+        )
+        with candidate_budget(binding):
+            left, right = await adapter.preflight_delegations((first, second))
+            assert left.context_references == (task, risk) and left.locked_task == risk
+            assert right.context_references == (other,) and right.locked_task == other
+            replay = first.model_copy(update={"group_handoff": left})
+            recovered, _, _ = await adapter._prepare(replay, args, receipt_read=True)  # pyright: ignore[reportPrivateUsage]
+            assert recovered == left
+            alias = second.model_copy(
+                update={
+                    "canonical_arguments": args.model_copy(
+                        update={"context_ref_ids": (risk.reference_id,)}
+                    ),
+                }
+            )
+            with pytest.raises(DelegationError, match="DELEGATION_CONTEXT_DENIED"):
+                await adapter.preflight_delegations((first, alias))
+        with pytest.raises(ValueError, match="invalid Risk task scope"):
+            AgentHandoffV2.model_validate(
+                {**left.model_dump(), "context_references": (other, risk)}
+            )
     now = source.expires_at
     with pytest.raises(DelegationError, match="CONTEXT_STALE"):
         await adapter._prepare(context, args, receipt_read=True)  # pyright: ignore[reportPrivateUsage]

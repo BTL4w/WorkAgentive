@@ -145,6 +145,7 @@ class AgentHandoffV2(_StrictFrozenModel):
     brief: DelegationBrief
     # Presentation preference only. It never changes scope or authorizes reads.
     prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    locked_task: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     project_completion_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     completion_task_title: str | None = Field(
         default=None, min_length=1, max_length=200, exclude_if=lambda v: v is None
@@ -163,6 +164,33 @@ class AgentHandoffV2(_StrictFrozenModel):
 
     @model_validator(mode="after")
     def bounded_attempts(self) -> "AgentHandoffV2":
+        task = self.locked_task
+        if task is not None and self.context_references != (task,):
+            # A selected Work TASK may be pinned to its published RISK_CONTEXT.
+            if len(self.context_references) != 2:
+                raise ValueError("invalid Risk task scope")
+            selected, assessment = self.context_references
+            if (
+                assessment != task
+                or task.resource_type != "RISK_CONTEXT"
+                or selected.resource_type != "TASK"
+                or selected.organization_id != task.organization_id
+                or selected.resource_id != task.resource_id
+                or selected.version != task.version
+                or selected.reference_id == task.reference_id
+                or not selected.freshness_required
+            ):
+                raise ValueError("invalid Risk task scope")
+        if task is not None and (
+            self.target_agent_id != AgentId.RISK
+            or self.target_agent_version != "1.2.0"
+            or not task.freshness_required
+            or task.organization_id != self.actor.organization_id
+            or task.version is None
+            or task.resource_type.upper() not in {"TASK", "RISK_CONTEXT"}
+            or (task.resource_type.upper() == "RISK_CONTEXT" and not task.fingerprint)
+        ):
+            raise ValueError("invalid Risk task scope")
         project = self.locked_project
         if project is not None and (
             self.target_agent_id != AgentId.WORK_INTELLIGENCE
@@ -325,6 +353,7 @@ class SourceTurnTextPort(Protocol):
 
 class ToolExecutionRequest(_StrictFrozenModel):
     locked_project: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
+    locked_task: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     agent_run_id: UUID
     tool_id: str = Field(min_length=1, max_length=100)
     tool_version: str = Field(min_length=1, max_length=64)

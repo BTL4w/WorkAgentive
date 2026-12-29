@@ -34,7 +34,11 @@ async def test_group_stops_before_synthesis(
 ) -> None:
     pair = Pair(journal)
     await pair.open()
-    pair.pipeline.parallel_work = case != "off"
+    if case == "off":
+        # Pinned version still permits recovery, but this pair has no receipt.
+        pair.pipeline.parallel_pairs = frozenset()
+        with pytest.raises(ToolPolicyError):
+            await pair.reserve()
     both = asyncio.Barrier(2)
     stopped = asyncio.Event()
     entered = asyncio.Event()

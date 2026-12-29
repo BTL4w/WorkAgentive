@@ -7,6 +7,7 @@ import yaml
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.tool_contracts import MAX_TOOL_CALLS_PER_STEP, ToolItem
 from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.runtime.delegation_budget import DelegationPair
 from work_management_ai.runtime.tool_loop_contracts import ToolLoopUsage
 from work_management_ai.tools.skills.contracts import SkillMetadata
 
@@ -19,7 +20,16 @@ CONCISE_PROMPT_VERSION = "orchestrator-tool-loop.v18"
 REVIEW_PROMPT_VERSION = "orchestrator-tool-loop.v19"
 FOCUSED_PROMPT_VERSION = "orchestrator-tool-loop.v20"
 SCORE_PROMPT_VERSION = "orchestrator-tool-loop.v21"
-FOCUSED_PROMPT_VERSIONS = frozenset((FOCUSED_PROMPT_VERSION, SCORE_PROMPT_VERSION))
+WORK_PAIR_VERSION = "orchestrator-tool-loop.v22"
+RISK_PAIR_VERSION = "orchestrator-tool-loop.v23"
+MIXED_PAIR_VERSION = "orchestrator-tool-loop.v24"
+PAIR_VERSIONS = {
+    WORK_PAIR_VERSION: frozenset({DelegationPair.WORK}),
+    RISK_PAIR_VERSION: frozenset({DelegationPair.WORK, DelegationPair.RISK}),
+    MIXED_PAIR_VERSION: frozenset(DelegationPair),
+}
+SCORE_PROMPT_VERSIONS = frozenset((SCORE_PROMPT_VERSION, *PAIR_VERSIONS))
+FOCUSED_PROMPT_VERSIONS = frozenset((FOCUSED_PROMPT_VERSION, *SCORE_PROMPT_VERSIONS))
 REVIEW_PROMPT_VERSIONS = frozenset((REVIEW_PROMPT_VERSION, *FOCUSED_PROMPT_VERSIONS))
 CONCISE_PROMPT_VERSIONS = frozenset((CONCISE_PROMPT_VERSION, *REVIEW_PROMPT_VERSIONS))
 GROUNDED_PROMPT_VERSIONS = frozenset((GROUNDED_PROMPT_VERSION, *CONCISE_PROMPT_VERSIONS))
@@ -219,6 +229,7 @@ def build_conversation_prompt(
     specialist_agents: tuple[tuple[AgentId, str], ...] = (),
     tools_available: bool = True,
     parallel_read_tools: tuple[str, ...] = (),
+    delegation_pairs: frozenset[DelegationPair] = frozenset(),
     repair_hint: str | None = None,
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
@@ -229,7 +240,24 @@ def build_conversation_prompt(
     if prompt_version not in SUPPORTED_PROMPT_VERSIONS:
         raise ValueError("unsupported Orchestrator prompt version")
     tool_rule = _SERIAL_TOOL_RULE
-    if parallel_read_tools and prompt_version in (PROMPT_VERSION, *INVESTIGATION_VERSIONS):
+    pairs = delegation_pairs.intersection(PAIR_VERSIONS.get(prompt_version, frozenset()))
+    if tools_available and pairs and not repair_hint:
+        options = {
+            DelegationPair.WORK: "two work_intelligence calls on different projects",
+            DelegationPair.RISK: "two risk calls for different tasks",
+            DelegationPair.MIXED: "work_intelligence and risk on different projects",
+        }
+        allowed = " or ".join(text for pair, text in options.items() if pair in pairs)
+        tool_rule = (
+            f"When both checks are necessary and independent, you may send exactly two "
+            f"delegate_agent calls together once in this run. Allowed now: {allowed}. "
+            "Use one verified reference in context_ref_ids per call, a PROJECT for Work "
+            "or a TASK or RISK_CONTEXT for Risk. Grouped Risk only explains the stored "
+            "assessment. Call individually for upstream investigation. Wait for a result "
+            "before using its references. Request all other tools individually. Send calls "
+            "without text. Reassess both results, report verified findings and identify gaps."
+        )
+    elif parallel_read_tools and prompt_version in (PROMPT_VERSION, *INVESTIGATION_VERSIONS):
         tools = ", ".join(f"`{name}`" for name in parallel_read_tools)
         tool_rule = (
             f"You may group up to {MAX_TOOL_CALLS_PER_STEP} independent reads per response "
@@ -244,7 +272,7 @@ def build_conversation_prompt(
     if prompt_version in INVESTIGATION_VERSIONS:
         evidence = (
             _FOCUSED_EVIDENCE_RULES
-            if prompt_version == SCORE_PROMPT_VERSION
+            if prompt_version in SCORE_PROMPT_VERSIONS
             else _INVESTIGATION_RULES
         )
         rules += f"\n\n{evidence}"
@@ -257,7 +285,7 @@ def build_conversation_prompt(
             )
     if prompt_version in FOCUSED_PROMPT_VERSIONS:
         rules += f"\n{_FOCUSED_WORK_RULES}"
-        if prompt_version == SCORE_PROMPT_VERSION:
+        if prompt_version in SCORE_PROMPT_VERSIONS:
             rules += f"""
 
 {PROJECT_COMPLETION_RULES}
@@ -399,7 +427,7 @@ If a forecast or attribution cannot be established, state why and stop there.
 Omit speculative alternatives, dependency analysis and advice unless requested.
 For analysis or reports, explain the decision, supporting facts, tradeoffs
 and uncertainties. Preserve requested detail and material gaps in either case."""
-        if prompt_version == SCORE_PROMPT_VERSION:
+        if prompt_version in SCORE_PROMPT_VERSIONS:
             system += """
 
 Use a separate task/score table. Only no_stored_assessment=true proves

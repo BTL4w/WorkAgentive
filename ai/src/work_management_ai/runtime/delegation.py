@@ -813,6 +813,7 @@ async def _use_child_interval(
             delegation_brief=brief,
             investigation_deadline=binding.investigation_deadline if investigation else None,
             allowance=allowance,
+            resumed_interval=interval.replayed,
         )
         with candidate_budget(child_binding):
             yield
@@ -1317,6 +1318,8 @@ class GoalSpecialistRunnerPort(Protocol):
 def supports_inline_goal_recovery(handoff: AgentHandoffV2) -> bool:
     """Exact version with durable, read-only recovery and verified final publication."""
     target = (handoff.target_agent_id, handoff.target_agent_version)
+    if target == (AgentId.RISK, RISK_TOOL_LOOP_VERSION):
+        return handoff.locked_task is not None
     return target in _RESUMABLE_RETRIEVE or target in {
         (AgentId.WORK_INTELLIGENCE, SKILL_WORK_VERSION),
         (AgentId.WORK_INTELLIGENCE, ADAPTIVE_WORK_VERSION),
@@ -1507,31 +1510,39 @@ class DelegationAdapterV2:
         ):
             raise DelegationError("DELEGATION_CONTEXT_DENIED")
         targets: list[tuple[DelegateAgentInputV2, GoalDirectedAgentManifest]] = []
-        refs: list[ContextReference] = []
+        bindings: list[tuple[ContextReference, ...]] = []
         for ctx in contexts:
             args, manifest, _ = self._validate_target(ctx, ctx.canonical_arguments)
+            work = args.agent_id is AgentId.WORK_INTELLIGENCE
+            risk = args.agent_id is AgentId.RISK
             if (
                 ctx.lease != binding.lease
                 or ctx.budget_allocation_id != binding.interval_id
                 or ctx.receipt_id != ctx.invocation_id
-                or args.evidence_set_ref is not None
+                or (args.evidence_set_ref is not None and not risk)
                 or len(args.context_ref_ids) != 1
-                or args.agent_id is not AgentId.WORK_INTELLIGENCE
+                or not (work or risk)
                 or manifest.agent.id is not args.agent_id
-                or manifest.agent.version != GOAL_WORK_VERSION
+                or manifest.agent.version != (GOAL_WORK_VERSION if work else RISK_TOOL_LOOP_VERSION)
                 or manifest.permissions.risk_ceiling is not RiskLevel.READ_ONLY
                 or manifest.approval.produced_writes != "NEVER"
                 or manifest.runtime.max_handoffs != 0
-                or manifest.runtime.workflow != "work_intelligence.tool_loop.v1"
+                or manifest.runtime.workflow
+                != ("work_intelligence.tool_loop.v1" if work else "risk.tool_loop.v1")
             ):
                 raise DelegationError("DELEGATION_CONTEXT_DENIED")
             key = args.context_ref_ids[0]
-            ref = self._prior_reads.get(key)
-            if ref is None:
-                (ref,) = self._references.recorded(ctx.scope, (key,))
-            if ref.reference_id != key or ref.organization_id != ctx.scope.organization_id:
+            if args.evidence_set_ref is not None:
+                resolved, _, _ = await self._prepare(ctx, args, grouped=True)
+                refs = resolved.context_references
+            else:
+                ref = self._prior_reads.get(key)
+                if ref is None:
+                    (ref,) = self._references.recorded(ctx.scope, (key,))
+                refs = (ref,)
+            if refs[0].reference_id != key or refs[0].organization_id != ctx.scope.organization_id:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED")
-            refs.append(ref)
+            bindings.append(refs)
             targets.append((args, manifest))
 
         # A risk assessment and its task name the same target, even with different bindings.
@@ -1540,15 +1551,22 @@ class DelegationAdapterV2:
                 "TASK" if r.resource_type.upper() == "RISK_CONTEXT" else r.resource_type.upper(),
                 r.resource_id,
             )
-            for r in refs
+            for r in (group[-1] for group in bindings)
         }
-        if len(keys) != len(refs) or any(kind != "PROJECT" for kind, _ in keys):
+        if len(keys) != len(bindings):
             raise DelegationError("DELEGATION_CONTEXT_DENIED")
         handoffs = tuple(
-            self._handoff(ctx, args, manifest, (ref,), locked_project=ref)
-            for ctx, (args, manifest), ref in zip(contexts, targets, refs, strict=True)
+            self._handoff(
+                ctx,
+                args,
+                manifest,
+                refs,
+                locked_project=refs[0] if args.agent_id is AgentId.WORK_INTELLIGENCE else None,
+                locked_task=refs[-1] if args.agent_id is AgentId.RISK else None,
+            )
+            for ctx, (args, manifest), refs in zip(contexts, targets, bindings, strict=True)
         )
-        await self._references.revalidate(self._scope, tuple(refs))
+        await self._references.revalidate(self._scope, tuple(r for refs in bindings for r in refs))
         return handoffs
 
     async def _prepare(
@@ -1557,6 +1575,7 @@ class DelegationAdapterV2:
         arguments: BaseModel,
         *,
         receipt_read: bool = False,
+        grouped: bool = False,
     ) -> tuple[AgentHandoffV2, GoalDirectedAgentManifest, GoalSpecialistRunnerPort]:
         args, manifest, runner = self._validate_target(context, arguments)
         refs: tuple[ContextReference, ...] = ()
@@ -1589,6 +1608,11 @@ class DelegationAdapterV2:
                 if target is None:
                     raise DelegationError("DELEGATION_CONTEXT_DENIED")
                 refs = (target,)
+                selected = args.context_ref_ids[0]
+                if (grouped or context.group_handoff) and target.reference_id != selected:
+                    # risk_target resolves a TASK to its assessment in this same snapshot.
+                    source = next(r for r in snapshot.references if r.reference_id == selected)
+                    refs = (source, target)
             else:
                 refs = snapshot.references
             # Apply target ambiguity and delegation policy in addition to journal access.
@@ -1619,8 +1643,13 @@ class DelegationAdapterV2:
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
         if context.group_handoff is not None:
             expected = context.group_handoff
-            if expected.locked_project is None or expected != self._handoff(
-                context, args, manifest, refs, locked_project=expected.locked_project
+            if not (expected.locked_project or expected.locked_task) or expected != self._handoff(
+                context,
+                args,
+                manifest,
+                refs,
+                locked_project=expected.locked_project,
+                locked_task=expected.locked_task,
             ):
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
             return expected, manifest, runner
@@ -1634,10 +1663,12 @@ class DelegationAdapterV2:
         refs: tuple[ContextReference, ...],
         *,
         locked_project: ContextReference | None = None,
+        locked_task: ContextReference | None = None,
     ) -> AgentHandoffV2:
         rt = manifest.runtime
         return AgentHandoffV2(
             locked_project=locked_project,
+            locked_task=locked_task,
             orchestration_run_id=context.scope.orchestration_run_id,
             parent_agent_run_id=self._parent_id,
             target_agent_id=args.agent_id,
@@ -1848,7 +1879,7 @@ class DelegationAdapterV2:
             and handoff.target_agent_version in (ADAPTIVE_WORK_VERSION, GOAL_WORK_VERSION)
         )
         balance = None
-        if adaptive:
+        if adaptive or handoff.locked_task is not None:
             if not isinstance(binding.store, _ChildBalance):
                 return None
             balance = binding.store
@@ -2038,6 +2069,8 @@ class DelegationAdapterV2:
         )
         if failure is not None:
             if context.group_handoff is not None and result.stop_reason in {
+                "RISK_CONTEXT_CHANGED",
+                "RISK_CONTEXT_UNAVAILABLE",
                 "WORK_CONTEXT_CHANGED",
                 "WORK_CONTEXT_TENANT_MISMATCH",
                 "WORK_TOOL_NOT_ALLOWED",

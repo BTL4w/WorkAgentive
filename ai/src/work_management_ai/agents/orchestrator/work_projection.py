@@ -13,7 +13,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     CONCISE_PROMPT_VERSIONS,
     FOCUSED_PROMPT_VERSIONS,
     GROUNDED_PROMPT_VERSIONS,
-    SCORE_PROMPT_VERSION,
+    SCORE_PROMPT_VERSIONS,
 )
 from work_management_ai.agents.risk.contracts import RiskInvestigationOutput
 from work_management_ai.agents.work_intelligence.contracts import (
@@ -770,7 +770,7 @@ class WorkEvidenceProjection:
         return cls(
             grounded=version in GROUNDED_PROMPT_VERSIONS,
             assignment_counts=version in FOCUSED_PROMPT_VERSIONS,
-            count_bypasses=version == SCORE_PROMPT_VERSION,
+            count_bypasses=version in SCORE_PROMPT_VERSIONS,
             blocker_impact=version in CONCISE_PROMPT_VERSIONS,
         )
 

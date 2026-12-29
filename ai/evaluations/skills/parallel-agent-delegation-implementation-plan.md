@@ -92,12 +92,14 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 
 ### T4 · Bật cho Work rồi mở rộng sang Risk
 
-- [ ] Chỉ khi T1–T3 đạt, cho Orchestrator biết tổ hợp và giới hạn đang khả dụng theo scope và ngân sách. Cập nhật prompt đã gắn phiên bản và test payload model. Không dựa vào `parallel_tool_calls` để thực thi chính sách vì [OpenRouter adapter](../../src/work_management_ai/model_gateway/openrouter.py) bỏ cờ này. Không thay recovery HTTP 400 trong cùng thí nghiệm.
-- [ ] Mở thử nghiệm hai Work trên hai dự án. Theo dõi tỷ lệ model chọn đúng nhóm và số nhánh thừa. Test cờ tắt, phiên bản cũ và model vẫn gửi nhiều lệnh khi bị tắt.
-- [ ] Trước khi bật Risk, xác minh [risk_tools.py](../../../backend/app/modules/assistant/adapters/risk_tools.py), bước bổ sung planning review, read scope và khả năng đối soát run đang chạy. Bổ sung test crash/replay cho đúng phiên bản Risk trước khi mở `supports_inline_goal_recovery`. Không chỉ thêm Risk vào danh sách.
-- [ ] Mở lần lượt Risk + Risk trên hai task và Work + Risk ở hai phạm vi độc lập. Với Work → Risk, chỉ mở nhóm sau khi Work đã hoàn tất nếu có nhiều task độc lập. Reporting, Planning, Assignment, draft và job có thể chờ cần đánh giá riêng.
+- [x] Chỉ khi T1–T3 đạt, cho Orchestrator biết tổ hợp và giới hạn đang khả dụng theo scope và ngân sách. Cập nhật prompt đã gắn phiên bản và test payload model. Không dựa vào `parallel_tool_calls` để thực thi chính sách vì [OpenRouter adapter](../../src/work_management_ai/model_gateway/openrouter.py) bỏ cờ này. Không thay recovery HTTP 400 trong cùng thí nghiệm.
+- [x] Mở thử nghiệm hai Work trên hai dự án. Theo dõi tỷ lệ model chọn đúng nhóm và số nhánh thừa. Test cờ tắt, phiên bản cũ và model vẫn gửi nhiều lệnh khi bị tắt.
+- [x] Trước khi bật Risk, xác minh [risk_tools.py](../../../backend/app/modules/assistant/adapters/risk_tools.py), bước bổ sung planning review, read scope và khả năng đối soát run đang chạy. Bổ sung test crash/replay cho đúng phiên bản Risk trước khi mở `supports_inline_goal_recovery`. Không chỉ thêm Risk vào danh sách.
+- [x] Mở lần lượt Risk + Risk trên hai task và Work + Risk ở hai phạm vi độc lập. Với Work → Risk, chỉ mở nhóm sau khi Work đã hoàn tất nếu có nhiều task độc lập. Reporting, Planning, Assignment, draft và job có thể chờ cần đánh giá riêng.
 
 **Hoàn thành khi** mỗi tổ hợp đạt điều kiện phát hành riêng. Nếu Risk chưa đạt, vẫn có thể giữ thử nghiệm Work độc lập.
+
+**Kết quả ngày 29/12** — [Báo cáo T4](parallel-agent-t4.md) ghi lại thử nghiệm trên PostgreSQL và đánh giá định tuyến độc lập bằng Antigravity CLI. Đã triển khai ba mức thử nghiệm. Chưa đủ bằng chứng để phát hành mặc định.
 
 ## Kiểm thử và phát hành
 

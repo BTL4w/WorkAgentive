@@ -458,7 +458,9 @@ class CandidateSpecialists:
         preview = _AutomationPreview(actor, root_id, self.automation)
         return CandidateBackends(
             {
-                "delegate_agent@2": BackendDelegationTool(actor=actor, adapter=delegate),
+                "delegate_agent@2": BackendDelegationTool(
+                    actor=actor, adapter=delegate, risk_tools=self.risk
+                ),
                 "automation.preview@1": ApplicationToolBackend(
                     actor=actor,
                     execute=preview.execute,

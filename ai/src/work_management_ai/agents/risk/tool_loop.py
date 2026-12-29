@@ -163,6 +163,11 @@ class RiskInvestigation:
                     ):
                         raise SpecialistLoopStop(_CONTEXT_CHANGED)
                     self.observe(snapshot, (snapshot.task_id,))
+                binding = current_candidate_budget()
+                if self.handoff.locked_task and binding and binding.resumed_interval:
+                    # A lost worker may already have spent the provider attempt. Use the
+                    # existing grounded fallback after reading and verifying the target.
+                    return await self.fallback("RISK_MODEL_UNAVAILABLE")
                 if gateway is None or not self.steps:
                     return await self.fallback("RISK_MODEL_UNAVAILABLE")
                 return await SpecialistToolLoop(
@@ -211,6 +216,7 @@ class RiskInvestigation:
             result = await self.tools.execute(
                 ToolExecutionRequest(
                     agent_run_id=self.run_id,
+                    locked_task=self.handoff.locked_task,
                     tool_id="risk.read",
                     tool_version="1.0.0",
                     call_id=call_id,
@@ -230,7 +236,7 @@ class RiskInvestigation:
             self.root = snapshot
         self.contexts[snapshot.task_id] = snapshot
         self.paths[snapshot.task_id] = path
-        if len(path) < 4:
+        if self.handoff.locked_task is None and len(path) < 4:
             for task, version in predecessor_versions(snapshot).items():
                 if task not in self.contexts:
                     self.frontier.setdefault(task, ((*path, task), version))

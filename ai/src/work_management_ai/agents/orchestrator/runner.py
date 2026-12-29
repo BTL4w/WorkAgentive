@@ -23,9 +23,10 @@ from work_management_ai.agents.orchestrator.evaluators.tool_loop import (
 from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
     FOCUSED_PROMPT_VERSIONS,
     INVESTIGATION_VERSIONS,
+    PAIR_VERSIONS,
     PROMPT_VERSION,
     REVIEW_PROMPT_VERSIONS,
-    SCORE_PROMPT_VERSION,
+    SCORE_PROMPT_VERSIONS,
     WORK_PROJECTION_VERSIONS,
     build_conversation_prompt,
     specialist_overview,
@@ -97,7 +98,12 @@ from work_management_ai.runtime.delegation import (
     can_offer_specialist,
     filtered_delegate_v2_tool_schema,
 )
-from work_management_ai.runtime.delegation_budget import GroupBudgetPort
+from work_management_ai.runtime.delegation_budget import (
+    DelegationPair,
+    GroupBudgetPort,
+    offer_pairs,
+    pair_kind,
+)
 from work_management_ai.runtime.request_budget import (
     MeasurementUnavailable,
     RequestBudget,
@@ -279,6 +285,7 @@ class _SegmentRun:
     tool_repair_items: tuple[ToolItem, ...] = ()
     compacted_call_ids: tuple[str, ...] = ()
     parallel_reads: tuple[str, ...] = ()
+    delegation_pairs: frozenset[DelegationPair] = frozenset()
     single_decision_repair: bool = False
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
@@ -937,7 +944,7 @@ class _GraphHandlers:
             items=items,
             tools=self._run.step_tools,
             single_decision_repair=self._run.single_decision_repair and bool(self._run.step_tools),
-            parallel_tool_calls=bool(self._run.parallel_reads)
+            parallel_tool_calls=bool(self._run.parallel_reads or self._run.delegation_pairs)
             and rem.available.total_tool_calls > 1,
             response_schema=ModelFinalResponse,
             text_to_final=ModelFinalResponse.from_markdown,
@@ -1010,7 +1017,7 @@ class _GraphHandlers:
             if schema.reference == "delegate_agent@2":
                 if not all_specialists:
                     continue
-                allow_request = self._orch.prompt_version == SCORE_PROMPT_VERSION
+                allow_request = self._orch.prompt_version in SCORE_PROMPT_VERSIONS
                 try:
                     full = filtered_delegate_v2_tool_schema(
                         schema,
@@ -1085,8 +1092,30 @@ class _GraphHandlers:
         self._run.checkpoint = self._run.checkpoint.model_copy(
             update={"sequence": seq, "catalog_fingerprint": admitted.fingerprint}
         )
+        self._run.delegation_pairs = frozenset()
+        if (
+            not state["repair_hint"]
+            and any(t.reference == "delegate_agent@2" for t in schemas)
+            and not any(
+                row.kind == "tool.requested"
+                and row.correlation_id
+                and row.invocation
+                and row.invocation.tool_reference == "delegate_agent@2"
+                for row in records
+            )
+        ):
+            self._run.delegation_pairs = offer_pairs(
+                self._orch.pipeline.parallel_pairs.intersection(
+                    PAIR_VERSIONS.get(self._orch.prompt_version, frozenset())
+                ),
+                {agent for agent, _ in specialists},
+                self._run.observed_evidence,
+                available,
+                self._orch.limits.segment_seconds,
+            )
         prompt = partial(
             build_conversation_prompt,
+            delegation_pairs=self._run.delegation_pairs,
             skills=skill_catalog,
             specialist_agents=specialists,
             tools_available=bool(schemas),
@@ -1280,7 +1309,7 @@ class _GraphHandlers:
                 ),
             )
             if projected.pending_group:
-                if not self._orch.pipeline.parallel_work or resumed:
+                if not self._orch.pipeline.recovery_pairs or resumed:
                     raise PendingDelegationGroup("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
                 calls = projected.pending_group
             try:
@@ -1742,7 +1771,7 @@ class _GraphHandlers:
                     and any(t.reference == "delegate_agent@2" for t in self._run.step_tools)
                 ):
                     try:
-                        await self._orch.pipeline.preflight_delegations(
+                        handoffs = await self._orch.pipeline.preflight_delegations(
                             self._run.scope,
                             calls,
                             admitted=self._run.admitted,
@@ -1751,7 +1780,7 @@ class _GraphHandlers:
                     except ToolPolicyError:
                         pass
                     else:
-                        eligible = self._orch.pipeline.parallel_work
+                        eligible = pair_kind(handoffs) in self._run.delegation_pairs
                 if not eligible and (
                     delegations or any(call.name not in self._run.parallel_reads for call in calls)
                 ):
@@ -2086,7 +2115,7 @@ class _GraphHandlers:
                         candidate,
                         self._run.step_items,
                         score_refs=self._run.history_evidence
-                        if self._orch.prompt_version == SCORE_PROMPT_VERSION
+                        if self._orch.prompt_version in SCORE_PROMPT_VERSIONS
                         else (),
                         locale=self._run.value.locale,
                     )
@@ -2099,10 +2128,11 @@ class _GraphHandlers:
                 self._run.review = review
                 self._run.step_tools = ()
                 self._run.parallel_reads = ()
+                self._run.delegation_pairs = frozenset()
                 self._run.step_items = review.items(
                     self._run.value.message,
                     focused=self._orch.prompt_version in FOCUSED_PROMPT_VERSIONS,
-                    inline_dates=self._orch.prompt_version == SCORE_PROMPT_VERSION,
+                    inline_dates=self._orch.prompt_version in SCORE_PROMPT_VERSIONS,
                 )
                 # The Markdown counter profile does not cover native structured output.
                 schema_bytes = len(json.dumps(review.schema.model_json_schema()).encode())
