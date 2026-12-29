@@ -1,12 +1,17 @@
 """Validate the profiler offline, without a PostgreSQL instance or a provider."""
 
 import json
+from contextlib import ExitStack
+from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.util.concurrency import greenlet_spawn
+from sqlalchemy.util.queue import AsyncAdaptedQueue
 
-from tests.parallel_profile import PHASES, covered_ms, profile_worker
+from tests.parallel_profile import PHASES, Span, covered_ms, profile_worker, track_database
 from tests.parallel_t4 import MODES
 
 
@@ -36,12 +41,41 @@ async def test_instrumentation_is_removed_on_failure() -> None:
         engine.dispose()
 
 
-@pytest.mark.parametrize(("dataset", "count"), [("profile", 3), ("access", 2), ("t5", 20)])
+@pytest.mark.asyncio
+async def test_database_profile_tracks_only_scoped_reads_and_restores_hooks() -> None:
+    engine = create_engine("sqlite://")
+    queue = AsyncAdaptedQueue[int]()
+    queue.put_nowait(1)
+    access = ContextVar("test_access", default="")
+    spans: dict[str, list[Span]] = {}
+    original = Engine.raw_connection, AsyncAdaptedQueue[int].get
+    try:
+        with pytest.raises(RuntimeError, match="stop"), ExitStack() as stack:
+            track_database(stack, access, spans)
+            for label in ("", "assert_refs", "read_many"):
+                access.set(label)
+                with engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+            # This records a blocking request even when the queue is already populated.
+            assert await greenlet_spawn(queue.get, True, 1) == 1
+            raise RuntimeError("stop")
+        assert original == (Engine.raw_connection, AsyncAdaptedQueue[int].get)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        for name in ("cursor", "checkout", "blocking_get"):
+            assert len(spans[name]) == (1 if name == "blocking_get" else 2)
+            assert spans[f"risk_{name}"] == spans[name][-1:]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("dataset", "count"), [("profile", 3), ("access", 2), ("t5", 20), ("t6", 5)]
+)
 def test_profile_receipts(dataset: str, count: int) -> None:
     path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills"
     path = path / f"parallel-agent-{dataset}.jsonl"
-    detail = dataset == "access"
-    cases = ("work-risk",) if detail else tuple(MODES)
+    cases = {"access": ("work-risk",), "t6": ("risk-risk", "work-risk")}.get(dataset, tuple(MODES))
     trials = range(1, count + 1)
     grid = {
         (case, trial, enabled) for case in cases for trial in trials for enabled in (True, False)
@@ -56,10 +90,22 @@ def test_profile_receipts(dataset: str, count: int) -> None:
         assert row["stop"] == "ANSWERED" and row["repairs"] == row["retries"] == 0
         p = row["profile"]
         assert 0 < p["access_sql"] <= p["sql"]
-        if detail:
+        if dataset in ("access", "t6"):
             assert sum(p["sql_by_access_method"].values()) == p["access_sql"]
-            for label in ("read_project", "get_task", "read_many", "read"):
+            tasks = "get_task" if dataset == "access" else "get_tasks"
+            for label in ("read_project", tasks, "read_many", "read"):
                 assert 0 < p["ms"][label] <= p["ms"]["assert_refs"]
+        if dataset == "t6":
+            assert p["calls"]["cursor"] == p["access_sql"]
+            assert p["calls"]["risk_cursor"] == p["sql_by_access_method"]["read_many"]
+            assert p["calls"]["risk_checkout"] == p["calls"]["read_many"]
+            assert p["calls"]["blocking_get"] == 0
+            for name in ("cursor", "checkout"):
+                assert 0 < p["ms"][f"risk_{name}"] <= p["ms"][name] <= p["ms"]["assert_refs"]
+                assert p["ms"][f"risk_{name}"] <= p["ms"]["read_many"]
+            waits = row["lock_waits_ms"]
+            assert bool(waits["assistant_jobs"]) == enabled
+            assert all(ms > 0 for group in waits.values() for ms in group)
         assert p["calls"]["generate_step"] == len(row["models"])
         assert 0 < p["ms"]["assert_refs"] <= row["worker_ms"]
         assert 0 < p["specialist_ms"] <= p["ms"]["execute_tool"]

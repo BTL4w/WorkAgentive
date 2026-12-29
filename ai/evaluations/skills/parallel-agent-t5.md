@@ -65,3 +65,5 @@ Kiểm tra lại biên nhận đã lưu từ gốc repo, không cần PostgreSQL
 (cd ai && .venv/bin/python -m pytest -q tests/test_parallel_t4.py)
 (cd backend && .venv/bin/python -m pytest -q tests/test_parallel_profile.py)
 ```
+
+Xem [T6 · Thời gian chờ khi Work và Risk chạy song song](parallel-agent-t6.md) để đối chiếu thời gian lấy kết nối, chờ khóa và thực thi SQL.

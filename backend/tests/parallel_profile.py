@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.util.queue import AsyncAdaptedQueue
 
 from app.modules.assistant.adapters.candidate_access import CandidateAccess
 from app.modules.assistant.adapters.skill_policy import PostgreSQLSkillPolicy
@@ -31,6 +32,56 @@ def covered_ms(spans: list[Span]) -> float:
         total += max(0.0, finish - max(start, end))
         end = max(end, finish)
     return round(total * 1000, 2)
+
+
+def track_database(stack: ExitStack, access: ContextVar[str], spans: dict[str, list[Span]]) -> None:
+    """Measure checkout, blocking pool requests and cursor time inside assert_refs."""
+    starts: dict[int, float] = {}
+    raw_connection = Engine.raw_connection
+    get = AsyncAdaptedQueue[Any].get
+
+    def record(label: str, start: float) -> None:
+        span = (start, perf_counter())
+        spans[label].append(span)
+        if access.get() == "read_many":
+            spans[f"risk_{label}"].append(span)
+
+    def checkout(engine: Engine) -> Any:
+        if not access.get():
+            return raw_connection(engine)
+        start = perf_counter()
+        try:
+            return raw_connection(engine)
+        finally:
+            record("checkout", start)
+
+    def acquire(
+        queue: AsyncAdaptedQueue[Any], block: bool = True, timeout: float | None = None
+    ) -> Any:
+        if not block or not access.get():
+            return get(queue, block, timeout)
+        start = perf_counter()
+        try:
+            return get(queue, block, timeout)
+        finally:
+            record("blocking_get", start)
+
+    def before(conn: Any, cursor: Any, *args: Any) -> None:
+        if access.get():
+            starts[id(cursor)] = perf_counter()
+
+    def after(conn: Any, cursor: Any, *args: Any) -> None:
+        if (start := starts.pop(id(cursor), None)) is not None:
+            record("cursor", start)
+
+    for label in ("checkout", "blocking_get", "cursor"):
+        spans[label] = []
+        spans[f"risk_{label}"] = []
+    stack.enter_context(patch.object(Engine, "raw_connection", checkout))
+    stack.enter_context(patch.object(AsyncAdaptedQueue, "get", acquire))
+    for name, listener in (("before_cursor_execute", before), ("after_cursor_execute", after)):
+        event.listen(Engine, name, listener)
+        stack.callback(event.remove, Engine, name, listener)
 
 
 @contextmanager
@@ -69,6 +120,7 @@ def profile_worker(script: type[Any], *, detail: bool = False) -> Generator[dict
             instrument(runner._GraphHandlers, phase)  # pyright: ignore[reportPrivateUsage]
         instrument(CandidateAccess, "assert_refs")
         if detail:
+            track_database(stack, access, spans)
             instrument(CandidateAccess, "revalidate")
             instrument(ContextReadService, "read_project", within_access=True)
             instrument(ContextReadService, "read_project_overviews", within_access=True)

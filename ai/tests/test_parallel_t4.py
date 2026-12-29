@@ -121,7 +121,7 @@ def test_replay_standalone_decisions() -> None:
     assert not grid
 
 
-@pytest.mark.parametrize("stage", ["t4", "t5"])
+@pytest.mark.parametrize("stage", ["t4", "t5", "t6"])
 def test_worker_receipts(stage: str) -> None:
     path = Path(__file__).resolve().parents[1] / f"evaluations/skills/parallel-agent-{stage}.jsonl"
     expected = {
@@ -130,11 +130,13 @@ def test_worker_receipts(stage: str) -> None:
         "work-risk": (MIXED_PAIR_VERSION, ["WA", "WB", "R1"], 8, 9),
         "dependent": (MIXED_PAIR_VERSION, ["WA", "R1"], 6, 6),
     }
+    cases = ("risk-risk", "work-risk") if stage == "t6" else tuple(expected)
+    trials = 5 if stage == "t6" else 20
     grid = {
         (case, enabled, trial)
-        for case in expected
+        for case in cases
         for enabled in (False, True)
-        for trial in range(1, 21)
+        for trial in range(1, trials + 1)
     }
     seen: set[str] = set()
     for raw in path.read_text(encoding="utf-8").splitlines():
