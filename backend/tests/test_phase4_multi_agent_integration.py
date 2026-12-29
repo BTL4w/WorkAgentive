@@ -398,6 +398,7 @@ async def test_verified_risk_routes_through_hub_to_planning_proposal_only(
 
     plan: dict[str, object] = {
         "objectives": ["Replan risk"],
+        "planning_intent": "REVISE",
         "steps": [
             {
                 "step_id": "risk",

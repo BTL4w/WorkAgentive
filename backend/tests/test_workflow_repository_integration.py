@@ -61,8 +61,9 @@ def make_actor(
 @pytest.mark.asyncio
 async def test_workflow_run_and_job_atomic_creation() -> None:
     engine = create_database_engine(Settings(environment="test"))
-    org_id, user_id, member_id, project_id, run_id, job_id = (uuid4() for _ in range(6))
+    org_id, member_id, project_id, run_id, job_id = (uuid4() for _ in range(5))
     actor = make_actor(org_id, membership_id=member_id)
+    user_id = actor.user_id
 
     try:
         async with engine.connect() as connection:

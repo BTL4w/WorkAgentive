@@ -505,7 +505,7 @@ async def test_expired_ai_context_preserves_manual_proposal_paths(
     async with AsyncClient(transport=ASGITransport(app=h.app()), base_url="http://test") as client:
         created = await client.post(
             "/api/v1/ai/planning-runs",
-            json={"message": "Plan a customer conference", "locale": "en"},
+            json={"message": "Plan a customer conference starting 2026-09-01", "locale": "en"},
             headers={"Idempotency-Key": str(uuid4())},
         )
         assert created.status_code == 202, created.text

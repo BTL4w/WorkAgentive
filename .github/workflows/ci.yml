@@ -93,6 +93,9 @@ jobs:
         run: uv python install 3.13
 
       - name: Verify migrations and PostgreSQL integration
+        env:
+          APP_ENVIRONMENT: test
+          APP_DATABASE_URL: postgresql+psycopg://work_management:work_management@localhost:5432/work_management
         run: make migration-check
 
       - name: Stop test services

@@ -17,11 +17,21 @@ from app.modules.planning_runs.adapters.transaction import PostgreSQLPlanningRun
 from app.modules.planning_runs.domain.models import WorkflowJob, WorkflowJobStatus
 from tests.test_planning_draft_api_integration import seed
 from work_management_ai.model_gateway.mock import MockModelGateway
+from work_management_ai.prompts import progressive_planning
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="PostgreSQL opt-in"),
 ]
+
+
+def compact_content_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Keep the real user payload, schema, grounding and durable reservations.
+    # Two full content prompts alone exceed the legacy 24,000 input budget.
+    def short_instructions(_: str) -> str:
+        return "Return a typed planning decision."
+
+    monkeypatch.setattr(progressive_planning, "agent_system_prompt", short_instructions)
 
 
 @pytest.mark.asyncio
@@ -53,8 +63,7 @@ async def test_worker_pauses_for_missing_information_or_publishes_a_verified_dra
         )
         draft["brief"]["objective"]["source_refs"] = [f"brief:{run_id}"]
         if decision == "REPAIRED_INVALID":
-            # A compact repair leaves room for grounding within the unchanged
-            # durable token budget; oversized repairs must fall back safely.
+            compact_content_prompt(monkeypatch)
             draft = {
                 "brief": {"objective": draft["brief"]["objective"]},
                 "duration_days": 7,
@@ -149,7 +158,7 @@ async def test_worker_pauses_for_missing_information_or_publishes_a_verified_dra
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["revoked", "invalid"])
+@pytest.mark.parametrize("failure", ["revoked", "invalid", "budget_exhausted"])
 async def test_revocation_and_retries_never_publish_or_reset_attempts(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -198,6 +207,9 @@ async def test_revocation_and_retries_never_publish_or_reset_attempts(
             }
         )
 
+        if failure == "invalid":
+            compact_content_prompt(monkeypatch)
+
         class Gateway:
             calls = 0
 
@@ -205,7 +217,7 @@ async def test_revocation_and_retries_never_publish_or_reset_attempts(
                 self, request: StructuredModelRequest[T]
             ) -> StructuredModelResponse[T]:
                 self.calls += 1
-                if failure == "invalid":
+                if failure != "revoked":
                     raise ModelInvalidOutputError("synthetic invalid output")
                 result = await fixture.generate_structured(request)
                 if self.calls == 2:
@@ -225,13 +237,13 @@ async def test_revocation_and_retries_never_publish_or_reset_attempts(
         await execute_progressive_job(
             settings=settings, transactions=transactions, actor=actor, run=run, job=job
         )
-        if failure == "invalid":
+        if failure != "revoked":
+            expected_calls = 2 if failure == "invalid" else 1
+            assert gateway.calls == expected_calls
             await execute_progressive_job(
                 settings=settings, transactions=transactions, actor=actor, run=run, job=job
             )
-            assert (
-                gateway.calls == 2
-            )  # Retry retains the consumed attempts and output reservations.
+            assert gateway.calls == expected_calls
         async with engine.connect() as connection:
             for table in ("planning_drafts", "proposals", "projects", "tasks"):
                 assert (
