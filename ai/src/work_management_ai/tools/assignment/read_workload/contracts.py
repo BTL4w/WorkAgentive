@@ -9,6 +9,10 @@ from work_management_ai.agents.assignment.contracts import ProjectWorkloadSnapsh
 from work_management_ai.runtime.contracts import ActorReference
 
 
+class IncompleteWorkload(ValueError):
+    """A partial snapshot cannot be published or used to verify a fingerprint."""
+
+
 class ReadWorkloadInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -24,4 +28,9 @@ class ReadWorkloadApplicationPort(Protocol):
     ) -> ReadWorkloadOutput: ...
 
 
-__all__ = ["ReadWorkloadApplicationPort", "ReadWorkloadInput", "ReadWorkloadOutput"]
+__all__ = [
+    "IncompleteWorkload",
+    "ReadWorkloadApplicationPort",
+    "ReadWorkloadInput",
+    "ReadWorkloadOutput",
+]

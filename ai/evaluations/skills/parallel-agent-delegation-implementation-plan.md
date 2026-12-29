@@ -117,6 +117,12 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 - [x] Dùng cùng [bảng cặp](../../src/work_management_ai/runtime/delegation_budget.py) khi lọc phiên bản trước khi đề xuất, xác minh, giữ ngân sách và khôi phục. Adapter kiểm tra phiên bản tool khi có khóa. Vẫn xác minh quan hệ task và dự án tại backend.
 - [x] Kiểm tra phiên bản sai, khóa kép, bí danh, ngân sách thiếu và [thu hồi quyền sau khi một nhánh kết thúc](../../../backend/tests/test_parallel_t2_integration.py). Dùng PostgreSQL riêng ở migration 0065 cho T2–T4. Giữ nguyên ba kiểu cặp T4 và cấu hình mặc định.
 
+### T12 · Thử nghiệm độc lập với Retrieve và kiểm tra Assignment
+
+- [x] [Chạy đồng thời hai harness](../../tests/test_parallel_t12.py) với cùng actor, một dự án giả lập và một lượt công khai riêng. Đồng bộ tại lần đọc đầu. Kiểm tra truy vấn, cách ly tên và ID dự án, nguồn chứa chỉ dẫn giả và thu hồi nguồn. [Kiểm thử PostgreSQL](../../../backend/tests/test_retrieve_specialist_worker_integration.py) kiểm tra gián đoạn và đối soát Retrieve chạy đơn.
+- [x] Với `assignment.analyze_workload`, chỉ gọi `assignment.read_workload@1` cho ID dự án đã chọn. Đối chiếu fingerprint của kết quả và kiểm tra lại từ dữ liệu hiện hành. [Kiểm thử 101 thành viên](../../../backend/tests/test_parallel_t12_workload.py) dùng hai trang và một lần đọc tải mỗi ngày bắt đầu tuần. Thiếu trang, trùng hoặc thiếu dòng, quá 100 tuần hoặc 10.000 dòng đều trả `WORKLOAD_INCOMPLETE`, không công bố số liệu một phần.
+- [ ] Chưa nhận cặp mới trong worker. Hai lượt độc lập không chứng minh quyền gửi một phần của cùng lượt có dữ liệu riêng ra web. Cần ràng buộc chủ đề công khai đã duyệt và đối soát khoản cấp Retrieve của nhóm khi phục hồi. Assignment vẫn có thể chọn hành động ghi ở bước tiếp nhận mục tiêu. Cần ràng buộc thao tác trước khi bước đó chạy.
+
 ## Kiểm thử và phát hành
 
 | Lớp | Nơi đặt test | Ca bắt buộc |

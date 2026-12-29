@@ -53,7 +53,10 @@ from work_management_ai.tools.assignment.manage_team.contracts import (
     ManageTeamInput,
     ManageTeamOutput,
 )
-from work_management_ai.tools.assignment.read_workload.adapter import ReadWorkloadToolAdapter
+from work_management_ai.tools.assignment.read_workload.adapter import (
+    ReadWorkloadToolAdapter,
+    workload_fingerprint,
+)
 from work_management_ai.tools.assignment.read_workload.contracts import (
     ReadWorkloadApplicationPort,
     ReadWorkloadInput,
@@ -759,17 +762,23 @@ async def test_goal_cannot_authorize_assignment_with_exact_refs_on_its_own() -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["MANAGER", "EMPLOYEE"])
+@pytest.mark.parametrize("stale", [True, False])
 async def test_goal_workload_is_read_only_and_manager_scoped(
     role: Literal["MANAGER", "EMPLOYEE"],
+    stale: bool,
 ) -> None:
     actor = _actor(role)
     project_id = uuid4()
     workload = _workload_output(actor, project_id)
     project_ref = _ref(actor, "PROJECT", project_id)
+    digest = workload_fingerprint(ReadWorkloadOutput.model_validate(workload))
+    evidence = _ref(actor, "WORKLOAD", project_id).model_copy(
+        update={"fingerprint": "0" * 64 if stale else digest}
+    )
     executor = RecordingToolExecutor(
         {
             "assignment.read_workload": ToolExecutionResult(
-                status="SUCCEEDED", typed_output=workload, evidence=(project_ref,)
+                status="SUCCEEDED", typed_output=workload, evidence=(evidence,)
             )
         }
     )
@@ -791,12 +800,17 @@ async def test_goal_workload_is_read_only_and_manager_scoped(
         assert result.interaction_outcome is InteractionOutcome.FAILED
         assert not executor.requests
         return
+    assert [req.tool_id for req in executor.requests] == ["assignment.read_workload"]
+    assert executor.requests[0].typed_input == {"project_id": str(project_id)}
+    if stale:
+        assert result.interaction_outcome is InteractionOutcome.FAILED
+        assert not result.evidence
+        return
     assert result.interaction_outcome is InteractionOutcome.RESULT_READY
-    assert result.evidence == (project_ref,)
+    assert result.evidence == (evidence,)
     assert (
         AssignmentAgentOutput.model_validate(result.typed_output).deterministic_result == workload
     )
-    assert executor.requests[0].tool_id == "assignment.read_workload"
 
 
 @pytest.mark.asyncio

@@ -72,6 +72,7 @@ from work_management_ai.runtime.skill_bundle import (
 )
 from work_management_ai.tools.assignment.assign_task.contracts import AssignTaskInput
 from work_management_ai.tools.assignment.manage_team.contracts import ManageTeamInput
+from work_management_ai.tools.assignment.read_workload.adapter import workload_fingerprint
 from work_management_ai.tools.assignment.read_workload.contracts import ReadWorkloadInput
 
 _AGENT_PACKAGE = "work_management_ai.agents.assignment"
@@ -551,6 +552,16 @@ class AssignmentAgentHarness:
             snapshot.organization_id != state["handoff"].actor.organization_id
             or snapshot.project_id != value.project_id
             or not self._snapshot_matches_action(value, snapshot)
+            or (
+                isinstance(snapshot, ProjectWorkloadSnapshot)
+                and (
+                    len(result.evidence) != 1
+                    or result.evidence[0].resource_type != "WORKLOAD"
+                    or result.evidence[0].resource_id != snapshot.project_id
+                    or not result.evidence[0].freshness_required
+                    or result.evidence[0].fingerprint != workload_fingerprint(snapshot)
+                )
+            )
             or any(ref.organization_id != snapshot.organization_id for ref in result.evidence)
         ):
             return {**self._failure("ASSIGNMENT_TOOL_OUTPUT_INVALID"), **counted}

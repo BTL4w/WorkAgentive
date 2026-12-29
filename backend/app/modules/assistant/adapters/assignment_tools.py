@@ -93,6 +93,7 @@ from work_management_ai.tools.assignment.read_workload.adapter import (
     workload_fingerprint,
 )
 from work_management_ai.tools.assignment.read_workload.contracts import (
+    IncompleteWorkload,
     ReadWorkloadApplicationPort,
     ReadWorkloadInput,
 )
@@ -371,35 +372,62 @@ class AssignmentApplicationService:
         self, *, actor: ActorReference, value: ReadWorkloadInput
     ) -> ProjectWorkloadSnapshot:
         current = await self._actor(actor)
+        if current.role not in {MembershipRole.ADMIN, MembershipRole.MANAGER}:
+            raise MemberForbiddenError
         weeks = await self._planning.list_project_weeks(
             actor=current, project_id=value.project_id, page=1, page_size=100
         )
-        members = await self._members.list_members(
-            actor=current, query=None, role=None, is_active=True, page=1, page_size=100
-        )
+        # Preserve the previous upper bounds on weeks and snapshot rows, never
+        # silently fingerprint a first page as the whole project.
+        if weeks.total != len(weeks.items) or weeks.total > 100:
+            raise IncompleteWorkload
+        by_id: dict[UUID, ProjectWeek] = {}
+        for week in weeks.items:
+            if (
+                not isinstance(week, ProjectWeek)
+                or week.organization_id != current.organization_id
+                or week.project_id != value.project_id
+                or week.id in by_id
+            ):
+                raise IncompleteWorkload
+            by_id[week.id] = week
+
         workloads: list[WorkloadSnapshot] = []
-        for raw_week in weeks.items:
-            if not isinstance(raw_week, ProjectWeek):
-                continue
-            week = raw_week
-            for member in members.items:
-                values = await self._people_capacity.list_weekly_workload(
-                    actor=current,
-                    week_start=week.start_date,
-                    membership_id=member.membership_id,
+        if by_id:
+            members = await self._members.list_members(
+                actor=current, query=None, role=None, is_active=True, page=1, page_size=100
+            )
+            if members.total * len(by_id) > 10_000:
+                raise IncompleteWorkload
+            active = {member.membership_id for member in members.items if member.is_active}
+            for page in range(2, (members.total + 99) // 100 + 1):
+                more = await self._members.list_members(
+                    actor=current, query=None, role=None, is_active=True, page=page, page_size=100
                 )
+                if more.total != members.total or more.page != page:
+                    raise IncompleteWorkload
+                active.update(member.membership_id for member in more.items if member.is_active)
+            if not active or len(active) != members.total:
+                raise IncompleteWorkload
+            # The capacity service resolves all active members for a manager in
+            # one read per date. Only retain weeks of the selected project.
+            for start in sorted({week.start_date for week in by_id.values()}):
+                values = await self._people_capacity.list_weekly_workload(
+                    actor=current, week_start=start, membership_id=None
+                )
+                seen = {key: set[UUID]() for key, week in by_id.items() if week.start_date == start}
                 for item in values:
-                    if item.project_week_id == week.id:
-                        workloads.append(
-                            WorkloadSnapshot(
-                                membership_id=item.membership_id,
-                                project_week_id=item.project_week_id,
-                                effective_capacity_hours=item.effective_capacity_hours,
-                                allocated_effort_hours=item.allocated_effort_hours,
-                                residual_capacity_hours=item.residual_capacity_hours,
-                                workload_ratio=item.workload_ratio,
-                            )
-                        )
+                    if item.project_week_id not in seen:
+                        continue
+                    ids = seen[item.project_week_id]
+                    if item.membership_id not in active or item.membership_id in ids:
+                        raise IncompleteWorkload
+                    ids.add(item.membership_id)
+                    workloads.append(WorkloadSnapshot.model_validate(item, from_attributes=True))
+                if any(ids != active for ids in seen.values()):
+                    raise IncompleteWorkload
+        if (await self._actor(actor)).role != current.role:
+            raise MemberForbiddenError
         return ProjectWorkloadSnapshot(
             organization_id=current.organization_id,
             project_id=value.project_id,

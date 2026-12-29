@@ -12,6 +12,7 @@ from work_management_ai.runtime.contracts import (
     ToolExecutionResult,
 )
 from work_management_ai.tools.assignment.read_workload.contracts import (
+    IncompleteWorkload,
     ReadWorkloadApplicationPort,
     ReadWorkloadInput,
     ReadWorkloadOutput,
@@ -37,7 +38,10 @@ class ReadWorkloadToolAdapter:
             value = ReadWorkloadInput.model_validate(request.typed_input)
         except ValidationError:
             return _rejected("TOOL_INPUT_INVALID")
-        output = await self._application.read_workload(actor=request.actor, value=value)
+        try:
+            output = await self._application.read_workload(actor=request.actor, value=value)
+        except IncompleteWorkload:
+            return _rejected("WORKLOAD_INCOMPLETE")
         if (
             output.organization_id != request.actor.organization_id
             or output.project_id != value.project_id
