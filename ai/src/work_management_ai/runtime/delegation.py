@@ -52,6 +52,11 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     RiskLevel,
 )
+from work_management_ai.runtime.delegation_budget import (
+    INVESTIGATION_READS,
+    delegation_allocation_id,
+    investigation_minimum,
+)
 from work_management_ai.runtime.evidence_sets import (
     EvidenceSetError,
     RunEvidenceStore,
@@ -759,7 +764,7 @@ def _child_allocation_id(receipt_id: UUID, *, retrieve: bool = False) -> UUID:
     if retrieve:
         # The database also derives this identity when it authorizes lease takeover.
         return UUID(bytes=sha256(f"retrieve-child-budget:{receipt_id}".encode()).digest()[:16])
-    return uuid5(receipt_id, "child-budget")
+    return delegation_allocation_id(receipt_id)
 
 
 @runtime_checkable
@@ -823,7 +828,6 @@ async def _use_child_interval(
 
 
 _JOB_AGENTS = {AgentId.PLANNING, AgentId.REPORTING}
-_INVESTIGATION_READS = {AgentId.WORK_INTELLIGENCE: 1, AgentId.RISK: 2}
 
 
 def can_offer_specialist(
@@ -840,7 +844,7 @@ def can_offer_specialist(
         or available.active_seconds < segments * segment_seconds
     ):
         return False
-    if agent not in _INVESTIGATION_READS:
+    if agent not in INVESTIGATION_READS:
         return True
     return _fits_investigation(
         agent, available.total_model_requests - 2, available.total_tool_calls - 1, evidence
@@ -850,13 +854,8 @@ def can_offer_specialist(
 def _fits_investigation(
     agent: AgentId, models: int, tools: int, evidence: Iterable[ContextReference]
 ) -> bool:
-    # With a pinned target Risk reads the snapshot before its first model call.
-    # Discovery considers possible targets. Dispatch checks only resolved references.
-    pinned_risk = agent is AgentId.RISK and any(
-        ref.resource_type.upper() in {"TASK", "RISK_CONTEXT"} and ref.version is not None
-        for ref in evidence
-    )
-    return models >= (1 if pinned_risk else 2) and tools >= _INVESTIGATION_READS[agent]
+    minimum_models, minimum_tools = investigation_minimum(agent, evidence)
+    return models >= minimum_models and tools >= minimum_tools
 
 
 @asynccontextmanager
@@ -882,7 +881,7 @@ async def _inline_child_budget(
         if (
             binding.reserve_final_request
             and goal is not None
-            and goal.target_agent_id in _INVESTIGATION_READS
+            and goal.target_agent_id in INVESTIGATION_READS
         ):
             # The root request and handoff are already charged. Keep the last
             # aggregate request outside the child allocation for synthesis.
@@ -940,7 +939,7 @@ async def _inline_child_budget(
         brief,
         resumable=resumable,
         allowance=allowance,
-        investigation=target in _INVESTIGATION_READS,
+        investigation=target in INVESTIGATION_READS,
     ):
         yield
 
@@ -1836,7 +1835,7 @@ class DelegationAdapterV2:
             handoff.brief,
             balance=balance,
             resumable=True,
-            investigation=handoff.target_agent_id in _INVESTIGATION_READS,
+            investigation=handoff.target_agent_id in INVESTIGATION_READS,
         ):
             return await runner.run(handoff)
 

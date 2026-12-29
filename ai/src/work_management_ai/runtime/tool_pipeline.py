@@ -22,6 +22,12 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     RiskLevel,
 )
+from work_management_ai.runtime.delegation_budget import (
+    DelegationBranch,
+    GroupBudgetPort,
+    GroupGrant,
+    delegation_allocation_id,
+)
 from work_management_ai.runtime.run_budget import (
     BudgetError,
     BudgetReceipt,
@@ -29,6 +35,7 @@ from work_management_ai.runtime.run_budget import (
     current_candidate_budget,
 )
 from work_management_ai.runtime.session_history import (
+    DelegationPosition,
     ToolArgumentsPayload,
     ToolBatchPosition,
     ToolResultPayload,
@@ -334,7 +341,6 @@ class ToolPipeline:
         allocation_id: UUID,
         *,
         batch: ToolBatchPosition | None = None,
-        group: bool = False,
     ) -> tuple[
         PreparedTool, BaseModel, ToolArgumentsPayload, InvocationDescriptor, ToolInvocationContext
     ]:
@@ -345,7 +351,7 @@ class ToolPipeline:
         prepared = PreparedTool.model_validate(
             await self.policy.pre_execute(scope, tool, arguments)
         )
-        if (batch is not None or group) and prepared.decision == "NEEDS_INPUT":
+        if batch is not None and prepared.decision == "NEEDS_INPUT":
             raise ToolPolicyError("TOOL_BATCH_REQUIRES_INPUT", stop_segment=True)
         if any(ref.organization_id != scope.organization_id for ref in prepared.resource_versions):
             raise ToolPolicyError("TENANT_MISMATCH", stop_segment=True)
@@ -394,6 +400,53 @@ class ToolPipeline:
         lease: RunLease,
     ) -> tuple[AgentHandoffV2, ...]:
         """Check a fresh group without reservations, journal writes or dispatch authority."""
+        branches = await self._prepare_group(
+            scope, calls, admitted=admitted, lease=lease, replay=False
+        )
+        return tuple(branch.handoff for branch in branches)
+
+    async def reserve_delegations(
+        self,
+        scope: RunScope,
+        calls: tuple[ToolCall, ...],
+        *,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+        journal: SegmentJournal,
+    ) -> GroupGrant:
+        """T2 boundary. Revalidate the full pair on every attempt, including replay."""
+        binding = current_candidate_budget()
+        if (
+            binding is None
+            or not isinstance(binding.store, GroupBudgetPort)
+            or journal.scope != scope
+            or journal.store is not self.store
+        ):
+            raise ToolPolicyError("TOOL_RUNTIME_SCOPE_INVALID")
+        async with journal.lock:
+            sequence = len(await journal.refresh())
+            branches = await self._prepare_group(
+                scope, calls, admitted=admitted, lease=lease, replay=True
+            )
+            grant = await binding.store.reserve_group(
+                scope,
+                branches,
+                interval_id=binding.interval_id,
+                lease=lease,
+                expected_sequence=sequence,
+            )
+            await journal.refresh()
+            return grant
+
+    async def _prepare_group(
+        self,
+        scope: RunScope,
+        calls: tuple[ToolCall, ...],
+        *,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+        replay: bool,
+    ) -> tuple[DelegationBranch, ...]:
         binding = current_candidate_budget()
         backend = self.backends.get("delegate_agent@2")
         if (
@@ -413,26 +466,50 @@ class ToolPipeline:
             if tool.reference != "delegate_agent@2" or tool.schema.wire_name != "delegate_agent":
                 raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
             contexts: list[ToolInvocationContext] = []
-            for call in calls:
+            requests: list[tuple[InvocationDescriptor, ToolArgumentsPayload]] = []
+            group_id = uuid5(
+                scope.orchestration_run_id, payload_fingerprint([c.call_id for c in calls])
+            )
+            for index, call in enumerate(calls):
                 call = ToolCall.model_validate(call)
                 if call.name != tool.schema.wire_name or not re.fullmatch(
                     r"[A-Za-z0-9_-]{1,128}", call.call_id
                 ):
                     raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS")
                 _, arguments, body, descriptor, context = await self._prepare_invocation(
-                    scope, call, tool, lease, binding.interval_id, group=True
+                    scope,
+                    call,
+                    tool,
+                    lease,
+                    binding.interval_id,
+                    batch=ToolBatchPosition(
+                        id=group_id,
+                        index=index,
+                        delegation=DelegationPosition(
+                            allocation_id=delegation_allocation_id(
+                                self.invocation_id(scope, call.call_id)
+                            )
+                        ),
+                    ),
                 )
-                if await self.store.get_invocation(scope, descriptor.invocation_id) is not None:
+                if (
+                    not replay
+                    and await self.store.get_invocation(scope, descriptor.invocation_id) is not None
+                ):
                     # Recovery requires the full durable group, never a subset of receipts.
                     raise ToolPolicyError("INVOCATION_CONFLICT")
                 await self.policy.guard(context, tool, ())
                 self._unchanged(context, arguments, _encoded(body.arguments))
                 contexts.append(context)
+                requests.append((descriptor, body))
             handoffs = await backend.preflight_delegations(tuple(contexts))
             self._admission(admitted, "delegate_agent", tool)
             if lease.expires_at <= self._clock():
                 raise ToolPolicyError("TOOL_RUNTIME_SCOPE_INVALID")
-            return handoffs
+            return tuple(
+                DelegationBranch(descriptor, payload, handoff)
+                for (descriptor, payload), handoff in zip(requests, handoffs, strict=True)
+            )
         except (KeyError, ValueError):
             # No branch identifiers or visibility hints in the model repair.
             raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS") from None

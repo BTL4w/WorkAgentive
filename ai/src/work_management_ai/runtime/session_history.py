@@ -121,9 +121,15 @@ class MessagePayload(_Contract):
     verified_publication: dict[str, JsonValue] | None = None
 
 
+class DelegationPosition(_Contract):
+    size: Literal[2] = 2
+    allocation_id: UUID
+
+
 class ToolBatchPosition(_Contract):
     id: UUID
     index: int = Field(ge=0, lt=MAX_TOOL_CALLS_PER_STEP, strict=True)
+    delegation: DelegationPosition | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ToolArgumentsPayload(_Contract):

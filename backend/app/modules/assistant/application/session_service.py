@@ -97,7 +97,7 @@ class SessionService:
         return state
 
     @staticmethod
-    async def _payload(
+    async def payload_locked(
         repo: SessionRepository, scope: SessionScope, payload_id: UUID, *, live: bool = True
     ) -> SessionPayload:
         value = await repo.payload(scope, payload_id)
@@ -110,7 +110,7 @@ class SessionService:
         return value
 
     @staticmethod
-    async def _put(
+    async def put_locked(
         repo: SessionRepository,
         scope: SessionScope,
         body: object,
@@ -221,7 +221,7 @@ class SessionService:
             state = RuntimeState(scope, pins)
             await repo.create_state(state)
             await repo.initialize_budget(scope, limits)
-            payload = await self._put(repo, scope, body, "CHECKPOINT", None)
+            payload = await self.put_locked(repo, scope, body, "CHECKPOINT", None)
             await repo.save_state(replace(state, checkpoint_payload_id=payload.id))
 
     async def claim(
@@ -310,7 +310,7 @@ class SessionService:
     ) -> SessionPayload:
         async with self._transaction(actor, scope) as repo:
             await self.locked(repo, scope, lease)
-            return await self._put(repo, scope, body, kind, ttl_seconds)
+            return await self.put_locked(repo, scope, body, kind, ttl_seconds)
 
     async def payload(
         self, actor: AuthenticatedActor, scope: SessionScope, payload_id: UUID, *, live: bool = True
@@ -331,7 +331,7 @@ class SessionService:
                         and fingerprint(cached.body) == cached.fingerprint
                     ):
                         return cached
-            value = await self._payload(repo, scope, payload_id, live=live)
+            value = await self.payload_locked(repo, scope, payload_id, live=live)
         if self._cache is not None and live and value.kind != "CHECKPOINT":
             await self._cache.put(scope, value)
         return value if live else replace(value, body=None)
@@ -352,7 +352,7 @@ class SessionService:
             state = await repo.state(scope)
             if state is None or state.checkpoint_payload_id is None:
                 return None
-            return await self._payload(repo, scope, state.checkpoint_payload_id)
+            return await self.payload_locked(repo, scope, state.checkpoint_payload_id)
 
     async def checkpoint(
         self,
@@ -382,10 +382,10 @@ class SessionService:
                 if headers[ref.id] != ref:
                     raise SessionError("PAYLOAD_REFERENCE_MISMATCH")
             if state.checkpoint_payload_id is not None and state.checkpoint_sequence == sequence:
-                current = await self._payload(repo, scope, state.checkpoint_payload_id)
+                current = await self.payload_locked(repo, scope, state.checkpoint_payload_id)
                 if current.fingerprint == fingerprint(body):
                     return
-            payload = await self._put(repo, scope, body, "CHECKPOINT", None)
+            payload = await self.put_locked(repo, scope, body, "CHECKPOINT", None)
             await repo.save_state(
                 replace(state, checkpoint_payload_id=payload.id, checkpoint_sequence=sequence)
             )
@@ -406,7 +406,7 @@ class SessionService:
         if type(expected_sequence) is not int or expected_sequence != state.sequence:
             raise SessionError("SEQUENCE_CONFLICT")
         if event.payload_id is not None:
-            payload = await SessionService._payload(repo, state.scope, event.payload_id)
+            payload = await SessionService.payload_locked(repo, state.scope, event.payload_id)
             if event.kind == "tool.requested" and (
                 payload.kind != "TOOL_ARGUMENTS"
                 or payload.fingerprint != event.arguments_fingerprint

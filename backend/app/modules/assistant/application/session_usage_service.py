@@ -7,29 +7,90 @@ A reservation alone is neither authorization nor an exactly-once effect claim.
 import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import replace
-from uuid import UUID
+from dataclasses import dataclass, replace
+from typing import cast
+from uuid import UUID, uuid5
 
 from app.modules.assistant.application.session_service import SessionService, fingerprint
 from app.modules.assistant.application.session_usage_ports import (
     UsageRepository,
     UsageTransactionFactory,
 )
-from app.modules.assistant.domain.session import SessionError, SessionLease, SessionScope
+from app.modules.assistant.domain.session import (
+    SessionError,
+    SessionEvent,
+    SessionLease,
+    SessionScope,
+)
 from app.modules.assistant.domain.session_usage import (
     BUDGET_CAPS,
+    POOL_ID,
     ChildJobKind,
+    InvestigationLimits,
     JobClaim,
     UsageDenied,
     UsageEntry,
     add,
     assistant_job_interval,
     balances,
+    investigation_allowances,
     subtract_budget,
     validate_vector,
     vector,
 )
 from app.modules.identity.domain.auth import AuthenticatedActor
+
+
+def reservation_identity(
+    kind: str,
+    allocation_id: UUID | None,
+    interval_id: UUID | None,
+    inputs: int = 0,
+    outputs: int = 0,
+    retry_of: UUID | None = None,
+    repair_of: UUID | None = None,
+) -> str:
+    return fingerprint(
+        dict(
+            kind=kind,
+            allocation_id=allocation_id,
+            interval_id=interval_id,
+            inputs=inputs,
+            outputs=outputs,
+            retry_of=retry_of,
+            repair_of=repair_of,
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GroupRequest:
+    invocation_id: UUID
+    call_id: str
+    tool_version: str
+    body: dict[str, object]
+    handoff_digest: str
+    limits: InvestigationLimits
+
+    @property
+    def allocation_id(self) -> UUID:
+        return uuid5(self.invocation_id, "child-budget")
+
+    def hold_identity(self, amount: dict[str, int]) -> str:
+        return fingerprint((self.handoff_digest, amount))
+
+    def event(self, group_id: UUID, payload_id: UUID | None) -> SessionEvent:
+        return SessionEvent(
+            uuid5(self.invocation_id, "requested"),
+            "tool.requested",
+            payload_id=payload_id,
+            invocation_id=self.invocation_id,
+            call_id=self.call_id,
+            tool_reference="delegate_agent@2",
+            tool_version=self.tool_version,
+            arguments_fingerprint=fingerprint(self.body),
+            correlation_id=group_id,
+        )
 
 
 class RunUsageService:
@@ -143,6 +204,23 @@ class RunUsageService:
             raise UsageDenied("interval_ms", limit, limit + int(-seconds * 1000), None)
         return min(seconds, 180)
 
+    @staticmethod
+    async def _group_parent(
+        repo: UsageRepository,
+        scope: SessionScope,
+        entries: tuple[UsageEntry, ...],
+        allocation_id: UUID,
+    ) -> UUID | None:
+        for charge in entries:
+            if (
+                charge.kind == "HANDOFF"
+                and uuid5(charge.operation_id, "child-budget") == allocation_id
+            ):
+                row = await repo.event(scope, uuid5(charge.operation_id, "requested"))
+                if row and row.event.correlation_id is not None:
+                    return charge.operation_id
+        return None
+
     async def reserve(
         self,
         scope: SessionScope,
@@ -157,16 +235,9 @@ class RunUsageService:
         retry_of: UUID | None,
         repair_of: UUID | None,
     ) -> tuple[bool, float]:
-        command = dict(
-            kind=kind,
-            allocation_id=allocation_id,
-            interval_id=interval_id,
-            inputs=inputs,
-            outputs=outputs,
-            retry_of=retry_of,
-            repair_of=repair_of,
+        identity = reservation_identity(
+            kind, allocation_id, interval_id, inputs, outputs, retry_of, repair_of
         )
-        identity = fingerprint(command)
         job = isinstance(lease, JobClaim)
         if job and (allocation_id is None or kind == "HANDOFF"):
             raise SessionError("BUDGET_SCOPE_MISMATCH")
@@ -201,6 +272,12 @@ class RunUsageService:
                 return True, 1
             if not job and allocation_id is not None and await repo.has_job(scope, allocation_id):
                 raise SessionError("ALLOCATION_OWNED_BY_JOB")
+            if parent is not None and kind == "INTERVAL" and allocation_id is not None:
+                owner = await self._group_parent(repo, scope, entries, allocation_id)
+                if owner is not None:
+                    if operation_id != uuid5(allocation_id, "interval"):
+                        raise SessionError("BUDGET_RESERVATION_INVALID")
+                    await self.guard_effect(repo, scope, parent, owner)
             pool = next((e for e in entries if e.kind == "POOL"), None)
             if pool is None:
                 raise SessionError("BUDGET_NOT_INITIALIZED")
@@ -289,6 +366,182 @@ class RunUsageService:
                 seconds = min(seconds, lease_seconds)
             return False, float(seconds)
 
+    async def reserve_group(
+        self,
+        scope: SessionScope,
+        lease: SessionLease,
+        interval_id: UUID,
+        group_id: UUID,
+        requests: tuple[GroupRequest, ...],
+        expected_sequence: int,
+    ) -> tuple[tuple[dict[str, int], ...], bool]:
+        """The two requested events, parent charges and child holds commit together."""
+        if len(requests) != 2 or len({r.invocation_id for r in requests}) != 2:
+            raise SessionError("INVOCATION_CONFLICT")
+        async with self.transaction(scope, lease) as repo:
+            state = await SessionService.locked(repo, scope, lease)
+            entries = await repo.usage_entries(scope)
+            await self.active(repo, entries, interval_id, None, lease)
+            if state.checkpoint_payload_id is None:
+                raise SessionError("CHECKPOINT_INVALID")
+            checkpoint = await SessionService.payload_locked(
+                repo, scope, state.checkpoint_payload_id
+            )
+            body = cast(dict[str, object], checkpoint.body)
+            pins = body.get("tool_versions")
+            if (
+                not isinstance(pins, list)
+                or body.get("pending_wait") is not None
+                or any(
+                    {
+                        "reference": "delegate_agent@2",
+                        "version": r.tool_version,
+                        "fingerprint": r.body["tool_fingerprint"],
+                    }
+                    not in pins
+                    for r in requests
+                )
+            ):
+                raise SessionError("PIN_CONFLICT")
+            old = await self._group_requests(repo, scope, group_id)
+            if old:
+                amounts: list[dict[str, int]] = []
+                for event, request in zip(old, requests, strict=True):
+                    hold = self.entry(entries, request.allocation_id)
+                    charge = self.entry(entries, request.invocation_id)
+                    if (
+                        event != request.event(group_id, event.payload_id)
+                        or event.payload_id is None
+                        or not await repo.payload_live(scope, event.payload_id)
+                        or charge.kind != "HANDOFF"
+                        or hold.kind != "ALLOCATION"
+                        or hold.fingerprint != request.hold_identity(hold.amount)
+                    ):
+                        raise SessionError("RESERVATION_CONFLICT")
+                    amounts.append(hold.amount)
+                return tuple(amounts), True
+            if body.get("pending_invocation_id") is not None:
+                raise SessionError("INVOCATION_CONFLICT")
+            if state.sequence != expected_sequence:
+                raise SessionError("SEQUENCE_CONFLICT")
+            occupied = {e.operation_id for e in entries}
+            if any(r.invocation_id in occupied or r.allocation_id in occupied for r in requests):
+                raise SessionError("RESERVATION_CONFLICT")
+            _, available = balances(entries)
+            pool = self.entry(entries, POOL_ID)
+            grants = investigation_allowances(
+                available, pool.amount, tuple(r.limits for r in requests)
+            )
+            for request, grant in zip(requests, grants, strict=True):
+                payload = await SessionService.put_locked(
+                    repo, scope, request.body, "TOOL_ARGUMENTS", None
+                )
+                recorded = await SessionService.append_locked(
+                    repo, state, request.event(group_id, payload.id), state.sequence
+                )
+                state = replace(state, sequence=recorded.sequence)
+                now = await repo.now()
+                await repo.insert_usage(
+                    scope,
+                    UsageEntry(
+                        request.invocation_id,
+                        "HANDOFF",
+                        vector(total_tool_calls=1, handoffs=1),
+                        reservation_identity("HANDOFF", None, interval_id),
+                        lease.fencing_token,
+                        now,
+                        interval_id=interval_id,
+                    ),
+                )
+                await repo.insert_usage(
+                    scope,
+                    UsageEntry(
+                        request.allocation_id,
+                        "ALLOCATION",
+                        grant,
+                        request.hold_identity(grant),
+                        lease.fencing_token,
+                        now,
+                    ),
+                )
+            await self.active(repo, entries, interval_id, None, lease)
+            return grants, False
+
+    @staticmethod
+    async def _group_requests(
+        repo: UsageRepository, scope: SessionScope, group_id: UUID
+    ) -> tuple[SessionEvent, ...]:
+        events = tuple(
+            row.event
+            for row in await repo.events(scope)
+            if row.event.kind == "tool.requested" and row.event.correlation_id == group_id
+        )
+        if events and (
+            len(events) != 2
+            or any(
+                e.invocation_id is None or e.tool_reference != "delegate_agent@2" for e in events
+            )
+        ):
+            raise SessionError("INVOCATION_CONFLICT")
+        return events
+
+    async def reconcile_group(
+        self,
+        scope: SessionScope,
+        lease: SessionLease,
+        group_id: UUID,
+    ) -> tuple[UUID, ...]:
+        """Terminal receipts release only unused capacity. Leave unknown effects outstanding."""
+        async with self.transaction(scope, lease) as repo:
+            requests = await self._group_requests(repo, scope, group_id)
+            if not requests:
+                raise SessionError("INVOCATION_CONFLICT")
+            entries = await repo.usage_entries(scope)
+            pending: list[UUID] = []
+            for event in requests:
+                operation = event.invocation_id
+                assert operation is not None
+                allocation_id = uuid5(operation, "child-budget")
+                hold = self.entry(entries, allocation_id)
+                charge = self.entry(entries, operation)
+                if (
+                    hold.kind != "ALLOCATION"
+                    or charge.kind != "HANDOFF"
+                    or await repo.has_job(scope, allocation_id)
+                ):
+                    raise SessionError("RESERVATION_CONFLICT")
+                history = await repo.events(scope, invocation_id=operation)
+                terminal = any(
+                    r.event.settlement_status in {"COMPLETED", "REJECTED", "FAILED"}
+                    for r in history
+                )
+                children = [e for e in entries if e.allocation_id == allocation_id and not e.closed]
+                if not terminal or any(e.kind != "INTERVAL" for e in children):
+                    pending.append(operation)
+                    continue
+                for child in children:
+                    await self._settle_locked(
+                        repo,
+                        scope,
+                        lease,
+                        child.operation_id,
+                        reservation_identity("INTERVAL", allocation_id, None),
+                        None,
+                        allocation_id,
+                    )
+                if not hold.closed:
+                    await repo.close_allocation(scope, allocation_id)
+                await self._settle_locked(
+                    repo,
+                    scope,
+                    lease,
+                    operation,
+                    reservation_identity("HANDOFF", None, charge.interval_id),
+                    None,
+                    None,
+                )
+            return tuple(pending)
+
     async def allocate(
         self,
         scope: SessionScope,
@@ -333,6 +586,8 @@ class RunUsageService:
                 raise SessionError("ALLOCATION_INVALID")
             if allocation.closed:
                 return
+            if await self._group_parent(repo, scope, entries, allocation_id) is not None:
+                raise SessionError("GROUP_RECONCILIATION_REQUIRED")
             if any(e.allocation_id == allocation_id and not e.closed for e in entries):
                 raise SessionError("CHILD_OPERATIONS_PENDING")
             await repo.close_allocation(scope, allocation_id)

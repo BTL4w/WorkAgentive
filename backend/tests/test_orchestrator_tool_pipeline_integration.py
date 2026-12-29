@@ -631,7 +631,15 @@ async def test_original_arguments_expiry_between_dispatch_and_effect_blocks_writ
         ) -> BackendToolResult:
             receipt = await recorder.get_invocation(scope, context.invocation_id)
             assert receipt is not None
-            await asyncio.sleep(2.05)  # actual TTL; immutable source metadata remains untouched
+            # The effect guard uses the database clock, which can move independently
+            # of asyncio's monotonic clock. Wait for the actual, immutable expiry.
+            async with asyncio.timeout(12), engine.connect() as conn:
+                while True:
+                    now = await conn.scalar(text("SELECT clock_timestamp()"))
+                    remaining = (receipt.arguments_ref.expires_at - now).total_seconds()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(remaining)
             expired.set()
             return await original.execute(context, arguments)
 

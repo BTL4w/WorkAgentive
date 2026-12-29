@@ -12,17 +12,28 @@ from app.modules.assistant.adapters.session_usage_repository import (
 )
 from app.modules.assistant.adapters.tool_loop_recorder import session_lease, session_scope
 from app.modules.assistant.application.session_service import fingerprint
-from app.modules.assistant.application.session_usage_service import RunUsageService
+from app.modules.assistant.application.session_usage_service import (
+    GroupRequest,
+    RunUsageService,
+    reservation_identity,
+)
 from app.modules.assistant.domain.session import SessionError, SessionLease
 from app.modules.assistant.domain.session_usage import (
     DIMENSIONS,
+    InvestigationLimits,
     JobClaim,
     UsageDenied,
     assistant_job_interval,
 )
 from app.modules.identity.domain.auth import AuthenticatedActor
 from work_management_ai.model_gateway.contracts import ModelUsage
-from work_management_ai.runtime.contracts import BudgetStop
+from work_management_ai.runtime.contracts import AgentHandoffV2, BudgetStop
+from work_management_ai.runtime.delegation_budget import (
+    DelegationBranch,
+    GroupGrant,
+    delegation_allocation_id,
+    investigation_minimum,
+)
 from work_management_ai.runtime.run_budget import (
     BudgetError,
     BudgetReceipt,
@@ -33,6 +44,8 @@ from work_management_ai.runtime.run_budget import (
     UsageReservation,
 )
 from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopUsage
+from work_management_ai.runtime.tool_pipeline import ToolPipeline
+from work_management_ai.tools.delegation.contracts import DelegateAgentInputV2
 
 
 def _vector(usage: ToolLoopUsage) -> dict[str, int]:
@@ -212,6 +225,110 @@ class PostgreSQLRunBudget:
             repair_of=reservation.repair_of,
         )
 
+    async def reserve_group(
+        self,
+        scope: RunScope,
+        branches: tuple[DelegationBranch, ...],
+        *,
+        interval_id: UUID,
+        lease: RunLease,
+        expected_sequence: int,
+    ) -> GroupGrant:
+        calls = [b.descriptor.call_id for b in branches]
+        if len(calls) != 2 or len(set(calls)) != 2:
+            raise SessionError("INVOCATION_CONFLICT")
+        group_id = uuid5(scope.orchestration_run_id, fingerprint(calls))
+        requests: list[GroupRequest] = []
+        projects: set[UUID] = set()
+        for index, branch in enumerate(branches):
+            desc, payload = branch.descriptor, branch.payload
+            goal = AgentHandoffV2.model_validate(branch.handoff)
+            project = goal.locked_project
+            args = DelegateAgentInputV2.model_validate(payload.arguments)
+            body = payload.model_dump(mode="json")
+            batch = payload.batch
+            if (
+                project is None
+                or project.resource_id in projects
+                or args.context_ref_ids != (project.reference_id,)
+                or args.agent_id != goal.target_agent_id
+                or args.evidence_set_ref is not None
+                or goal.orchestration_run_id != scope.orchestration_run_id
+                or goal.source_turn_ref != scope.turn_id
+                or goal.actor.organization_id != scope.organization_id
+                or goal.actor.membership_id != scope.membership_id
+                or desc.invocation_id != ToolPipeline.invocation_id(scope, desc.call_id)
+                or desc.tool_reference != "delegate_agent@2"
+                or goal.step_id != f"delegate:{desc.invocation_id}"
+                or desc.arguments_fingerprint != fingerprint(body)
+                or not payload.policy_version
+                or not payload.tool_fingerprint
+                or batch is None
+                or batch.id != group_id
+                or batch.index != index
+                or batch.delegation is None
+                or batch.delegation.size != len(calls)
+                or batch.delegation.allocation_id != delegation_allocation_id(desc.invocation_id)
+            ):
+                raise SessionError("INVOCATION_CONFLICT")
+            projects.add(project.resource_id)
+            budget = goal.budget
+            # The ledger tracks token usage as telemetry. Work enforces the pinned
+            # pooled token ceiling and individual request limits inside its loop.
+            if (
+                not budget.max_total_tokens
+                or not budget.max_input_tokens
+                or not budget.max_output_tokens
+            ):
+                raise BudgetError("BUDGET_EXHAUSTED")
+            minimum = investigation_minimum(goal.target_agent_id, goal.context_references)
+            requests.append(
+                GroupRequest(
+                    desc.invocation_id,
+                    desc.call_id,
+                    desc.tool_version,
+                    body,
+                    fingerprint(goal.model_dump(mode="json")),
+                    InvestigationLimits(
+                        *minimum,
+                        min(budget.max_model_attempts, budget.max_iterations),
+                        budget.max_tool_calls,
+                    ),
+                )
+            )
+        try:
+            amounts, replayed = await self.service.reserve_group(
+                session_scope(scope),
+                session_lease(lease),
+                interval_id,
+                group_id,
+                tuple(requests),
+                expected_sequence,
+            )
+        except SessionError as error:
+            if str(error) not in {"BUDGET_EXHAUSTED", "ACTIVE_INTERVAL_EXPIRED"}:
+                raise
+            raise LedgerBudgetExhausted(str(error)) from None
+        return GroupGrant(
+            group_id,
+            tuple(
+                ChildAllocation(allocation_id=r.allocation_id, allowance=_usage(amount))
+                for r, amount in zip(requests, amounts, strict=True)
+            ),
+            replayed,
+        )
+
+    async def reconcile_group(
+        self,
+        scope: RunScope,
+        group_id: UUID,
+        *,
+        lease: RunLease,
+    ) -> tuple[UUID, ...]:
+        return await self.service.reconcile_group(
+            session_scope(scope), session_lease(lease), group_id
+        )
+
     async def allocate_child(
         self, scope: RunScope, allocation: ChildAllocation, *, lease: RunLease
     ) -> ChildAllocation:
@@ -291,16 +408,14 @@ class PostgreSQLRunBudget:
 
     @staticmethod
     def _reservation_fingerprint(request: UsageReservation) -> str:
-        return fingerprint(
-            dict(
-                kind=request.kind,
-                allocation_id=request.allocation_id,
-                interval_id=request.interval_id,
-                inputs=request.input_tokens,
-                outputs=request.output_tokens,
-                retry_of=request.retry_of,
-                repair_of=request.repair_of,
-            )
+        return reservation_identity(
+            request.kind,
+            request.allocation_id,
+            request.interval_id,
+            request.input_tokens,
+            request.output_tokens,
+            request.retry_of,
+            request.repair_of,
         )
 
     async def settle_failed_projection(

@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0 và T1, chưa bật chạy song song
+29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0–T2, chưa bật chạy song song
 
-Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T2 và T3. H29 nằm cuối kế hoạch, sau T4.
+Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T3. H29 nằm cuối kế hoạch, sau T4.
 
 ## Quyết định và phạm vi
 
@@ -60,12 +60,20 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 ### T2 · Cấp ngân sách và ghi nhận nhóm bền vững
 
-- [ ] Dùng [RunBudgetPort](../../src/work_management_ai/runtime/run_budget.py), giới hạn manifest và mức tối thiểu từ `_fits_investigation`. Trừ chi phí cha, số handoff, tool, segment, thời gian và giữ lại lượt tổng hợp cùng phần sửa lỗi theo chính sách. Kiểm tra trần token từng agent và giới hạn toàn run đang áp dụng. Không cấp toàn bộ số dư cho từng nhánh.
-- [ ] Tính mức tối thiểu từng nhánh trước rồi chia phần dư theo thứ tự ổn định tới trần từng agent. Cấp cả nhóm một lần dưới khóa ledger và lease PostgreSQL, dùng lại khóa allocation từ receipt. Không giữ giao dịch trong lúc gọi model. Nếu thiếu ngân sách hoặc mất lease, không có nhánh nào được khởi chạy.
-- [ ] Trước dispatch, lưu danh sách đầy đủ gồm ID nhóm, số phần tử, thứ tự, call ID, invocation ID, fingerprint tham số, phiên bản chính sách và allocation ID trong nhật ký có scope. Đối chiếu với `ToolBatchPosition`, checkpoint và payload hiện có. Chỉ thêm trường lưu bền nếu dữ liệu hiện tại không đủ khôi phục nhóm chưa chạy hết. Bảo đảm có thể đối soát khi tiến trình dừng giữa ghi nhóm và cấp ngân sách.
-- [ ] Mỗi nhánh sử dụng phần đã cấp đúng một lần. Khi hoàn tất, lỗi hoặc hủy, quyết toán theo thực dùng và hoàn phần dư. Nếu kết quả chưa rõ, đối soát receipt trước khi đóng hay chạy lại.
+- [x] Dùng [RunBudgetPort](../../src/work_management_ai/runtime/run_budget.py), giới hạn manifest và mức tối thiểu từ `_fits_investigation`. Trừ chi phí cha, số handoff, tool, segment, thời gian và giữ lại lượt tổng hợp cùng phần sửa lỗi theo chính sách. Kiểm tra trần token từng agent và giới hạn toàn run đang áp dụng. Không cấp toàn bộ số dư cho từng nhánh.
+- [x] Tính mức tối thiểu từng nhánh trước rồi chia phần dư theo thứ tự ổn định tới trần từng agent. Cấp cả nhóm một lần dưới khóa ledger và lease PostgreSQL, dùng lại khóa allocation từ receipt. Không giữ giao dịch trong lúc gọi model. Nếu thiếu ngân sách hoặc mất lease, không có nhánh nào được khởi chạy.
+- [x] Trước dispatch, lưu danh sách đầy đủ gồm ID nhóm, số phần tử, thứ tự, call ID, invocation ID, fingerprint tham số, phiên bản chính sách và allocation ID trong nhật ký có scope. Đối chiếu với `ToolBatchPosition`, checkpoint và payload hiện có. Chỉ thêm trường lưu bền nếu dữ liệu hiện tại không đủ khôi phục nhóm chưa chạy hết. Bảo đảm có thể đối soát khi tiến trình dừng giữa ghi nhóm và cấp ngân sách.
+- [x] Mỗi nhánh sử dụng phần đã cấp đúng một lần. Khi hoàn tất, lỗi hoặc hủy, quyết toán theo thực dùng và hoàn phần dư. Nếu kết quả chưa rõ, đối soát receipt trước khi đóng hay chạy lại.
 
 **Hoàn thành khi** test PostgreSQL với hai worker cạnh tranh, thiếu đúng một đơn vị, mất lease và crash giữa các bước chứng minh không cấp trùng, không vượt trần, không bỏ quên allocation.
+
+**Kết quả ngày 29/12** — [Pipeline](../../src/work_management_ai/runtime/tool_pipeline.py) xác minh lại cả cặp Work trong `reserve_delegations` trước khi gọi [cổng ngân sách nhóm](../../src/work_management_ai/runtime/delegation_budget.py). [Dịch vụ sử dụng ngân sách](../../../backend/app/modules/assistant/application/session_usage_service.py) kiểm tra lease, khoảng thời gian đang hoạt động và phiên bản tool trong checkpoint. Một giao dịch ghi hai sự kiện `tool.requested`, hai khoản phí bàn giao và hai phần cấp cho nhánh. ID nhóm nằm trong `correlation_id` và `ToolBatchPosition`. Payload bổ sung số nhánh và ID cấp phát. Không cần đổi schema PostgreSQL.
+
+[Cách chia ngân sách](../../../backend/app/modules/assistant/domain/session_usage.py) giữ một lượt tổng hợp và thêm một lượt sửa lỗi nếu đủ. Mỗi Work cần tối thiểu hai lượt model, một lượt đọc và một segment. Sau khi trừ hai lần gọi tool của cha, phần dư được chia lần lượt theo thứ tự gọi tới trần của từng nhánh. Ví dụ, với 12 lượt tool còn lại, mỗi Work được tối đa 5 lượt đọc. Sổ ngân sách hiện ghi nhận token thực dùng. Work 1.7.0 vẫn áp dụng trần token của manifest trong vòng lặp.
+
+Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff rồi trả phần cấp ban đầu với `replayed=True`. Mở khoảng thời gian của nhánh cần có biên nhận `tool.started` của worker hiện tại. `reconcile_group` chỉ hoàn phần dư sau khi có trạng thái cuối và các khoản sử dụng đã rõ. Hàm trả lại ID của các nhánh còn chờ đối soát. T3 sẽ nối các bước này vào đường chạy và khôi phục của Orchestrator. T2 chưa bật thực thi nhóm.
+
+[Kiểm thử đơn vị](../../../backend/tests/test_investigation_allowances.py) kiểm tra sáu chiều ngân sách, thứ tự chia và giới hạn từng nhánh. [Kiểm thử PostgreSQL](../../../backend/tests/test_parallel_t2_integration.py) kiểm tra hai worker tranh cùng nhóm hoặc hai nhóm khác nhau, mất lease, lệch checkpoint, lỗi giữa giao dịch, tiếp quản sau commit và quyết toán theo biên nhận.
 
 ### T3 · Chạy đồng thời, tổng hợp và khôi phục
 
