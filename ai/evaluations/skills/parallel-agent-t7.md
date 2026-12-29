@@ -45,3 +45,5 @@ PY
 ```
 
 Chạy `.venv/bin/python -m pytest -q tests/test_parallel_profile.py` để đối chiếu biên nhận ngoại tuyến. Chạy `.venv/bin/python -m pytest -q tests/test_orchestrator_usage_integration.py` trên PostgreSQL thử nghiệm để kiểm tra ngân sách, quyền, lặp yêu cầu, hết hạn, giao dịch đồng thời và khôi phục.
+
+Xem [T8 · Thiết lập quyền trên dự án và task](parallel-agent-t8.md) để đối chiếu chi phí đọc dữ liệu Work.

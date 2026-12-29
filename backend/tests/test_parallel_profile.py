@@ -164,3 +164,31 @@ def test_ledger_settlement_receipts() -> None:
                         before["sql"] - before["access_sql"] - (after["sql"] - after["access_sql"])
                     )
                     assert saved == after["calls"]["settle_usage"]
+
+
+def test_work_scope_receipts() -> None:
+    root = Path(__file__).resolve().parents[2] / "ai/evaluations/skills"
+    previous = (root / "parallel-agent-t7.jsonl").read_text(encoding="utf-8").splitlines()
+    baseline = {
+        (r["case"], r["enabled"], r["trial"]): r
+        for r in map(json.loads, previous)
+        if r["ledger"] == "bound"
+    }
+    assert len(baseline) == 12
+    seen = {r["run"] for r in baseline.values()}
+    for line in (root / "parallel-agent-t8.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        old = baseline.pop((row["case"], row["enabled"], row["trial"]))
+        assert row["run"] not in seen
+        seen.add(row["run"])
+        for key in ("usage", "models", "prompt", "stop", "source_checks", "repairs", "retries"):
+            assert row[key] == old[key]
+        before, after = old["profile"], row["profile"]
+        assert before["calls"]["assert_refs"] == after["calls"]["assert_refs"]
+        for method in ("read_project", "read_project_overviews", "get_tasks"):
+            count = before["calls"].get(method, 0)
+            assert after["calls"].get(method, 0) == count
+            original = before["sql_by_access_method"].get(method, 0)
+            assert after["sql_by_access_method"].get(method, 0) == original - count
+        assert after["sql"] < before["sql"]
+    assert not baseline

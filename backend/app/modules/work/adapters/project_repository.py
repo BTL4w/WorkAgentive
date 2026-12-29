@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.audit.adapters.database_models import AuditEventModel
@@ -16,6 +16,7 @@ from app.modules.audit.domain.events import AuditOutcome
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.work.adapters.actor_scope import activate_actor
 from app.modules.work.adapters.database_models import (
     IdempotencyRecordModel,
     IdempotencyState,
@@ -82,21 +83,10 @@ class SqlAlchemyProjectRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def _activate_actor(self, actor: AuthenticatedActor) -> None:
-        await self._session.execute(text("SET LOCAL ROLE app_runtime"))
-        await self._session.execute(
-            text("SELECT set_config('app.organization_id', :value, true)"),
-            {"value": str(actor.organization_id)},
-        )
-        await self._session.execute(
-            text("SELECT set_config('app.membership_id', :value, true)"),
-            {"value": str(actor.membership_id)},
-        )
-
     async def list_projects(
         self, *, actor: AuthenticatedActor, query: str | None, page: int, page_size: int
     ) -> ProjectPage:
-        await self._activate_actor(actor)
+        await activate_actor(self._session, actor)
         predicates = [ProjectModel.organization_id == actor.organization_id]
         if actor.role is MembershipRole.EMPLOYEE:
             predicates.append(
@@ -133,7 +123,7 @@ class SqlAlchemyProjectRepository:
     async def _visible_projects(
         self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
     ) -> tuple[ProjectModel, ...]:
-        await self._activate_actor(actor)
+        await activate_actor(self._session, actor)
         predicates = [
             ProjectModel.organization_id == actor.organization_id,
             ProjectModel.id.in_(project_ids),
@@ -262,7 +252,7 @@ class SqlAlchemyProjectRepository:
         idempotency_key: str,
         request_fingerprint: str,
     ) -> ProjectMutationResult:
-        await self._activate_actor(actor)
+        await activate_actor(self._session, actor)
         operation = "project.create"
         replay = await self._find_replay(
             actor=actor,
@@ -320,7 +310,7 @@ class SqlAlchemyProjectRepository:
         idempotency_key: str,
         request_fingerprint: str,
     ) -> ProjectMutationResult:
-        await self._activate_actor(actor)
+        await activate_actor(self._session, actor)
         operation = f"project.update:{project_id}"
         replay = await self._find_replay(
             actor=actor,
@@ -391,7 +381,7 @@ class SqlAlchemyProjectRepository:
         idempotency_key: str | None = None,
         resource_id: UUID | None = None,
     ) -> None:
-        await self._activate_actor(actor)
+        await activate_actor(self._session, actor)
         self._session.add(
             AuditEventModel(
                 id=uuid4(),

@@ -180,3 +180,33 @@ async def test_batch_filters_foreign_and_unassigned_rows_across_chunks(journal: 
     employee = replace(actor, role=MembershipRole.EMPLOYEE)
     assert set(await projects.get_projects(actor=employee, project_ids=project_ids)) == {ids["C"]}
     assert set(await tasks.get_tasks(actor=employee, task_ids=task_ids)) == {ids["C1"]}
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+async def test_work_role_and_both_actor_settings_are_transaction_local(
+    journal: Journal, rollback: bool
+) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.modules.work.adapters.actor_scope import activate_actor
+
+    engine, _, actor, *_ = journal
+    other = await seed_manager(engine, uuid4(), uuid4())
+    scope = text(
+        "SELECT current_user, nullif(current_setting('app.organization_id', true), ''), "
+        "nullif(current_setting('app.membership_id', true), '')"
+    )
+    async with engine.connect() as connection, AsyncSession(connection) as session:
+        prior = (await session.execute(scope)).one()
+        for member in (actor, other):
+            await activate_actor(session, member)
+            assert (await session.execute(scope)).one() == (
+                "app_runtime",
+                str(member.organization_id),
+                str(member.membership_id),
+            )
+        if rollback:
+            await session.rollback()
+        else:
+            await session.commit()
+        assert (await session.execute(scope)).one() == prior

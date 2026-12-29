@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -23,6 +23,7 @@ from app.modules.progress.adapters.completion_models import TaskCompletionCheckM
 from app.modules.progress.adapters.progress_repository import capture_project_baselines
 from app.modules.progress.application.completion_policy import validate_status_completion
 from app.modules.progress.domain.completion import CriterionAttestation
+from app.modules.work.adapters.actor_scope import activate_actor
 from app.modules.work.adapters.database_models import (
     IdempotencyRecordModel,
     IdempotencyState,
@@ -137,17 +138,6 @@ class SqlAlchemyTaskRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def _activate(self, actor: AuthenticatedActor) -> None:
-        await self._session.execute(text("SET LOCAL ROLE app_runtime"))
-        await self._session.execute(
-            text("SELECT set_config('app.organization_id', :value, true)"),
-            {"value": str(actor.organization_id)},
-        )
-        await self._session.execute(
-            text("SELECT set_config('app.membership_id', :value, true)"),
-            {"value": str(actor.membership_id)},
-        )
-
     def _base(self):
         return (
             select(TaskModel, UserModel.display_name)
@@ -173,7 +163,7 @@ class SqlAlchemyTaskRepository:
         page_size: int,
         title: str | None = None,
     ) -> TaskPage:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         predicates = [TaskModel.organization_id == actor.organization_id]
         if own_only or actor.role is MembershipRole.EMPLOYEE:
             predicates.append(TaskModel.assignee_membership_id == actor.membership_id)
@@ -214,7 +204,7 @@ class SqlAlchemyTaskRepository:
     async def get_tasks(
         self, *, actor: AuthenticatedActor, task_ids: tuple[UUID, ...]
     ) -> tuple[Task, ...]:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         # The outer query also joins memberships and users for the assignee.
         current = (
             active_actor_scope(actor).where(MembershipModel.role == actor.role).correlate(None)
@@ -227,7 +217,7 @@ class SqlAlchemyTaskRepository:
         return tuple(_task_from_row(task, display_name) for task, display_name in rows)
 
     async def get_task(self, *, actor: AuthenticatedActor, task_id: UUID) -> Task | None:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         row = (
             await self._session.execute(
                 self._base().where(*self._visible_predicates(actor), TaskModel.id == task_id)
@@ -242,7 +232,7 @@ class SqlAlchemyTaskRepository:
         return predicates
 
     async def get_next_task(self, *, actor: AuthenticatedActor) -> Task | None:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         priority = case(
             (TaskModel.status == TaskStatus.IN_PROGRESS, 0),
             (TaskModel.status == TaskStatus.TO_DO, 1),
@@ -271,7 +261,7 @@ class SqlAlchemyTaskRepository:
     async def find_visible_tasks_by_title(
         self, *, actor: AuthenticatedActor, query: str, limit: int
     ) -> tuple[Task, ...]:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         rows = (
             await self._session.execute(
                 self._base()
@@ -465,7 +455,7 @@ class SqlAlchemyTaskRepository:
         request_fingerprint: str,
         capture_baseline: bool = True,
     ) -> TaskMutationResult:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         operation = "task.create"
         replay = await self._replay(
             actor=actor, operation=operation, key=idempotency_key, fingerprint=request_fingerprint
@@ -563,7 +553,7 @@ class SqlAlchemyTaskRepository:
         idempotency_key: str,
         request_fingerprint: str,
     ) -> TaskMutationResult:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         operation = f"task.update:{task_id}"
         replay = await self._replay(
             actor=actor, operation=operation, key=idempotency_key, fingerprint=request_fingerprint
@@ -698,7 +688,7 @@ class SqlAlchemyTaskRepository:
         request_fingerprint: str,
         attestations: tuple[CriterionAttestation, ...] = (),
     ) -> TaskMutationResult:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         operation = f"task.status:{task_id}"
         replay = await self._replay(
             actor=actor, operation=operation, key=idempotency_key, fingerprint=request_fingerprint
@@ -808,7 +798,7 @@ class SqlAlchemyTaskRepository:
         idempotency_key: str | None = None,
         resource_id: UUID | None = None,
     ) -> None:
-        await self._activate(actor)
+        await activate_actor(self._session, actor)
         self._session.add(
             AuditEventModel(
                 id=uuid4(),
