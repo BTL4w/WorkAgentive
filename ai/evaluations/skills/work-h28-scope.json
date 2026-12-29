@@ -1,0 +1,76 @@
+{
+  "rules": "For unfiltered project completion counts alone or with task completion dates\nor one task's status, pass one project reference, project_completion_only=true,\nother_requested=false. Report counts. Work cannot check actual completion dates.\nSay so if asked, never retry for dates. Use completion_focus as reference_id. Clarify\nAMBIGUOUS and disclose UNVERIFIED. Investigate other requests normally.",
+  "schema": {
+    "additionalProperties": false,
+    "description": "The parent model's reading of the question, with no authority over Work reads.",
+    "properties": {
+      "project_completion_only": {
+        "default": false,
+        "description": "Project-wide completion count, optionally with completion dates or one named task's status. Exclude filters, forecasts and mixed requests.",
+        "title": "Project Completion Only",
+        "type": "boolean"
+      },
+      "completion_task_title": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Copy one full task title for status/date within project_completion_only, else null. Display preference only.",
+        "title": "Completion Task Title"
+      },
+      "assignment_status": {
+        "description": "Whether any tasks are unassigned.",
+        "title": "Assignment Status",
+        "type": "boolean"
+      },
+      "risk_scores": {
+        "description": "Stored risk scores for all listed tasks.",
+        "title": "Risk Scores",
+        "type": "boolean"
+      },
+      "delay_cause": {
+        "description": "Which task will certainly delay the project.",
+        "title": "Delay Cause",
+        "type": "boolean"
+      },
+      "finish_date": {
+        "description": "An exact project completion date.",
+        "title": "Finish Date",
+        "type": "boolean"
+      },
+      "dependency_paths": {
+        "description": "Explicit dependency or route analysis.",
+        "title": "Dependency Paths",
+        "type": "boolean"
+      },
+      "user_assumptions": {
+        "description": "User-supplied scheduling assumptions.",
+        "title": "User Assumptions",
+        "type": "boolean"
+      },
+      "other_requested": {
+        "description": "Any further requested facts or analysis.",
+        "title": "Other Requested",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "assignment_status",
+      "risk_scores",
+      "delay_cause",
+      "finish_date",
+      "dependency_paths",
+      "user_assumptions",
+      "other_requested"
+    ],
+    "title": "WorkAnswerRequest",
+    "type": "object"
+  }
+}

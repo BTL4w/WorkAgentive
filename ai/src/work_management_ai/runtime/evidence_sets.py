@@ -146,6 +146,16 @@ def verified_work(scope: RunScope, result: DelegateAgentOutputV2) -> WorkIntelli
         )
     ):
         raise EvidenceSetError("EVIDENCE_INVALID")
+    if work.completion_matches:
+        named = {
+            ref.reference_id
+            for row, ref in zip(work.evidence, refs, strict=True)
+            if row.resource_type == "TASK" and row.fields.get("title") and row.fields.get("status")
+        }
+        if work.completion_focus is not None or any(
+            isinstance(match, UUID) and match not in named for match in work.completion_matches
+        ):
+            raise EvidenceSetError("EVIDENCE_INVALID")
     if not work.evidence:
         # An empty ALL-blockers read is witnessed by its task, not a fictitious blocker.
         if len({ref.resource_id for ref in refs}) != len(refs):

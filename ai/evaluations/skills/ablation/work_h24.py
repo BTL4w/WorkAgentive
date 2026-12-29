@@ -122,6 +122,11 @@ class Turn(CheckoutTurn):
                 "project_completion_only": bool(
                     args.work_request and args.work_request.completion_lookup
                 ),
+                "completion_task_titles": (
+                    args.work_request.completion_task_titles
+                    if args.work_request and args.work_request.completion_lookup
+                    else None
+                ),
                 "completion_task_title": (
                     args.work_request.completion_task_title
                     if args.work_request and args.work_request.completion_lookup

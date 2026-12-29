@@ -97,10 +97,15 @@ def test_offer_only_affordable_and_distinct_targets() -> None:
     assert not offer_pairs(ALL, {RISK}, (TASKS[0], risk, alias, stale), BUDGET, 180)
 
 
-def test_replay_standalone_decisions() -> None:
+def test_replay_standalone_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
     from evaluations.skills.ablation.parallel_t4 import CASES, Decision, command, grade
 
     path = Path(__file__).resolve().parents[1] / "evaluations/skills/parallel-agent-t4-agy.jsonl"
+    scope = json.loads(path.with_name("work-h28-scope.json").read_text())
+    monkeypatch.setattr(
+        "work_management_ai.agents.orchestrator.prompts.conversation_v1.PROJECT_COMPLETION_RULES",
+        scope["rules"],
+    )
     grid = {
         (case, enabled, trial)
         for case in CASES

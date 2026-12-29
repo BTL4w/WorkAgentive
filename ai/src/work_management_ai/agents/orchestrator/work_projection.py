@@ -476,7 +476,7 @@ def _retained_ids(
     *,
     grounded: bool,
     priority: Literal["done", "unassigned"] | None,
-    focus: UUID | None,
+    focus: tuple[UUID, ...],
 ) -> set[str]:
     """Keep explicit targets and version-bound scores even at the smallest level."""
     tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
@@ -484,10 +484,10 @@ def _retained_ids(
         return set()
     links = related_tasks(records, set())
     required: set[str] = set()
-    focused_id = None
+    focused: dict[UUID, str] = {}
     for row, ref in zip(records, refs, strict=True):
-        if ref.reference_id == focus:
-            focused_id = row.evidence_id
+        if ref.reference_id in focus:
+            focused[ref.reference_id] = row.evidence_id
         if row.resource_type in ("BLOCKER", "DEPENDENCY") and row.evidence_id not in links:
             return set()
         if row.resource_type == "ACCEPTANCE_CRITERION":
@@ -515,8 +515,11 @@ def _retained_ids(
     if priority:
         # Fill the remaining slots from one complete project list. Pins win
         # even if more tasks match the requested status than fit in history.
-        if focused_id is not None:
-            required.add(focused_id)
+        for target in focus:
+            if len(required) == limit:
+                break
+            if target in focused:
+                required.add(focused[target])
 
         def secondary(row: EvidenceItem) -> bool:
             if priority == "done":
@@ -895,14 +898,15 @@ class WorkEvidenceProjection:
                 priority: Literal["done", "unassigned"] | None = None
                 if assignment is not None:
                     priority = "done" if call_id in completion_calls else "unassigned"
-                focus = None
-                if (
-                    priority == "done"
-                    and completion_calls[call_id].completion_task_title
-                    and work
-                    and isinstance(work.completion_focus, UUID)
-                ):
-                    focus = work.completion_focus
+                focus: tuple[UUID, ...] = ()
+                if priority == "done" and work:
+                    request = completion_calls[call_id]
+                    if request.completion_task_title and isinstance(work.completion_focus, UUID):
+                        focus = (work.completion_focus,)
+                    elif request.completion_task_titles:
+                        focus = tuple(
+                            ref for ref in work.completion_matches if isinstance(ref, UUID)
+                        )
                 keep = _retained_ids(
                     records,
                     refs,
@@ -929,6 +933,15 @@ class WorkEvidenceProjection:
                         and not any(ref.reference_id == work.completion_focus for ref in refs)
                     ):
                         data = {**data, "completion_focus": "UNVERIFIED"}
+                    if work and work.completion_matches:
+                        remaining = {ref.reference_id for ref in refs}
+                        matches: list[JsonValue] = [
+                            "UNVERIFIED"
+                            if isinstance(match, UUID) and match not in remaining
+                            else str(match)
+                            for match in work.completion_matches
+                        ]
+                        data = {**data, "completion_matches": matches}
                     source = {
                         **source,
                         "artifact_refs": [],

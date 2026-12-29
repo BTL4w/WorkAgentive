@@ -183,9 +183,13 @@ WORK_READ_COVERAGE_LIMIT = 24
 
 # A reference within this result only. Never a new source of access.
 CompletionFocus = UUID | Literal["AMBIGUOUS", "UNVERIFIED"]
+CompletionMatch = CompletionFocus | Literal["NOT_FOUND"]
 
 
 class WorkIntelligenceOutput(_StrictFrozenModel):
+    completion_matches: tuple[CompletionMatch, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda v: not v
+    )
     completion_focus: CompletionFocus | None = Field(default=None, exclude_if=lambda v: v is None)
     local_date: date | None = Field(default=None, exclude_if=lambda value: value is None)
     read_coverage: tuple[WorkReadCoverage, ...] = Field(

@@ -1,7 +1,7 @@
 """Strict model-facing input/output contracts for candidate Specialist delegation."""
 
 from datetime import date
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,6 +19,7 @@ from pydantic_core import PydanticCustomError
 from work_management_ai.runtime.contracts import (
     AgentId,
     AgentRunStatus,
+    CompletionTitles,
     ContextReference,
     InteractionOutcome,
     JsonValue,
@@ -490,15 +491,23 @@ class DelegateAgentInput(_StrictContract):
         return self
 
 
+def _omit_field_labels(schema: dict[str, Any]) -> None:
+    # Generated title labels repeat the keys and consume the request byte budget.
+    for field in schema["properties"].values():
+        field.pop("title", None)
+
+
 class WorkAnswerRequest(_StrictContract):
-    """The parent model's reading of the question, with no authority over Work reads."""
+    """Requested outputs only. No read authority."""
+
+    model_config = ConfigDict(json_schema_extra=_omit_field_labels)
 
     project_completion_only: StrictBool = Field(
         default=False,
         exclude_if=lambda value: not value,
         description=(
-            "Project-wide completion count, optionally with completion dates or one "
-            "named task's status. Exclude filters, forecasts and mixed requests."
+            "Project-wide completion count, optionally with completion dates or "
+            "named task statuses. Exclude filters, forecasts and mixed requests."
         ),
     )
     completion_task_title: str | None = Field(
@@ -509,6 +518,14 @@ class WorkAnswerRequest(_StrictContract):
         description=(
             "Copy one full task title for status/date within project_completion_only, "
             "else null. Display preference only."
+        ),
+    )
+    completion_task_titles: CompletionTitles | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "For multiple tasks in a completion count, copy full titles in order. "
+            "Leave completion_task_title null."
         ),
     )
     assignment_status: StrictBool = Field(description="Whether any tasks are unassigned.")
@@ -525,6 +542,15 @@ class WorkAnswerRequest(_StrictContract):
         if value is not None and not value.strip():
             raise ValueError("EMPTY_TASK_TITLE")
         return value
+
+    @model_validator(mode="after")
+    def check_titles(self) -> Self:
+        if self.completion_task_titles:
+            if self.completion_task_title is not None:
+                raise ValueError("CONFLICTING_TASK_TITLES")
+            if any(not value.strip() for value in self.completion_task_titles):
+                raise ValueError("EMPTY_TASK_TITLE")
+        return self
 
     @property
     def completion_lookup(self) -> bool:

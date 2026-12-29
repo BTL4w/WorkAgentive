@@ -444,6 +444,13 @@ class WorkReview:
                     "When present, complete_project_status counts all checked project pages "
                     "before display reduction. Visible counts alone cover only displayed tasks."
                 )
+                if self.request.completion_task_titles:
+                    instructions += (
+                        " Match completion_task_titles to completion_matches in order. "
+                        "Use only the corresponding reference_id for each status. "
+                        "Ask about AMBIGUOUS titles. NOT_FOUND means no exact title matched. "
+                        "Disclose UNVERIFIED or missing evidence. Do not infer actual dates."
+                    )
                 if self.request.completion_task_title:
                     instructions += (
                         " For the named task use only the matching completion_focus "

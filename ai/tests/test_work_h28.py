@@ -177,8 +177,12 @@ async def test_full_64_row_inventory_drops_assignment_before_status(duplicate: b
 
 
 @pytest.mark.parametrize("arm", ["control", "reviews", "scopes"])
-def test_recorded_decisions(arm: str) -> None:
+def test_recorded_decisions(arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
     directory = Path(__file__).resolve().parents[1] / "evaluations/skills"
+    if arm == "scopes":
+        scope = json.loads((directory / "work-h28-scope.json").read_text())
+        monkeypatch.setattr(h26, "PROJECT_COMPLETION_RULES", scope["rules"])
+        monkeypatch.setattr(WorkAnswerRequest, "model_json_schema", lambda: scope["schema"])
     cases = (
         h28.SCOPES.keys() if arm == "scopes" else h28.CASES[:2] if arm == "control" else h28.CASES
     )

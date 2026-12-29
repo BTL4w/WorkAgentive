@@ -30,6 +30,7 @@ from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.agents.work_intelligence.contracts import (
     WORK_EVIDENCE_LIMIT,
     CompletionFocus,
+    CompletionMatch,
     EvidenceAssertion,
     EvidenceItem,
     GroundedClaim,
@@ -481,6 +482,7 @@ class WorkInvestigation:
         self.risk_checks = risk_checks if handoff.locked_project is None else None
         self._missing_assessments: set[str] = set()
         self._completion_focus: CompletionFocus | None = None
+        self._completion_matches: tuple[CompletionMatch, ...] = ()
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         self.max_steps = min(handoff.budget.max_model_attempts, handoff.budget.max_iterations)
@@ -1988,7 +1990,7 @@ class WorkInvestigation:
     def _can_start_project_risks(self) -> bool:
         return self._project_score_scope() and not self.calls and self.remaining_read_slots() >= 3
 
-    def _resolve_completion_focus(self, title: str) -> CompletionFocus:
+    def _resolve_completion_focus(self, title: str) -> CompletionMatch:
         # Compare the model's structured title against complete authorized records.
         # A missing title could hide a duplicate. Never infer identity from order.
         target = normalize("NFC", title.strip()).casefold()
@@ -2001,11 +2003,13 @@ class WorkInvestigation:
                 matches.append(self.references[row.evidence_id].reference_id)
         if len(matches) > 1:
             return "AMBIGUOUS"
-        return matches[0] if matches else "UNVERIFIED"
+        return matches[0] if matches else "NOT_FOUND"
 
     async def _completion_inventory(self) -> GoalDirectedAgentResult:
         """Only the authorized task list exposes status. No Work read verifies actual dates."""
         title = self.handoff.completion_task_title
+        titles = self.handoff.completion_task_titles or ()
+        self._completion_matches = ("UNVERIFIED",) * len(titles)
         if title:
             self._completion_focus = "UNVERIFIED"
         number = 1
@@ -2038,7 +2042,9 @@ class WorkInvestigation:
         if len(seen) > WORK_EVIDENCE_LIMIT:
             return await self._finish_records("TOOL_OUTPUT_LIMIT")
         if title:
-            self._completion_focus = self._resolve_completion_focus(title)
+            match = self._resolve_completion_focus(title)
+            self._completion_focus = "UNVERIFIED" if match == "NOT_FOUND" else match
+        self._completion_matches = tuple(self._resolve_completion_focus(t) for t in titles)
         result = self.result(
             WorkIntelligenceOutput(
                 question_kind=WorkQuestionKind.PROGRESS,
@@ -2606,7 +2612,12 @@ class WorkInvestigation:
                     if self.handoff.project_completion_only
                     else ["details", "assignment"]
                 )
-                if self._completion_focus is not None:
+                focus = (
+                    (self._completion_focus,)
+                    if self._completion_focus
+                    else self._completion_matches
+                )
+                if focus:
                     # Assignment is optional for an exclusive completion lookup.
                     views.append("minimal")
                 for view in views:
@@ -2614,14 +2625,34 @@ class WorkInvestigation:
                         _inventory_row(
                             item,
                             view,
-                            focused=self.references[item.evidence_id].reference_id
-                            == self._completion_focus,
+                            focused=self.references[item.evidence_id].reference_id in focus,
                         )
                         for item in recent
                     )
                     if self._records_fit(rows, 0):
                         return rows
-                if self._completion_focus is not None:
+                # Preserve the inventory first, then as many named rows as fit.
+                if self._completion_matches:
+                    for target in reversed(tuple(dict.fromkeys(self._completion_matches))):
+                        if not isinstance(target, UUID):
+                            continue
+                        self._completion_matches = tuple(
+                            "UNVERIFIED" if item == target else item
+                            for item in self._completion_matches
+                        )
+                        rows = tuple(
+                            _inventory_row(
+                                item,
+                                "minimal",
+                                focused=self.references[item.evidence_id].reference_id
+                                in self._completion_matches,
+                            )
+                            for item in recent
+                        )
+                        if self._records_fit(rows, 0):
+                            return rows
+                if focus:
+                    self._completion_matches = ()
                     # Even the focus metadata must not displace the verified count.
                     self._completion_focus = None
                     rows = tuple(_inventory_row(item, "minimal", focused=False) for item in recent)
@@ -2814,6 +2845,7 @@ class WorkInvestigation:
                         "read_coverage": coverage,
                         "limitations": tuple(limits),
                         "completion_focus": self._completion_focus,
+                        "completion_matches": self._completion_matches,
                     }
                 )
             except ValidationError:

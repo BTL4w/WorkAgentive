@@ -157,13 +157,13 @@ make -C backend test-integration
 
 ## H29 · Giữ nhiều việc được hỏi đích danh sau T4
 
-Đưa vào backlog sau kế hoạch chạy song song. H29 không phải điều kiện để mở T0–T4.
+Đã hoàn thành độc lập với việc mở rộng số nhánh. Xem [kết quả H29](work-h29-focus.md).
 
 [H28](work-h28-focus.md) hỗ trợ một tên việc. Trên dự án giả lập có 20/24 việc đã xong, khi hỏi đồng thời “Dựng màn hình quét mã QR” và “Chốt quy tắc ghi nhận giao dịch”, chỉ việc thứ hai còn trong 12 dòng nếu được chọn làm trọng tâm.
 
-- [ ] Đo lại đối chứng H28. Cho model truyền danh sách tên có giới hạn qua hợp đồng có cấu trúc, tương thích với yêu cầu một tên.
-- [ ] Xác minh từng tên trên danh sách đã cấp quyền. Phân biệt trùng tên, không khớp và dữ liệu chưa đủ. Kiểm tra lại quyền trước khi trả kết quả.
-- [ ] Giữ tham chiếu bắt buộc, bằng chứng đã xác minh cho các việc được hỏi và số đếm toàn dự án. Nêu rõ phần thiếu nếu không đủ chỗ. Không tăng ngân sách hay số lượt gọi model.
-- [ ] Kiểm thử nhiều trạng thái, tên lặp, tên trùng, quyền bị thu hồi và hai giới hạn thu gọn. Đối chiếu kết quả trên dữ liệu giả lập bằng Gemini Helium Low.
+- [x] Đo lại đối chứng H28. Cho model truyền danh sách tên có giới hạn qua hợp đồng có cấu trúc, tương thích với yêu cầu một tên.
+- [x] Xác minh từng tên trên danh sách đã cấp quyền. Phân biệt trùng tên, không khớp và dữ liệu chưa đủ. Kiểm tra lại quyền trước khi trả kết quả.
+- [x] Giữ tham chiếu bắt buộc, bằng chứng đã xác minh cho các việc được hỏi và số đếm toàn dự án. Nêu rõ phần thiếu nếu không đủ chỗ. Không tăng ngân sách hay số lượt gọi model.
+- [x] Kiểm thử nhiều trạng thái, tên lặp, tên trùng, quyền bị thu hồi và hai giới hạn thu gọn. Đối chiếu kết quả trên dữ liệu giả lập bằng Gemini Helium Low.
 
 **Hoàn thành khi** cả hai việc trong ca đối chứng đều giữ đúng tên, trạng thái và tham chiếu trong 12 dòng, số đếm vẫn là 20/24, và không có khẳng định thiếu bằng chứng cho các tên còn lại.

@@ -225,7 +225,12 @@ def test_empty_blockers_require_complete_all_status_read_for_witness_task() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("completion", [False, True])
-async def test_work_handoff_resolves_set_again_on_recovery(completion: bool) -> None:
+@pytest.mark.parametrize("multiple", [False, True])
+async def test_work_handoff_resolves_set_again_on_recovery(
+    completion: bool, multiple: bool
+) -> None:
+    titles = ("Review checkout", "Review cart") if multiple else None
+    title = None if multiple else "Review checkout"
     scope = _scope()
     sample = verified_work_observation(scope)
     work = WorkIntelligenceOutput.model_validate(sample.typed_output)
@@ -285,7 +290,8 @@ async def test_work_handoff_resolves_set_again_on_recovery(completion: bool) -> 
         work_request=WorkAnswerRequest(
             assignment_status=not completion,
             project_completion_only=completion,
-            completion_task_title="Review checkout",
+            completion_task_title=title,
+            completion_task_titles=titles,
             risk_scores=False,
             delay_cause=False,
             finish_date=False,
@@ -319,7 +325,8 @@ async def test_work_handoff_resolves_set_again_on_recovery(completion: bool) -> 
     assert sent.evidence_set_ref == invocation
     assert sent.prefer_task_assignments is not completion
     assert sent.project_completion_only is completion
-    assert sent.completion_task_title == ("Review checkout" if completion else None)
+    assert sent.completion_task_title == (title if completion else None)
+    assert sent.completion_task_titles == (titles if completion else None)
     assert "demo" not in sent.model_dump_json()
     with pytest.raises(ValueError, match="too many context references"):
         AgentHandoffV2.model_validate({**sent.model_dump(), "evidence_set_ref": None})

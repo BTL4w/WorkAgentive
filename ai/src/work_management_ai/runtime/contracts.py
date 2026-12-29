@@ -159,6 +159,12 @@ class AgentHandoff(_StrictFrozenModel):
         return value
 
 
+CompletionTitles = Annotated[
+    tuple[Annotated[str, Field(min_length=1, max_length=200)], ...],
+    Field(min_length=1, max_length=12),
+]
+
+
 class AgentHandoffV2(_StrictFrozenModel):
     """Goal and references bound by the runtime for one Specialist run."""
 
@@ -172,6 +178,9 @@ class AgentHandoffV2(_StrictFrozenModel):
     prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     locked_task: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     project_completion_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    completion_task_titles: CompletionTitles | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     completion_task_title: str | None = Field(
         default=None, min_length=1, max_length=200, exclude_if=lambda v: v is None
     )
