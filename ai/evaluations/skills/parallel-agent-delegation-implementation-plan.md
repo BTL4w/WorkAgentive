@@ -1,6 +1,6 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Đã hoàn thành T0–T11 · Ứng dụng mặc định chạy tuần tự
+29/12/2026 · Đã đo đến T16 · Ứng dụng mặc định chạy tuần tự
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -130,6 +130,11 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 - [ ] T14 chưa đủ điều kiện mở rộng. Chưa có cặp mới qua khôi phục và đối soát chi phí. [Giữ kiểm thử chặn ba nhánh](../../tests/runtime/test_parallel_delegation.py) trước xác minh dữ liệu và giữ ngân sách.
 
 [T15 · Đo lại 160 lượt](parallel-agent-t15.md) cho ba kiểu cặp hiện có và luồng phụ thuộc. Giảm trung vị 2,4–4,9% với model mô phỏng, chưa đạt ngưỡng 20%.
+
+### T16 · Đo với độ trễ model có kiểm soát
+
+- [x] [Đo 480 lượt](parallel-agent-t16.md) ở 0, 500 và 1.500 ms mỗi lần gọi. Tách thời gian model, SQL, xác minh, chuyên gia và điều phối. Đối chiếu thứ tự các nhánh và số lần chạy job trong PostgreSQL.
+- [x] Giữ mặc định tuần tự. Ba kiểu cặp độc lập đều bớt một lần gọi Orchestrator. Chỉ Risk + Risk có thêm hai lần gọi model chồng thời gian. Mức giảm trung vị tốt nhất là 18,3%, dưới ngưỡng 20% ngay cả trong phạm vi worker. Chưa đo chi phí thực và độ trễ toàn hội thoại.
 
 ## Kiểm thử và phát hành
 

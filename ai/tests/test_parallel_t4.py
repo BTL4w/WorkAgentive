@@ -126,7 +126,7 @@ def test_replay_standalone_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not grid
 
 
-@pytest.mark.parametrize("stage", ["t4", "t5", "t6", "t9", "t15"])
+@pytest.mark.parametrize("stage", ["t4", "t5", "t6", "t9", "t15", "t16"])
 def test_worker_receipts(stage: str) -> None:
     path = Path(__file__).resolve().parents[1] / f"evaluations/skills/parallel-agent-{stage}.jsonl"
     expected = {
@@ -138,16 +138,17 @@ def test_worker_receipts(stage: str) -> None:
     cases = ("risk-risk", "work-risk") if stage == "t6" else tuple(expected)
     trials = 5 if stage == "t6" else 20
     grid = {
-        (case, enabled, trial)
+        (case, enabled, trial, delay)
         for case in cases
         for enabled in (False, True)
         for trial in range(1, trials + 1)
+        for delay in ((0, 500, 1500) if stage == "t16" else (None,))
     }
     seen: set[str] = set()
     for raw in path.read_text(encoding="utf-8").splitlines():
         row = json.loads(raw)
         case, enabled = row["case"], row["enabled"]
-        grid.remove((case, enabled, row["trial"]))
+        grid.remove((case, enabled, row["trial"], row.get("model_delay_ms")))
         version, steps, calls, tools = expected[case]
         assert row["prompt"] == (version if enabled else SCORE_PROMPT_VERSION)
         branches = row["branches"]
@@ -157,6 +158,10 @@ def test_worker_receipts(stage: str) -> None:
         assert row["models"][-2:] == ["ModelFinalResponse", "WorkAnswerReview"]
         assert len(row["models"]) == row["usage"]["total_model_requests"]
         assert len(row["models"]) == calls - int(enabled and case != "dependent")
+        if stage == "t16":
+            risks = sum(step.startswith("R") for step in steps)
+            assert row["models"].count("RiskInvestigationSelection") == risks
+            assert row["usage"]["root_model_requests"] == len(row["models"]) - risks
         assert row["usage"]["input_tokens"] == 500 * len(row["models"])
         assert row["usage"]["output_tokens"] == 80 * len(row["models"])
         assert row["usage"]["total_tool_calls"] == tools

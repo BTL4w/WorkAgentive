@@ -28,7 +28,7 @@ from app.modules.assistant.application.service import AssistantService
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.risk.adapters.repository import RiskTransactions
 from app.modules.risk.application.risk_service import RiskService
-from tests.parallel_profile import covered_ms, profile_worker
+from tests.parallel_profile import Span, covered_ms, latency_breakdown, profile_worker
 from tests.test_orchestrator_tool_loop_worker_integration import PlanningSnapshot, seed_manager
 from tests.test_skill_policy_integration import SKILL, seed_operator
 from work_management_ai.model_gateway.contracts import ModelUsage
@@ -362,7 +362,10 @@ async def main(
     trial_number: int = 1,
     profile: bool = False,
     access_detail: bool = False,
+    model_delay_ms: int | None = None,
 ) -> None:
+    if model_delay_ms is not None and (model_delay_ms < 0 or not profile or not comparison):
+        raise ValueError("Latency trials require a profiled comparison and nonnegative delay")
     org = uuid4()
     settings = Settings(
         ai_provider="mock",
@@ -455,8 +458,14 @@ async def main(
                         request_id=key,
                         idempotency_key=key,
                     )
+                    timeline: dict[str, list[Span]] = {}
                     with (
-                        profile_worker(Script, detail=access_detail)
+                        profile_worker(
+                            Script,
+                            detail=access_detail,
+                            model_delay_ms=model_delay_ms,
+                            timeline=timeline if model_delay_ms is not None else None,
+                        )
                         if profile or access_detail
                         else nullcontext() as metrics
                     ):
@@ -481,6 +490,11 @@ async def main(
                             - metrics["specialist_ms"],
                             2,
                         )
+                        if model_delay_ms is not None:
+                            row["model_delay_ms"] = model_delay_ms
+                            metrics["exclusive_ms"] = latency_breakdown(
+                                timeline, spans, row["worker_ms"]
+                            )
                         row["profile"] = metrics
                     if comparison:
                         row.update(enabled=bool(parallel), prompt=pin["prompt_version"])

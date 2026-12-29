@@ -4,6 +4,7 @@ import json
 from contextlib import ExitStack
 from contextvars import ContextVar
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -11,7 +12,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.util.concurrency import greenlet_spawn
 from sqlalchemy.util.queue import AsyncAdaptedQueue
 
-from tests.parallel_profile import PHASES, Span, covered_ms, profile_worker, track_database
+from tests.parallel_profile import (
+    PHASES,
+    Span,
+    covered_ms,
+    latency_breakdown,
+    profile_worker,
+    track_database,
+)
 from tests.parallel_t4 import MODES
 
 
@@ -19,6 +27,50 @@ def test_coverage_counts_each_instant_once() -> None:
     assert covered_ms([]) == 0
     # Unordered, nested, overlapping, touching and disjoint calls.
     assert covered_ms([(3, 5), (1, 4), (2, 3), (5, 6), (8, 9)]) == 6000
+
+
+def test_worker_partition_assigns_overlaps_once_by_priority() -> None:
+    spans: dict[str, list[Span]] = {phase: [] for phase in PHASES}
+    spans.update(
+        execute_tool=[(1, 10)],
+        generate_step=[(2, 4), (3, 5)],
+        sql_verification=[(4, 6)],
+        sql_other=[(5, 7)],
+        assert_refs=[(4, 8)],
+    )
+    assert latency_breakdown(spans, [(2, 8), (3, 9)], 11000) == {
+        "model": 3000,
+        "sql_verification": 1000,
+        "sql_other": 1000,
+        "verification": 1000,
+        "specialist": 1000,
+        "orchestration": 2000,
+        "outside_graph": 2000,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delay", [None, 0, 500])
+async def test_delay_is_scoped_to_each_script_call(delay: int | None) -> None:
+    class Script:
+        async def generate_step(self) -> int:
+            return 42
+
+    timeline: dict[str, list[Span]] = {}
+    with patch("tests.parallel_profile.asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with profile_worker(
+            Script, model_delay_ms=delay, timeline=timeline if delay is not None else None
+        ) as metrics:
+            for _ in range(2):
+                assert await Script().generate_step() == 42
+        await Script().generate_step()
+        assert [c.args for c in sleep.await_args_list] == ([(0.5,), (0.5,)] if delay else [])
+    assert metrics["calls"]["generate_step"] == 2
+    if delay is None:
+        assert not timeline and "model_sum_ms" not in metrics
+    else:
+        assert len(timeline["generate_step"]) == 2
+        assert metrics["model_sum_ms"] == metrics["ms"]["generate_step"]
 
 
 @pytest.mark.asyncio
@@ -31,7 +83,10 @@ async def test_instrumentation_is_removed_on_failure() -> None:
     engine = create_engine("sqlite://")
     try:
         with engine.connect() as connection:
-            with pytest.raises(RuntimeError, match="test"), profile_worker(Script) as metrics:
+            with (
+                pytest.raises(RuntimeError, match="test"),
+                profile_worker(Script, timeline={}) as metrics,
+            ):
                 connection.execute(text("SELECT 1"))
                 await Script().generate_step()
             connection.execute(text("SELECT 2"))
@@ -71,7 +126,7 @@ async def test_database_profile_tracks_only_scoped_reads_and_restores_hooks() ->
 
 @pytest.mark.parametrize(
     ("dataset", "count"),
-    [("profile", 3), ("access", 2), ("t5", 20), ("t6", 5), ("t9", 20), ("t15", 20)],
+    [("profile", 3), ("access", 2), ("t5", 20), ("t6", 5), ("t9", 20), ("t15", 20), ("t16", 20)],
 )
 def test_profile_receipts(dataset: str, count: int) -> None:
     path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills"
@@ -79,13 +134,17 @@ def test_profile_receipts(dataset: str, count: int) -> None:
     cases = {"access": ("work-risk",), "t6": ("risk-risk", "work-risk")}.get(dataset, tuple(MODES))
     trials = range(1, count + 1)
     grid = {
-        (case, trial, enabled) for case in cases for trial in trials for enabled in (True, False)
+        (case, trial, enabled, delay)
+        for case in cases
+        for trial in trials
+        for enabled in (True, False)
+        for delay in ((0, 500, 1500) if dataset == "t16" else (None,))
     }
     seen: set[str] = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
         case, trial, enabled = row["case"], row["trial"], row["enabled"]
-        grid.remove((case, trial, enabled))
+        grid.remove((case, trial, enabled, row.get("model_delay_ms")))
         assert row["run"] not in seen
         seen.add(row["run"])
         assert row["stop"] == "ANSWERED" and row["repairs"] == row["retries"] == 0
@@ -116,6 +175,20 @@ def test_profile_receipts(dataset: str, count: int) -> None:
             p["specialist_ms"] + p["overlap_ms"], abs=0.03
         )
         assert (p["overlap_ms"] > 0) == (enabled and case != "dependent")
+        if dataset == "t16":
+            exclusive = p["exclusive_ms"]
+            assert min(exclusive.values()) >= 0
+            assert sum(exclusive.values()) == pytest.approx(row["worker_ms"], abs=0.01)
+            assert exclusive["model"] == p["ms"]["generate_step"]
+            assert p["calls"]["sql_verification"] == p["access_sql"]
+            assert p["calls"]["sql_other"] == p["sql"] - p["access_sql"]
+            delay = row["model_delay_ms"]
+            assert p["model_sum_ms"] >= delay * len(row["models"]) - 0.01
+            overlap = p["model_sum_ms"] - exclusive["model"]
+            if case == "risk-risk" and enabled and delay:
+                assert overlap > 0
+            else:
+                assert overlap == pytest.approx(0, abs=0.01)
     assert not grid
 
 
