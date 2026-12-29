@@ -476,6 +476,7 @@ def _retained_ids(
     *,
     grounded: bool,
     priority: Literal["done", "unassigned"] | None,
+    focus: UUID | None,
 ) -> set[str]:
     """Keep explicit targets and version-bound scores even at the smallest level."""
     tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
@@ -483,7 +484,10 @@ def _retained_ids(
         return set()
     links = related_tasks(records, set())
     required: set[str] = set()
+    focused_id = None
     for row, ref in zip(records, refs, strict=True):
+        if ref.reference_id == focus:
+            focused_id = row.evidence_id
         if row.resource_type in ("BLOCKER", "DEPENDENCY") and row.evidence_id not in links:
             return set()
         if row.resource_type == "ACCEPTANCE_CRITERION":
@@ -511,6 +515,9 @@ def _retained_ids(
     if priority:
         # Fill the remaining slots from one complete project list. Pins win
         # even if more tasks match the requested status than fit in history.
+        if focused_id is not None:
+            required.add(focused_id)
+
         def secondary(row: EvidenceItem) -> bool:
             if priority == "done":
                 return row.fields.get("status") != "DONE"
@@ -830,7 +837,7 @@ class WorkEvidenceProjection:
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
         pinned: set[str] = set()
-        completion_calls: set[str] = set()
+        completion_calls: dict[str, WorkAnswerRequest] = {}
         for item in items:
             if (
                 item.call
@@ -839,8 +846,9 @@ class WorkEvidenceProjection:
                 and isinstance(request := item.call.arguments.get("work_request"), dict)
             ):
                 try:
-                    if WorkAnswerRequest.model_validate(request).completion_lookup:
-                        completion_calls.add(item.call.call_id)
+                    parsed = WorkAnswerRequest.model_validate(request)
+                    if parsed.completion_lookup:
+                        completion_calls[item.call.call_id] = parsed
                 except ValidationError:
                     pass
             if item.call and isinstance(ids := item.call.arguments.get("context_ref_ids"), list):
@@ -887,6 +895,14 @@ class WorkEvidenceProjection:
                 priority: Literal["done", "unassigned"] | None = None
                 if assignment is not None:
                     priority = "done" if call_id in completion_calls else "unassigned"
+                focus = None
+                if (
+                    priority == "done"
+                    and completion_calls[call_id].completion_task_title
+                    and work
+                    and isinstance(work.completion_focus, UUID)
+                ):
+                    focus = work.completion_focus
                 keep = _retained_ids(
                     records,
                     refs,
@@ -894,6 +910,7 @@ class WorkEvidenceProjection:
                     limit,
                     grounded=self._grounded,
                     priority=priority,
+                    focus=focus,
                 )
                 if keep and len(keep) < len(records):
                     mask = [r.evidence_id in keep for r in records]
@@ -906,6 +923,12 @@ class WorkEvidenceProjection:
                     visible: list[JsonValue] = [
                         row for row, kept in zip(rows, mask, strict=True) if kept
                     ]
+                    if (
+                        work
+                        and isinstance(work.completion_focus, UUID)
+                        and not any(ref.reference_id == work.completion_focus for ref in refs)
+                    ):
+                        data = {**data, "completion_focus": "UNVERIFIED"}
                     source = {
                         **source,
                         "artifact_refs": [],

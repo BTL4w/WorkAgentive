@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import lru_cache
 from itertools import batched
 from typing import Annotated, Literal, cast
+from unicodedata import normalize
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,7 @@ from work_management_ai.agents.orchestrator.contracts import ActorContextResolve
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.agents.work_intelligence.contracts import (
     WORK_EVIDENCE_LIMIT,
+    CompletionFocus,
     EvidenceAssertion,
     EvidenceItem,
     GroundedClaim,
@@ -219,11 +221,13 @@ def _goal_input(
 _UUID_TOKEN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 
-_InventoryView = Literal["details", "assignment", "completion", "status"]
+_InventoryView = Literal["details", "assignment", "completion", "status", "minimal"]
 
 
-def _inventory_row(item: EvidenceItem, view: _InventoryView) -> EvidenceItem:
-    keys = {"project_id", "is_assigned"}
+def _inventory_row(item: EvidenceItem, view: _InventoryView, *, focused: bool) -> EvidenceItem:
+    keys = {"project_id"}
+    if view != "minimal":
+        keys.add("is_assigned")
     if view == "details":
         keys.update(("title", "status", "due_date"))
     elif view == "assignment":
@@ -231,7 +235,7 @@ def _inventory_row(item: EvidenceItem, view: _InventoryView) -> EvidenceItem:
             keys.add("title")
     else:
         keys.add("status")
-        if view == "completion" and item.fields.get("status") == "DONE":
+        if focused or (view == "completion" and item.fields.get("status") == "DONE"):
             keys.add("title")
     fields = {key: value for key, value in item.fields.items() if key in keys}
     return item.model_copy(update={"fields": fields})
@@ -468,6 +472,7 @@ class WorkInvestigation:
         self.policy = manifest.runtime.work_reads
         self.risk_checks = risk_checks
         self._missing_assessments: set[str] = set()
+        self._completion_focus: CompletionFocus | None = None
         self.tools, self.actor_resolver, self.goal_access = tools, actor_resolver, goal_access
         self.run_id = uuid5(NAMESPACE_URL, f"agent-run:{handoff.idempotency_key}")
         self.max_steps = min(handoff.budget.max_model_attempts, handoff.budget.max_iterations)
@@ -1950,8 +1955,26 @@ class WorkInvestigation:
     def _can_start_project_risks(self) -> bool:
         return self._project_score_scope() and not self.calls and self.remaining_read_slots() >= 3
 
+    def _resolve_completion_focus(self, title: str) -> CompletionFocus:
+        # Compare the model's structured title against complete authorized records.
+        # A missing title could hide a duplicate. Never infer identity from order.
+        target = normalize("NFC", title.strip()).casefold()
+        matches: list[UUID] = []
+        for row in self.evidence.values():
+            name = row.fields.get("title")
+            if not isinstance(name, str) or not name.strip():
+                return "UNVERIFIED"
+            if normalize("NFC", name.strip()).casefold() == target:
+                matches.append(self.references[row.evidence_id].reference_id)
+        if len(matches) > 1:
+            return "AMBIGUOUS"
+        return matches[0] if matches else "UNVERIFIED"
+
     async def _completion_inventory(self) -> GoalDirectedAgentResult:
         """Only the authorized task list exposes status. No Work read verifies actual dates."""
+        title = self.handoff.completion_task_title
+        if title:
+            self._completion_focus = "UNVERIFIED"
         number = 1
         seen: set[UUID] = set()
         while True:
@@ -1981,6 +2004,8 @@ class WorkInvestigation:
         self._check_sources({"work__read_project_tasks"}, True)
         if len(seen) > WORK_EVIDENCE_LIMIT:
             return await self._finish_records("TOOL_OUTPUT_LIMIT")
+        if title:
+            self._completion_focus = self._resolve_completion_focus(title)
         result = self.result(
             WorkIntelligenceOutput(
                 question_kind=WorkQuestionKind.PROGRESS,
@@ -2543,13 +2568,30 @@ class WorkInvestigation:
             if len(recent) <= limit:
                 # Prefer named completed tasks, then preserve the count even when
                 # all their titles together exceed the handoff limit.
-                views: tuple[_InventoryView, ...] = (
-                    ("details", "completion", "status")
+                views: list[_InventoryView] = (
+                    ["details", "completion", "status"]
                     if self.handoff.project_completion_only
-                    else ("details", "assignment")
+                    else ["details", "assignment"]
                 )
+                if self._completion_focus is not None:
+                    # Assignment is optional for an exclusive completion lookup.
+                    views.append("minimal")
                 for view in views:
-                    rows = tuple(_inventory_row(item, view) for item in recent)
+                    rows = tuple(
+                        _inventory_row(
+                            item,
+                            view,
+                            focused=self.references[item.evidence_id].reference_id
+                            == self._completion_focus,
+                        )
+                        for item in recent
+                    )
+                    if self._records_fit(rows, 0):
+                        return rows
+                if self._completion_focus is not None:
+                    # Even the focus metadata must not displace the verified count.
+                    self._completion_focus = None
+                    rows = tuple(_inventory_row(item, "minimal", focused=False) for item in recent)
                     if self._records_fit(rows, 0):
                         return rows
         while limit:
@@ -2734,7 +2776,12 @@ class WorkInvestigation:
             # Validate the final page chain before recording a successful child result.
             try:
                 output = WorkIntelligenceOutput.model_validate(
-                    {**output.model_dump(), "read_coverage": coverage, "limitations": tuple(limits)}
+                    {
+                        **output.model_dump(),
+                        "read_coverage": coverage,
+                        "limitations": tuple(limits),
+                        "completion_focus": self._completion_focus,
+                    }
                 )
             except ValidationError:
                 raise SpecialistLoopStop("TOOL_OUTPUT_INVALID") from None

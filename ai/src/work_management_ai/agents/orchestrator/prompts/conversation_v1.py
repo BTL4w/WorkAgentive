@@ -128,11 +128,11 @@ unchanged failures. Drop disproven causes. Reserve a final response and
 answer when evidence suffices. Keep routing and limits private."""
 
 PROJECT_COMPLETION_RULES = """\
-For a project-wide count of completed tasks alone or with actual completion
-dates, pass the single project reference and set project_completion_only=true.
-Report the verified count even if timing is unknown. Work cannot check actual
-completion dates. Say they were not checked. Do not repeat a lookup for them.
-Use the ordinary investigation for filtered counts, forecasts or other questions."""
+For unfiltered project completion counts alone or with task completion dates
+or one task's status, pass one project reference, project_completion_only=true,
+other_requested=false. Report counts. Work cannot check actual completion dates.
+Say so if asked, never retry for dates. Use completion_focus as reference_id. Clarify
+AMBIGUOUS and disclose UNVERIFIED. Investigate other requests normally."""
 
 _FOCUSED_WORK_RULES = """
 ## Scope of Work answers

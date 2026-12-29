@@ -146,6 +146,9 @@ class AgentHandoffV2(_StrictFrozenModel):
     # Presentation preference only. It never changes scope or authorizes reads.
     prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     project_completion_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    completion_task_title: str | None = Field(
+        default=None, min_length=1, max_length=200, exclude_if=lambda v: v is None
+    )
     context_references: tuple[ContextReference, ...] = Field(max_length=64)
     evidence_set_ref: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     actor: ActorReference

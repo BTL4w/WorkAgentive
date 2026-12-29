@@ -90,28 +90,32 @@ async def review_draft(key: str) -> WorkReview:
     return review
 
 
+def scope_case(key: str, question: str) -> dict[str, object]:
+    items = (
+        ToolItem(
+            kind="message",
+            role="system",
+            content=(
+                "Review the scope of the synthetic user request. "
+                "Return just the WorkAnswerRequest "
+                "fields for the requested outputs. No investigation or answer is needed.\n"
+                + PROJECT_COMPLETION_RULES
+            ),
+        ),
+        ToolItem(
+            kind="message",
+            role="user",
+            content=json.dumps({"question": question}, ensure_ascii=False),
+        ),
+    )
+    args = helium.structured_command(items, WorkAnswerRequest)
+    decision, record = helium.structured_decision(key, args, WorkAnswerRequest)
+    return {**record, "completion_lookup": decision.completion_lookup}
+
+
 def review_case(key: str) -> dict[str, object]:
     if key in QUESTIONS:
-        items = (
-            ToolItem(
-                kind="message",
-                role="system",
-                content=(
-                    "Review the scope of the synthetic user request. "
-                    "Return just the WorkAnswerRequest "
-                    "fields for the requested outputs. No investigation or answer is needed.\n"
-                    + PROJECT_COMPLETION_RULES
-                ),
-            ),
-            ToolItem(
-                kind="message",
-                role="user",
-                content=json.dumps({"question": QUESTIONS[key]}, ensure_ascii=False),
-            ),
-        )
-        args = helium.structured_command(items, WorkAnswerRequest)
-        decision, record = helium.structured_decision(key, args, WorkAnswerRequest)
-        return {**record, "completion_lookup": decision.completion_lookup}
+        return scope_case(key, QUESTIONS[key])
     review = asyncio.run(review_draft(key))
     args = helium.structured_command(
         review.items(QUESTION, focused=True, inline_dates=True), review.schema

@@ -497,10 +497,18 @@ class WorkAnswerRequest(_StrictContract):
         default=False,
         exclude_if=lambda value: not value,
         description=(
-            "True only for an unfiltered project-wide task completion count, optionally "
-            "with actual task completion dates. Work reads task statuses and deadlines only. "
-            "Exclude forecasts, filtered counts, history searches and mixed requests. "
-            "Set other_requested=false for this lookup."
+            "Project-wide completion count, optionally with completion dates or one "
+            "named task's status. Exclude filters, forecasts and mixed requests."
+        ),
+    )
+    completion_task_title: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Copy one full task title for status/date within project_completion_only, "
+            "else null. Display preference only."
         ),
     )
     assignment_status: StrictBool = Field(description="Whether any tasks are unassigned.")
@@ -510,6 +518,13 @@ class WorkAnswerRequest(_StrictContract):
     dependency_paths: StrictBool = Field(description="Explicit dependency or route analysis.")
     user_assumptions: StrictBool = Field(description="User-supplied scheduling assumptions.")
     other_requested: StrictBool = Field(description="Any further requested facts or analysis.")
+
+    @field_validator("completion_task_title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("EMPTY_TASK_TITLE")
+        return value
 
     @property
     def completion_lookup(self) -> bool:

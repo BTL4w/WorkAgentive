@@ -162,6 +162,14 @@ Lệnh dùng hướng dẫn hiện tại và schema do `WorkReview` chọn. Ch�
 .venv/bin/python -m pytest -q tests/test_work_h27.py
 ```
 
+## H28 — Giữ việc được hỏi đích danh
+
+[H28](work-h28-focus.md) kiểm tra việc giữ tên và trạng thái khi số việc đã xong vượt số dòng hiển thị, kể cả khi việc được hỏi vẫn đang làm. Phát lại 30 quyết định của Gemini Helium Low và kiểm tra các giới hạn, trùng tên, quyền truy cập từ thư mục `ai`.
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h28.py
+```
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

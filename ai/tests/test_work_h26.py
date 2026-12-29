@@ -169,7 +169,12 @@ async def test_deadline_and_parent_cancellation() -> None:
         await work.run(MockModelGateway(fixtures={}))
 
 
-def test_helium_decisions() -> None:
+def test_helium_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Replay the exact pre-H28 scope prompt and schema while validating recorded
+    # decisions with the current application contract.
+    scope = json.loads((RECORDS / "work-h26-scope.json").read_text())
+    monkeypatch.setattr(h26, "PROJECT_COMPLETION_RULES", scope["rules"])
+    monkeypatch.setattr(WorkAnswerRequest, "model_json_schema", lambda: scope["schema"])
     records = [
         json.loads(line) for line in (RECORDS / "work-h26-reviews.jsonl").read_text().splitlines()
     ]

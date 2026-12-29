@@ -2183,4 +2183,11 @@ async def test_work_request_is_strict_and_scoped_to_eligible_work() -> None:
         scope = params["$defs"]["WorkAnswerRequest"]
         assert not scope["additionalProperties"]
         assert set(scope["required"]) == set(scope["properties"])
-        assert all(field["type"] == "boolean" for field in scope["properties"].values())
+        fields = scope["properties"]
+        title = fields["completion_task_title"]
+        assert {option["type"] for option in title["anyOf"]} == {"string", "null"}
+        assert all(
+            field["type"] == "boolean"
+            for name, field in fields.items()
+            if name != "completion_task_title"
+        )

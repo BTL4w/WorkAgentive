@@ -285,6 +285,7 @@ async def test_work_handoff_resolves_set_again_on_recovery(completion: bool) -> 
         work_request=WorkAnswerRequest(
             assignment_status=not completion,
             project_completion_only=completion,
+            completion_task_title="Review checkout",
             risk_scores=False,
             delay_cause=False,
             finish_date=False,
@@ -318,6 +319,7 @@ async def test_work_handoff_resolves_set_again_on_recovery(completion: bool) -> 
     assert sent.evidence_set_ref == invocation
     assert sent.prefer_task_assignments is not completion
     assert sent.project_completion_only is completion
+    assert sent.completion_task_title == ("Review checkout" if completion else None)
     assert "demo" not in sent.model_dump_json()
     with pytest.raises(ValueError, match="too many context references"):
         AgentHandoffV2.model_validate({**sent.model_dump(), "evidence_set_ref": None})

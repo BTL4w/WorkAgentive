@@ -444,6 +444,12 @@ class WorkReview:
                     "When present, complete_project_status counts all checked project pages "
                     "before display reduction. Visible counts alone cover only displayed tasks."
                 )
+                if self.request.completion_task_title:
+                    instructions += (
+                        " For the named task use only the matching completion_focus "
+                        "reference_id. If AMBIGUOUS ask which task. If UNVERIFIED or "
+                        "missing, state that the task status could not be verified."
+                    )
             if self.table is None:
                 instructions += "\n\n" + _PATH_CHECKS
                 if self.request.assignment_status:
