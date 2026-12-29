@@ -287,6 +287,7 @@ class _SegmentRun:
     parallel_reads: tuple[str, ...] = ()
     delegation_pairs: frozenset[DelegationPair] = frozenset()
     single_decision_repair: bool = False
+    empty_answer_repair: bool = False
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
@@ -944,14 +945,16 @@ class _GraphHandlers:
             items=items,
             tools=self._run.step_tools,
             single_decision_repair=self._run.single_decision_repair and bool(self._run.step_tools),
-            parallel_tool_calls=bool(self._run.parallel_reads or self._run.delegation_pairs)
+            parallel_tool_calls=not self._run.single_decision_repair
+            and bool(self._run.parallel_reads or self._run.delegation_pairs)
             and rem.available.total_tool_calls > 1,
             response_schema=ModelFinalResponse,
             text_to_final=ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
             max_output_tokens=None,
             model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
-            if self._run.step_tools or self._run.observed_call_ids
+            if self._run.step_tools
+            or (self._run.observed_call_ids and not self._run.empty_answer_repair)
             else None,
         )
 
@@ -1116,6 +1119,9 @@ class _GraphHandlers:
         prompt = partial(
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
+            has_dependencies=any(
+                ref.resource_type == "DEPENDENCY" for ref in self._run.investigation_refs
+            ),
             skills=skill_catalog,
             specialist_agents=specialists,
             tools_available=bool(schemas),
@@ -1593,7 +1599,16 @@ class _GraphHandlers:
                 and bool(req.tools)
                 and self._orch.prompt_version in WORK_PROJECTION_VERSIONS
             )
-            if error.content_error == "tool_markup":
+            empty_answer = error.schema_issues == (("text", "empty_visible_answer"),)
+            if not req.tools and empty_answer:
+                # Spend the existing repair on visible text only. Keep calibrated
+                # requests on their measured policy.
+                self._run.empty_answer_repair = self._orch.request_budget is None
+                hint = (
+                    "The last response had no visible answer. Write a short Markdown answer "
+                    "using only verified observations. State what remains unknown."
+                )
+            elif error.content_error == "tool_markup":
                 hint = (
                     "Tool markup in visible text was rejected. No call from that response ran. "
                     "If you still need an available tool, use a native function call with "
@@ -1616,13 +1631,18 @@ class _GraphHandlers:
                 self._run.tool_repair_items = error.items
             else:
                 self._run.tool_repair_items = ()
-            repair = await self._can_repair(state, error.content_error or code)
+            cause = error.content_error or code
+            if empty_answer:
+                cause = "empty_visible_answer"
+            elif isinstance(error, MarkdownLimitError):
+                cause = "answer_size_limit"
+            repair = await self._can_repair(state, cause)
             logging.getLogger(__name__).info(
                 "Orchestrator output rejected run_id=%s step=%d final_only=%s cause=%s repair=%s",
                 self._run.scope.orchestration_run_id,
                 step,
                 not req.tools,
-                error.content_error or code,
+                cause,
                 repair,
             )
             if repair:
@@ -1754,6 +1774,7 @@ class _GraphHandlers:
 
         self._run.tool_repair_items = ()
         self._run.single_decision_repair = False
+        self._run.empty_answer_repair = False
         calls = response.tool_calls
         if calls:
             # A slow model may cross the cutoff after receiving the tool list.

@@ -2126,7 +2126,7 @@ async def test_only_structured_context_overflow_is_recoverable(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("finish", "tokens", "reason"),
-    [("stop", 285, "final_schema"), ("length", 8192, "output_limit")],
+    [("stop", 285, "empty_visible_answer"), ("length", 8192, "output_limit")],
 )
 async def test_reasoning_only_markdown_is_rejected_with_usage(
     finish: str, tokens: int, reason: str, caplog: pytest.LogCaptureFixture
@@ -2193,3 +2193,32 @@ async def test_work_request_is_strict_and_scoped_to_eligible_work() -> None:
             for name, field in fields.items()
             if name not in ("completion_task_title", "completion_task_titles")
         )
+
+
+@pytest.mark.asyncio
+async def test_empty_visible_final_is_distinct_from_bad_schema(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+
+    adapter, stub, _ = gateway(
+        AIMessage(
+            content="  ",
+            response_metadata={"finish_reason": "stop"},
+            usage_metadata={"input_tokens": 7257, "output_tokens": 460, "total_tokens": 7717},
+        ),
+        provider="openrouter",
+    )
+    req = ToolModelRequest[ModelFinalResponse](
+        invocation_key="final-only",
+        items=request().items,
+        tools=(),
+        response_schema=ModelFinalResponse,
+        text_to_final=ModelFinalResponse.from_markdown,
+    )
+    with pytest.raises(ModelInvalidOutputError) as rejected:
+        await adapter.generate_step(req)
+    assert stub.calls == 1
+    assert rejected.value.usage and rejected.value.usage.output_tokens == 460
+    assert rejected.value.schema_issues == (("text", "empty_visible_answer"),)
+    assert "reason=empty_visible_answer" in caplog.text

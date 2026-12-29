@@ -398,7 +398,7 @@ class WorkReview:
             if data["agent_id"] == "work_intelligence" and isinstance(coverage, dict):
                 counts = coverage.get("returned_by_type")
                 count = counts.get("TASK") if isinstance(counts, dict) else None
-                if type(count) is int and count > 1:
+                if (type(count) is int and count > 1) or "downstream_by_task" in coverage:
                     multi_task = True
         if not multi_task:
             return None
@@ -482,6 +482,18 @@ class WorkReview:
                 "\nFor assignment counts, complete_project_assignment covers all checked "
                 "project pages even when only some rows are displayed. Keep unknowns separate."
             )
+        if any(
+            isinstance(obs, dict)
+            and isinstance(coverage := obs.get("work_coverage"), dict)
+            and "downstream_by_task" in coverage
+            for obs in self.observations.values()
+        ):
+            payload["allowed_correction_call_ids"] = list(self.observations)
+            instructions += """
+For each correction copy call_id from allowed_correction_call_ids.
+Due dates do not establish when work stopped. No confirmed date does not imply silence.
+For requested downstream impact check both lists in downstream_by_task. Flag
+omissions and distinguish possible impact from a proven delay of a specific length."""
         if inline_dates:
             instructions += _INLINE_DATE_CHECKS
         return (

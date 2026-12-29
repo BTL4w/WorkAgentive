@@ -1344,6 +1344,38 @@ class PostgreSQLAssistantRepository:
             )
         if created_after is not None:
             query = query.where(AssistantJobModel.created_at >= created_after)
+        if job_type == "assistant.turn.execute":
+            # Sequence is assigned under the conversation lock. Rank before
+            # SKIP LOCKED and retry eligibility so a follow-up cannot overtake
+            # an earlier turn while another worker claims or retries it.
+            job = AssistantJobModel
+            message = AssistantMessageModel
+            pending = (
+                select(job.id, job.conversation_id, message.sequence)
+                .join(
+                    message,
+                    (message.organization_id == job.organization_id)
+                    & (message.conversation_id == job.conversation_id)
+                    & (message.turn_id == job.turn_id)
+                    & (message.role == MessageRole.USER.value),
+                )
+                .where(
+                    job.organization_id == organization_id,
+                    job.job_type == job_type,
+                    job.status.in_((AssistantJobStatus.QUEUED, AssistantJobStatus.RUNNING)),
+                    (job.attempt_count < job.max_attempts) | (job.lease_until >= now),
+                    live_payload(job, "assistant_jobs"),
+                )
+                .subquery()
+            )
+            first = (
+                select(pending.c.id)
+                .where(pending.c.conversation_id == job.conversation_id)
+                .order_by(pending.c.sequence)
+                .limit(1)
+                .scalar_subquery()
+            )
+            query = query.where(job.id == first)
         model = await self._session.scalar(
             query.where(
                 AssistantJobModel.organization_id == organization_id,

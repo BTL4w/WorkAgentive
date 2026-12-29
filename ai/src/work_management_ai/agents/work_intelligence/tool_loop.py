@@ -525,6 +525,7 @@ class WorkInvestigation:
             min(self.max_calls, self.policy.initial) if self.policy else self.max_calls
         )
         self.stalled_batches = 0
+        self._graph_deadline: float | None = None
         self.progress = False
         self.last_calls = 0
         self.verified_scopes: set[tuple[str, str]] = set()
@@ -634,6 +635,9 @@ class WorkInvestigation:
         started = asyncio.get_running_loop().time()
         limited = cutoff is not None and cutoff <= started + seconds
         deadline = cutoff if limited and cutoff is not None else started + seconds
+        if self.goal_reads:
+            parent = budget.investigation_deadline if budget else None
+            self._graph_deadline = min(deadline, parent) if parent is not None else deadline
         timer = asyncio.timeout_at(deadline)
         try:
             with trace:
@@ -809,6 +813,15 @@ class WorkInvestigation:
         repair_hint: str | None,
     ) -> ToolModelRequest[WorkLoopFinal | InvestigationFinal]:
         await self.authorize()
+        timeout = float(self.handoff.budget.timeout_seconds)
+        if self._graph_deadline is not None and self._has_graph_records():
+            # The budgeted gateway enforces the request timeout and settles the attempt.
+            # Leave a bounded slice of the existing interval for final access checks.
+            timeout = (
+                self._graph_deadline - asyncio.get_running_loop().time() - min(5, timeout / 10)
+            )
+            if timeout <= 0:
+                raise SpecialistLoopStop("SPECIALIST_TIMEOUT")
         remaining = self.remaining_read_slots()
         # With only reserved checks left, another generation cannot close a Risk
         # gap. Use the remaining time to verify the partial project snapshot.
@@ -994,7 +1007,7 @@ class WorkInvestigation:
             items=(*self.prompt, *history, *tool_repair_items, budget, *repair),
             tools=tools,
             response_schema=response_schema,
-            timeout_seconds=self.handoff.budget.timeout_seconds,
+            timeout_seconds=timeout,
             max_output_tokens=output,
             parallel_tool_calls=bool(tools),
             model_policy=self.manifest.runtime.model_policy,
@@ -1454,6 +1467,8 @@ class WorkInvestigation:
                     if self.attempts + 1 >= self.max_steps:
                         raise SpecialistLoopStop("WORK_SOURCE_INVALID")
                     return ReadBatchRepair("WORK_SOURCE_INVALID")
+            if self._redundant_dependency_recall(calls):
+                raise SpecialistLoopStop("NO_PROGRESS")
             if self.batches and (not advanced or not self.progress):
                 if (
                     self.unproductive + 1 >= self.policy.stall_limit
@@ -2502,6 +2517,49 @@ class WorkInvestigation:
         records = self._bounded_records(recent)
         return records, len(recent) - len(records)
 
+    def _has_graph_records(self) -> bool:
+        """Only use settled, scoped reads. Incomplete pages retain their coverage gaps."""
+        if (
+            not self.goal_reads
+            or not self.had_success
+            or not self.sources
+            or self.project_scores_requested
+            or self.pending_refs
+            or self.next_task_ids
+            or any(row.resource_type == "RISK_CONTEXT" for row in self.evidence.values())
+        ):
+            return False
+        pages = [p for p, _ in self.pages]
+        return any(p.tool == "work.read_dependency_graph" and p.read for p in pages) and all(
+            p.coverage_gap(pages) in _PARTIAL_PAGE_GAPS for p in pages
+        )
+
+    def _redundant_dependency_recall(self, calls: tuple[ToolCall, ...]) -> bool:
+        # Historical observations cannot add current edges to a fully read project.
+        # Never suppress pagination, another resource type, or a mixed batch.
+        if (
+            not all(c.name == "work__recall_evidence" for c in calls)
+            or not self._has_graph_records()
+        ):
+            return False
+        pages = [p for p, _ in self.pages]
+        if not all(p.covered(pages) for p in pages):
+            return False
+        projects = {
+            project_id
+            for p in pages
+            if p.tool == "work.read_project_dependencies"
+            and p.read
+            and isinstance(project_id := p.filters.get("project_id"), str)
+        }
+        return all(
+            call.arguments.get("scope_type") == "PROJECT"
+            and call.arguments.get("resource_type") == "DEPENDENCY"
+            and str(call.arguments.get("scope_id")) in projects
+            and self.target_in_scope("work.recall_evidence", call.arguments)
+            for call in calls
+        )
+
     def _has_project_snapshot(self) -> bool:
         """Require complete visible project scopes, independent of read order."""
         pages = [page for page, _ in self.pages]
@@ -2527,6 +2585,25 @@ class WorkInvestigation:
         return bool(tasks & blockers & dependencies)
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
+        if (
+            safe_code in ("NO_PROGRESS", "SPECIALIST_TIMEOUT", "MODEL_TIMEOUT")
+            and self._graph_deadline is not None
+            and self._has_graph_records()
+        ):
+            clock = asyncio.get_running_loop()
+            if clock.time() >= self._graph_deadline:
+                return self._failed("SPECIALIST_TIMEOUT")
+            try:
+                async with asyncio.timeout_at(self._graph_deadline):
+                    result = await self._finish_records(safe_code)
+                    # A cached verification can complete without yielding to the timer.
+                    if clock.time() >= self._graph_deadline:
+                        return self._failed("SPECIALIST_TIMEOUT")
+                    return result
+            except TimeoutError:
+                return self._failed("SPECIALIST_TIMEOUT")
+            except SpecialistLoopStop as error:
+                return self._failed(error.safe_code)
         recover = safe_code == "WORK_EVIDENCE_INCOMPLETE" and self.partial_available
         if (
             self.goal_reads

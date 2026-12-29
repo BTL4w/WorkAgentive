@@ -231,6 +231,7 @@ def build_conversation_prompt(
     parallel_read_tools: tuple[str, ...] = (),
     delegation_pairs: frozenset[DelegationPair] = frozenset(),
     repair_hint: str | None = None,
+    has_dependencies: bool = False,
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
     prompt_version: str = PROMPT_VERSION,
@@ -294,6 +295,11 @@ Pass the project reference in context_ref_ids for every project-wide score
 handoff. For a score lookup and a question about certainty, ask Work only
 for task rows and stored scores. A feasibility question about a forecast
 does not require tracing dependencies. Investigate paths when requested."""
+            if has_dependencies:
+                rules += """
+For downstream_by_task, include every requested direct and indirect_only task once.
+Exposure does not imply equal delay. A due date does not show when work stopped.
+A missing commitment date does not establish that nobody replied."""
     elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 

@@ -1,6 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Đã đo T23 và kiểm tra T27 · T28 đã đo Helium Low độc lập, còn thiếu phép đo toàn lượt · Ứng dụng mặc định chạy tuần tự
+29/12/2026 · T23 và T27 đã xong. T28 đã đo Helium Low độc lập và thử chế độ B trên UI. Còn thiếu đối chứng toàn lượt và chi phí. Ứng dụng mặc định chạy tuần tự.
+
+**Cập nhật T29–T35**. Đã tái hiện và sửa lỗi mất bằng chứng khi thu gọn, kiểm thử timeout và sửa đầu ra, đo hàng đợi trước và sau khi bảo vệ thứ tự trong hội thoại. Xem [báo cáo, giới hạn và lệnh tái hiện](parallel-agent-t29-t35.md). Việc còn lại là đo lại toàn lượt trên UI với provider thật và kiểm tra cạnh tranh dưới tải.
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -224,8 +226,79 @@ Kiểm thử an toàn ngay ở từng thay đổi. Nếu bỏ qua P2, vẫn th�
 
 - [x] [Đối chiếu T16 và ma trận cùng build](parallel-agent-t23.md) bằng 720 lượt T23, gồm cả hai cấu hình cũ A/C.
 - [x] [Đánh giá độc lập bằng Helium Low](parallel-agent-t28.md) trên dữ liệu giả lập. Khi bật, chọn đúng 60/60 cặp độc lập. Khi tắt, 21/60 lượt chọn đúng một lệnh. Hai bài Sao Mai kiểm tra chọn Work và tái sử dụng bằng chứng riêng biệt. 80/80 câu trả lời khớp trường dữ liệu, vẫn có lỗi diễn đạt.
-- [ ] Chạy hội thoại toàn lượt qua gateway ứng dụng với provider thật và đo chi phí. Thời gian CLI chỉ áp dụng cho từng bài độc lập. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
+- [x] Thử trên UI với gateway thật ở chế độ B. Ghi nhận cả câu trả lời thiếu và lượt thất bại bên dưới. Chỉ Work + Work trong năm ca này có bàn giao theo nhóm.
+- [ ] Đối chứng A/B/C qua gateway ứng dụng với provider thật và đo chi phí từng lượt. Thời gian CLI chỉ áp dụng cho từng bài độc lập. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
 - [x] Áp dụng [ngưỡng phát hành](#kiểm-thử-và-phát-hành) cho từng capability. Ghi quyết định bật hoặc giữ tuần tự theo tổ chức, cách tắt và cách xử lý nhóm đang chạy.
+
+## T29–T35 · Độ tin cậy và thời gian chờ trên UI
+
+[Kết quả kiểm thử và số liệu gốc](parallel-agent-t29-t35.md) phân biệt các ca dùng quyết định lập sẵn, phát lại dữ liệu đã lưu, review độc lập và phép đo qua provider.
+
+### Mốc đối chiếu ngày 29/12/2026
+
+UI localhost, tổ chức demo, vai trò Manager, Orchestrator v24, Work 1.7, Risk 1.2, DeepSeek V4.1 Flash 1214 qua OpenRouter `morph/fp8`. Chế độ B cho phép đề xuất một cặp và thực thi lần lượt. Bảng dùng tiền tố run ID của năm lượt người dùng báo cáo. Cột chờ tính từ khi tạo lượt đến khi bắt đầu run, gồm cả thời gian trước khi worker nhận việc. Cột chạy tính từ lúc bắt đầu đến lúc kết thúc run. Đơn vị là giây, làm tròn riêng từng cột.
+
+| Ca | Run | Chờ | Chạy | Kết quả đối chiếu với PostgreSQL |
+|---|---|---:|---:|---|
+| 1. Mây Support và Lighthouse Analytics | `b84af088` | 52,9 | 57,7 | Đạt. Hai Work cùng nhóm. Hoàn thành 4/10 và 2/10, quá hạn 6 và 8. |
+| 2. Sandbox ngân hàng, Work → Risk | `e2fe95a2` | 0,6 | 72,4 | Một phần. Điểm 78, HIGH, READY cho task v2. Câu trả lời chỉ nêu 2/6 việc hạ nguồn. |
+| 3. Rà soát Sao Mai Checkout | `76e0f58f` | 1,3 | 74,8 | Một phần. Đúng 10 việc, 11 quan hệ, 2 blocker. Suy ra thời điểm ngừng làm từ hạn và khẳng định ngân hàng chưa phản hồi khi chỉ biết chưa có lịch cấp mã. |
+| 4. Hỏi tiếp ca 3 về ưu tiên số 1 trễ thêm 5 ngày | `7dc24f65` | 1,4 | 146,6 | Thất bại. Nhận đúng task, Work hết thời gian, hai lần tổng hợp bị từ chối. |
+| 5. Phoenix Quantum 2099 | `8a93adde` | 43,9 | 9,0 | Đạt. Báo không tìm thấy trong phạm vi truy cập, không bịa dữ liệu. |
+
+Trong mẫu này có 4/5 lượt `ANSWERED`, chỉ 2/5 đạt đủ yêu cầu. Lượt so sánh trước đó (`8150c4fe`) trùng thời gian chờ của ca 1. Ca 5 chờ trong khi ca 4 chạy. Giữ cả lượt gửi gần nhau khi đo tải. Mẫu này chưa đủ để kết luận về p95, tranh chấp giữa các tổ chức hay lợi ích của C.
+
+### P0 · Khôi phục câu trả lời cho ca 4
+
+**T29 · Tái hiện hai lỗi độc lập trước khi sửa.** Work tìm đúng “Kích hoạt sandbox ngân hàng”. Cả bảy lượt đọc thành công, gồm hai trang đồ thị và hai trang gọi lại bằng chứng. Đồng hồ ngân sách ghi 90.072 ms trên giới hạn 90.000 ms. Work dừng với `SPECIALIST_TIMEOUT` và bàn giao thất bại với `WORK_MANUAL_READ_FALLBACK`. Orchestrator tìm lại dự án rồi nhận HTTP 200 nhưng kiểm tra `final_schema` thất bại ở bước 4 và lần sửa duy nhất ở bước 5. Run kết thúc với `MODEL_INVALID_OUTPUT`. Chưa xác định được quy tắc kiểm tra nào bị vi phạm.
+
+- [x] Dựng fixture hai lượt trong cùng hội thoại bằng dữ liệu giả lập cố định theo ngày trên. Đổi thứ tự ưu tiên ở một biến thể, thêm trường hợp tên trùng và quyền bị thu hồi giữa hai lượt. Chấm theo ID đã xác minh, không suy ra đích từ số thứ tự task.
+- [ ] Dùng đồng hồ kiểm soát được và gateway giả để tách ba ca gồm Work hết giờ với đầu ra cuối hợp lệ, Work thành công với đầu ra cuối sai, và hai lỗi nối tiếp. Đối chiếu run, child, invocation, thời gian còn lại, số trang, số bằng chứng mới và lý do dừng. Chỉ ghi mã lỗi an toàn, không lưu prompt hoặc câu trả lời thô vào log.
+
+**T30 · Dừng điều tra Work đúng lúc.** Xử lý tại [WorkInvestigation](../../src/work_management_ai/agents/work_intelligence/tool_loop.py) và [SpecialistToolLoop](../../src/work_management_ai/runtime/specialist_tool_loop.py).
+
+- [x] Xác định phạm vi từ yêu cầu có cấu trúc, đích, hướng, độ sâu và các trang đã đọc. Tách trang mới hợp lệ không thêm đỉnh khỏi việc lặp lại cùng phạm vi không tiến triển. Kiểm tra thông tin nào còn thiếu sau từng lượt đọc và trước khi yêu cầu thêm model.
+- [x] Dành thời gian cho xác minh và tổng hợp trong ngân sách hiện có. Kiểm thử đồ thị phân nhánh, hội tụ, thiếu trang, giới hạn độ sâu và truy vấn lặp. Đạt khi ca đầy đủ kết thúc trước hạn với đúng tập đích, ca bị giới hạn nêu rõ phần thiếu và không lặp vô ích.
+
+**T31 · Giữ phần có thể xác minh khi sắp hết giờ.**
+
+- [x] Kiểm tra đường `fallback`, `_finish_records` và `WORK_VERIFIED_EVIDENCE_ONLY` hiện có. Thử trả phần đã xác minh trước hạn, kèm phạm vi và dữ liệu thiếu. Khi đã hết hạn chỉ dùng kết quả đã ghi hợp lệ mà Orchestrator còn quyền và ngân sách kiểm tra. Không nâng quan sát thô thành kết quả hoàn thành.
+- [ ] Kiểm thử timeout trước lần đọc đầu, giữa hai trang, trong xác minh và sau khi ghi kết quả. Với dữ liệu cũ, sai tổ chức, quyền bị thu hồi, hủy hoặc mất lease, chặn sử dụng bằng chứng không còn hợp lệ. Đối soát khi tiếp quản, không chạy lại phần đã hoàn tất hay tính phí hai lần.
+
+**T32 · Chẩn đoán và sửa lỗi tổng hợp.** Có thể làm sau T29 song song với T30–T31.
+
+- [x] Phân loại tại [gateway](../../src/work_management_ai/model_gateway/chat_completions_tools.py) và [hợp đồng đầu ra](../../src/work_management_ai/agents/orchestrator/tool_loop_contracts.py) bằng mã quy tắc đã lọc. Tách phản hồi rỗng, vượt giới hạn, sai cấu trúc và lỗi provider. Chỉ sửa nguyên nhân tái hiện được.
+- [x] Kiểm tra [Orchestrator](../../src/work_management_ai/agents/orchestrator/runner.py) ở bước chỉ tổng hợp. Một lần sửa hợp lệ phải trả lời được mà không gọi lại chuyên gia. Nếu vẫn sai, giữ kiểm tra đầu ra, không hiển thị nội dung bị từ chối. Khi không còn bằng chứng dùng được, nêu giới hạn và cách tiếp tục an toàn.
+
+**Tiêu chí chung T29–T32.** Với dữ liệu đầy đủ, câu hỏi tiếp theo phải trả đúng 1 việc trực tiếp và 5 việc gián tiếp, mỗi việc đúng một lần. Không khẳng định mọi việc trễ đúng 5 ngày khi chưa có thời lượng còn lại và khoảng dự phòng. Với dữ liệu một phần chỉ báo những quan hệ đã xác minh. Không tăng trần gọi model, tool hay thời gian để vượt bài kiểm tra.
+
+| Quan hệ từ Kích hoạt sandbox ngân hàng | Việc cần tìm trong fixture |
+|---|---|
+| Trực tiếp | Tích hợp callback thanh toán |
+| Gián tiếp qua callback | Kiểm thử giao dịch QR đầu cuối, Xuất bảng đối soát theo ngày |
+| Gián tiếp qua đối soát | Hiển thị lịch sử thanh toán cho thu ngân |
+| Hội tụ hai nhánh và bước sau nghiệm thu | Nghiệm thu thanh toán QR, Triển khai thử tại 5 cửa hàng |
+
+### P0 · Giảm thời gian chờ giữa hội thoại
+
+**T33 · Đo đồng thời ở cấp worker.** Thử độc lập với T30–T32. Giữ chế độ B trong từng run.
+
+- [x] Đo 20 lần cho mỗi cấu hình bằng handler giả lập và PostgreSQL. Chặn lượt hỏi tiếp vượt lượt trước đang bị khóa, đang chạy hoặc chờ thử lại.
+- [ ] So sánh một và hai worker có ID riêng trên cùng PostgreSQL thử nghiệm trước khi thay đổi [vòng xử lý](../../../backend/app/worker.py). Gửi một lượt dài và một lượt ngắn ở hai hội thoại, đảo thứ tự, lặp với cùng và khác tổ chức. Đo riêng thời điểm tạo, nhận job, bắt đầu run, hoàn tất và hiển thị. Kiểm tra thêm thời gian chờ khóa, giới hạn provider và pool kết nối.
+- [ ] Đạt khi lượt ngắn độc lập có thể kết thúc trước lượt dài trong bài đo có kiểm soát, p95 chờ giảm qua các lần lặp và thứ tự cùng hội thoại được giữ. Kiểm tra [lease và quyết toán](../../../backend/app/modules/assistant/application/job_service.py), worker chết, nhận lại job, không công bố trùng và không bỏ đói tổ chức khác. Chỉ cân nhắc T24 nếu đo được cạnh tranh giữa các tổ chức.
+
+### P1 · Chất lượng và chi phí toàn lượt
+
+**T34 · Kiểm tra độ phủ và nhận định trong ca 2–3.**
+
+- [x] So sánh ID qua từng lớp đọc đồ thị, [thu gọn bằng chứng](../../src/work_management_ai/agents/orchestrator/work_projection.py), bản nháp và [review](../../src/work_management_ai/agents/orchestrator/work_review.py) để xác định nơi mất bốn việc. Chấm đủ đích và đường đi theo dữ liệu nguồn. Phân biệt chưa đọc, không có điểm khả dụng, READY và STALE theo từng phiên bản.
+- [x] Kiểm tra câu trả lời sau review. Không dùng hạn làm ngày hoàn thành hay thời điểm ngừng làm, không suy ra nguyên nhân từ cạnh phụ thuộc, không đánh đồng thiếu lịch hẹn với thiếu phản hồi. Chấm số liệu bằng kiểm thử xác định, rà soát riêng các nhận định và khuyến nghị.
+
+**T35 · Đo lại và cập nhật quyết định T28.**
+
+- [x] Tổng hợp thời gian và token đã quyết toán của cả năm lượt gốc, giữ ca thất bại và đối chiếu lại dữ liệu thu gọn. Chạy A/B/C bằng transport giả lập qua gateway.
+- [ ] Chạy lại năm ca trước và sau từng thay đổi trên cùng bộ dữ liệu, giữ ca 3–4 trong cùng hội thoại mới cho mỗi lần lặp. Đo riêng chi phí tìm lại dự án, lượt đọc không thêm bằng chứng, sửa đầu ra và review. Chỉ loại bước thừa khi không làm giảm độ phủ hay bỏ xác minh.
+- [ ] Báo cáo số lượt đúng, thiếu, thất bại, p50/p95 chờ và chạy, thời gian toàn lượt, token và chi phí. Giữ lỗi và ghi rõ khoản chưa đo được. Áp dụng [ngưỡng phát hành T28](#kiểm-thử-và-phát-hành) riêng cho A/B/C. Giữ mặc định tuần tự khi thiếu đối chứng.
 
 ## Kiểm thử và phát hành
 
@@ -235,6 +308,9 @@ Kiểm thử an toàn ngay ở từng thay đổi. Nếu bỏ qua P2, vẫn th�
 | Runtime | `ai/tests/runtime/test_delegate_agent_v2.py`, `test_tool_pipeline.py`, `test_tool_loop_budget.py` | Đích trùng qua hai ID, dữ liệu bị thu hồi, prompt injection trong bằng chứng, ngân sách biên, hủy |
 | PostgreSQL | `backend/tests/test_orchestrator_{usage,delegation,recovery,session_log,isolation}_integration.py` | Tranh chấp, fencing, crash sau từng bước, phân tách tenant và idempotency |
 | Worker | `backend/tests/test_orchestrator_tool_loop_worker_integration.py` | Hai nhánh thật, partial result, resume, kiểm tra lịch sử, không ghi nghiệp vụ |
+| Work và timeout | `ai/tests/test_work_live.py`, `ai/tests/test_parallel_t34.py`, `ai/src/work_management_ai/agents/work_intelligence/tests/test_harness.py`, `ai/tests/runtime/test_specialist_tool_loop.py` | Phân trang, không tiến triển, hết hạn và xác minh phần đọc được |
+| Tổng hợp | `ai/tests/test_openai_tool_gateway.py`, `ai/src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py` | Đầu ra sai, sửa có giới hạn, không phát lại lệnh, không rò rỉ bản nháp |
+| Hàng đợi | `backend/tests/test_parallel_t33_queue.py`, `backend/tests/test_assistant_job_service.py`, `backend/tests/test_assistant_worker_integration.py` | Hai hội thoại, thứ tự trong một hội thoại, mất lease và tiếp quản |
 
 Các lệnh theo Makefile hiện có, chạy từ gốc repo. Cấu hình bộ integration trỏ tới PostgreSQL thử nghiệm riêng trước khi chạy.
 

@@ -212,6 +212,77 @@ def _bypass_examples(
     return examples
 
 
+def _downstream(
+    reads: list[WorkReadCoverage],
+    tasks: dict[tuple[UUID, str], tuple[str, str]],
+    edges: list[tuple[str, str]],
+    organization: UUID,
+) -> dict[str, JsonValue] | None:
+    """Label a single settled downstream traversal, including both sides of joins."""
+    graph = [r for r in reads if r.tool == "work.read_dependency_graph"]
+    if not graph or not edges:
+        return None
+    numbers: set[int] = set()
+    for read in graph:
+        page = read.filters.get("page", 1)
+        if (
+            type(page) is not int
+            or page in numbers
+            or read.omitted
+            or not read.covered(graph)
+            or (read.next_page is not None and read.next_page != page + 1)
+        ):
+            return None
+        numbers.add(page)
+    scope = {k: v for k, v in graph[0].filters.items() if k != "page"}
+    root = scope.get("task_id")
+    if not isinstance(root, str) or scope.get("direction") != "DOWNSTREAM":
+        return None
+    if any({k: v for k, v in r.filters.items() if k != "page"} != scope for r in graph):
+        return None
+    start = tasks.get((organization, root))
+    if not start:
+        return None
+    titles = {
+        key: title
+        for (org, key), (project, title) in tasks.items()
+        if org == organization and project == start[0]
+    }
+    if len(set(titles.values())) != len(titles) or len(edges) != len(set(edges)):
+        return None
+    children: dict[str, set[str]] = {}
+    for source, target in edges:
+        if source not in titles or target not in titles:
+            return None
+        children.setdefault(source, set()).add(target)
+    try:
+        TopologicalSorter(children).prepare()
+    except CycleError:
+        return None
+    direct = children.get(root, set())
+    reachable = set(direct)
+    pending = list(direct)
+    while pending:
+        node = pending.pop()
+        for child in children.get(node, ()):
+            if child not in reachable:
+                reachable.add(child)
+                pending.append(child)
+    # A project-wide read can contribute unrelated edges. A partial graph
+    # cannot establish the number of downstream tasks from this root.
+    if (
+        not direct
+        or root in reachable
+        or sum(r.shown for r in graph) != sum(len(children.get(k, ())) for k in reachable | {root})
+    ):
+        return None
+    return {
+        "root": start[1],
+        "direct": [*sorted(titles[key] for key in direct)],
+        "indirect_only": [*sorted(titles[key] for key in reachable - direct)],
+    }
+
+
 def _project_paths(
     reads: list[WorkReadCoverage],
     tasks: dict[tuple[UUID, str], tuple[str, str]],
@@ -606,6 +677,7 @@ def _compact_work_view(
         coverage.pop("blocker_exposure", None)
         coverage["visible_rows"] = len(rows)
         coverage.pop("visible_project_paths", None)
+        coverage.pop("downstream_by_task", None)
         pages = data.get("read_coverage")
         if isinstance(pages, list):
             # Rows have no per-page provenance. Preserve filters and cursors without
@@ -790,6 +862,7 @@ class WorkEvidenceProjection:
         self._grounded = grounded
         self._blocker_impact = blocker_impact
         self._compactable: dict[str, WorkIntelligenceOutput | None] = {}
+        self._downstream_by_call: dict[str, dict[str, JsonValue]] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
@@ -951,6 +1024,13 @@ class WorkEvidenceProjection:
             view = fresh(call_id, source, refs)
             if records and isinstance(view, dict):
                 _compact_work_view(view, removed, omissions=omissions)
+                if removed and (impact := self._downstream_by_call.get(call_id)):
+                    # Keep the display summary from the full, verified source only.
+                    # Omitted references remain unavailable to downstream tools.
+                    coverage = view["work_coverage"]
+                    assert isinstance(coverage, dict)
+                    coverage["downstream_by_task"] = impact
+                    coverage["downstream_before_reduction"] = True
                 if removed and assignment:
                     coverage = view["work_coverage"]
                     assert isinstance(coverage, dict)
@@ -1022,6 +1102,7 @@ class WorkEvidenceProjection:
 
         self._sources[call_id] = output, refs
         self._compactable.pop(call_id, None)
+        self._downstream_by_call.pop(call_id, None)
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}
@@ -1173,6 +1254,11 @@ class WorkEvidenceProjection:
                 summary = _page_summary(
                     reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
                 )
+                if self._count_bypasses and not unverified_edges:
+                    impact = _downstream(reads, tasks, edges, refs[0].organization_id)
+                    if impact:
+                        self._downstream_by_call[call_id] = impact
+                        summary["downstream_by_task"] = impact
                 if paths := _project_paths(
                     reads,
                     tasks,

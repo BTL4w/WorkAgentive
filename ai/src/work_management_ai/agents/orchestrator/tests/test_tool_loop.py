@@ -4095,7 +4095,7 @@ async def test_final_request_preserves_markdown_or_normalizes_answer(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", ["root", "total"])
-@pytest.mark.parametrize("outcome", ["valid", "repaired", "invalid"])
+@pytest.mark.parametrize("outcome", ["valid", "repaired", "invalid", "empty"])
 async def test_v16_reserves_final_repair_after_investigation(
     bound: str, outcome: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -4110,6 +4110,10 @@ async def test_v16_reserves_final_repair_after_investigation(
         return await _partial_work_result(ctx, args)
 
     invalid = ModelInvalidOutputError("private-output", content_error="tool_markup")
+    if outcome == "empty":
+        invalid = ModelInvalidOutputError(
+            "private-output", schema_issues=(("text", "empty_visible_answer"),)
+        )
     answer = _answer_fixture("Only task status is known.")
     orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(
@@ -4129,11 +4133,17 @@ async def test_v16_reserves_final_repair_after_investigation(
     assert all(not req.tools and "Only task status is known" in str(req.items) for req in finals)
     assert budget.handoffs == 1
     assert "private-output" not in str(finals) + str(result.output) + caplog.text
-    assert ("final_only=True cause=tool_markup repair=True" in caplog.text) == (outcome != "valid")
+    assert ("final_only=True cause=tool_markup repair=True" in caplog.text) == (
+        outcome in ("repaired", "invalid")
+    )
     assert ("final_only=True cause=tool_markup repair=False" in caplog.text) == (
         outcome == "invalid"
     )
-    if outcome != "valid":
+    if outcome == "empty":
+        assert "final_only=True cause=empty_visible_answer repair=True" in caplog.text
+        assert "no visible answer" in str(finals[-1].items)
+        assert finals[0].model_policy and finals[-1].model_policy is None
+    elif outcome != "valid":
         assert "Tool markup in visible text was rejected" in str(finals[-1].items)
     if outcome == "invalid":
         assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"

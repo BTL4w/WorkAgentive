@@ -865,6 +865,13 @@ class ChatCompletionsToolGateway:
                     raise ModelEmptyResponseError("model returned no decision", usage=usage)
                 reason = "missing_final_call"
                 raise ValueError("native final function call is required")
+            if text_to_final is not None and not text.strip():
+                reason = "empty_visible_answer"
+                raise ModelInvalidOutputError(
+                    "No visible answer",
+                    usage=usage,
+                    schema_issues=(("text", "empty_visible_answer"),),
+                )
             reason = "final_schema"
             final = (
                 validate_json_output(request.response_schema, text)
@@ -882,7 +889,12 @@ class ChatCompletionsToolGateway:
             if error.usage is None:
                 error.usage = usage
             error.model_changed = model_changed
-            if error.content_error is not None:
+            if error.schema_issues in (
+                (("text", "too_many_characters"),),
+                (("text", "too_many_bytes"),),
+            ):
+                reason = "answer_size_limit"
+            elif error.content_error is not None:
                 reason = "tool_markup" if error.content_error == "tool_markup" else "content_shape"
             elif reason in ("tool_arguments", "final_arguments"):
                 reason = "duplicate_call_id"

@@ -1,5 +1,6 @@
 """Coverage and token accounting for Work 1.5 without provider traffic."""
 
+import asyncio
 import json
 from itertools import pairwise
 from typing import Any, cast
@@ -2772,3 +2773,283 @@ async def test_direct_score_page_boundaries(count: int) -> None:
     assert {r.resource_id for r in result.evidence if r.resource_type == "RISK_CONTEXT"} == set(
         keys
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "redundant",
+        "revoked",
+        "deadline",
+        "partial",
+        "normal",
+        "expired",
+        "during_verify",
+        "depth",
+        "duplicate",
+    ],
+)
+async def test_downstream_followup_after_checkout_review(case: str) -> None:
+    """Replay the read boundary of the 29 December follow-up with no network."""
+    loop, reads = checkout(
+        "Ưu tiên số 1 trễ thêm 5 ngày thì ảnh hưởng việc nào?", "agent.v1_7.yaml"
+    )
+    project = str(reads.project_ref.resource_id)
+    title = "Kích hoạt sandbox ngân hàng"
+    root = str(next(row.resource_id for row in reads.records.tasks if row.fields["title"] == title))
+    if case == "duplicate":
+        targets = [row for row in reads.records.tasks if row.fields["status"] == "TO_DO"]
+        targets[0].fields["title"] = targets[1].fields["title"]
+    search = goal_call(
+        "work__search_tasks", "find", {"project_id": project, "title": title}, None, "START"
+    )
+    deps = goal_call(
+        "work__read_project_dependencies", "edges", {"project_id": project}, None, "START"
+    )
+    graph = "work__read_dependency_graph"
+
+    def page(number: int) -> dict[str, object]:
+        call = goal_call(
+            graph, f"g{number}", {"task_id": root, "direction": "DOWNSTREAM"}, f"R{number}.1"
+        )
+        cast(dict[str, object], call["arguments"]).update(
+            page=number, limit=5, max_depth=1 if case == "depth" else 6
+        )
+        return {"tool_call": call}
+
+    recall = goal_call(
+        "work__recall_evidence",
+        "prior",
+        {
+            "scope_type": "PROJECT",
+            "scope_id": project,
+            "resource_type": "DEPENDENCY",
+        },
+        "R3.1",
+    )
+    steps: list[dict[str, object]] = [
+        {
+            "tool_calls": [search]
+            if case in ("partial", "normal", "depth", "duplicate")
+            else [search, deps]
+        },
+        page(1),
+    ]
+    if case not in ("partial", "depth"):
+        steps.append(page(2))
+    if case in ("normal", "duplicate"):
+        steps.append(final(graph, "work__search_tasks"))
+    elif case in ("redundant", "revoked", "during_verify"):
+        steps.append({"tool_call": recall})
+    model = gateway(*steps)
+    verify = reads.verify
+
+    clock = asyncio.get_running_loop()
+    now = clock.time
+    elapsed = 0.0
+
+    async def recheck(handoff: Any) -> None:
+        nonlocal elapsed
+        steps_seen = len(model.step_requests)
+        if case == "during_verify" and steps_seen == 4:
+            elapsed = loop.handoff.budget.timeout_seconds + 1
+        if case == "revoked" and steps_seen == 4:
+            raise ValueError("WORK_CONTEXT_CHANGED")
+        if (case in ("deadline", "expired") and steps_seen == 3) or (
+            case in ("partial", "depth") and steps_seen == 2
+        ):
+            elapsed = loop.handoff.budget.timeout_seconds - (4 if case != "expired" else -1)
+        await verify(handoff)
+
+    with (
+        patch.object(reads, "verify", side_effect=recheck),
+        patch.object(clock, "time", lambda: now() + elapsed),
+    ):
+        result = await loop.run(model)
+    assert not any(r.tool_id == "work.recall_evidence" for r in reads.requests)
+    if case in ("revoked", "expired", "during_verify"):
+        assert result.status == AgentRunStatus.FAILED and not result.evidence
+        return
+    assert result.status == AgentRunStatus.COMPLETED, result.stop_reason
+    assert len(model.step_requests) == len(steps)
+    assert result.stop_reason == (
+        "WORK_INVESTIGATION_VERIFIED"
+        if case in ("normal", "duplicate")
+        else "WORK_VERIFIED_EVIDENCE_ONLY"
+    )
+    payload = result.model_dump(mode="json")
+    payload["typed_output"]["local_date"] = "2026-12-29"
+    projection = WorkEvidenceProjection.for_prompt("orchestrator-tool-loop.v24")
+    view = cast(dict[str, Any], projection("follow-up", payload, result.evidence))
+    summary = view["work_coverage"]
+    if case == "partial":
+        assert summary["unread_next_pages"] and "downstream_by_task" not in summary
+        return
+    if case in ("depth", "duplicate"):
+        assert "downstream_by_task" not in summary
+        if case == "depth":
+            assert summary["limited_reads"]
+        return
+    impact = summary["downstream_by_task"]
+    assert impact["root"] == title
+    assert impact["direct"] == ["Tích hợp callback thanh toán"]
+    assert len(impact["indirect_only"]) == 5
+    assert set(impact["indirect_only"]) == {
+        "Kiểm thử giao dịch QR đầu cuối",
+        "Xuất bảng đối soát theo ngày",
+        "Hiển thị lịch sử thanh toán cho thu ngân",
+        "Nghiệm thu thanh toán QR",
+        "Triển khai thử tại 5 cửa hàng",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["timeout", "bad_final", "both", "reordered", "revoked"])
+async def test_checkout_priority_in_same_conversation(case: str) -> None:
+    """Script model choices, exercising actual history, Work, projection and review."""
+    from datetime import UTC, datetime
+
+    from evaluations.skills.ablation.parallel_t34 import graph_gateway
+    from evaluations.skills.ablation.work_h24 import Turn
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import PublishedResponse
+    from work_management_ai.evaluation.tool_loop_harness import make_harness
+    from work_management_ai.model_gateway.errors import ModelInvalidOutputError
+    from work_management_ai.runtime.contracts import ContextReference, TextResponseBlock
+    from work_management_ai.runtime.session_history import PriorTurn
+    from work_management_ai.runtime.tool_loop_contracts import RunScope
+
+    turn = Turn("complete", MockModelGateway(fixtures={}))
+    actor = turn.base.handoff.actor
+    first, second = "Kích hoạt sandbox ngân hàng", "Tích hợp callback thanh toán"
+    if case == "reordered":
+        first, second = second, first
+    prior_text = f"Ưu tiên xử lý ở Sao Mai Checkout\n1. {first}\n2. {second}"
+    question = "Nếu ưu tiên số 1 trễ thêm 5 ngày, việc nào có thể bị ảnh hưởng? Kiểm tra lại."
+    scope = RunScope(
+        organization_id=actor.organization_id,
+        membership_id=actor.membership_id,
+        conversation_id=uuid4(),
+        turn_id=uuid4(),
+        orchestration_run_id=uuid4(),
+    )
+    project = ContextReference(
+        reference_id=uuid4(),
+        organization_id=scope.organization_id,
+        resource_type="PROJECT",
+        resource_id=turn.project.resource_id,
+        version=1,
+        observed_at=datetime(2026, 12, 29, 12, tzinfo=UTC),
+        fingerprint="a" * 64,
+    )
+    if case != "revoked":
+        turn.allowed.append(project)
+    target = next(t for t in turn.records.tasks if t.fields["title"] == first)
+    timeout = case in ("timeout", "both")
+    work_model = graph_gateway(project.resource_id, target.resource_id, first, timeout=timeout)
+    turn.gateway = work_model
+    delegation = turn.responses()[1]
+    delegation["tool_call"]["arguments"].update(
+        objective=f"Kiểm tra tác động hạ nguồn của {first}.",
+        context_ref_ids=[str(project.reference_id)],
+        expected_result="Các việc trực tiếp và gián tiếp",
+        constraints=["Chỉ đọc"],
+    )
+    draft = "Chưa thể kiểm tra." if case == "revoked" else "Mọi việc chắc chắn lùi 5 ngày."
+    direct = ["Tích hợp callback thanh toán"]
+    indirect = [
+        "Kiểm thử giao dịch QR đầu cuối",
+        "Xuất bảng đối soát theo ngày",
+        "Hiển thị lịch sử thanh toán cho thu ngân",
+        "Nghiệm thu thanh toán QR",
+        "Triển khai thử tại 5 cửa hàng",
+    ]
+    if case == "reordered":
+        direct, indirect = indirect[:2], indirect[2:]
+    corrected = (
+        f"Trực tiếp gồm {', '.join(direct)}. Gián tiếp gồm {', '.join(indirect)}. "
+        "Chưa đủ dữ liệu để kết luận độ trễ của từng việc."
+    )
+    responses: list[object] = [delegation]
+    if case in ("both", "bad_final"):
+        responses.append(
+            ModelInvalidOutputError("private", schema_issues=(("text", "empty_visible_answer"),))
+        )
+    responses.append({"final": draft})
+    if case != "revoked":
+        responses.append(
+            {
+                "final": {
+                    "score_section": None,
+                    "corrections": [
+                        {
+                            "issue": "CAUSE",
+                            "call_id": delegation["tool_call"]["call_id"],
+                            "quote": draft,
+                            "replacement": corrected,
+                        }
+                    ],
+                }
+            }
+        )
+    orch, value, scope, lease, model, store, *_ = make_harness(
+        responses=tuple(responses),
+        message=question,
+        scope=scope,
+        prompt_version="orchestrator-tool-loop.v24",
+        backends=turn.backends,
+        use_packaged_manifest=True,
+    )
+    earlier = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
+    request = await store.put_payload(
+        earlier,
+        {"role": "user", "text": "Rà soát Sao Mai Checkout và chọn việc ưu tiên."},
+        classification="RAW_CONTEXT",
+        kind="OBJECTIVE",
+        lease=lease,
+    )
+    response = await store.put_payload(
+        earlier,
+        {
+            "role": "assistant",
+            "text": prior_text,
+            "verified_publication": {"output": {"blocks": [{"kind": "text", "text": prior_text}]}},
+            "references": [project.model_dump(mode="json")],
+        },
+        classification="RAW_CONTEXT",
+        kind="MODEL_OUTPUT",
+        lease=lease,
+    )
+    result = await orch.run_segment(
+        value,
+        scope=scope,
+        lease=lease,
+        checkpoint=None,
+        prior_turns=(PriorTurn(scope=earlier, request_ref=request, response_ref=response),),
+    )
+    assert isinstance(result, PublishedResponse)
+    assert first in str(model.step_requests[0].items)
+    assert len(turn.children) == (0 if case == "revoked" else 1)
+    if case == "revoked":
+        assert not work_model.step_requests and first not in str(result.output.blocks)
+        return
+    child = turn.children[0]
+    assert child["stop"] == (
+        "WORK_VERIFIED_EVIDENCE_ONLY" if timeout else "WORK_INVESTIGATION_VERIFIED"
+    )
+    assert child["scope_ok"] and child["tools"] == [
+        "work.search_tasks",
+        "work.read_dependency_graph",
+        "work.read_dependency_graph",
+    ]
+    (review,) = [r for r in model.step_requests if r.response_schema.__name__.endswith("Review")]
+    (obs,) = json.loads(str(review.items[-1].content))["observations"].values()
+    impact = obs["work_coverage"]["downstream_by_task"]
+    assert impact["root"] == first
+    assert impact["direct"] == sorted(direct)
+    assert impact["indirect_only"] == sorted(indirect)
+    assert "downstream_by_task" in str(review.items[0].content)
+    assert "downstream_by_task" in str(model.step_requests[1].items[0].content)
+    assert str(target.resource_id) in str(obs["typed_output"]["read_coverage"])
+    assert result.output.blocks == (TextResponseBlock(text=corrected),)
+    model.assert_complete()
