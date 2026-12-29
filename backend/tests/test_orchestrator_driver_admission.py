@@ -927,3 +927,62 @@ def test_context_recovery_pin_is_scoped_and_resumes_after_rollback(
     raw["context_recovery"]["policy"] = "unknown"
     with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
         PinnedDriver.from_saved(raw)
+
+
+def test_local_grouped_sequential_requires_scope_and_policy(
+    demo_settings: Settings, actor: AuthenticatedActor
+) -> None:
+    from app.modules.assistant.adapters.skill_release import WORK_GOAL_RELEASE, WORK_LIVE_RELEASE
+
+    pilot = actor.organization_id
+    artifacts = build_candidate_artifacts()
+    policy = _policy(actor, WORK_GOAL_RELEASE)
+    settings = demo_settings.model_copy(
+        update={
+            "environment": "local",
+            "orchestrator_parallel_mixed_organizations": (pilot,),
+            "orchestrator_grouped_sequential_organizations": (pilot,),
+        }
+    )
+    admission = DriverAdmission(settings, artifacts)
+    assert admission.grouped_sequential(pilot)
+    assert admission.parallel_version(uuid4()) is None
+    pin = admission.select(actor, verified_action=False, continuation_source=None, policy=policy)
+    assert pin and pin.prompt_version == "orchestrator-tool-loop.v24"
+    assert pin.skill_release and pin.skill_release.release_id == WORK_GOAL_RELEASE
+    for invalid in (
+        None,
+        _policy(actor, WORK_LIVE_RELEASE),
+        replace(policy, organization_id=uuid4()),
+        replace(policy, membership_id=uuid4()),
+        replace(policy, admit_new=False),
+        replace(policy, blocked_refs=policy.covered_refs),
+    ):
+        fallback = admission.select(
+            actor, verified_action=False, continuation_source=None, policy=invalid
+        )
+        assert fallback and fallback.prompt_version == "orchestrator-tool-loop.v16"
+        assert fallback.skill_release is None
+    for flag in (
+        "orchestrator_grouped_sequential_organizations",
+        "orchestrator_parallel_mixed_organizations",
+    ):
+        excluded = DriverAdmission(settings.model_copy(update={flag: (uuid4(),)}), artifacts)
+        fallback = excluded.select(
+            actor, verified_action=False, continuation_source=None, policy=policy
+        )
+        assert fallback and fallback.prompt_version == "orchestrator-tool-loop.v16"
+        assert fallback.skill_release is None
+        assert excluded.parallel_version(pilot) is None
+        assert excluded.grouped_sequential(pilot)
+        assert (
+            excluded.select(actor, verified_action=False, continuation_source=pin, policy=policy)
+            == pin
+        )
+        with pytest.raises(SessionError, match="SKILL_REVOKED"):
+            excluded.select(
+                actor,
+                verified_action=False,
+                continuation_source=pin,
+                policy=replace(policy, blocked_refs=policy.covered_refs),
+            )

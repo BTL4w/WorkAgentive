@@ -401,8 +401,20 @@ class DriverAdmission:
         self._artifacts = artifacts
         self._demo_release_id = demo_release_id
 
+    def grouped_sequential(self, organization_id: UUID) -> bool:
+        # Local recovery must stay serial even after the pilot list is cleared.
+        return (
+            self._settings.environment == "local"
+            or organization_id in self._settings.orchestrator_grouped_sequential_organizations
+        )
+
     def parallel_version(self, organization_id: UUID) -> str | None:
         settings = self._settings
+        if (
+            settings.environment == "local"
+            and organization_id not in settings.orchestrator_grouped_sequential_organizations
+        ):
+            return None
         if organization_id in settings.orchestrator_parallel_mixed_organizations:
             return MIXED_PAIR_VERSION
         if organization_id in settings.orchestrator_parallel_risk_organizations:
@@ -626,6 +638,13 @@ class DriverAdmission:
         )
         release_id = self._demo_release_id if investigation else None
         live_version = LIVE_WORK_VERSION
+        # Only the scoped Work 1.7 pilot may activate stored policy on local new turns.
+        if settings.environment == "local" and (
+            self.parallel_version(actor.organization_id) is None
+            or policy is None
+            or policy.release_id != WORK_GOAL_RELEASE
+        ):
+            policy = None
         if investigation and release_id is None:
             try:
                 resolve_release(WORK_LIVE_RELEASE)
@@ -1101,6 +1120,7 @@ class ToolLoopTurnExecutor:
             catalog=catalog,
             pipeline=ToolPipeline(
                 parallel_pairs=pinned_pairs & live_pairs,
+                grouped_sequential=self._admission.grouped_sequential(actor.organization_id),
                 recovery_pairs=pinned_pairs,
                 store=log,
                 policy=access,

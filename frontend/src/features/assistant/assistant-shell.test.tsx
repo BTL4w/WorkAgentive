@@ -99,6 +99,25 @@ describe("AssistantShell", () => {
   afterEach(() => {
     globalThis.history.replaceState({}, "", "/");
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("keeps one starter panel when switching chats with local AGY enabled", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_AGY_MEMBER", managerActor.membership.id);
+    const empty = { ...conversation, last_message_sequence: 0 };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/v1/projects") return response({ items: [], page: 1, page_size: 20, total: 0 });
+      if (String(input) === "/api/v1/ai/conversations") return response({ items: [empty] });
+      return response({ conversation: empty, messages: [] });
+    });
+    renderWithAppProviders(<AssistantShell actor={managerActor} connectEvents={noEvents} />);
+    const greeting = "Tôi có thể giúp gì cho bạn?";
+    await screen.findByText(greeting);
+    expect(screen.getByText("Helium Low · AGY")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cuộc trò chuyện mới" }));
+    expect(screen.getAllByText(greeting)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: conversation.title }));
+    expect(screen.getAllByText(greeting)).toHaveLength(1);
   });
 
   it("restores safe guidance from a saved conversation without rendering diagnostics", async () => {

@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     orchestrator_context_recovery_organizations: tuple[UUID, ...] = ()
     orchestrator_review_organizations: tuple[UUID, ...] = ()
     orchestrator_focused_organizations: tuple[UUID, ...] = ()
+    orchestrator_grouped_sequential_organizations: tuple[UUID, ...] = ()
     orchestrator_parallel_work_organizations: tuple[UUID, ...] = ()
     orchestrator_parallel_risk_organizations: tuple[UUID, ...] = ()
     orchestrator_parallel_mixed_organizations: tuple[UUID, ...] = ()

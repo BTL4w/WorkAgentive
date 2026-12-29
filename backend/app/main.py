@@ -326,7 +326,12 @@ def create_app(
                     demo_release_id=resolved_settings.orchestrator_skill_demo_release,
                 ),
                 skill_policy=PostgreSQLSkillPolicy(assistant_transaction_factory)
+                # Pinned continuations still need current policy after pilot rollback.
                 if resolved_settings.environment == "test"
+                or (
+                    resolved_settings.environment == "local"
+                    and resolved_settings.orchestrator_driver == "tool_loop"
+                )
                 else None,
                 continuation_access=ApplicationClarificationAccess(contexts, actor_service),
                 transaction_factory=assistant_transaction_factory,

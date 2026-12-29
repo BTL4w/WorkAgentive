@@ -5,7 +5,6 @@ import json
 import os
 from contextlib import nullcontext, suppress
 from decimal import Decimal
-from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from time import perf_counter
@@ -130,6 +129,8 @@ async def seed(
 
 
 class Script:
+    expected_repairs = 0
+
     def __init__(self, ids: dict[str, UUID]):
         self.ids = ids
 
@@ -140,6 +141,7 @@ class Script:
         self.steps = list(plan)
         self.spans: dict[UUID, tuple[UUID, float, float]] = {}
         self.repairs = 0
+        self.repaired_ids: dict[str, str] = {}
         self.calls: list[str] = []
         self.refs: dict[str, str] = {}
         self.results: dict[str, Any] = {}
@@ -179,9 +181,7 @@ class Script:
             args["work_request"] = COUNT.model_dump(mode="json")
         return dict(call_id=call_id, name="delegate_agent", arguments=args)
 
-    async def generate_step[T: BaseModel](
-        self, request: ToolModelRequest[T]
-    ) -> ToolModelResponse[T]:
+    def decision[T: BaseModel](self, request: ToolModelRequest[T]) -> dict[str, Any]:
         self.repairs += int(request.single_decision_repair)
         decision: dict[str, Any]
         name = request.response_schema.__name__
@@ -234,6 +234,12 @@ class Script:
                 decision = dict(
                     final=ANSWERS.get(self.case, "I could not verify the requested comparison.")
                 )
+        return decision
+
+    async def generate_step[T: BaseModel](
+        self, request: ToolModelRequest[T]
+    ) -> ToolModelResponse[T]:
+        decision = self.decision(request)
         key = request.invocation_key
         return await MockModelGateway(
             fixtures={key: decision}, usage_fixtures={key: ModelUsage(500, 80, 0)}
@@ -257,7 +263,8 @@ async def measure(
         SELECT agent_id,agent_version,id,status,typed_output->'typed_output' AS data
         FROM agent_runs WHERE orchestration_run_id=:r AND agent_id!='orchestrator'""")
         events = await rows("""
-        SELECT call_id,invocation_id,kind,safe_code,occurred_at FROM orchestration_session_events
+        SELECT call_id,invocation_id,kind,safe_code,occurred_at,correlation_id
+        FROM orchestration_session_events
         WHERE orchestration_run_id=:r AND call_id IS NOT NULL ORDER BY sequence""")
         charges = await rows("""
         SELECT kind,attempt_kind,closed,settled FROM orchestration_usage
@@ -288,11 +295,19 @@ async def measure(
     assert usage["handoffs"] == len(children) + int(case == "denied")
     assert len(script.spans) == len(expected)
     grouped = case in ANSWERS and isinstance(script.plan[-1], tuple)
+    groups = [
+        e["correlation_id"] for e in events if e["kind"] == "tool.requested" and e["correlation_id"]
+    ]
+    if grouped:
+        assert len(groups) == 2 and groups[0] == groups[1]
+    else:
+        assert not groups
     if not grouped:
         assert all(a[2] <= b[1] for a, b in pairwise(script.spans.values()))
     intervals: list[tuple[float, float]] = []
     branches: list[dict[str, Any]] = []
     for key, call_id in expected:
+        call_id = script.repaired_ids.get(call_id, call_id)
         (started, ended) = [
             e
             for e in events
@@ -332,7 +347,7 @@ async def measure(
     if grouped:
         assert all(end <= min(begin for begin, _ in intervals[-2:]) for _, end in intervals[:-2])
     if case in ANSWERS:
-        assert script.repairs == 0
+        assert script.repairs == script.expected_repairs
         assert script.calls[-2:] == ["ModelFinalResponse", "WorkAnswerReview"]
         assert root["stop_reason"] == "ANSWERED"
     elif case == "denied":
@@ -385,6 +400,7 @@ async def main(
         orchestrator_tool_loop_organizations=(org,),
         orchestrator_investigation_organizations=(org,),
         orchestrator_score_organizations=(org,),
+        orchestrator_grouped_sequential_organizations=(org,) if grouped_sequential else (),
         orchestrator_parallel_work_organizations=(org,) if parallel == "work" else (),
         orchestrator_parallel_risk_organizations=(org,) if parallel == "risk" else (),
         orchestrator_parallel_mixed_organizations=(org,) if parallel == "mixed" else (),
@@ -503,6 +519,8 @@ async def main(
                         + {"": "21", "work": "22", "risk": "23", "mixed": "24"}[parallel]
                     )
                     row = await measure(engine, posted.run.id, script, trial, elapsed)
+                    if grouped_sequential:
+                        assert all(a[2] <= b[1] for a, b in pairwise(script.spans.values()))
                     if waits is not None:
                         row["waits_ms"] = waits
                         if empty_polls:
@@ -531,11 +549,6 @@ async def main(
             raise Finished
 
         with (
-            patch.object(
-                runtime, "ToolPipeline", partial(runtime.ToolPipeline, grouped_sequential=True)
-            )
-            if grouped_sequential
-            else nullcontext(),
             patch.object(BackendDelegationTool, "execute", timed),
             patch.object(worker, "get_settings", return_value=settings),
             patch.object(worker, "process_tenant_once", run),
