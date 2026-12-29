@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · T23 và T27 đã xong. T28 đã đo Helium Low độc lập và thử chế độ B trên UI. Còn thiếu đối chứng toàn lượt và chi phí. Ứng dụng mặc định chạy tuần tự.
+29/12/2026 · T23 và T27 đã xong. T28 đã đo Helium Low độc lập, thử chế độ B trên UI và có [đối chứng A/B/C qua OpenRouter](parallel-agent-t35.md). Mẫu còn nhỏ và có lỗi ở ca phụ thuộc. Ứng dụng mặc định chạy tuần tự.
 
-**Cập nhật T29–T35**. Đã tái hiện và sửa lỗi mất bằng chứng khi thu gọn, kiểm thử timeout và sửa đầu ra, đo hàng đợi trước và sau khi bảo vệ thứ tự trong hội thoại. Xem [báo cáo, giới hạn và lệnh tái hiện](parallel-agent-t29-t35.md). Việc còn lại là đo lại toàn lượt trên UI với provider thật và kiểm tra cạnh tranh dưới tải.
+**Cập nhật T29–T35**. Đã tái hiện và sửa lỗi mất bằng chứng khi thu gọn, kiểm thử timeout và sửa đầu ra, đo hàng đợi trước và sau khi bảo vệ thứ tự trong hội thoại. Xem [báo cáo, giới hạn và lệnh tái hiện](parallel-agent-t29-t35.md). Đã đo từ API đến khi worker hoàn tất. Còn thiếu thời gian hiển thị trên UI và kiểm tra cạnh tranh dưới tải.
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -227,7 +227,8 @@ Kiểm thử an toàn ngay ở từng thay đổi. Nếu bỏ qua P2, vẫn th�
 - [x] [Đối chiếu T16 và ma trận cùng build](parallel-agent-t23.md) bằng 720 lượt T23, gồm cả hai cấu hình cũ A/C.
 - [x] [Đánh giá độc lập bằng Helium Low](parallel-agent-t28.md) trên dữ liệu giả lập. Khi bật, chọn đúng 60/60 cặp độc lập. Khi tắt, 21/60 lượt chọn đúng một lệnh. Hai bài Sao Mai kiểm tra chọn Work và tái sử dụng bằng chứng riêng biệt. 80/80 câu trả lời khớp trường dữ liệu, vẫn có lỗi diễn đạt.
 - [x] Thử trên UI với gateway thật ở chế độ B. Ghi nhận cả câu trả lời thiếu và lượt thất bại bên dưới. Chỉ Work + Work trong năm ca này có bàn giao theo nhóm.
-- [ ] Đối chứng A/B/C qua gateway ứng dụng với provider thật và đo chi phí từng lượt. Thời gian CLI chỉ áp dụng cho từng bài độc lập. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
+- [x] [Đo thử A/B/C qua gateway ứng dụng với OpenRouter](parallel-agent-t35.md), ghi nhận chi phí từng lượt. Thời gian CLI chỉ áp dụng cho từng bài độc lập.
+- [ ] Đạt cỡ mẫu phát hành cho từng tổ hợp độc lập và Sao Mai phụ thuộc. Đối chiếu cả chất lượng, chi phí và thời gian.
 - [x] Áp dụng [ngưỡng phát hành](#kiểm-thử-và-phát-hành) cho từng capability. Ghi quyết định bật hoặc giữ tuần tự theo tổ chức, cách tắt và cách xử lý nhóm đang chạy.
 
 ## T29–T35 · Độ tin cậy và thời gian chờ trên UI
@@ -298,7 +299,7 @@ Trong mẫu này có 4/5 lượt `ANSWERED`, chỉ 2/5 đạt đủ yêu cầu. 
 
 - [x] Tổng hợp thời gian và token đã quyết toán của cả năm lượt gốc, giữ ca thất bại và đối chiếu lại dữ liệu thu gọn. Chạy A/B/C bằng transport giả lập qua gateway.
 - [ ] Chạy lại năm ca trước và sau từng thay đổi trên cùng bộ dữ liệu, giữ ca 3–4 trong cùng hội thoại mới cho mỗi lần lặp. Đo riêng chi phí tìm lại dự án, lượt đọc không thêm bằng chứng, sửa đầu ra và review. Chỉ loại bước thừa khi không làm giảm độ phủ hay bỏ xác minh.
-- [ ] Báo cáo số lượt đúng, thiếu, thất bại, p50/p95 chờ và chạy, thời gian toàn lượt, token và chi phí. Giữ lỗi và ghi rõ khoản chưa đo được. Áp dụng [ngưỡng phát hành T28](#kiểm-thử-và-phát-hành) riêng cho A/B/C. Giữ mặc định tuần tự khi thiếu đối chứng.
+- [x] [Báo cáo T35](parallel-agent-t35.md) ghi số lượt đúng, thiếu, thất bại, p50/p95 chờ và chạy, thời gian toàn lượt, token và chi phí. Giữ lỗi và ghi rõ khoản chưa đo được. Theo [ngưỡng phát hành T28](#kiểm-thử-và-phát-hành), giữ mặc định tuần tự.
 
 ## Kiểm thử và phát hành
 

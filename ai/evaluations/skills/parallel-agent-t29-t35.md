@@ -2,7 +2,7 @@
 
 Ngày 29/12/2026, Asia/Ho_Chi_Minh. [Kế hoạch và năm ca gốc](parallel-agent-delegation-implementation-plan.md#t29t35--độ-tin-cậy-và-thời-gian-chờ-trên-ui).
 
-**Quyết định phát hành**. Giữ tuần tự theo mặc định. Đã kiểm thử các thay đổi bằng gateway giả, phát lại dữ liệu đã lưu và đo hàng đợi PostgreSQL. Chưa có đối chứng A/B/C toàn lượt với provider thật sau sửa. Không dùng các phép đo dưới đây để kết luận về tốc độ hay chi phí của C.
+**Quyết định phát hành**. Giữ tuần tự theo mặc định. Đã kiểm thử các thay đổi bằng gateway giả, phát lại dữ liệu đã lưu và đo hàng đợi PostgreSQL. Xem [đối chứng A/B/C qua OpenRouter sau sửa](parallel-agent-t35.md) để biết thời gian và chi phí của C.
 
 ## T29–T32 · Điều tra và tổng hợp
 
@@ -52,7 +52,7 @@ Tổng 42 lần gọi, 398.669 token vào và 35.098 token ra đã ghi nhận. C
 
 Trong 5 mẫu, p50 / p95 (giây) là 1,402 / 52,885 khi chờ, 72,423 / 146,590 khi chạy và 76,121 / 147,991 toàn lượt. P95 theo thứ hạng ở đây là cực đại của 5 mẫu. Khi phát lại bằng chứng cũ qua phép chiếu mới, ca 1 giữ đúng 4/10 và 2/10, quá hạn 6 và 8. Ca 3 giữ 10 task, 11 cạnh, 2 blocker và 10 trạng thái Risk, trong đó 3 có điểm khả dụng. Ca 4 dùng fixture do lượt cũ không có kết quả Work đã công bố. Ca 5 không có tham chiếu dự án và không bàn giao.
 
-Đối chứng ngoại tuyến qua [gateway ứng dụng](../../../backend/tests/test_parallel_t28_gateway.py) gồm 4 kiểu bàn giao × 3 chế độ và 1 ca sửa khi tắt nhóm. Transport giả lập không đo năng lực chọn lệnh, độ trễ hay hóa đơn provider. Cần đo lại năm câu hỏi qua provider với cùng snapshot và giữ ca 3–4 trong cùng hội thoại trước khi quyết định mở rộng.
+Đối chứng ngoại tuyến qua [gateway ứng dụng](../../../backend/tests/test_parallel_t28_gateway.py) gồm 4 kiểu bàn giao × 3 chế độ và 1 ca sửa khi tắt nhóm. Transport giả lập không đo năng lực chọn lệnh, độ trễ hay hóa đơn provider. [Lượt đo qua provider](parallel-agent-t35.md) dùng lại năm câu hỏi trên cùng bản sao dữ liệu và giữ ca 3–4 trong cùng hội thoại.
 
 ## Tái hiện cục bộ
 
