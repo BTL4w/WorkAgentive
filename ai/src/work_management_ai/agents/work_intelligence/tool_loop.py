@@ -219,14 +219,20 @@ def _goal_input(
 _UUID_TOKEN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 
-def _inventory_row(item: EvidenceItem, *, minimal: bool, completion: bool) -> EvidenceItem:
+_InventoryView = Literal["details", "assignment", "completion", "status"]
+
+
+def _inventory_row(item: EvidenceItem, view: _InventoryView) -> EvidenceItem:
     keys = {"project_id", "is_assigned"}
-    if not minimal:
+    if view == "details":
         keys.update(("title", "status", "due_date"))
-    elif completion:
+    elif view == "assignment":
+        if item.fields.get("is_assigned") is False:
+            keys.add("title")
+    else:
         keys.add("status")
-    elif item.fields.get("is_assigned") is False:
-        keys.add("title")
+        if view == "completion" and item.fields.get("status") == "DONE":
+            keys.add("title")
     fields = {key: value for key, value in item.fields.items() if key in keys}
     return item.model_copy(update={"fields": fields})
 
@@ -2535,13 +2541,15 @@ class WorkInvestigation:
                     sorted(recent, key=lambda item: item.fields.get("is_assigned") is not False)
                 )
             if len(recent) <= limit:
-                for minimal in (False, True):
-                    rows = tuple(
-                        _inventory_row(
-                            item, minimal=minimal, completion=self.handoff.project_completion_only
-                        )
-                        for item in recent
-                    )
+                # Prefer named completed tasks, then preserve the count even when
+                # all their titles together exceed the handoff limit.
+                views: tuple[_InventoryView, ...] = (
+                    ("details", "completion", "status")
+                    if self.handoff.project_completion_only
+                    else ("details", "assignment")
+                )
+                for view in views:
+                    rows = tuple(_inventory_row(item, view) for item in recent)
                     if self._records_fit(rows, 0):
                         return rows
         while limit:

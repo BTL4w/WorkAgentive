@@ -171,7 +171,9 @@ class OrchidReads:
         records: ProjectRecords = _ORCHID,
         *,
         prior_reads: tuple[ContextReference, ...] = (),
+        task_fingerprints: bool = False,
     ):
+        self.task_fingerprints = task_fingerprints
         self.records = records
         self.tasks = {t.resource_id: t for t in records.tasks}
         self.actor = actor
@@ -210,14 +212,24 @@ class OrchidReads:
                 if request.tool_id == "risk.read" and "task_ids" in request.typed_input
                 else read_envelope(request.tool_id, result.typed_output).evidence
             )
+            refs: list[ContextReference] = []
             for item in items:
                 fingerprint = None
                 if request.tool_id == "risk.read":
                     fingerprint = item.evidence_id.rsplit(":", 1)[1]
                 else:
                     self.delivered[item.evidence_id] = item
+                    if self.task_fingerprints and item.resource_type == "TASK":
+                        payload = json.dumps(
+                            item.fields, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+                        )
+                        fingerprint = sha256(payload.encode()).hexdigest()
                 ref = context_reference(item, self.actor, fingerprint=fingerprint)
                 self._observed[ref.reference_id] = ref
+                if self.task_fingerprints and item.resource_type == "TASK":
+                    refs.append(ref.model_copy(update={"reference_id": item.resource_id}))
+            if refs:
+                result = result.model_copy(update={"evidence": tuple(refs)})
         return result
 
     def _read(self, request: ToolExecutionRequest) -> ToolExecutionResult:

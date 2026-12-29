@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from datetime import date
 from graphlib import CycleError, TopologicalSorter
+from typing import Literal
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -474,7 +475,7 @@ def _retained_ids(
     limit: int,
     *,
     grounded: bool,
-    prioritize_unassigned: bool,
+    priority: Literal["done", "unassigned"] | None,
 ) -> set[str]:
     """Keep explicit targets and version-bound scores even at the smallest level."""
     tasks = {str(r.resource_id): r for r in records if r.resource_type == "TASK"}
@@ -507,10 +508,15 @@ def _retained_ids(
             required.update(t.evidence_id for t in links.get(row.evidence_id, ()))
     if required and limit <= len(required):
         return required
-    if prioritize_unassigned:
-        # A single complete task list. Fit names around explicit pins without
-        # forcing the entire inventory into history when many tasks lack owners.
-        for task in sorted(records, key=lambda row: row.fields.get("is_assigned") is not False):
+    if priority:
+        # Fill the remaining slots from one complete project list. Pins win
+        # even if more tasks match the requested status than fit in history.
+        def secondary(row: EvidenceItem) -> bool:
+            if priority == "done":
+                return row.fields.get("status") != "DONE"
+            return row.fields.get("is_assigned") is not False
+
+        for task in sorted(records, key=secondary):
             if len(required) == limit:
                 break
             required.add(task.evidence_id)
@@ -878,13 +884,16 @@ class WorkEvidenceProjection:
                 )
                 if self._assignment_counts and work:
                     assignment = _project_assignment(work)
+                priority: Literal["done", "unassigned"] | None = None
+                if assignment is not None:
+                    priority = "done" if call_id in completion_calls else "unassigned"
                 keep = _retained_ids(
                     records,
                     refs,
                     pinned,
                     limit,
                     grounded=self._grounded,
-                    prioritize_unassigned=assignment is not None,
+                    priority=priority,
                 )
                 if keep and len(keep) < len(records):
                     mask = [r.evidence_id in keep for r in records]
