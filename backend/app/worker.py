@@ -796,6 +796,7 @@ async def _run_worker_with_tracing(
         activation=retrieval_activation,
         lease_seconds=settings.worker_lease_seconds,
         reference_check=verify_candidate_ref,
+        task_reference_check=work_tool_backend.verify_task_references,
         block_projector=retrieval_projector,
         session_cache=EncryptedSessionCache(
             RedisReadCache(redis_runtime.client, redis_runtime.namespace),

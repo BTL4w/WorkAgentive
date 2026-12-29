@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.modules.assistant.adapters.adaptive_planning_goals import PlanningReferences
-from app.modules.assistant.adapters.candidate_access import CandidateAccess
+from app.modules.assistant.adapters.candidate_access import CandidateAccess, TaskReferenceCheck
 from app.modules.assistant.adapters.context_tools import ContextToolBackend
 from app.modules.assistant.adapters.database_models import AssistantJobModel
 from app.modules.assistant.adapters.execution_recorder import PostgreSQLExecutionRecorder
@@ -813,6 +813,7 @@ class ToolLoopTurnExecutor:
         lease_seconds: int = 60,
         reference_check: Callable[[AuthenticatedActor, ContextReference], Awaitable[bool]]
         | None = None,
+        task_reference_check: TaskReferenceCheck | None = None,
         block_projector: ResponseBlockProjector | None = None,
         session_cache: SessionCache | None = None,
         answer_preview: AnswerPreviewPort | None = None,
@@ -830,6 +831,7 @@ class ToolLoopTurnExecutor:
         )
         self._activation = activation
         self._lease_seconds = lease_seconds
+        self._task_reference_check = task_reference_check
         self._reference_check, self._block_projector = reference_check, block_projector
         self._retrieval_runtime = retrieval_runtime
         self._session_cache = session_cache
@@ -984,6 +986,7 @@ class ToolLoopTurnExecutor:
             contexts=self._contexts,
             model_ref=pin.model_ref,
             reference_check=verify_reference,
+            task_reference_check=self._task_reference_check,
             journal=log,
             specialist_pins=pin.specialist_versions,
             skill_release=pin.skill_release,

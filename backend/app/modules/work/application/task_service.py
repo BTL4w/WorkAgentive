@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date
+from itertools import batched
 from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -89,6 +90,19 @@ class TaskService:
                 page=page,
                 page_size=page_size,
             )
+
+    async def get_tasks(
+        self, *, actor: AuthenticatedActor, task_ids: tuple[UUID, ...]
+    ) -> dict[UUID, Task]:
+        """Load only actor-visible rows. Missing IDs must not be treated as verified."""
+        if not task_ids:
+            return {}
+        visible: dict[UUID, Task] = {}
+        async with self._transactions() as repository:
+            for chunk in batched(dict.fromkeys(task_ids), 128, strict=False):
+                rows = await repository.get_tasks(actor=actor, task_ids=chunk)
+                visible.update((row.id, row) for row in rows)
+        return visible
 
     async def get_task(self, *, actor: AuthenticatedActor, task_id: UUID) -> Task:
         async with self._transactions() as repository:

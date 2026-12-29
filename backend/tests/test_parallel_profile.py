@@ -69,3 +69,24 @@ def test_profile_receipts(detail: bool) -> None:
         )
         assert (p["overlap_ms"] > 0) == (enabled and case != "dependent")
     assert not grid
+
+
+def test_batch_verification_receipts() -> None:
+    path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills/batch-verification.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    indexed = {(r["trial"], r["enabled"], r["batch"]): r for r in rows}
+    assert len(indexed) == len(rows) == len({r["run"] for r in rows}) == 12
+    for trial in range(1, 4):
+        for enabled in (False, True):
+            old, new = (indexed[trial, enabled, batch] for batch in (False, True))
+            assert old["case"] == new["case"] == "work-risk"
+            assert old["stop"] == new["stop"] == "ANSWERED"
+            for field in ("prompt", "models", "usage", "source_checks", "repairs", "retries"):
+                assert old[field] == new[field]
+            before, after = old["profile"], new["profile"]
+            assert after["calls"]["assert_refs"] == before["calls"]["assert_refs"]
+            assert 0 < after["access_sql"] < before["access_sql"]
+            assert sum(after["sql_by_access_method"].values()) == after["access_sql"]
+            assert after["sql"] - after["access_sql"] == before["sql"] - before["access_sql"]
+            for label in ("read_project_overviews", "get_tasks"):
+                assert after["calls"][label] > 0

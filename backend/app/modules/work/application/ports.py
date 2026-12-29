@@ -32,6 +32,10 @@ class ProjectRepository(Protocol):
         self, *, actor: AuthenticatedActor, query: str | None, page: int, page_size: int
     ) -> ProjectPage: ...
 
+    async def get_projects(
+        self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
+    ) -> tuple[Project, ...]: ...
+
     async def get_project(
         self, *, actor: AuthenticatedActor, project_id: UUID
     ) -> Project | None: ...

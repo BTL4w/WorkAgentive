@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.modules.audit.adapters.database_models import AuditEventModel
 from app.modules.audit.domain.events import AuditOutcome
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
@@ -210,12 +211,28 @@ class SqlAlchemyTaskRepository:
             total=total,
         )
 
+    async def get_tasks(
+        self, *, actor: AuthenticatedActor, task_ids: tuple[UUID, ...]
+    ) -> tuple[Task, ...]:
+        await self._activate(actor)
+        # The outer query also joins memberships and users for the assignee.
+        current = (
+            active_actor_scope(actor).where(MembershipModel.role == actor.role).correlate(None)
+        )
+        rows = await self._session.execute(
+            self._base().where(
+                *self._visible_predicates(actor), TaskModel.id.in_(task_ids), current
+            )
+        )
+        return tuple(_task_from_row(task, display_name) for task, display_name in rows)
+
     async def get_task(self, *, actor: AuthenticatedActor, task_id: UUID) -> Task | None:
         await self._activate(actor)
-        predicates = [TaskModel.organization_id == actor.organization_id, TaskModel.id == task_id]
-        if actor.role is MembershipRole.EMPLOYEE:
-            predicates.append(TaskModel.assignee_membership_id == actor.membership_id)
-        row = (await self._session.execute(self._base().where(*predicates))).one_or_none()
+        row = (
+            await self._session.execute(
+                self._base().where(*self._visible_predicates(actor), TaskModel.id == task_id)
+            )
+        ).one_or_none()
         return _task_from_row(row[0], row[1]) if row else None
 
     def _visible_predicates(self, actor: AuthenticatedActor) -> list[ColumnElement[bool]]:

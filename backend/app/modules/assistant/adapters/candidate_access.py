@@ -43,6 +43,11 @@ def isolated_work_sources() -> Generator[None]:
         _branch_sources.reset(token)
 
 
+type TaskReferenceCheck = Callable[
+    [AuthenticatedActor, tuple[ContextReference, ...]], Awaitable[frozenset[ContextReference]]
+]
+
+
 class CandidateAccess:
     def __init__(
         self,
@@ -55,6 +60,7 @@ class CandidateAccess:
         model_ref: str,
         reference_check: Callable[[AuthenticatedActor, ContextReference], Awaitable[bool]]
         | None = None,
+        task_reference_check: TaskReferenceCheck | None = None,
         specialist_pins: tuple[VersionPin, ...] = (),
         skill_release: SkillRelease | None = None,
         skill_policy: SkillPolicyPort | None = None,
@@ -64,6 +70,7 @@ class CandidateAccess:
         self._transactions, self.contexts, self._model_ref = transactions, contexts, model_ref
         self.evidence_sets = RunEvidenceStore(facts.scope, journal, self) if journal else None
         self._reference_check = reference_check
+        self._task_reference_check = task_reference_check
         self.specialist_pins = specialist_pins
         self.skill_release = skill_release
         self._skill_policy = skill_policy
@@ -102,17 +109,44 @@ class CandidateAccess:
             if local is not None and not local:
                 local.update(self._sources)
             refs = tuple(dict.fromkeys((*sources, *refs)))
+        if any(ref.organization_id != scope.organization_id for ref in refs):
+            raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
+        # Batch only within this authorization boundary. Check the original references
+        # in order, including different fingerprints or versions for the same resource.
+        project_ids = tuple(r.resource_id for r in refs if r.resource_type == "project")
+        task_refs = tuple(r for r in refs if r.resource_type.upper() == "TASK")
+        projects = None
+        verified_tasks = None
         for ref in refs:
-            if ref.organization_id != scope.organization_id:
-                raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
             if ref.resource_type == "project":
-                project = await self.contexts.read_project(
-                    actor=self.actor, reference=ref.resource_id, sections=("overview",)
-                )
-                if not project.projects or project.projects[0].version != ref.version:
+                # Uppercase PROJECT uses the Work evidence projection, including plan state.
+                if len(project_ids) == 1:
+                    snapshot = await self.contexts.read_project(
+                        actor=self.actor, reference=ref.resource_id, sections=("overview",)
+                    )
+                    project = snapshot.projects[0] if snapshot.projects else None
+                else:
+                    if projects is None:
+                        projects = await self.contexts.read_project_overviews(
+                            actor=self.actor, references=project_ids
+                        )
+                    project = projects.get(ref.resource_id)
+                if (
+                    project is None
+                    or project.id != ref.resource_id
+                    or project.version != ref.version
+                    or (ref.fingerprint and project.fingerprint != ref.fingerprint)
+                ):
                     raise ToolPolicyError("CONTEXT_STALE", stop_segment=True)
-                if ref.fingerprint and project.projects[0].fingerprint != ref.fingerprint:
-                    raise ToolPolicyError("CONTEXT_STALE", stop_segment=True)
+            elif (
+                ref.resource_type.upper() == "TASK"
+                and len(task_refs) > 1
+                and self._task_reference_check is not None
+            ):
+                if verified_tasks is None:
+                    verified_tasks = await self._task_reference_check(self.actor, task_refs)
+                if ref not in verified_tasks:
+                    raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
             elif ref.resource_type.casefold() == "actor":
                 actor = await self.contexts.read_actor(actor=self.actor, sections=("identity",))
                 if (

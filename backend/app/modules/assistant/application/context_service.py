@@ -187,6 +187,13 @@ class ContextReadService:
             observed_at=datetime.now(UTC),
         )
 
+    async def read_project_overviews(
+        self, *, actor: AuthenticatedActor, references: tuple[UUID, ...]
+    ) -> dict[UUID, ProjectContextSnapshot]:
+        current = await self.current_actor(actor=actor)
+        projects = await self._projects.get_projects(actor=current, project_ids=references)
+        return {key: project_snapshot(project) for key, project in projects.items()}
+
     async def read_project(
         self, *, actor: AuthenticatedActor, reference: UUID, sections: tuple[str, ...]
     ) -> ProjectReadSnapshot:

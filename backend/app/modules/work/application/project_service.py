@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from itertools import batched
 from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -58,6 +59,19 @@ class ProjectService:
                 page=page,
                 page_size=page_size,
             )
+
+    async def get_projects(
+        self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
+    ) -> dict[UUID, Project]:
+        """Load only actor-visible rows. Missing IDs must not be treated as verified."""
+        if not project_ids:
+            return {}
+        visible: dict[UUID, Project] = {}
+        async with self._transaction_factory() as repository:
+            for chunk in batched(dict.fromkeys(project_ids), 128, strict=False):
+                rows = await repository.get_projects(actor=actor, project_ids=chunk)
+                visible.update((row.id, row) for row in rows)
+        return visible
 
     async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project:
         async with self._transaction_factory() as repository:

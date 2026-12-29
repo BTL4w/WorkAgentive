@@ -61,6 +61,17 @@ class FakeProjectTransaction(AbstractAsyncContextManager["FakeProjectTransaction
         )
         return ProjectPage(items=items, page=page, page_size=page_size, total=len(items))
 
+    async def get_projects(
+        self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
+    ) -> tuple[Project, ...]:
+        if (
+            self.project is None
+            or self.project.id not in project_ids
+            or actor.role is MembershipRole.EMPLOYEE
+        ):
+            return ()
+        return (self.project,)
+
     async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project | None:
         if actor.role is MembershipRole.EMPLOYEE:
             return None

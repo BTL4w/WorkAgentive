@@ -5,6 +5,7 @@ worker actor and then uses the same application services as the manual product.
 """
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal, Protocol, cast
@@ -677,6 +678,25 @@ class WorkToolExecutor:
             ),
         )
 
+    async def verify_task_references(
+        self, actor: AuthenticatedActor, refs: tuple[ContextReference, ...]
+    ) -> frozenset[ContextReference]:
+        if any(
+            r.organization_id != actor.organization_id or r.resource_type.upper() != "TASK"
+            for r in refs
+        ):
+            return frozenset()
+        tasks = await self._tasks.get_tasks(
+            actor=actor, task_ids=tuple(r.resource_id for r in refs)
+        )
+        return frozenset(
+            ref
+            for ref in refs
+            if (task := tasks.get(ref.resource_id)) is not None
+            and task.organization_id == actor.organization_id
+            and self._matches_reference(ref, task.version, _task_evidence(task).fields)
+        )
+
     async def verify_reference(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
         if ref.organization_id != actor.organization_id:
             return False
@@ -720,6 +740,12 @@ class WorkToolExecutor:
                 return False
         except (ProjectNotFoundError, TaskNotFoundError, PlanningNotFoundError, BlockerError):
             return False
+        return self._matches_reference(ref, version, fields)
+
+    @staticmethod
+    def _matches_reference(
+        ref: ContextReference, version: int, fields: Mapping[str, JsonValue]
+    ) -> bool:
         if version != ref.version:
             return False
         if ref.fingerprint is None or _fingerprint(fields) == ref.fingerprint:

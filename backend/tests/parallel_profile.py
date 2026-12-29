@@ -71,7 +71,9 @@ def profile_worker(script: type[Any], *, detail: bool = False) -> Generator[dict
         if detail:
             instrument(CandidateAccess, "revalidate")
             instrument(ContextReadService, "read_project", within_access=True)
+            instrument(ContextReadService, "read_project_overviews", within_access=True)
             instrument(TaskService, "get_task", within_access=True)
+            instrument(TaskService, "get_tasks", within_access=True)
             instrument(RiskReadService, "read_many", within_access=True)
             instrument(PostgreSQLSkillPolicy, "read", within_access=True)
         instrument(PostgreSQLToolLoopRecorder, "get_payload")

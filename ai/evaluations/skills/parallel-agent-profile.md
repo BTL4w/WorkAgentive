@@ -72,3 +72,5 @@ Chỉ riêng dự án và task đã chiếm 1.960 trong 3.205–3.220 lần th�
 Với Work + Work, trung vị tổng thời gian đo riêng hai nhánh tăng từ 1.277 lên 2.030 ms. Dù hai nhánh trùng 922 ms, thời gian có nhánh đang thực thi chỉ giảm từ 1.277 xuống 1.116 ms. Toàn lượt giảm 23 ms trong mẫu này. Các số đo chưa phân biệt được chờ khóa, chờ kết nối và tranh chấp CPU. Không thể quy toàn bộ chênh lệch cho PostgreSQL.
 
 **Thử nghiệm tiếp theo.** Đọc theo lô các dự án và task trong phạm vi một lần xác minh, qua dịch vụ ứng dụng với cùng điều kiện quyền, tenant, phiên bản và fingerprint. Giữ các lần kiểm tra ở từng ranh giới hành động và trước khi công bố. Không dùng lại quyền hoặc dữ liệu cũ giữa hai lần kiểm tra. So sánh số lệnh SQL, trung vị và p95, đồng thời kiểm tra các ca thu hồi quyền và thay đổi dữ liệu giữa lượt. Chưa thay đổi mã phục vụ.
+
+Kết quả lần đo tiếp theo có trong [Xác minh dự án và task theo lô](batch-verification.md).

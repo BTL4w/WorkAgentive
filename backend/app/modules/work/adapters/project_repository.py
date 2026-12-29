@@ -130,13 +130,13 @@ class SqlAlchemyProjectRepository:
             total=total or 0,
         )
 
-    async def _visible_project(
-        self, *, actor: AuthenticatedActor, project_id: UUID
-    ) -> ProjectModel | None:
+    async def _visible_projects(
+        self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
+    ) -> tuple[ProjectModel, ...]:
         await self._activate_actor(actor)
         predicates = [
             ProjectModel.organization_id == actor.organization_id,
-            ProjectModel.id == project_id,
+            ProjectModel.id.in_(project_ids),
             active_actor_scope(actor, manager=actor.role is not MembershipRole.EMPLOYEE),
         ]
         if actor.role is MembershipRole.EMPLOYEE:
@@ -149,7 +149,19 @@ class SqlAlchemyProjectRepository:
                 )
                 .exists()
             )
-        return await self._session.scalar(select(ProjectModel).where(*predicates))
+        return tuple(await self._session.scalars(select(ProjectModel).where(*predicates)))
+
+    async def _visible_project(
+        self, *, actor: AuthenticatedActor, project_id: UUID
+    ) -> ProjectModel | None:
+        rows = await self._visible_projects(actor=actor, project_ids=(project_id,))
+        return rows[0] if rows else None
+
+    async def get_projects(
+        self, *, actor: AuthenticatedActor, project_ids: tuple[UUID, ...]
+    ) -> tuple[Project, ...]:
+        rows = await self._visible_projects(actor=actor, project_ids=project_ids)
+        return tuple(_to_domain(row) for row in rows)
 
     async def get_project(self, *, actor: AuthenticatedActor, project_id: UUID) -> Project | None:
         model = await self._visible_project(actor=actor, project_id=project_id)
