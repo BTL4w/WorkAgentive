@@ -119,6 +119,9 @@ class Turn(CheckoutTurn):
                     constraints=args.constraints,
                 ),
                 "context_references": refs,
+                "project_completion_only": bool(
+                    args.work_request and args.work_request.completion_lookup
+                ),
                 "prefer_task_assignments": bool(
                     args.work_request and args.work_request.assignment_status
                 ),

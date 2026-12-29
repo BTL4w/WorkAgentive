@@ -1564,6 +1564,9 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            project_completion_only=(
+                args.work_request is not None and args.work_request.completion_lookup
+            ),
             prefer_task_assignments=(
                 args.work_request is not None and args.work_request.assignment_status
             ),

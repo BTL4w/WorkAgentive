@@ -493,6 +493,16 @@ class DelegateAgentInput(_StrictContract):
 class WorkAnswerRequest(_StrictContract):
     """The parent model's reading of the question, with no authority over Work reads."""
 
+    project_completion_only: StrictBool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description=(
+            "True only for an unfiltered project-wide task completion count, optionally "
+            "with actual task completion dates. Work reads task statuses and deadlines only. "
+            "Exclude forecasts, filtered counts, history searches and mixed requests. "
+            "Set other_requested=false for this lookup."
+        ),
+    )
     assignment_status: StrictBool = Field(description="Whether any tasks are unassigned.")
     risk_scores: StrictBool = Field(description="Stored risk scores for all listed tasks.")
     delay_cause: StrictBool = Field(description="Which task will certainly delay the project.")
@@ -500,6 +510,20 @@ class WorkAnswerRequest(_StrictContract):
     dependency_paths: StrictBool = Field(description="Explicit dependency or route analysis.")
     user_assumptions: StrictBool = Field(description="User-supplied scheduling assumptions.")
     other_requested: StrictBool = Field(description="Any further requested facts or analysis.")
+
+    @property
+    def completion_lookup(self) -> bool:
+        return self.project_completion_only and not any(
+            (
+                self.assignment_status,
+                self.risk_scores,
+                self.delay_cause,
+                self.finish_date,
+                self.dependency_paths,
+                self.user_assumptions,
+                self.other_requested,
+            )
+        )
 
 
 class DelegateAgentInputV2(_StrictContract):

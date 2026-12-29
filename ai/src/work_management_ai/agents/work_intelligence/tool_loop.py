@@ -219,10 +219,12 @@ def _goal_input(
 _UUID_TOKEN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 
-def _assignment_row(item: EvidenceItem, *, minimal: bool) -> EvidenceItem:
+def _inventory_row(item: EvidenceItem, *, minimal: bool, completion: bool) -> EvidenceItem:
     keys = {"project_id", "is_assigned"}
     if not minimal:
         keys.update(("title", "status", "due_date"))
+    elif completion:
+        keys.add("status")
     elif item.fields.get("is_assigned") is False:
         keys.add("title")
     fields = {key: value for key, value in item.fields.items() if key in keys}
@@ -601,19 +603,36 @@ class WorkInvestigation:
             else None,
         )
         seconds = self.handoff.budget.timeout_seconds
-        timer = asyncio.timeout(seconds)
+        lookup = self.handoff.project_completion_only and self._single_project_list()
+        cutoff = budget.investigation_deadline if lookup and budget else None
         started = asyncio.get_running_loop().time()
+        limited = cutoff is not None and cutoff <= started + seconds
+        deadline = cutoff if limited and cutoff is not None else started + seconds
+        timer = asyncio.timeout_at(deadline)
         try:
             with trace:
                 async with timer:
+                    if lookup:
+                        if deadline <= started:
+                            raise SpecialistLoopStop(
+                                "BUDGET_EXHAUSTED",
+                                budget_stop=BudgetStop(
+                                    code="INVESTIGATION_DEADLINE_MS", limit=0, used=0
+                                ),
+                            )
+                        return await self._completion_inventory()
                     result = await loop.run(timeout_seconds=seconds)
             stop = loop.budget_stop
+        except SpecialistLoopStop as error:
+            result = self._failed(error.safe_code)
+            stop = error.budget_stop
         except TimeoutError:
-            result = await self.fallback("SPECIALIST_TIMEOUT")
+            exhausted = limited and timer.expired()
+            result = await self.fallback("BUDGET_EXHAUSTED" if exhausted else "SPECIALIST_TIMEOUT")
             stop = (
                 BudgetStop(
-                    code="SPECIALIST_TIMEOUT_MS",
-                    limit=seconds * 1000,
+                    code="INVESTIGATION_DEADLINE_MS" if exhausted else "SPECIALIST_TIMEOUT_MS",
+                    limit=int((deadline - started) * 1000) if exhausted else seconds * 1000,
                     used=int((asyncio.get_running_loop().time() - started) * 1000),
                 )
                 if timer.expired()
@@ -1910,26 +1929,85 @@ class WorkInvestigation:
             ) and any(p.read and p.scope_covered(pages) for p in required)
             raise SpecialistRepairRequired("WORK_EVIDENCE_INCOMPLETE")
 
-    def _project_score_scope(self) -> bool:
+    def _single_project_list(self) -> bool:
         return (
             self.goal_reads
             and len(self.project_scope) == 1
             and len(self.handoff.context_references) == 1
             and self.handoff.evidence_set_ref is None
-            and {"work__read_project_tasks", "risk__read"} <= self.declarations.keys()
+            and "work__read_project_tasks" in self.declarations
         )
+
+    def _project_score_scope(self) -> bool:
+        return self._single_project_list() and "risk__read" in self.declarations
 
     def _can_start_project_risks(self) -> bool:
         return self._project_score_scope() and not self.calls and self.remaining_read_slots() >= 3
 
-    async def _read_project_for_scores(self) -> WorkReadCoverage:
-        # Only the pinned project can supply targets. A second page already exceeds
-        # the Work 1.7 allowance including per-task verification.
+    async def _completion_inventory(self) -> GoalDirectedAgentResult:
+        """Only the authorized task list exposes status. No Work read verifies actual dates."""
+        number = 1
+        seen: set[UUID] = set()
+        while True:
+            if not self.remaining_read_slots():
+                raise SpecialistLoopStop("WORK_TOOL_BUDGET_EXHAUSTED")
+            page = await self._read_project_page(f"project-completion:{number}", number)
+            if page.read > 20:
+                raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+            for key in self.pages[-1][1]:
+                row = self.evidence[key]
+                if (
+                    row.resource_id in seen
+                    or row.resource_version is None
+                    or row.fields.get("status") not in ("TO_DO", "IN_PROGRESS", "DONE")
+                ):
+                    raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+                seen.add(row.resource_id)
+            if page.next_page is None:
+                break
+            if page.next_page != number + 1 or page.read != 20:
+                raise SpecialistLoopStop("WORK_CONTEXT_CHANGED")
+            if len(seen) >= WORK_EVIDENCE_LIMIT or not self.remaining_read_slots():
+                return await self._finish_records("WORK_UNREAD_PAGE")
+            number = page.next_page
+
+        await self.authorize()
+        self._check_sources({"work__read_project_tasks"}, True)
+        if len(seen) > WORK_EVIDENCE_LIMIT:
+            return await self._finish_records("TOOL_OUTPUT_LIMIT")
+        result = self.result(
+            WorkIntelligenceOutput(
+                question_kind=WorkQuestionKind.PROGRESS,
+                claims=(),
+                evidence=tuple(self.evidence.values()),
+                needs_clarification=False,
+                limitations=(
+                    "Chưa kiểm tra ngày hoàn tất thực tế. Ngày đến hạn chỉ là hạn chót."
+                    if self.handoff.locale == "vi"
+                    else "Actual completion dates were not checked. Due dates are deadlines only.",
+                ),
+            ),
+            AgentRunStatus.COMPLETED,
+            "WORK_INVESTIGATION_VERIFIED",
+        )
+        from work_management_ai.runtime.delegation import work_records_fit
+
+        if not work_records_fit(self.run_id, result):
+            return await self._finish_records("TOOL_OUTPUT_LIMIT")
+        return result
+
+    async def _read_project_page(self, call_id: str, number: int = 1) -> WorkReadCoverage:
+        arguments: dict[str, JsonValue] = {
+            "project_id": next(iter(self.project_scope)),
+            "limit": 20,
+        }
+        if number != 1:
+            arguments["page"] = number
         observation = await self._execute_read(
             ToolCall(
                 name="work__read_project_tasks",
-                call_id="project-risk:tasks",
-                arguments={"project_id": next(iter(self.project_scope)), "limit": 20},
+                call_id=call_id,
+                arguments=arguments,
             ),
             final_check=True,
         )
@@ -2071,7 +2149,7 @@ class WorkInvestigation:
             if self._can_start_project_risks():
                 if sources != required:
                     raise SpecialistRepairRequired("WORK_FINAL_OUTCOME_INVALID")
-                page = await self._read_project_for_scores()
+                page = await self._read_project_page("project-risk:tasks")
                 if not page.covered([page]):
                     return await self._finish_records("WORK_RISK_INCOMPLETE")
             self._check_sources(sources - {"risk__read"}, True)
@@ -2446,19 +2524,24 @@ class WorkInvestigation:
         limit = min(len(recent), WORK_EVIDENCE_LIMIT)
         if (
             self.goal_reads
-            and self.handoff.prefer_task_assignments
+            and (self.handoff.prefer_task_assignments or self.handoff.project_completion_only)
             and self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
             and recent
             and all(item.resource_type == "TASK" for item in recent)
         ):
-            # Keep the assignment inventory and the titles of unassigned tasks
-            # before omitting whole rows. Never modify the authoritative observations.
-            recent = tuple(
-                sorted(recent, key=lambda item: item.fields.get("is_assigned") is not False)
-            )
+            # Keep fields needed for the count before omitting whole rows.
+            if self.handoff.prefer_task_assignments:
+                recent = tuple(
+                    sorted(recent, key=lambda item: item.fields.get("is_assigned") is not False)
+                )
             if len(recent) <= limit:
                 for minimal in (False, True):
-                    rows = tuple(_assignment_row(item, minimal=minimal) for item in recent)
+                    rows = tuple(
+                        _inventory_row(
+                            item, minimal=minimal, completion=self.handoff.project_completion_only
+                        )
+                        for item in recent
+                    )
                     if self._records_fit(rows, 0):
                         return rows
         while limit:
@@ -2586,7 +2669,7 @@ class WorkInvestigation:
             vi = self.handoff.locale == "vi"
             # Trimming task fields to fit the handoff need not leave a page unread.
             fields_only = (
-                self.handoff.prefer_task_assignments
+                (self.handoff.prefer_task_assignments or self.handoff.project_completion_only)
                 and self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
                 and all(item.resource_type == "TASK" for item in output.evidence)
                 and all(not p.omitted and p.covered(coverage) for p in coverage)

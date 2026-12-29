@@ -146,6 +146,14 @@ Lệnh dùng hướng dẫn hiện tại và schema do `WorkReview` chọn. Ch�
 .venv/bin/python -m evaluations.skills.ablation.work_h25 --live reduced-wrong
 ```
 
+## H26 — Số việc đã xong và ngày hoàn tất thực tế
+
+[H26](work-h26-completion.md) kiểm tra việc giữ số đếm khi công cụ chỉ cung cấp trạng thái và hạn chót. Bộ kiểm thử phát lại tám ca giao việc có kiểm soát, [quyết định của Gemini Helium Low](work-h26-reviews.jsonl) và [các bản sửa đối chứng](work-h26-control.jsonl).
+
+```bash
+.venv/bin/python -m pytest -q tests/test_work_h26.py
+```
+
 ## Chạy offline
 
 Từ thư mục `ai`, tạo lịch và kiểm replay B/C trên cùng lịch sử giả lập. Lịch chỉ lấy tin nhắn từ [T17](../t17/prompts.json) và trường `prompts` của [Sao Mai](work-cases.json). Không đưa nhãn, đáp án, dữ liệu dự án giữ kín hoặc tên nhánh vào yêu cầu cho model.

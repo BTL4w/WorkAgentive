@@ -118,6 +118,22 @@ When evidence suffices, answer now. Leave room for a final response. If further
 verification is unaffordable, state supported findings and specific gaps.
 Keep internal limits and routing private."""
 
+# The focused rules below already cover pagination, paths, blockers and forecasts.
+_FOCUSED_EVIDENCE_RULES = """\
+## Evidence coverage
+Check each conclusion against current sources. Use verified partial records
+even without claims. Narrow gaps using observed IDs. Resolve tasks before
+task-specific risk checks. Correct failed reads or explain gaps. Never retry
+unchanged failures. Drop disproven causes. Reserve a final response and
+answer when evidence suffices. Keep routing and limits private."""
+
+PROJECT_COMPLETION_RULES = """\
+For a project-wide count of completed tasks alone or with actual completion
+dates, pass the single project reference and set project_completion_only=true.
+Report the verified count even if timing is unknown. Work cannot check actual
+completion dates. Say they were not checked. Do not repeat a lookup for them.
+Use the ordinary investigation for filtered counts, forecasts or other questions."""
+
 _FOCUSED_WORK_RULES = """
 ## Scope of Work answers
 Scope the handoff to the evidence needed for the user's questions. For a lookup,
@@ -226,7 +242,12 @@ def build_conversation_prompt(
     if prompt_version != PREVIOUS_PROMPT_VERSION:
         rules += f"\n\n{_REQUEST_INTENT_RULES}"
     if prompt_version in INVESTIGATION_VERSIONS:
-        rules += f"\n\n{_INVESTIGATION_RULES}"
+        evidence = (
+            _FOCUSED_EVIDENCE_RULES
+            if prompt_version == SCORE_PROMPT_VERSION
+            else _INVESTIGATION_RULES
+        )
+        rules += f"\n\n{evidence}"
         if remaining is not None:
             rules += (
                 f"\nRoot requests including this one: {remaining.root_model_requests}. "
@@ -237,7 +258,9 @@ def build_conversation_prompt(
     if prompt_version in FOCUSED_PROMPT_VERSIONS:
         rules += f"\n{_FOCUSED_WORK_RULES}"
         if prompt_version == SCORE_PROMPT_VERSION:
-            rules += """
+            rules += f"""
+
+{PROJECT_COMPLETION_RULES}
 
 Pass the project reference in context_ref_ids for every project-wide score
 handoff. For a score lookup and a question about certainty, ask Work only

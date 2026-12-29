@@ -87,6 +87,19 @@ def run_review(
 def run_decision[T: BaseModel](
     key: str, args: list[str], schema: type[T], apply: Callable[[T], ModelFinalResponse]
 ) -> dict[str, object]:
+    decision, record = structured_decision(key, args, schema)
+    try:
+        answer = apply(decision)
+    except ValueError as exc:
+        if not str(exc).startswith("WORK_REVIEW_"):
+            raise
+        raise ReviewRejected(str(exc), record) from exc
+    return {**record, "answer": (answer.blocks[0].text or "").strip()}
+
+
+def structured_decision[T: BaseModel](
+    key: str, args: list[str], schema: type[T]
+) -> tuple[T, dict[str, object]]:
     with TemporaryDirectory() as folder:
         start = monotonic()
         result = subprocess.run(
@@ -110,13 +123,7 @@ def run_decision[T: BaseModel](
         "wall_s": elapsed,
         "decision": decision.model_dump(mode="json"),
     }
-    try:
-        answer = apply(decision)
-    except ValueError as exc:
-        if not str(exc).startswith("WORK_REVIEW_"):
-            raise
-        raise ReviewRejected(str(exc), record) from exc
-    return {**record, "answer": (answer.blocks[0].text or "").strip()}
+    return decision, record
 
 
 def run_cli(

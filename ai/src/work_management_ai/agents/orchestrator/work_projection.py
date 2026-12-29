@@ -35,7 +35,7 @@ from work_management_ai.runtime.evidence_sets import (
 from work_management_ai.runtime.session_history import HistoryEncoding, ToolResultPayload
 from work_management_ai.runtime.session_log import InvocationDescriptor
 from work_management_ai.runtime.tool_loop_contracts import RunScope
-from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2, WorkAnswerRequest
 
 
 def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str, JsonValue]:
@@ -583,6 +583,7 @@ def _compact_work_view(
             coverage["omitted_by_type"] = dict(omissions)
             if omissions["TASK"]:
                 coverage.pop("visible_task_counts", None)
+                coverage.pop("visible_task_status", None)
             _compact_task_fields(rows, coverage)
         coverage["omitted_from_model_view"] = removed
         coverage["scope"] = "PARTIAL"
@@ -823,7 +824,19 @@ class WorkEvidenceProjection:
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
         pinned: set[str] = set()
+        completion_calls: set[str] = set()
         for item in items:
+            if (
+                item.call
+                and item.call.name == "delegate_agent"
+                and item.call.arguments.get("agent_id") == "work_intelligence"
+                and isinstance(request := item.call.arguments.get("work_request"), dict)
+            ):
+                try:
+                    if WorkAnswerRequest.model_validate(request).completion_lookup:
+                        completion_calls.add(item.call.call_id)
+                except ValidationError:
+                    pass
             if item.call and isinstance(ids := item.call.arguments.get("context_ref_ids"), list):
                 pinned.update(key for key in ids if isinstance(key, str))
         for item in items:
@@ -897,6 +910,14 @@ class WorkEvidenceProjection:
                     coverage = view["work_coverage"]
                     assert isinstance(coverage, dict)
                     coverage["complete_project_assignment"] = assignment
+                    if call_id in completion_calls and all(
+                        r.fields.get("status") in ("DONE", "TO_DO", "IN_PROGRESS") for r in records
+                    ):
+                        coverage["complete_project_status"] = {
+                            "project_id": assignment["project_id"],
+                            "total": len(records),
+                            "done": sum(r.fields["status"] == "DONE" for r in records),
+                        }
                 if table:
                     _edge_table(view)
             result.append(item.model_copy(update={"content": view}))
@@ -1177,6 +1198,9 @@ class WorkEvidenceProjection:
                     "overdue": overdue,
                     "unfinished_not_overdue": not_due,
                 }
+            elif single_org and len(statuses) == len(task_keys) == len(counts) and counts:
+                # A missing deadline prevents overdue arithmetic, not a status count.
+                summary["visible_task_status"] = {"total": len(counts), "done": done}
             if not risk_keys:
                 summary["stored_scores"] = "NOT_CHECKED_IN_THIS_CALL"
             summary["completion_dates"] = "NOT_CHECKED_DUE_DATES_ONLY"

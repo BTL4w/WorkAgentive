@@ -437,6 +437,13 @@ class WorkReview:
         instructions = _FOCUSED_REVIEW if focused else _INSTRUCTIONS
         if self.request is not None:
             payload["work_request"] = self.request.model_dump(mode="json")
+            if self.request.completion_lookup:
+                payload["allowed_correction_call_ids"] = list(self.observations)
+                instructions += (
+                    "\nUse only allowed_correction_call_ids for each correction's call_id. "
+                    "When present, complete_project_status counts all checked project pages "
+                    "before display reduction. Visible counts alone cover only displayed tasks."
+                )
             if self.table is None:
                 instructions += "\n\n" + _PATH_CHECKS
                 if self.request.assignment_status:
