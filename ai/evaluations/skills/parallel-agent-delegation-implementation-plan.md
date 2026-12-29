@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0–T3, ứng dụng vẫn chạy tuần tự
+29/12/2026 · Đã hoàn thành T0–T10 · Ứng dụng mặc định chạy tuần tự
 
-Đối chứng mới trên `main` tại `6f598dd`. Chỉ bật chạy đồng thời trong kiểm thử cho đến thử nghiệm T4. H29 nằm cuối kế hoạch, sau T4.
+Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
 ## Quyết định và phạm vi
 
@@ -100,6 +100,16 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 **Hoàn thành khi** mỗi tổ hợp đạt điều kiện phát hành riêng. Nếu Risk chưa đạt, vẫn có thể giữ thử nghiệm Work độc lập.
 
 **Kết quả ngày 29/12** — [Báo cáo T4](parallel-agent-t4.md) ghi lại thử nghiệm trên PostgreSQL và đánh giá định tuyến độc lập bằng Antigravity CLI. Đã triển khai ba mức thử nghiệm. Chưa đủ bằng chứng để phát hành mặc định.
+
+### T5–T9 · Đo hiệu năng và kiểm tra lại sau tối ưu
+
+Đã [đo đối chứng](parallel-agent-t5.md), [phân tích thời gian chờ](parallel-agent-t6.md), tối ưu [đối soát ngân sách](parallel-agent-t7.md) và [phạm vi Work](parallel-agent-t8.md). [Đo lại 160 lượt](parallel-agent-t9.md) cho thấy ba cặp độc lập giảm 4,0–6,7% trung vị thời gian worker với model mô phỏng. Giữ nguyên ngưỡng phát hành 20%.
+
+### T10 · Kiểm toán khả năng chạy song song của từng chuyên gia
+
+- [x] Đối chiếu quyền, phạm vi, ngân sách, khả năng khôi phục và tác động của 19 capability thuộc bảy phiên bản đã chọn.
+- [x] Kiểm tra đủ 49 cặp có thứ tự tại bước xác minh trước khi thực thi, bao gồm cả hai vị trí của mỗi chuyên gia và các cặp cùng loại.
+- [x] Ghi [kết quả, giới hạn và điều kiện cho T11–T15](parallel-agent-t10.md). Chưa mở thêm cặp hoặc thay đổi cấu hình.
 
 ## Kiểm thử và phát hành
 
