@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-24/12/2026 · Tạm hoãn theo quyết định của người dùng · Chưa triển khai
+29/12/2026 · Mở lại kế hoạch sau H28 · Đã đo T0, chưa bật chạy song song
 
-Giữ bàn giao chuyên gia tuần tự trên main tại `710598b`. Tiếp tục kế hoạch độ tin cậy của Orchestrator và Work. Các mốc dưới đây chỉ dùng khi mở lại đề xuất.
+Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T1–T3. H29 nằm cuối kế hoạch, sau T4.
 
 ## Quyết định và phạm vi
 
@@ -21,7 +21,7 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 Đề xuất mặc định tắt, giới hạn thử nghiệm hai nhánh mỗi run. Cấu hình do runtime quản lý. Không tự chọn lệnh đầu, không gộp mục tiêu bằng so khớp văn bản, không tự chuyển nhóm bị từ chối thành chuỗi tác vụ.
 
-## Căn cứ trước khi sửa
+## Căn cứ lúc lập đề xuất ngày 24/12/2026
 
 - [Thực nghiệm Sao Mai](work-risk-native-dsml-20261224.md) ghi nhận 15/20 lượt đạt. Trong 9 nhóm bị chặn có 7 nhóm chỉ gọi Risk nhiều lần, 1 nhóm Risk + Risk + Work, 1 nhóm Risk + Reporting. Bốn nhóm phục hồi, năm nhóm dừng sau HTTP 400. Chưa có bằng chứng rằng 9 nhóm đều độc lập. Dùng mẫu này để kiểm tra hồi quy và tách lỗi provider khỏi hiệu quả chạy song song. Đợt đo có thay đổi cục bộ ngoài commit, cần đo lại đối chứng trên cùng bản build.
 - [Runner](../../src/work_management_ai/agents/orchestrator/runner.py) đã dùng `asyncio.TaskGroup` và lưu vị trí gọi. Adaptive hiện để trống `parallel_reads`. `observe_result` có thể trả về sớm khi gặp một nhánh yêu cầu dừng.
@@ -33,11 +33,13 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 ### T0 · Chốt đối chứng và kiểm tra tính khả thi
 
-- [ ] Ghi SHA, diff cục bộ liên quan, phiên bản model, endpoint, prompt, manifest, giới hạn và múi giờ. Chạy trên bản sao dữ liệu kiểm thử. Chọn hai dự án người thử có quyền đọc, hai task có đánh giá và một đích ngoài quyền.
-- [ ] Chạy tuần tự các ca ở bảng trên. Ghi thời gian từng nhánh, thời gian toàn lượt, số lần gọi model và tool, token, chi phí, độ đúng của nguồn và số lần thử lại. Xác nhận giới hạn của release cho phép hai lần bàn giao và còn lượt tổng hợp.
-- [ ] Kiểm tra đường gọi Work từ handoff đến từng tool và bộ đọc backend. Thử thoát phạm vi qua tìm kiếm, danh sách, quan hệ chéo dự án và kết quả phân trang. Nếu chưa khóa được đích, hoàn thiện ràng buộc ở T1 trước khi bật. Không tự tăng ngân sách để đạt benchmark.
+- [x] Ghi SHA, diff cục bộ liên quan, phiên bản model, endpoint, prompt, manifest, giới hạn và múi giờ. Chạy trên bản sao dữ liệu kiểm thử. Chọn hai dự án người thử có quyền đọc, hai task có đánh giá và một đích ngoài quyền.
+- [x] Chạy tuần tự các ca ở bảng trên. Ghi thời gian từng nhánh, thời gian toàn lượt, số lần gọi model và tool, token, chi phí, độ đúng của nguồn và số lần thử lại. Xác nhận giới hạn của release cho phép hai lần bàn giao và còn lượt tổng hợp.
+- [x] Kiểm tra đường gọi Work từ handoff đến từng tool và bộ đọc backend. Thử thoát phạm vi qua tìm kiếm, danh sách, quan hệ chéo dự án và kết quả phân trang. Nếu chưa khóa được đích, hoàn thiện ràng buộc ở T1 trước khi bật. Không tự tăng ngân sách để đạt benchmark.
 
 **Hoàn thành khi** có dữ liệu đối chứng tái lập được và test chứng minh hạn chế hiện tại, bao gồm nhóm bị từ chối trước dispatch.
+
+**Kết quả ngày 29/12** — [Báo cáo T0](parallel-agent-t0.md) và [biên nhận](parallel-agent-t0.jsonl). Worker và PostgreSQL chạy thật, quyết định model và token được mô phỏng. Đã xác nhận đủ ngân sách cho hai lượt bàn giao tuần tự và tổng hợp. Bảy nhóm bị chặn trước khi thực thi. T1 cần khóa phạm vi dự án ở cả bộ đọc tài nguyên riêng lẻ. Chưa đánh giá mức tăng tốc hay chi phí khi chạy song song.
 
 ### T1 · Kiểm tra cả nhóm trước khi thực thi
 
@@ -98,3 +100,16 @@ make -C backend test-integration
 2. Không có truy cập sai quyền, thay đổi nghiệp vụ, thực thi trùng, vượt ngân sách hoặc mất kết quả đã ghi. Mọi ca phụ thuộc phải giữ thứ tự bắt buộc. Không coi `ANSWERED` là đủ nếu sai đích, thiếu nguồn hoặc bỏ qua độ mới.
 3. Với nhóm độc lập, mục tiêu đạt đúng ít nhất 19/20 và không thấp hơn đối chứng, giảm trung vị thời gian toàn lượt ít nhất 20%, chi phí trung bình mỗi lượt tăng tối đa 10%. Báo cáo thêm p95, token, số handoff, retry, HTTP 400 và tỷ lệ kết quả một phần. Ca phụ thuộc phải không giảm chất lượng. Nếu mẫu dao động lớn, tăng số lượt trước khi kết luận.
 4. Bật theo từng phiên bản và phạm vi thử nghiệm. Khi có lỗi an toàn, tắt nhận nhóm mới ngay. Giữ khả năng đọc nhật ký cũ và đối soát nhóm đang chạy theo phiên bản đã lưu, kiểm tra lại quyền hiện tại. Không phát lại cả nhóm khi tắt cờ.
+
+## H29 · Giữ nhiều việc được hỏi đích danh sau T4
+
+Đưa vào backlog sau kế hoạch chạy song song. H29 không phải điều kiện để mở T0–T4.
+
+[H28](work-h28-focus.md) hỗ trợ một tên việc. Trên dự án giả lập có 20/24 việc đã xong, khi hỏi đồng thời “Dựng màn hình quét mã QR” và “Chốt quy tắc ghi nhận giao dịch”, chỉ việc thứ hai còn trong 12 dòng nếu được chọn làm trọng tâm.
+
+- [ ] Đo lại đối chứng H28. Cho model truyền danh sách tên có giới hạn qua hợp đồng có cấu trúc, tương thích với yêu cầu một tên.
+- [ ] Xác minh từng tên trên danh sách đã cấp quyền. Phân biệt trùng tên, không khớp và dữ liệu chưa đủ. Kiểm tra lại quyền trước khi trả kết quả.
+- [ ] Giữ tham chiếu bắt buộc, bằng chứng đã xác minh cho các việc được hỏi và số đếm toàn dự án. Nêu rõ phần thiếu nếu không đủ chỗ. Không tăng ngân sách hay số lượt gọi model.
+- [ ] Kiểm thử nhiều trạng thái, tên lặp, tên trùng, quyền bị thu hồi và hai giới hạn thu gọn. Đối chiếu kết quả trên dữ liệu giả lập bằng Gemini Helium Low.
+
+**Hoàn thành khi** cả hai việc trong ca đối chứng đều giữ đúng tên, trạng thái và tham chiếu trong 12 dòng, số đếm vẫn là 20/24, và không có khẳng định thiếu bằng chứng cho các tên còn lại.
