@@ -129,6 +129,8 @@ Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff r�
 - [x] [Reporting](../../src/work_management_ai/agents/reporting/tests/test_harness.py) từ chối ghép truy vấn bản chụp với lệnh lập báo cáo. Xác minh ID, dự án, kỳ, múi giờ và quyền trước khi trả thẻ. Kiểm tra bản nháp Daily Update bị từ chối ở cả hai vị trí trong [ma trận](../../../backend/tests/test_parallel_t10_audit.py).
 - [ ] T14 chưa đủ điều kiện mở rộng. Chưa có cặp mới qua khôi phục và đối soát chi phí. [Giữ kiểm thử chặn ba nhánh](../../tests/runtime/test_parallel_delegation.py) trước xác minh dữ liệu và giữ ngân sách.
 
+[T15 · Đo lại 160 lượt](parallel-agent-t15.md) cho ba kiểu cặp hiện có và luồng phụ thuộc. Giảm trung vị 2,4–4,9% với model mô phỏng, chưa đạt ngưỡng 20%.
+
 ## Kiểm thử và phát hành
 
 | Lớp | Nơi đặt test | Ca bắt buộc |

@@ -70,7 +70,8 @@ async def test_database_profile_tracks_only_scoped_reads_and_restores_hooks() ->
 
 
 @pytest.mark.parametrize(
-    ("dataset", "count"), [("profile", 3), ("access", 2), ("t5", 20), ("t6", 5), ("t9", 20)]
+    ("dataset", "count"),
+    [("profile", 3), ("access", 2), ("t5", 20), ("t6", 5), ("t9", 20), ("t15", 20)],
 )
 def test_profile_receipts(dataset: str, count: int) -> None:
     path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills"
