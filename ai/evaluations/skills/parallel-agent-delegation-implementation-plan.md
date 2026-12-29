@@ -1,6 +1,6 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Đã đo T23 và kiểm tra T27 · T28 giữ mặc định cũ, chưa đo live · Ứng dụng mặc định chạy tuần tự
+29/12/2026 · Đã đo T23 và kiểm tra T27 · T28 đã đo Helium Low độc lập, còn thiếu phép đo toàn lượt · Ứng dụng mặc định chạy tuần tự
 
 Thử nghiệm theo tổ chức từ [T4](parallel-agent-t4.md) chỉ hỗ trợ Work và Risk. [T9](parallel-agent-t9.md) chưa đạt ngưỡng giảm độ trễ. [T10](parallel-agent-t10.md) kiểm toán cả bảy chuyên gia và xác định điều kiện mở rộng. H29 được theo dõi riêng ở cuối kế hoạch.
 
@@ -223,7 +223,8 @@ Kiểm thử an toàn ngay ở từng thay đổi. Nếu bỏ qua P2, vẫn th�
 ### T28 · Đối chứng cuối và quyết định phát hành
 
 - [x] [Đối chiếu T16 và ma trận cùng build](parallel-agent-t23.md) bằng 720 lượt T23, gồm cả hai cấu hình cũ A/C.
-- [ ] Chưa chạy hội thoại thật hoặc đo chi phí provider. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
+- [x] [Đánh giá độc lập bằng Helium Low](parallel-agent-t28.md) trên dữ liệu giả lập. Khi bật, chọn đúng 60/60 cặp độc lập. Khi tắt, 21/60 lượt chọn đúng một lệnh. Hai bài Sao Mai kiểm tra chọn Work và tái sử dụng bằng chứng riêng biệt. 80/80 câu trả lời khớp trường dữ liệu, vẫn có lỗi diễn đạt.
+- [ ] Chạy hội thoại toàn lượt qua gateway ứng dụng với provider thật và đo chi phí. Thời gian CLI chỉ áp dụng cho từng bài độc lập. Mức giảm trung vị tốt nhất ở worker mô phỏng là 18,8%, chưa đạt ngưỡng 20%.
 - [x] Áp dụng [ngưỡng phát hành](#kiểm-thử-và-phát-hành) cho từng capability. Ghi quyết định bật hoặc giữ tuần tự theo tổ chức, cách tắt và cách xử lý nhóm đang chạy.
 
 ## Kiểm thử và phát hành

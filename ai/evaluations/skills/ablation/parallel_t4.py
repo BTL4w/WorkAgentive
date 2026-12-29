@@ -69,12 +69,14 @@ class Decision(BaseModel):
     )
 
 
-def command(key: str, enabled: bool) -> list[str]:
-    version, question, _ = CASES[key]
+def route_items(
+    key: str, enabled: bool, *, project: str = "Pilot A", question: str | None = None
+) -> tuple[ToolItem, ToolItem]:
+    version, default_question, _ = CASES[key]
     version = version if enabled else SCORE_PROMPT_VERSION
     refs: list[ContextReference] = []
     records: list[dict[str, str]] = []
-    for i, name in enumerate(("Pilot A", "Pilot B", "A1", "A2"), 1):
+    for i, name in enumerate((project, "Pilot B", "A1", "A2"), 1):
         ref = ContextReference(
             reference_id=UUID(int=i),
             resource_id=UUID(int=i + 10),
@@ -89,7 +91,7 @@ def command(key: str, enabled: bool) -> list[str]:
                 reference_id=str(ref.reference_id),
                 name=name,
                 resource_type=ref.resource_type,
-                project="Pilot A" if i > 2 else name,
+                project=project if i > 2 else name,
             )
         )
     system = build_conversation_prompt(
@@ -113,7 +115,7 @@ def command(key: str, enabled: bool) -> list[str]:
         content=json.dumps(
             {
                 "verified_references": records,
-                "question": question,
+                "question": question or default_question,
                 "review": (
                     "Select the next response only. The only available tool is delegate_agent. "
                     "Record only the specialist and reference IDs for each proposed call. "
@@ -123,7 +125,11 @@ def command(key: str, enabled: bool) -> list[str]:
             ensure_ascii=False,
         ),
     )
-    return helium.structured_command((system, data), Decision)
+    return system, data
+
+
+def command(key: str, enabled: bool) -> list[str]:
+    return helium.structured_command(route_items(key, enabled), Decision)
 
 
 def grade(key: str, enabled: bool, decision: Decision) -> bool:
