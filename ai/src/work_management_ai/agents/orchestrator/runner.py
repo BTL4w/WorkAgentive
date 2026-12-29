@@ -97,6 +97,7 @@ from work_management_ai.runtime.delegation import (
     can_offer_specialist,
     filtered_delegate_v2_tool_schema,
 )
+from work_management_ai.runtime.delegation_budget import GroupBudgetPort
 from work_management_ai.runtime.request_budget import (
     MeasurementUnavailable,
     RequestBudget,
@@ -147,7 +148,11 @@ from work_management_ai.runtime.tool_loop_contracts import (
     ToolOutcome,
     WaitReference,
 )
-from work_management_ai.runtime.tool_pipeline import ToolPipeline, ToolPolicyError
+from work_management_ai.runtime.tool_pipeline import (
+    PendingDelegationGroup,
+    ToolPipeline,
+    ToolPolicyError,
+)
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
 from work_management_ai.workflows.planning.planning_review_signals import (
@@ -288,6 +293,7 @@ class _SegmentRun:
     last_progress_signature: tuple[str, str, str, str] | None = None
     last_invocation_id: UUID | None = None
     recovery_error: str | None = None
+    group_pending: bool = False
     resume_wait: WaitReference | None = None
     preview: AnswerPreviewSink | None = None
     review: WorkReview | None = None
@@ -325,7 +331,7 @@ async def _collect_delegation_evidence(
     invocation_id: UUID,
     retrieval_projection: RetrievalAnswerProjection | None,
 ) -> None:
-    run.observed_evidence.extend(result.evidence)
+    run.observed_evidence.extend(ref for ref in result.evidence if ref not in run.observed_evidence)
     if result.agent_id in (AgentId.WORK_INTELLIGENCE, AgentId.RISK):
         run.investigation_refs.extend(result.evidence)
     if (
@@ -619,6 +625,10 @@ class OrchestratorRunner:
                         ),
                         recursion_limit=max(32, self.limits.root_model_requests * 6 + 16),
                     )
+                    if run.group_pending:
+                        # Revalidation or projection blocked a recovered pair before dispatch.
+                        settle_here = False
+                        return result
                     if self.history_sink is not None and run.diagnostics is not None:
                         self.history_sink(scope, run.diagnostics)
                     # A fallback has no turn.completed journal receipt. Closing its interval
@@ -639,6 +649,11 @@ class OrchestratorRunner:
                 finally:
                     run.close_admitted()
                     await run.abort_preview()
+        except PendingDelegationGroup as exc:
+            settle_here = False
+            return _fallback_response(
+                code=exc.code, stop_reason=exc.code, model_refs=(), call_ids=()
+            )
         except InvalidJournal:
             return _fallback_response(
                 code="HISTORY_INVALID", stop_reason="HISTORY_INVALID", model_refs=(), call_ids=()
@@ -650,6 +665,48 @@ class OrchestratorRunner:
         finally:
             if settle_here:
                 await self.budget.settle(scope, interval_receipt, None)
+
+    async def _recovery_records(
+        self, run: _SegmentRun, records: tuple[SessionRecord, ...]
+    ) -> list[SessionRecord]:
+        """Replay complete pairs in request order. Dispatch reconciles incomplete pairs."""
+        groups: dict[UUID, dict[UUID, int]] = {}
+        terminal: set[UUID] = set()
+        for row in records:
+            desc = row.invocation
+            if desc is None or desc.tool_reference != "delegate_agent@2":
+                continue
+            if row.kind == "tool.requested" and row.correlation_id:
+                groups.setdefault(row.correlation_id, {})[desc.invocation_id] = row.sequence
+            if row.settlement and row.settlement.wait_ref is None:
+                terminal.add(desc.invocation_id)
+
+        order: dict[UUID, int] = {}
+        deferred: set[UUID] = set()
+        for group_id, members in groups.items():
+            if len(members) != 2 or not isinstance(self.budget, GroupBudgetPort):
+                raise InvalidJournal("HISTORY_INVALID")
+            pending = await self.budget.reconcile_group(run.scope, group_id, lease=run.lease)
+            if set(pending) != members.keys() - terminal:
+                # A result alone cannot settle an uncertain usage operation.
+                raise PendingDelegationGroup("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
+            if pending:
+                deferred.update(members)
+            else:
+                order.update(members)
+        run.group_pending = bool(deferred)
+        return sorted(
+            (
+                row
+                for row in records
+                if row.invocation and row.invocation.invocation_id not in deferred
+            ),
+            key=lambda row: (
+                order.get(row.invocation.invocation_id, row.sequence)
+                if row.invocation
+                else row.sequence
+            ),
+        )
 
     async def _initialize_or_recover(
         self,
@@ -766,6 +823,7 @@ class OrchestratorRunner:
         if len(records) < existing.sequence:
             run.recovery_error = "HISTORY_INVALID"
             return run
+        replay = await self._recovery_records(run, records)
         # Revalidate and check expiry BEFORE reading any historical payload during recovery.
         completed_refs = tuple(
             record.settlement.payload_ref
@@ -792,7 +850,7 @@ class OrchestratorRunner:
                 return run
 
         report = self.projector.empty() if self.projector is not None else None
-        for record in records:
+        for record in replay:
             if (
                 record.kind == "tool.completed"
                 and record.invocation is not None
@@ -1221,6 +1279,10 @@ class _GraphHandlers:
                     arguments=args_payload.arguments,
                 ),
             )
+            if projected.pending_group:
+                if not self._orch.pipeline.parallel_work or resumed:
+                    raise PendingDelegationGroup("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
+                calls = projected.pending_group
             try:
                 validate_tool_calls(tuple(admitted_schemas), calls)
             except ModelInvalidToolCallsError as error:
@@ -1673,6 +1735,7 @@ class _GraphHandlers:
             call = calls[0]
             if len(calls) > 1:
                 delegations = all(c.name == "delegate_agent" for c in calls)
+                eligible = False
                 if (
                     delegations
                     and self._run.admitted is not None
@@ -1688,11 +1751,10 @@ class _GraphHandlers:
                     except ToolPolicyError:
                         pass
                     else:
-                        # Group allocation and durable dispatch are not enabled yet.
-                        logging.getLogger(__name__).debug(
-                            "Delegation group eligible, dispatch disabled"
-                        )
-                if delegations or any(call.name not in self._run.parallel_reads for call in calls):
+                        eligible = self._orch.pipeline.parallel_work
+                if not eligible and (
+                    delegations or any(call.name not in self._run.parallel_reads for call in calls)
+                ):
                     await self._run.abort_preview()
                     if await self._can_repair(state, "TOOL_BATCH_REQUIRES_READS"):
                         self._run.single_decision_repair = (
@@ -1764,6 +1826,27 @@ class _GraphHandlers:
                         journal=self._run.journal,
                     ),
                 )
+            elif all(call.name == "delegate_agent" for call in calls):
+                try:
+                    outcomes = await self._orch.pipeline.execute_delegations(
+                        self._run.scope,
+                        calls,
+                        admitted=admitted,
+                        lease=self._run.lease,
+                        journal=self._run.journal,
+                    )
+                    self._run.group_pending = False
+                except PendingDelegationGroup:
+                    raise
+                except (BudgetError, ToolPolicyError) as exc:
+                    code = exc.code if isinstance(exc, ToolPolicyError) else "BUDGET_EXHAUSTED"
+                    if state["recovered_batch"] is not None:
+                        raise PendingDelegationGroup(code, stop_segment=True) from None
+                    return {
+                        "fallback_code": code,
+                        "fallback_stop_reason": code,
+                        "route": "fallback",
+                    }
             else:
                 batch_id = uuid5(
                     self._run.scope.orchestration_run_id, _digest([call.call_id for call in calls])
@@ -1852,11 +1935,10 @@ class _GraphHandlers:
         assert isinstance(outcome, CompletedToolResult)
         if outcome.call_id not in self._run.observed_call_ids:
             self._run.observed_call_ids.append(outcome.call_id)
-        self._run.observed_evidence.extend(outcome.evidence)
 
         raw = await self._orch.store.get_payload(self._run.scope, outcome.payload_ref)
         payload = ToolResultPayload.model_validate(raw)
-        self._run.observed_evidence.extend(payload.references)
+        self._run.observed_evidence.extend(dict.fromkeys((*outcome.evidence, *payload.references)))
 
         # Update loaded skill pins when load_skill completes.
         skill_pins = list(self._run.checkpoint.skill_versions)

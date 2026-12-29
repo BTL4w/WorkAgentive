@@ -105,6 +105,10 @@ class ToolPolicyError(ValueError):
         super().__init__(code)
 
 
+class PendingDelegationGroup(ToolPolicyError):
+    """Preserve the root interval while at least one branch still needs reconciliation."""
+
+
 class PreparedTool(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
     arguments: SerializeAsAny[BaseModel]
@@ -252,10 +256,12 @@ class ToolPipeline:
         backends: Mapping[str, RecoverableToolBackend],
         limits: ToolLoopLimits | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        parallel_work: bool = False,
     ):
         self.store, self.policy, self.backends = store, policy, dict(backends)
         self.limits = limits or ToolLoopLimits()
         self._clock = clock
+        self.parallel_work = parallel_work
 
     @staticmethod
     def invocation_id(scope: RunScope, call_id: str) -> UUID:
@@ -414,6 +420,96 @@ class ToolPipeline:
         lease: RunLease,
         journal: SegmentJournal,
     ) -> GroupGrant:
+        grant, _ = await self._reserve_delegations(
+            scope, calls, admitted=admitted, lease=lease, journal=journal
+        )
+        return grant
+
+    async def execute_delegations(
+        self,
+        scope: RunScope,
+        calls: tuple[ToolCall, ...],
+        *,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+        journal: SegmentJournal,
+    ) -> tuple[ToolOutcome, ...]:
+        """Dispatch only the validated pair. Journal writes happen in completion order."""
+        binding = current_candidate_budget()
+        if (
+            not self.parallel_work
+            or binding is None
+            or not isinstance(binding.store, GroupBudgetPort)
+        ):
+            raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS", stop_segment=True)
+        if (
+            binding.investigation_deadline is not None
+            and binding.investigation_deadline <= asyncio.get_running_loop().time()
+        ):
+            raise BudgetError("BUDGET_EXHAUSTED")
+        grant, branches = await self._reserve_delegations(
+            scope, calls, admitted=admitted, lease=lease, journal=journal
+        )
+        stop: RejectedToolResult | None = None
+        tasks: list[asyncio.Task[ToolOutcome]] = []
+
+        def cancel_peers() -> None:
+            for task in tasks:
+                if task is not asyncio.current_task() and not task.cancelling():
+                    task.cancel()
+
+        async def run(call: ToolCall, branch: DelegationBranch) -> ToolOutcome:
+            nonlocal stop
+            try:
+                outcome = await self._execute(
+                    scope,
+                    call,
+                    admitted=admitted,
+                    lease=lease,
+                    batch=branch.payload.batch,
+                    journal=journal,
+                    branch=branch,
+                )
+            except asyncio.CancelledError:
+                cancel_peers()
+                raise
+            if isinstance(outcome, RejectedToolResult) and outcome.stop_segment and stop is None:
+                stop = outcome
+                cancel_peers()
+            return outcome
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for call, branch in zip(calls, branches, strict=True):
+                    tasks.append(group.create_task(run(call, branch)))
+            if stop is None and any(task.cancelled() for task in tasks):
+                # TaskGroup does not propagate a child that was individually cancelled.
+                raise asyncio.CancelledError
+        except asyncio.CancelledError as cancelled:
+            # A reclaimed job must see unsettled receipts, including not-yet-started siblings.
+            try:
+                await binding.store.reconcile_group(scope, grant.group_id, lease=lease)
+            except Exception as cleanup_error:
+                raise cancelled from cleanup_error
+            raise
+        pending = await binding.store.reconcile_group(scope, grant.group_id, lease=lease)
+        if pending:
+            raise PendingDelegationGroup(
+                stop.safe_code if stop else "TOOL_RECONCILIATION_REQUIRED", stop_segment=True
+            )
+        if stop is not None:
+            return (stop,)
+        return tuple(task.result() for task in tasks)
+
+    async def _reserve_delegations(
+        self,
+        scope: RunScope,
+        calls: tuple[ToolCall, ...],
+        *,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+        journal: SegmentJournal,
+    ) -> tuple[GroupGrant, tuple[DelegationBranch, ...]]:
         """T2 boundary. Revalidate the full pair on every attempt, including replay."""
         binding = current_candidate_budget()
         if (
@@ -423,11 +519,11 @@ class ToolPipeline:
             or journal.store is not self.store
         ):
             raise ToolPolicyError("TOOL_RUNTIME_SCOPE_INVALID")
+        branches = await self._prepare_group(
+            scope, calls, admitted=admitted, lease=lease, replay=True
+        )
         async with journal.lock:
             sequence = len(await journal.refresh())
-            branches = await self._prepare_group(
-                scope, calls, admitted=admitted, lease=lease, replay=True
-            )
             grant = await binding.store.reserve_group(
                 scope,
                 branches,
@@ -436,7 +532,7 @@ class ToolPipeline:
                 expected_sequence=sequence,
             )
             await journal.refresh()
-            return grant
+            return grant, branches
 
     async def _prepare_group(
         self,
@@ -526,6 +622,58 @@ class ToolPipeline:
         journal_lock: asyncio.Lock | None = None,
         journal: SegmentJournal | None = None,
     ) -> ToolOutcome:
+        return await self._execute(
+            scope,
+            call,
+            admitted=admitted,
+            lease=lease,
+            resume_wait=resume_wait,
+            batch=batch,
+            journal_lock=journal_lock,
+            journal=journal,
+            branch=None,
+        )
+
+    @staticmethod
+    async def _dispatch(
+        context: ToolInvocationContext,
+        arguments: BaseModel,
+        tool: AdmittedTool,
+        backend: RecoverableToolBackend,
+        fresh: bool,
+        resume_wait: WaitReference | None,
+        remaining: float,
+        deadline: float | None,
+    ) -> BackendToolResult:
+        seconds = min(tool.timeout_seconds, remaining, 180)
+        if deadline is not None:
+            seconds = min(seconds, deadline - asyncio.get_running_loop().time())
+        if seconds <= 0:
+            raise ToolPolicyError("TOOL_TIMEOUT", stop_segment=True)
+        async with asyncio.timeout(seconds):
+            if fresh:
+                result = await backend.execute(context, arguments.model_copy(deep=True))
+            else:
+                result = await backend.reconcile(context, arguments.model_copy(deep=True))
+                if result is None:
+                    raise ToolPolicyError("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
+                if resume_wait is not None and result.wait_ref == resume_wait:
+                    raise ToolPolicyError("CONTINUATION_RESULT_UNAVAILABLE", stop_segment=True)
+        return result
+
+    async def _execute(
+        self,
+        scope: RunScope,
+        call: ToolCall,
+        *,
+        branch: DelegationBranch | None,
+        admitted: AdmittedToolSet,
+        lease: RunLease,
+        resume_wait: WaitReference | None = None,
+        batch: ToolBatchPosition | None = None,
+        journal_lock: asyncio.Lock | None = None,
+        journal: SegmentJournal | None = None,
+    ) -> ToolOutcome:
         invocation_id = self.invocation_id(scope, call.call_id)
         tool: AdmittedTool | None = None
         receipt: InvocationReceipt | None = None
@@ -555,7 +703,7 @@ class ToolPipeline:
                 raise ToolPolicyError("UNKNOWN_TOOL") from None
             if tool.schema.wire_name != call.name:
                 raise ToolPolicyError("UNKNOWN_TOOL")
-            if batch is not None and not self.permits_parallel(tool):
+            if batch is not None and branch is None and not self.permits_parallel(tool):
                 raise ToolPolicyError("TOOL_BATCH_REQUIRES_READS", stop_segment=True)
             backend = self.backends.get(tool.reference)
             if backend is None:
@@ -565,6 +713,10 @@ class ToolPipeline:
             )
             original = _encoded(body.arguments)
             receipt = await self.store.get_invocation(scope, invocation_id)
+            if branch is not None:
+                if receipt is None or descriptor != branch.descriptor or body != branch.payload:
+                    raise ToolPolicyError("INVOCATION_CONFLICT", stop_segment=True)
+                context = context.model_copy(update={"group_handoff": branch.handoff})
             if receipt is not None and receipt.descriptor != descriptor:
                 raise ToolPolicyError("INVOCATION_CONFLICT", stop_segment=True)
             resume = resume_wait is not None
@@ -623,6 +775,8 @@ class ToolPipeline:
             self._unchanged(context, arguments, original)
             self._admission(admitted, call.name, tool)
             if receipt.settlement is not None and not resume:
+                if branch is not None and receipt.settlement.wait_ref is not None:
+                    raise ToolPolicyError("TOOL_BATCH_UNEXPECTED_WAIT", stop_segment=True)
                 outcome = await self._replay(context, tool, receipt, backend)
                 self._unchanged(context, arguments, original)
                 self._admission(admitted, call.name, tool)
@@ -654,18 +808,16 @@ class ToolPipeline:
                     scope, receipt, lease=lease
                 )
             started = True
-            seconds = min(tool.timeout_seconds, budget.seconds_remaining, 180)
-            if seconds <= 0:
-                raise ToolPolicyError("TOOL_TIMEOUT", stop_segment=True)
-            async with asyncio.timeout(seconds):
-                if fresh:
-                    result = await backend.execute(context, arguments.model_copy(deep=True))
-                else:
-                    result = await backend.reconcile(context, arguments.model_copy(deep=True))
-                    if result is None:
-                        raise ToolPolicyError("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
-                    if resume and result.wait_ref == resume_wait:
-                        raise ToolPolicyError("CONTINUATION_RESULT_UNAVAILABLE", stop_segment=True)
+            result = await self._dispatch(
+                context,
+                arguments,
+                tool,
+                backend,
+                fresh,
+                resume_wait,
+                budget.seconds_remaining,
+                binding.investigation_deadline if branch else None,
+            )
             self._unchanged(context, arguments, original)
             result = self._validate(context, tool, result)
             if batch is not None and result.wait_ref is not None:
@@ -729,6 +881,9 @@ class ToolPipeline:
                 "TOOL_RECONCILIATION_REQUIRED" if started else "TOOL_RUNTIME_UNAVAILABLE",
                 stop_segment=True,
             )
+        if branch is not None and error.code in _SECURITY | {"CONTEXT_DENIED", "TOOL_NOT_ALLOWED"}:
+            # Persist an access failure that remains blocking even after a crash.
+            error = ToolPolicyError("CONTEXT_REVOKED", stop_segment=True, terminal=error.terminal)
         return await self._reject_failed_invocation(
             scope=scope,
             call=call,

@@ -1,8 +1,8 @@
 # Kế hoạch triển khai nhiều chuyên gia chạy song song
 
-29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0–T2, chưa bật chạy song song
+29/12/2026 · Mở lại kế hoạch sau H28 · Đã hoàn thành T0–T3, ứng dụng vẫn chạy tuần tự
 
-Đối chứng mới trên `main` tại `6f598dd`. Giữ bàn giao tuần tự trong khi hoàn thiện T3. H29 nằm cuối kế hoạch, sau T4.
+Đối chứng mới trên `main` tại `6f598dd`. Chỉ bật chạy đồng thời trong kiểm thử cho đến thử nghiệm T4. H29 nằm cuối kế hoạch, sau T4.
 
 ## Quyết định và phạm vi
 
@@ -71,18 +71,24 @@ Orchestrator quyết định khi nào nên giao các nhiệm vụ độc lập t
 
 [Cách chia ngân sách](../../../backend/app/modules/assistant/domain/session_usage.py) giữ một lượt tổng hợp và thêm một lượt sửa lỗi nếu đủ. Mỗi Work cần tối thiểu hai lượt model, một lượt đọc và một segment. Sau khi trừ hai lần gọi tool của cha, phần dư được chia lần lượt theo thứ tự gọi tới trần của từng nhánh. Ví dụ, với 12 lượt tool còn lại, mỗi Work được tối đa 5 lượt đọc. Sổ ngân sách hiện ghi nhận token thực dùng. Work 1.7.0 vẫn áp dụng trần token của manifest trong vòng lặp.
 
-Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff rồi trả phần cấp ban đầu với `replayed=True`. Mở khoảng thời gian của nhánh cần có biên nhận `tool.started` của worker hiện tại. `reconcile_group` chỉ hoàn phần dư sau khi có trạng thái cuối và các khoản sử dụng đã rõ. Hàm trả lại ID của các nhánh còn chờ đối soát. T3 sẽ nối các bước này vào đường chạy và khôi phục của Orchestrator. T2 chưa bật thực thi nhóm.
+Khi gọi lại, hệ thống kiểm tra tham số, chính sách và handoff rồi trả phần cấp ban đầu với `replayed=True`. Mở khoảng thời gian của nhánh cần có biên nhận `tool.started` của worker hiện tại. `reconcile_group` chỉ hoàn phần dư sau khi có trạng thái cuối và các khoản sử dụng đã rõ. Hàm trả lại ID của các nhánh còn chờ đối soát. T3 dùng các biên nhận này để thực thi và khôi phục nhóm.
 
 [Kiểm thử đơn vị](../../../backend/tests/test_investigation_allowances.py) kiểm tra sáu chiều ngân sách, thứ tự chia và giới hạn từng nhánh. [Kiểm thử PostgreSQL](../../../backend/tests/test_parallel_t2_integration.py) kiểm tra hai worker tranh cùng nhóm hoặc hai nhóm khác nhau, mất lease, lệch checkpoint, lỗi giữa giao dịch, tiếp quản sau commit và quyết toán theo biên nhận.
 
 ### T3 · Chạy đồng thời, tổng hợp và khôi phục
 
-- [ ] Tái sử dụng `TaskGroup` và giới hạn số nhánh trước khi tạo task. Cô lập ngân sách, context, bộ thu bằng chứng, session cơ sở dữ liệu và trạng thái tạm của từng specialist. Không dùng chung một `AsyncSession` giữa các coroutine. Chỉ khóa đoạn cập nhật nhật ký dùng chung.
-- [ ] Ghi kết quả ngay khi từng nhánh xong. Khi tất cả nhánh đã có trạng thái xác định, đưa kết quả về theo thứ tự gọi, giữ liên kết call ID, nguồn, phiên bản và tập bằng chứng riêng. Kiểm tra giới hạn lịch sử trước lượt tổng hợp. Không bỏ âm thầm bằng chứng của nhánh sau.
-- [ ] Lỗi cục bộ có thể phục hồi được biểu diễn bằng kết quả của nhánh để nhánh khác tiếp tục. Orchestrator được trả lời phần có bằng chứng và nêu khoảng trống. Nếu vi phạm quyền, mất lease, hết hạn toàn run hoặc bị hủy, dừng nhóm, chờ dọn dẹp và áp dụng kết quả dừng hiện có. Không nuốt lỗi hủy. Nếu bất ngờ có wait, không công bố thành công hay tự tiếp tục thao tác đó.
-- [ ] Sửa đường khôi phục để đọc đủ nhóm trước lần gọi model kế tiếp. Giữ nguyên nhánh hoàn tất sau khi revalidate, đối soát nhánh đang chạy, chỉ chạy phần còn thiếu khi hợp đồng cho phép. Không phát lại nhánh thành công. Test cả thứ tự hoàn tất đảo ngược và crash sau khi một nhánh đã ghi kết quả nhưng cha chưa observe.
+- [x] Tái sử dụng `TaskGroup` và giới hạn số nhánh trước khi tạo task. Cô lập ngân sách, context, bộ thu bằng chứng, session cơ sở dữ liệu và trạng thái tạm của từng specialist. Không dùng chung một `AsyncSession` giữa các coroutine. Chỉ khóa đoạn cập nhật nhật ký dùng chung.
+- [x] Ghi kết quả ngay khi từng nhánh xong. Khi tất cả nhánh đã có trạng thái xác định, đưa kết quả về theo thứ tự gọi, giữ liên kết call ID, nguồn, phiên bản và tập bằng chứng riêng. Kiểm tra giới hạn lịch sử trước lượt tổng hợp. Không bỏ âm thầm bằng chứng của nhánh sau.
+- [x] Lỗi cục bộ có thể phục hồi được biểu diễn bằng kết quả của nhánh để nhánh khác tiếp tục. Orchestrator được trả lời phần có bằng chứng và nêu khoảng trống. Nếu vi phạm quyền, mất lease, hết hạn toàn run hoặc bị hủy, dừng nhóm, chờ dọn dẹp và áp dụng kết quả dừng hiện có. Không nuốt lỗi hủy. Nếu bất ngờ có wait, không công bố thành công hay tự tiếp tục thao tác đó.
+- [x] Sửa đường khôi phục để đọc đủ nhóm trước lần gọi model kế tiếp. Giữ nguyên nhánh hoàn tất sau khi revalidate, đối soát nhánh đang chạy, chỉ chạy phần còn thiếu khi hợp đồng cho phép. Không phát lại nhánh thành công. Test cả thứ tự hoàn tất đảo ngược và crash sau khi một nhánh đã ghi kết quả nhưng cha chưa observe.
 
 **Hoàn thành khi** test dùng điểm đồng bộ chứng minh hai nhánh thật sự cùng chạy, tổng hợp ổn định và không phát sinh child run, chi phí hay bằng chứng trùng sau resume.
+
+**Kết quả ngày 29/12** — [ToolPipeline](../../src/work_management_ai/runtime/tool_pipeline.py) dùng `asyncio.TaskGroup` cho đúng hai Work 1.7.0 đã khóa trên hai dự án khác nhau. Mỗi nhánh dùng phần ngân sách đã cấp, giữ riêng nguồn đọc tạm và ghi biên nhận ngay khi hoàn tất. Cờ nội bộ `parallel_work` mặc định tắt. Chưa đổi prompt hay mở Risk.
+
+[Orchestrator](../../src/work_management_ai/agents/orchestrator/runner.py) đối soát cả nhóm khi khôi phục. Nhánh có kết quả được kiểm tra lại và dùng lại. Nếu chưa rõ chi phí hoặc kết quả, hệ thống giữ biên nhận để đối soát. [Lịch sử](../../src/work_management_ai/runtime/session_history.py) ghép kết quả theo thứ tự gọi và trả `HISTORY_LIMIT` nếu không thể giữ đủ bằng chứng sau khi thu gọn.
+
+[Kiểm thử worker](../../../backend/tests/test_parallel_t3_worker.py) dùng PostgreSQL và model mô phỏng. Hai Work phải cùng tới điểm đồng bộ. B ghi trước A nhưng model nhận A rồi B, mỗi kết quả có đúng hai nguồn của dự án tương ứng. Các ca gián đoạn sau khi cấp ngân sách, sau một và sau cả hai kết quả đều kiểm tra số child run và chi phí. Có thêm ca lỗi cục bộ và tràn lịch sử. [Kiểm thử dừng nhóm](../../../backend/tests/test_parallel_t3_stops.py) bao gồm cờ tắt, hết hạn, từ chối quyền, yêu cầu chờ bất ngờ, hủy từ cha hoặc nhánh và timeout. Các ca này chưa đo mức giảm thời gian với model thật.
 
 ### T4 · Bật cho Work rồi mở rộng sang Risk
 

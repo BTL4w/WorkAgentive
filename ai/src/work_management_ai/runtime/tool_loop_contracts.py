@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SerializeAsAny, model_validator
 
 from work_management_ai.model_gateway.tool_contracts import ToolSchema
-from work_management_ai.runtime.contracts import ContextReference, RiskLevel
+from work_management_ai.runtime.contracts import AgentHandoffV2, ContextReference, RiskLevel
 
 
 class _Contract(BaseModel):
@@ -183,6 +183,8 @@ class ToolInvocationContext(_Contract):
     tool_version: str = Field(min_length=1, max_length=64)
     arguments_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     canonical_arguments: SerializeAsAny[BaseModel]
+    # Only attached after atomic group reservation. Never part of model arguments.
+    group_handoff: AgentHandoffV2 | None = Field(default=None, exclude=True)
     policy_version: str = Field(min_length=1, max_length=128)
     resource_versions: tuple[ContextReference, ...] = ()
     receipt_id: UUID

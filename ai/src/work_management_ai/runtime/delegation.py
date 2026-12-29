@@ -820,7 +820,7 @@ async def _use_child_interval(
         interrupted = resumable
         raise
     finally:
-        if not interrupted:
+        if not interrupted and context.group_handoff is None:
             try:
                 await binding.store.settle(context.scope, interval, None)
             finally:
@@ -1617,6 +1617,13 @@ class DelegationAdapterV2:
                 ref.organization_id != context.scope.organization_id for ref in refs
             ):
                 raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
+        if context.group_handoff is not None:
+            expected = context.group_handoff
+            if expected.locked_project is None or expected != self._handoff(
+                context, args, manifest, refs, locked_project=expected.locked_project
+            ):
+                raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
+            return expected, manifest, runner
         return self._handoff(context, args, manifest, refs), manifest, runner
 
     def _handoff(
@@ -1683,6 +1690,8 @@ class DelegationAdapterV2:
         try:
             handoff, manifest, runner = await self._prepare(context, arguments)
         except DelegationError as error:
+            if context.group_handoff is not None:
+                raise DelegationError("CONTEXT_REVOKED", terminal=True, stop_segment=True) from None
             if error.stop_segment:
                 raise
             # Reference resolution and admission precede any specialist dispatch.
@@ -1696,6 +1705,26 @@ class DelegationAdapterV2:
         allocation_id = _child_allocation_id(
             context.receipt_id, retrieve=resumable and handoff.target_agent_id is AgentId.RETRIEVE
         )
+        if context.group_handoff is not None:
+            # The group already held capacity. Only a fresh interval can start a child.
+            if not isinstance(binding.store, _ChildBalance):
+                raise DelegationError("DELEGATION_BUDGET_UNAVAILABLE", stop_segment=True)
+            interval = await binding.store.reserve(
+                context.scope, _child_interval(allocation_id), lease=context.lease
+            )
+            if interval.replayed:
+                raise DelegationError("TOOL_RECONCILIATION_REQUIRED", stop_segment=True)
+            async with _use_child_interval(
+                context,
+                binding,
+                interval,
+                handoff.brief,
+                balance=binding.store,
+                resumable=True,
+                investigation=True,
+            ):
+                record = await runner.run(handoff)
+            return await self._normalize(context, manifest, record)
         async with _inline_child_budget(
             context,
             binding,
@@ -1719,6 +1748,9 @@ class DelegationAdapterV2:
     async def reconcile(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult | None:
+        if context.group_handoff is not None:
+            # The group ledger releases holds only after journal settlement.
+            return await self._recover(context, arguments, resume_child=True)
         try:
             recovered = await self._recover(context, arguments, resume_child=True)
         except DelegationError as error:
@@ -2005,6 +2037,19 @@ class DelegationAdapterV2:
             workflow_state=workflow,
         )
         if failure is not None:
+            if context.group_handoff is not None and result.stop_reason in {
+                "WORK_CONTEXT_CHANGED",
+                "WORK_CONTEXT_TENANT_MISMATCH",
+                "WORK_TOOL_NOT_ALLOWED",
+                "CONTEXT_DENIED",
+                "PERMISSION_DENIED",
+                "TOOL_NOT_ALLOWED",
+                "CONTEXT_REVOKED",
+                "CONTEXT_STALE",
+                "WORK_ACTOR_CONTEXT_UNAVAILABLE",
+                "WORK_CONTEXT_UNAVAILABLE",
+            }:
+                raise DelegationError("CONTEXT_REVOKED", terminal=True, stop_segment=True)
             # Assignment can write, but a recorded workload analysis only reads.
             # Never infer safety from the absence of a known mutation name.
             read_only = manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY or (

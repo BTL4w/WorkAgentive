@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.modules.assistant.adapters.assignment_tools import (
     AssistantAssignmentExplicitCommandAdapter,
 )
+from app.modules.assistant.adapters.candidate_access import isolated_work_sources
 from app.modules.assistant.adapters.database_models import (
     AssistantMessageModel,
     AssistantTurnModel,
@@ -473,11 +474,17 @@ class BackendDelegationTool:
     async def execute(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult:
+        if context.group_handoff is not None:
+            with isolated_work_sources():
+                return await self._backend.execute(context, arguments)
         return await self._backend.execute(context, arguments)
 
     async def reconcile(
         self, context: ToolInvocationContext, arguments: BaseModel
     ) -> BackendToolResult | None:
+        if context.group_handoff is not None:
+            with isolated_work_sources():
+                return await self._backend.reconcile(context, arguments)
         return await self._backend.reconcile(context, arguments)
 
     async def revalidate_wait(self, context: ToolInvocationContext, wait: WaitReference) -> None:

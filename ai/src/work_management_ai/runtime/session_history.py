@@ -304,6 +304,7 @@ class ModelHistory(_Contract):
     prior_read_refs: tuple[ContextReference, ...] = ()
     gaps: tuple[HistoryGap, ...] = ()
     pending_call: InvocationDescriptor | None = None
+    pending_group: tuple[ToolCall, ...] = ()
     pending_wait: WaitReference | None = None
 
 
@@ -670,6 +671,11 @@ def _history_items(
                     return selected(last)
         # Omissions and shared fields can make smaller row sets larger. Sample
         # both extremes and evenly spaced interior limits, without binary pruning.
+        if any(
+            sum(item.call is not None and item.call.name == "delegate_agent" for item in group) > 1
+            for group in groups
+        ):
+            raise _Stop("HISTORY_LIMIT")
         high = min(len(evidence), limits.max_references)
         probes = min(high, 12)
         best = None
@@ -746,6 +752,42 @@ def _root_records(
     # Child headers remain in the ordered recovery stream, but child
     # transcript bodies must never become the root model conversation.
     return [record for record in ordered if record.agent_run_id is None]
+
+
+def _record_batch_member(
+    requested: SessionRecord,
+    args: ToolArgumentsPayload,
+    delegation_groups: dict[UUID, list[ToolCall]],
+    batch_positions: set[tuple[UUID, int]],
+    incomplete_batches: set[UUID],
+    waiting: bool,
+    terminal: SessionRecord | None,
+) -> None:
+    batch, desc, args_ref = args.batch, requested.invocation, requested.payload_ref
+    assert desc and batch and args_ref
+    invocation_id = desc.invocation_id
+    if desc.tool_reference == "delegate_agent@2":
+        if terminal and terminal.settlement and terminal.settlement.status == "REJECTED":
+            raise _Stop("TOOL_RECONCILIATION_REQUIRED")
+        members = delegation_groups.setdefault(batch.id, [])
+        if (
+            batch.delegation is None
+            or requested.correlation_id != batch.id
+            or batch.index != len(members)
+            or batch.delegation.allocation_id != uuid5(invocation_id, "child-budget")
+        ):
+            raise _Stop("HISTORY_INVALID", args_ref)
+        members.append(
+            ToolCall(name="delegate_agent", call_id=desc.call_id, arguments=args.arguments)
+        )
+    elif batch.delegation is not None:
+        raise _Stop("HISTORY_INVALID", args_ref)
+    position = (batch.id, batch.index)
+    if position in batch_positions or waiting:
+        raise _Stop("HISTORY_INVALID", args_ref)
+    batch_positions.add(position)
+    if terminal is None:
+        incomplete_batches.add(batch.id)
 
 
 class SessionHistory:
@@ -1080,7 +1122,8 @@ class SessionHistory:
                     {position.index for position in positions}
                 ) != len(positions):
                     raise _Stop("HISTORY_INVALID")
-                raise _Stop("TOOL_RECONCILIATION_REQUIRED")
+                if not all(position.delegation for position in positions):
+                    raise _Stop("TOOL_RECONCILIATION_REQUIRED")
             if unsettled:
                 requested = unsettled[0]
                 assert requested.invocation is not None
@@ -1174,6 +1217,8 @@ class SessionHistory:
             batches: dict[UUID, list[tuple[int, int, ToolItem, ToolItem]]] = {}
             batch_positions: set[tuple[UUID, int]] = set()
             incomplete_batches: set[UUID] = set()
+            delegation_groups: dict[UUID, list[ToolCall]] = {}
+            pending_group: tuple[ToolCall, ...] = ()
             for invocation_id, requested in requests.items():
                 desc = requested.invocation
                 args_ref = requested.payload_ref
@@ -1184,12 +1229,15 @@ class SessionHistory:
                 terminal = terminals.get(invocation_id)
                 batch = args.batch
                 if batch is not None:
-                    position = (batch.id, batch.index)
-                    if position in batch_positions or invocation_id in waits:
-                        raise _Stop("HISTORY_INVALID", args_ref)
-                    batch_positions.add(position)
-                    if terminal is None:
-                        incomplete_batches.add(batch.id)
+                    _record_batch_member(
+                        requested,
+                        args,
+                        delegation_groups,
+                        batch_positions,
+                        incomplete_batches,
+                        invocation_id in waits,
+                        terminal,
+                    )
                 if terminal is None:
                     continue
                 settlement = terminal.settlement
@@ -1255,6 +1303,11 @@ class SessionHistory:
                     batches.setdefault(batch.id, []).append(
                         (batch.index, requested.sequence, call_item, result_item)
                     )
+            for group_id, members in delegation_groups.items():
+                if len(members) != 2 or sum(key == group_id for key, _ in batch_positions) != 2:
+                    raise _Stop("HISTORY_INVALID")
+                if group_id in incomplete_batches:
+                    pending_group = tuple(members)
             for batch_id, entries in batches.items():
                 if batch_id in incomplete_batches:
                     continue
@@ -1348,6 +1401,7 @@ class SessionHistory:
                 evidence=tuple(evidence),
                 gaps=tuple(gaps),
                 pending_call=pending_call,
+                pending_group=pending_group,
                 pending_wait=pending_wait,
                 **common,
             )

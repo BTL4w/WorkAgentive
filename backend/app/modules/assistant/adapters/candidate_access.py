@@ -1,6 +1,8 @@
 """Live authorization and provenance for the candidate tool loop."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -25,6 +27,20 @@ from work_management_ai.runtime.tool_loop_contracts import (
     VersionPin,
 )
 from work_management_ai.runtime.tool_pipeline import PreparedTool, ToolPolicyError
+
+_branch_sources: ContextVar[dict[ContextReference, None] | None] = ContextVar(
+    "work_branch_sources", default=None
+)
+
+
+@contextmanager
+def isolated_work_sources() -> Generator[None]:
+    """Keep intermediate reads local until the pipeline verifies the returned evidence."""
+    token = _branch_sources.set({})
+    try:
+        yield
+    finally:
+        _branch_sources.reset(token)
 
 
 class CandidateAccess:
@@ -78,10 +94,14 @@ class CandidateAccess:
             await transaction.repository.assert_job_claim(job=self.job)
             await transaction.commit()
 
+        local = _branch_sources.get()
+        sources = self._sources if local is None else local
         if self.skill_release is not None:
             await self.skill_release.require_current(self.actor, self._skill_policy)
             # Recheck previously used evidence even when the next action cites no sources.
-            refs = tuple(dict.fromkeys((*self._sources, *refs)))
+            if local is not None and not local:
+                local.update(self._sources)
+            refs = tuple(dict.fromkeys((*sources, *refs)))
         for ref in refs:
             if ref.organization_id != scope.organization_id:
                 raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
@@ -103,7 +123,7 @@ class CandidateAccess:
             elif self._reference_check is None or not await self._reference_check(self.actor, ref):
                 raise ToolPolicyError("CONTEXT_DENIED", stop_segment=True)
         if self.skill_release is not None and retain:
-            self._sources.update(dict.fromkeys(refs))
+            sources.update(dict.fromkeys(refs))
 
     async def revalidate(
         self, scope: RunScope, refs: tuple[HistoryReference, ...]
@@ -153,6 +173,8 @@ class CandidateAccess:
             or tool.reference not in self._facts.allowed_tools
         ):
             raise ToolPolicyError("TOOL_NOT_ALLOWED", stop_segment=True)
+        if context.group_handoff is not None:
+            evidence = (*context.group_handoff.context_references, *evidence)
         await self.assert_refs(context.scope, evidence)
 
     async def post_execute(self, context: ToolInvocationContext, result: BackendToolResult) -> None:
