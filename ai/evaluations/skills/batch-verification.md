@@ -39,3 +39,5 @@ Từ `backend`, trên PostgreSQL thử nghiệm riêng ở migration `0065_risk_
 ```
 
 Trong tệp kết quả gộp, `batch` đánh dấu phiên bản mã và `enabled` đánh dấu chế độ song song. Dùng `.venv/bin/python -m pytest -q tests/test_parallel_profile.py` để đối chiếu kết quả đã lưu mà không cần kết nối cơ sở dữ liệu.
+
+Xem [T5 · Đánh giá chạy song song sau xác minh theo lô](parallel-agent-t5.md) để đối chiếu 160 lượt bật và tắt trên cùng phiên bản.

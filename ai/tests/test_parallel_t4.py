@@ -121,13 +121,14 @@ def test_replay_standalone_decisions() -> None:
     assert not grid
 
 
-def test_t4_worker_receipts() -> None:
-    path = Path(__file__).resolve().parents[1] / "evaluations/skills/parallel-agent-t4.jsonl"
+@pytest.mark.parametrize("stage", ["t4", "t5"])
+def test_worker_receipts(stage: str) -> None:
+    path = Path(__file__).resolve().parents[1] / f"evaluations/skills/parallel-agent-{stage}.jsonl"
     expected = {
-        "work-work": (WORK_PAIR_VERSION, ["WA", "WB"], 6),
-        "risk-risk": (RISK_PAIR_VERSION, ["WA", "R1", "R2"], 8),
-        "work-risk": (MIXED_PAIR_VERSION, ["WA", "WB", "R1"], 8),
-        "dependent": (MIXED_PAIR_VERSION, ["WA", "R1"], 6),
+        "work-work": (WORK_PAIR_VERSION, ["WA", "WB"], 6, 6),
+        "risk-risk": (RISK_PAIR_VERSION, ["WA", "R1", "R2"], 8, 9),
+        "work-risk": (MIXED_PAIR_VERSION, ["WA", "WB", "R1"], 8, 9),
+        "dependent": (MIXED_PAIR_VERSION, ["WA", "R1"], 6, 6),
     }
     grid = {
         (case, enabled, trial)
@@ -140,7 +141,7 @@ def test_t4_worker_receipts() -> None:
         row = json.loads(raw)
         case, enabled = row["case"], row["enabled"]
         grid.remove((case, enabled, row["trial"]))
-        version, steps, calls = expected[case]
+        version, steps, calls, tools = expected[case]
         assert row["prompt"] == (version if enabled else SCORE_PROMPT_VERSION)
         branches = row["branches"]
         assert [b["step"] for b in branches] == steps
@@ -149,6 +150,10 @@ def test_t4_worker_receipts() -> None:
         assert row["models"][-2:] == ["ModelFinalResponse", "WorkAnswerReview"]
         assert len(row["models"]) == row["usage"]["total_model_requests"]
         assert len(row["models"]) == calls - int(enabled and case != "dependent")
+        assert row["usage"]["input_tokens"] == 500 * len(row["models"])
+        assert row["usage"]["output_tokens"] == 80 * len(row["models"])
+        assert row["usage"]["total_tool_calls"] == tools
+        assert row["cost_usd"] == 0
         for uid in [row["run"], *(b[k] for b in branches for k in ("invocation", "child"))]:
             assert uid not in seen
             seen.add(uid)

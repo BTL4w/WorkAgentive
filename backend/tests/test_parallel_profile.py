@@ -36,12 +36,13 @@ async def test_instrumentation_is_removed_on_failure() -> None:
         engine.dispose()
 
 
-@pytest.mark.parametrize("detail", [False, True])
-def test_profile_receipts(detail: bool) -> None:
-    name = "parallel-agent-access.jsonl" if detail else "parallel-agent-profile.jsonl"
-    path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills" / name
+@pytest.mark.parametrize(("dataset", "count"), [("profile", 3), ("access", 2), ("t5", 20)])
+def test_profile_receipts(dataset: str, count: int) -> None:
+    path = Path(__file__).resolve().parents[2] / "ai/evaluations/skills"
+    path = path / f"parallel-agent-{dataset}.jsonl"
+    detail = dataset == "access"
     cases = ("work-risk",) if detail else tuple(MODES)
-    trials = (1, 2) if detail else (1, 2, 3)
+    trials = range(1, count + 1)
     grid = {
         (case, trial, enabled) for case in cases for trial in trials for enabled in (True, False)
     }
