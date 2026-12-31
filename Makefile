@@ -9,9 +9,13 @@ E2E_DATABASE_URL := postgresql+psycopg://work_management:work_management@localho
 .PHONY: dev up bootstrap install db-up backend-dev frontend-dev worker-dev migrate seed down ai ai-sync ai-lint ai-typecheck ai-test eval containers-build containers-up containers-down containers-config-check ai-worker-check lint typecheck test test-ai test-e2e e2e-db-reset migration-check
 
 dev: bootstrap
-	$(MAKE) --no-print-directory -j3 backend-dev frontend-dev worker-dev
+	cd backend && exec .venv/bin/python -m app.scripts.dev
 
 up: dev
+
+.PHONY: codex-proxy-install
+codex-proxy-install:
+	bash scripts/install-codex-proxy.sh
 
 # Override hosted IDs in the local .env for this development session only.
 .PHONY: dev-codex

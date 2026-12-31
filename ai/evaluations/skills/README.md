@@ -1,6 +1,8 @@
 # So sánh hướng dẫn điều tra Work
 
-Xem [T44 · Cấu hình Codex Proxy cho development](parallel-agent-t44.md) để chạy với Luna hoặc Terra.
+Xem [T45 · Chạy Codex Proxy cùng make dev](parallel-agent-t45.md) để cài đặt, kiểm tra TLS và xem kết quả Luna và Terra.
+
+Xem [T44 · Cấu hình Codex Proxy chạy riêng](parallel-agent-t44.md) để tự quản lý máy chủ proxy.
 
 Xem [T43 · So sánh DeepSeek, Luna và Terra](parallel-agent-t43.md) để kiểm tra biên nhận ngoại tuyến và thử luồng hiển thị qua proxy cục bộ.
 
