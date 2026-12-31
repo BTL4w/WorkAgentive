@@ -1,4 +1,4 @@
-"""Hosted structured output for OpenAI and OpenRouter."""
+"""Hosted structured output for configured model providers."""
 
 import asyncio
 import base64
@@ -9,6 +9,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import partial
+from time import monotonic
 from typing import Literal, Protocol, cast, override
 
 from langchain_core.messages import AIMessage
@@ -17,6 +18,7 @@ from langsmith import tracing_context  # pyright: ignore[reportUnknownVariableTy
 from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from work_management_ai.model_gateway import codex_proxy
 from work_management_ai.model_gateway.contracts import (
     ModelUsage,
     ReasoningEffort,
@@ -120,7 +122,8 @@ class StructuredOutputGateway:
         *,
         model_name: str,
         api_key: SecretStr,
-        provider: Literal["openai", "openrouter"] = "openai",
+        provider: Literal["openai", "openrouter", "codex_proxy"] = "openai",
+        codex_proxy_url: str = codex_proxy.DEFAULT_URL,
         openrouter_endpoint: str = "",
         openrouter_reasoning_by_policy: Mapping[str, ReasoningEffort] | None = None,
         chat_model_factory: _ChatModelFactory | None = None,
@@ -128,6 +131,7 @@ class StructuredOutputGateway:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
+        self._codex_proxy_url = codex_proxy_url
         self._reasoning_by_policy = dict(openrouter_reasoning_by_policy or {})
         default_factory = (
             partial(
@@ -135,6 +139,8 @@ class StructuredOutputGateway:
                 openrouter_endpoint=openrouter_endpoint,
             )
             if provider == "openrouter"
+            else cast(_ChatModelFactory, codex_proxy.create_codex_chat_model)
+            if provider == "codex_proxy"
             else _create_chat_model
         )
         self._chat_model_factory: _ChatModelFactory = chat_model_factory or default_factory
@@ -147,7 +153,8 @@ class StructuredOutputGateway:
 
         output_cap = validate_request(request)
         has_images = any(message.images for message in request.messages)
-        private_request = has_images or self._provider == "openrouter"
+        private_request = has_images or self._provider != "openai"
+        started = monotonic()
         try:
             generation_options: dict[str, object] = {}
             if output_cap is not None:
@@ -155,56 +162,64 @@ class StructuredOutputGateway:
             effort = self._reasoning_by_policy.get(request.model_policy or "")
             if self._provider == "openrouter" and effort is not None:
                 generation_options["reasoning_effort"] = effort
-            chat_model = self._chat_model_factory(
-                model_name=self._model_name,
-                api_key=self._api_key,
-                timeout_seconds=request.timeout_seconds,
-                use_responses_api=self._provider == "openai",
-                **generation_options,
-            )
-            method = "function_calling"
-            messages: list[tuple[str, str | list[dict[str, object]]]] = []
-            if self._provider == "openrouter":
-                method = "json_mode" if request.prefer_json_object else "json_schema"
-                if request.prefer_json_object:
-                    schema = json.dumps(
-                        request.output_schema.model_json_schema(), separators=(",", ":")
-                    )
-                    messages.append(
-                        (
-                            "system",
-                            "Return one JSON object conforming to this schema. "
-                            "Omit optional fields that are empty or unknown. "
-                            "Use concise values and no surrounding prose. JSON schema: " + schema,
-                        )
-                    )
-            structured_model = chat_model.with_structured_output(
-                request.output_schema, method=method, include_raw=True
-            )
-            for message in request.messages:
-                if not message.images:
-                    messages.append((message.role, message.content))
-                    continue
-                blocks: list[dict[str, object]] = [{"type": "text", "text": message.content}]
-                blocks.extend(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{image.mime_type};base64,"
-                            + base64.b64encode(image.data).decode("ascii")
-                        },
-                    }
-                    for image in message.images
+            async with (
+                codex_proxy.proxy_client(self._codex_proxy_url)
+                if self._provider == "codex_proxy"
+                else nullcontext()
+            ) as client:
+                if client is not None:
+                    generation_options["client"] = client
+                chat_model = self._chat_model_factory(
+                    model_name=self._model_name,
+                    api_key=self._api_key,
+                    timeout_seconds=request.timeout_seconds,
+                    use_responses_api=self._provider == "openai",
+                    **generation_options,
                 )
-                messages.append((message.role, blocks))
-            # SDK tracing records runnable inputs unless disabled at the boundary.
-            # Keep structured safe traces at the Harness, never export image bytes.
-            with (
-                tracing_context(enabled=False),
-                private_provider_request() if private_request else nullcontext(),
-            ):
-                async with asyncio.timeout(request.timeout_seconds):
-                    raw_output = await structured_model.ainvoke(messages)
+                method = "function_calling"
+                messages: list[tuple[str, str | list[dict[str, object]]]] = []
+                if self._provider in ("openrouter", "codex_proxy"):
+                    method = "json_mode" if request.prefer_json_object else "json_schema"
+                    if request.prefer_json_object:
+                        schema = json.dumps(
+                            request.output_schema.model_json_schema(), separators=(",", ":")
+                        )
+                        messages.append(
+                            (
+                                "system",
+                                "Return one JSON object conforming to this schema. "
+                                "Omit optional fields that are empty or unknown. "
+                                "Use concise values and no surrounding prose. JSON schema: "
+                                + schema,
+                            )
+                        )
+                structured_model = chat_model.with_structured_output(
+                    request.output_schema, method=method, include_raw=True
+                )
+                for message in request.messages:
+                    if not message.images:
+                        messages.append((message.role, message.content))
+                        continue
+                    blocks: list[dict[str, object]] = [{"type": "text", "text": message.content}]
+                    blocks.extend(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{image.mime_type};base64,"
+                                + base64.b64encode(image.data).decode("ascii")
+                            },
+                        }
+                        for image in message.images
+                    )
+                    messages.append((message.role, blocks))
+                # SDK tracing records runnable inputs unless disabled at the boundary.
+                # Keep structured safe traces at the Harness, never export image bytes.
+                with (
+                    tracing_context(enabled=False),
+                    private_provider_request() if private_request else nullcontext(),
+                ):
+                    async with asyncio.timeout(request.timeout_seconds):
+                        raw_output = await structured_model.ainvoke(messages)
         except LengthFinishReasonError as error:
             reported = error.completion.usage
             raise ModelInvalidOutputError(
@@ -233,7 +248,9 @@ class StructuredOutputGateway:
             envelope = cast(Mapping[str, object], raw_output)
             raw_message = envelope.get("raw")
             metadata = getattr(raw_message, "usage_metadata", None)
-            if metadata is not None:
+            if self._provider == "codex_proxy":
+                usage = codex_proxy.proxy_usage(self._model_name, raw_message, output_cap, started)
+            elif metadata is not None:
                 if not isinstance(metadata, Mapping):
                     raise ValueError("invalid usage metadata")
                 counts = cast(Mapping[str, object], metadata)

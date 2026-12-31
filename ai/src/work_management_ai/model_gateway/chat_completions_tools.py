@@ -4,10 +4,11 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import Literal, LiteralString, Protocol, TypedDict, cast
 from uuid import uuid4
 
@@ -30,7 +31,7 @@ from openai import (
 )
 from pydantic import BaseModel, SecretStr, ValidationError
 
-from work_management_ai.model_gateway import deepseek_counter
+from work_management_ai.model_gateway import codex_proxy, deepseek_counter
 from work_management_ai.model_gateway.answer_preview import (
     MAX_PREVIEW_CHARACTERS,
     AnswerPreviewSink,
@@ -432,7 +433,8 @@ class ChatCompletionsToolGateway:
         *,
         model_name: str,
         api_key: SecretStr,
-        provider: Literal["openai", "openrouter"] = "openai",
+        provider: Literal["openai", "openrouter", "codex_proxy"] = "openai",
+        codex_proxy_url: str = codex_proxy.DEFAULT_URL,
         openrouter_endpoint: str = "",
         openrouter_reasoning_by_policy: Mapping[str, ReasoningEffort] | None = None,
         chat_model_factory: Callable[..., object] | None = None,
@@ -441,6 +443,7 @@ class ChatCompletionsToolGateway:
         self._model_name = model_name
         self._api_key = api_key
         self._provider = provider
+        self._codex_proxy_url = codex_proxy_url
         self._endpoint = openrouter_endpoint.strip()
         self._reasoning_by_policy: dict[str, ReasoningEffort] = dict(
             openrouter_reasoning_by_policy or {}
@@ -462,6 +465,8 @@ class ChatCompletionsToolGateway:
         self._factory: Callable[..., object] = chat_model_factory or (
             partial(create_openrouter_chat_model, openrouter_endpoint=openrouter_endpoint)
             if provider == "openrouter"
+            else codex_proxy.create_codex_chat_model
+            if provider == "codex_proxy"
             else _create_chat_model
         )
 
@@ -616,7 +621,7 @@ class ChatCompletionsToolGateway:
         }
         if tools:
             payload["tools"] = tools
-            if self._provider == "openai":
+            if self._provider in ("openai", "codex_proxy"):
                 payload["parallel_tool_calls"] = request.parallel_tool_calls
         if "response_format" in options:
             fmt = options["response_format"]
@@ -686,35 +691,43 @@ class ChatCompletionsToolGateway:
             effort = self._effort(request)
             if effort is not None:
                 generation_options["reasoning_effort"] = effort
-            with private_provider_request():
-                chat = cast(
-                    _ChatModel,
-                    self._factory(
-                        model_name=self._model_name,
-                        api_key=self._api_key,
-                        timeout_seconds=request.timeout_seconds,
-                        max_output_tokens=request.max_output_tokens,
-                        use_responses_api=False,
-                        **generation_options,
-                    ),
-                )
-                async with asyncio.timeout(request.timeout_seconds):
-                    if declarations:
-                        runnable = chat.bind_tools(
-                            declarations,
-                            strict=True,
-                            parallel_tool_calls=request.parallel_tool_calls,
-                            **options,
-                        )
-                    else:
-                        runnable = chat.bind(**options)
-                    raw = (
-                        await _stream_final(
-                            runnable, messages, preview, plain_text=text_to_final is not None
-                        )
-                        if preview is not None
-                        else await runnable.ainvoke(messages)
+            started = monotonic()
+            async with (
+                codex_proxy.proxy_client(self._codex_proxy_url)
+                if self._provider == "codex_proxy"
+                else nullcontext()
+            ) as client:
+                if client is not None:
+                    generation_options["client"] = client
+                with private_provider_request():
+                    chat = cast(
+                        _ChatModel,
+                        self._factory(
+                            model_name=self._model_name,
+                            api_key=self._api_key,
+                            timeout_seconds=request.timeout_seconds,
+                            max_output_tokens=request.max_output_tokens,
+                            use_responses_api=False,
+                            **generation_options,
+                        ),
                     )
+                    async with asyncio.timeout(request.timeout_seconds):
+                        if declarations:
+                            runnable = chat.bind_tools(
+                                declarations,
+                                strict=True,
+                                parallel_tool_calls=request.parallel_tool_calls,
+                                **options,
+                            )
+                        else:
+                            runnable = chat.bind(**options)
+                        raw = (
+                            await _stream_final(
+                                runnable, messages, preview, plain_text=text_to_final is not None
+                            )
+                            if preview is not None
+                            else await runnable.ainvoke(messages)
+                        )
         except (AuthenticationError, PermissionDeniedError):
             self._log_failure("provider_access_denied")
             raise ModelRequestRejectedError("provider access denied") from None
@@ -731,7 +744,8 @@ class ChatCompletionsToolGateway:
                     and isinstance(meta, dict)
                     and cast(dict[str, object], meta).get("error_type") == "context_length_exceeded"
                 ) or (
-                    self._provider == "openai" and details.get("code") == "context_length_exceeded"
+                    self._provider in ("openai", "codex_proxy")
+                    and details.get("code") == "context_length_exceeded"
                 ):
                     self._log_failure("context_overflow")
                     raise ModelContextOverflowError("model context exceeded") from None
@@ -760,7 +774,11 @@ class ChatCompletionsToolGateway:
         try:
             if not isinstance(raw, AIMessage):
                 raise ValueError("invalid native response")
-            usage = _usage(raw)
+            usage = (
+                codex_proxy.proxy_usage(self._model_name, raw, request.max_output_tokens, started)
+                if self._provider == "codex_proxy"
+                else _usage(raw)
+            )
             model_ref = f"{self._provider}:{self._model_name}"
             # Keep the configured pin for receipts. Only pass a mismatch bit to the runner.
             model_changed = any(

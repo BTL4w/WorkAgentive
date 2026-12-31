@@ -879,11 +879,12 @@ class _Phase2MockModelGateway:
 def build_model_gateway(settings: Settings) -> ModelGateway:
     provider = settings.ai_provider
     api_key = settings.main_model_api_key
-    if provider in ("openai", "openrouter") and api_key is not None:
+    if provider in ("openai", "openrouter", "codex_proxy") and api_key is not None:
         return StructuredOutputGateway(
             model_name=settings.ai_model,
             api_key=api_key,
             provider=provider,
+            codex_proxy_url=settings.codex_proxy_url,
             openrouter_endpoint=settings.openrouter_endpoint,
             openrouter_reasoning_by_policy=settings.openrouter_reasoning_by_policy,
         )

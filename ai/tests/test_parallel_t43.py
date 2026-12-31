@@ -60,6 +60,9 @@ async def test_local_preview(monkeypatch: pytest.MonkeyPatch, outcome: str) -> N
                         "created": 1,
                         "model": model,
                         "choices": [choice],
+                        "usage": {"prompt_tokens": 30, "completion_tokens": 9, "total_tokens": 39}
+                        if i
+                        else None,
                     }
                 )
             )
@@ -76,6 +79,7 @@ async def test_local_preview(monkeypatch: pytest.MonkeyPatch, outcome: str) -> N
     if outcome == "ok":
         result = await t43.probe(model, 49101, key)
         assert result["parts"] == 2
+        assert (result["input"], result["output"]) == (30, 9)
     else:
         error = {
             "redirect": ModelUnavailableError,

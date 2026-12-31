@@ -986,3 +986,28 @@ def test_local_grouped_sequential_requires_scope_and_policy(
                 continuation_source=pin,
                 policy=replace(policy, blocked_refs=policy.covered_refs),
             )
+
+
+def test_codex_turn_cannot_resume_on_another_model_or_paid_provider(
+    actor: AuthenticatedActor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_CODEX_PROXY_API_KEY", "local-test")
+    settings = Settings(
+        ai_provider="codex_proxy",
+        orchestrator_driver="tool_loop",
+        orchestrator_tool_loop_organizations=(actor.organization_id,),
+    )
+    artifacts = build_candidate_artifacts()
+    admission = DriverAdmission(settings, artifacts)
+    pin = admission.select(actor, verified_action=False, continuation_source=None)
+    assert pin is not None
+    assert (pin.model_provider, pin.model_ref) == ("codex_proxy", "gpt-6-luna")
+    assert admission.resolve_saved(PinnedDriver.model_validate_json(pin.model_dump_json())) == pin
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unused")
+    for changed in (
+        Settings(ai_provider="codex_proxy", ai_model="gpt-6.1-terra"),
+        Settings(ai_provider="openrouter", ai_model=pin.model_ref),
+    ):
+        with pytest.raises(SessionError, match="DRIVER_PIN_MISMATCH"):
+            DriverAdmission(changed, artifacts).resolve_saved(pin)

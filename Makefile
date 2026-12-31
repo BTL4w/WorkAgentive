@@ -13,6 +13,13 @@ dev: bootstrap
 
 up: dev
 
+# Override hosted IDs in the local .env for this development session only.
+.PHONY: dev-codex
+dev-codex: export APP_AI_PROVIDER := codex_proxy
+dev-codex: export APP_AI_MODEL := gpt-6-luna
+dev-codex: export APP_AI_SMALLER_LLM_MODEL := gpt-6-luna
+dev-codex: dev
+
 bootstrap: install
 	$(MAKE) --no-print-directory db-up
 	$(MAKE) --no-print-directory migrate

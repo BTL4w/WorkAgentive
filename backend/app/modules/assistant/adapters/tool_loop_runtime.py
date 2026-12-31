@@ -372,11 +372,12 @@ def register_candidate_specialists(
 def build_native_gateway(settings: Settings) -> NativeToolGateway:
     provider = settings.ai_provider
     api_key = settings.main_model_api_key
-    if provider in ("openai", "openrouter") and api_key is not None:
+    if provider in ("openai", "openrouter", "codex_proxy") and api_key is not None:
         return ChatCompletionsToolGateway(
             model_name=settings.ai_model,
             api_key=api_key,
             provider=provider,
+            codex_proxy_url=settings.codex_proxy_url,
             openrouter_endpoint=settings.openrouter_endpoint,
             openrouter_reasoning_by_policy=settings.openrouter_reasoning_by_policy,
             tokenizer_assets=settings.ai_deepseek_assets,
@@ -468,7 +469,7 @@ class DriverAdmission:
         provider = self._settings.ai_provider
         if provider == "disabled":
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")
-        if provider in ("openai", "openrouter") and (
+        if provider in ("openai", "openrouter", "codex_proxy") and (
             self._settings.main_model_api_key is None or not self._settings.ai_model
         ):
             raise SessionError("DRIVER_MODEL_UNAVAILABLE")

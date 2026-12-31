@@ -203,3 +203,55 @@ def test_ai_validation_errors_do_not_reveal_secrets() -> None:
         )
 
     assert secret not in str(captured.value)
+
+
+def test_local_codex_provider_uses_only_its_own_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.smaller_llm import build_smaller_llm_gateway
+    from app.modules.assistant.adapters.tool_loop_runtime import build_native_gateway
+    from app.modules.planning_runs.adapters.ai_runtime import build_model_gateway
+    from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
+    from work_management_ai.model_gateway.structured_output import StructuredOutputGateway
+
+    monkeypatch.setenv("APP_AI_PROVIDER", "codex_proxy")
+    monkeypatch.setenv("APP_AI_MODEL", "")
+    monkeypatch.setenv("APP_CODEX_PROXY_API_KEY", "proxy-test")
+    monkeypatch.setenv("APP_OPENAI_API_KEY", "unused")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unused")
+    settings = Settings()
+    assert settings.main_model_api_key == SecretStr("proxy-test")
+    assert settings.ai_model == settings.ai_smaller_llm_model == "gpt-6-luna"
+    assert isinstance(build_native_gateway(settings), ChatCompletionsToolGateway)
+    assert isinstance(build_model_gateway(settings), StructuredOutputGateway)
+    assert isinstance(build_smaller_llm_gateway(settings), StructuredOutputGateway)
+    monkeypatch.setenv("APP_AI_MODEL", "gpt-6.1-terra")
+    monkeypatch.setenv("APP_CODEX_PROXY_URL", "http://host.docker.internal:8080/v1")
+    assert Settings().ai_model == "gpt-6.1-terra"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("APP_ENVIRONMENT", "production"),
+        ("APP_CODEX_PROXY_API_KEY", " "),
+        ("APP_AI_MODEL", "openrouter/anything"),
+        ("APP_AI_SMALLER_LLM_MODEL", "gpt-4o-mini"),
+        ("APP_CODEX_PROXY_URL", "http://127.0.0.1:8080@outside.invalid/v1"),
+        ("APP_CODEX_PROXY_URL", "http://localhost:65536/v1"),
+        ("APP_CODEX_PROXY_URL", "http://host.docker.internal:8080/v1?token=private"),
+        ("APP_CODEX_PROXY_URL", "https://api.openai.com/v1"),
+    ],
+)
+def test_codex_provider_rejects_unsafe_configuration(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv("APP_AI_PROVIDER", "codex_proxy")
+    monkeypatch.setenv("APP_CODEX_PROXY_API_KEY", "proxy-test")
+    monkeypatch.setenv("APP_SESSION_SECURE_COOKIE", "true")
+    monkeypatch.setenv("APP_OPENAI_API_KEY", "unused")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unused")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError, match="Codex Proxy") as exc:
+        Settings()
+    assert "proxy-test" not in str(exc.value)

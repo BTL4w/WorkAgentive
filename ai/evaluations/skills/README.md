@@ -1,5 +1,7 @@
 # So sánh hướng dẫn điều tra Work
 
+Xem [T44 · Cấu hình Codex Proxy cho development](parallel-agent-t44.md) để chạy với Luna hoặc Terra.
+
 Xem [T43 · So sánh DeepSeek, Luna và Terra](parallel-agent-t43.md) để kiểm tra biên nhận ngoại tuyến và thử luồng hiển thị qua proxy cục bộ.
 
 Xem [trạng thái P0](p0-results.md) và [lịch seed 17](p0-dry-run.json). Mỗi bộ ba dùng cùng câu hỏi, dữ liệu, ngày tham chiếu, model, endpoint và tiến trình worker. Mỗi nhánh bắt đầu bằng hội thoại riêng. Đổi thứ tự trong từng bộ ba để mỗi nhánh xuất hiện ở mỗi vị trí 7 hoặc 8 lần.

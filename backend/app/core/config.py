@@ -16,6 +16,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from work_management_ai.model_gateway import codex_proxy
 from work_management_ai.model_gateway.contracts import ReasoningEffort
 
 _POSTGRESQL_ASYNC_URL_PREFIX = "postgresql+psycopg://"
@@ -123,7 +124,7 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=28_800, ge=300, le=604_800)
     session_secure_cookie: bool = False
     frontend_origin: str = "http://localhost:3000"
-    ai_provider: Literal["disabled", "mock", "openai", "openrouter"] = "disabled"
+    ai_provider: Literal["disabled", "mock", "openai", "openrouter", "codex_proxy"] = "disabled"
     orchestrator_driver: Literal["legacy", "tool_loop"] = "legacy"
     orchestrator_tool_loop_organizations: tuple[UUID, ...] = ()
     orchestrator_investigation_organizations: tuple[UUID, ...] = ()
@@ -157,6 +158,8 @@ class Settings(BaseSettings):
     )
     ai_title_timeout_seconds: float = Field(default=3, gt=0, le=10)
     openai_api_key: SecretStr | None = None
+    codex_proxy_api_key: SecretStr | None = None
+    codex_proxy_url: str = codex_proxy.DEFAULT_URL
     openrouter_endpoint: str = ""
     openrouter_reasoning_by_policy: dict[str, ReasoningEffort] | None = None
     openrouter_api_key: SecretStr | None = Field(
@@ -310,6 +313,8 @@ class Settings(BaseSettings):
     def main_model_api_key(self) -> SecretStr | None:
         if self.ai_provider == "openrouter":
             key = self.openrouter_api_key
+        elif self.ai_provider == "codex_proxy":
+            key = self.codex_proxy_api_key
         elif self.ai_provider == "openai":
             key = self.openai_api_key
         else:
@@ -320,6 +325,19 @@ class Settings(BaseSettings):
     def require_complete_hosted_model_configuration(self) -> "Settings":
         """Require hosted-model identity and credentials only when activated."""
 
+        if self.ai_provider == "codex_proxy":
+            if self.environment == "production":
+                raise ValueError("Codex Proxy is for development only")
+            codex_proxy.validate_proxy_url(self.codex_proxy_url)
+            if self.main_model_api_key is None:
+                raise ValueError("Codex Proxy requires a dedicated proxy key")
+            self.ai_model = self.ai_model.strip() or codex_proxy.LUNA
+            self.ai_smaller_llm_model = self.ai_smaller_llm_model.strip() or codex_proxy.LUNA
+            if any(
+                model not in (codex_proxy.LUNA, codex_proxy.TERRA)
+                for model in (self.ai_model, self.ai_smaller_llm_model)
+            ):
+                raise ValueError("Codex Proxy requires a supported Luna or Terra model")
         if self.ai_provider == "openrouter" and (
             not self.ai_model.strip() or self.main_model_api_key is None
         ):

@@ -22,6 +22,13 @@ class DisabledSmallerLLMGateway:
 def build_smaller_llm_gateway(settings: Settings) -> ModelGateway:
     provider = settings.ai_provider
     api_key = settings.main_model_api_key
+    if provider == "codex_proxy" and api_key is not None:
+        return StructuredOutputGateway(
+            model_name=settings.ai_smaller_llm_model,
+            api_key=api_key,
+            provider=provider,
+            codex_proxy_url=settings.codex_proxy_url,
+        )
     if provider not in ("openai", "openrouter") or api_key is None:
         return DisabledSmallerLLMGateway()
 

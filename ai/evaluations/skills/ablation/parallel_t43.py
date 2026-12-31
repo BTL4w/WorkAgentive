@@ -6,16 +6,15 @@ import json
 import os
 from time import monotonic
 
-import httpx
-from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.model_gateway.answer_preview import answer_preview_scope
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
+from work_management_ai.model_gateway.codex_proxy import LUNA, TERRA
 from work_management_ai.model_gateway.tool_contracts import ToolItem, ToolModelRequest
 
-MODELS = ("gpt-6-luna", "gpt-6.1-terra")
+MODELS = (LUNA, TERRA)
 
 
 class Preview:
@@ -59,49 +58,35 @@ async def probe(model: str, port: int, key: SecretStr) -> dict[str, object]:
         timeout_seconds=30,
         max_output_tokens=512,
     )
-    # Ignore ambient provider URLs, HTTP proxies and redirect destinations.
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
-
-        def factory(**_: object) -> ChatOpenAI:
-            return ChatOpenAI(
-                model=model,
-                base_url=f"http://127.0.0.1:{port}/v1",
-                api_key=key,
-                http_async_client=client,
-                timeout=request.timeout_seconds,
-                max_retries=0,
-                max_completion_tokens=request.max_output_tokens,
-                use_responses_api=False,
-                reasoning_effort="low",
-                store=False,
-            )
-
-        gateway = ChatCompletionsToolGateway(
-            model_name=model, api_key=key, provider="openai", chat_model_factory=factory
-        )
-        start = monotonic()
-        with answer_preview_scope(preview, ModelFinalResponse):
-            result = await gateway.generate_step(request)
-        final = result.final
-        if (
-            result.model_changed
-            or not final
-            or final.outcome != "ANSWER"
-            or final.artifact_state != "NONE"
-            or len(final.blocks) != 1
-            or final.blocks[0].kind != "text"
-            or final.blocks[0].text != "75%"
-            or preview.aborted
-            or "".join(preview.parts) != final.blocks[0].text
-        ):
-            raise ValueError("T43 preview or final answer mismatch")
-        return {
-            "model": model,
-            "seconds": round(monotonic() - start, 3),
-            "parts": len(preview.parts),
-            "input": result.usage.input_tokens if result.usage else None,
-            "output": result.usage.output_tokens if result.usage else None,
-        }
+    gateway = ChatCompletionsToolGateway(
+        model_name=model,
+        api_key=key,
+        provider="codex_proxy",
+        codex_proxy_url=f"http://127.0.0.1:{port}/v1",
+    )
+    start = monotonic()
+    with answer_preview_scope(preview, ModelFinalResponse):
+        result = await gateway.generate_step(request)
+    final = result.final
+    if (
+        result.model_changed
+        or not final
+        or final.outcome != "ANSWER"
+        or final.artifact_state != "NONE"
+        or len(final.blocks) != 1
+        or final.blocks[0].kind != "text"
+        or final.blocks[0].text != "75%"
+        or preview.aborted
+        or "".join(preview.parts) != final.blocks[0].text
+    ):
+        raise ValueError("T43 preview or final answer mismatch")
+    return {
+        "model": model,
+        "seconds": round(monotonic() - start, 3),
+        "parts": len(preview.parts),
+        "input": result.usage.input_tokens if result.usage else None,
+        "output": result.usage.output_tokens if result.usage else None,
+    }
 
 
 if __name__ == "__main__":
