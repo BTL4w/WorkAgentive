@@ -1476,6 +1476,8 @@ async def test_openrouter_no_decision_through_sdk(
     with pytest.raises(expected) as caught:
         await adapter.generate_step(request())
     assert type(caught.value) is expected
+    if isinstance(caught.value, ModelInvalidOutputError):
+        assert caught.value.reason == reason
     assert getattr(caught.value, "usage", None) == ModelUsage(10, tokens)
     assert reason in caplog.text
 
@@ -1521,6 +1523,8 @@ async def test_diagnostics_exclude_model_values(
     with pytest.raises(ModelInvalidOutputError) as caught:
         await adapter.generate_step(request())
     assert f"reason={reason}" in caplog.text
+    if reason == "malformed_tool_call":
+        assert caught.value.reason == reason
     assert "private-" not in caplog.text + str(caught.value.schema_issues)
     assert "đào tạo" not in caplog.text
 
@@ -2158,6 +2162,7 @@ async def test_reasoning_only_markdown_is_rejected_with_usage(
         )
     assert error.value.usage == ModelUsage(10, tokens)
     assert f"reason={reason}" in caplog.text
+    assert error.value.reason == reason
     assert stub.calls == 1
 
 

@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from evaluations.skills.ablation import work_h24 as h24
+from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
     ModelInvalidOutputError,
@@ -65,7 +66,14 @@ class Replay:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("row", TRIALS, ids=[f"{r['case']}-{r['trial']}" for r in TRIALS])
-async def test_recorded_turn(row: dict[str, Any]) -> None:
+async def test_recorded_turn(row: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    if (row["case"], row["trial"]) == ("date", 1):
+        # Replay the original depth repair and its timeout. T40's new decision
+        # boundary is exercised below, since H24 recorded no subsequent synthesis.
+        def historical_depth_check(*_: object) -> bool:
+            return False
+
+        monkeypatch.setattr(h24.WorkInvestigation, "_depth_covered", historical_depth_check)
     replay = Replay(row["steps"])
     actual = await h24.run_case(
         row["case"], replay, MODEL, work_timeout=row["handoff_seconds"] == 90
@@ -93,6 +101,41 @@ async def test_recorded_turn(row: dict[str, Any]) -> None:
     for child in row["children"]:
         assert child["visible"] <= child["observed"] <= h24.CASES[row["case"]].size
         assert child["scope_ok"]
+
+
+@pytest.mark.asyncio
+async def test_complete_project_read_supersedes_the_timed_out_depth_repair() -> None:
+    row = next(r for r in TRIALS if (r["case"], r["trial"]) == ("date", 1))
+    *recorded, timeout = row["steps"]
+    assert timeout == {"stage": "InvestigationFinal", "error": "TOOL_TIMEOUT"}
+
+    class SynthesisReached(Exception):
+        pass
+
+    class UntilSynthesis(Replay):
+        async def generate_step[T: BaseModel](
+            self, request: ToolModelRequest[T]
+        ) -> ToolModelResponse[T]:
+            if self.pending:
+                return await super().generate_step(request)
+            assert request.response_schema is ModelFinalResponse
+            (work,) = [
+                item.content
+                for item in request.items
+                if isinstance(item.content, dict)
+                and item.content.get("agent_id") == "work_intelligence"
+            ]
+            assert work["stop_reason"] == "WORK_INVESTIGATION_VERIFIED"
+            coverage = work["work_coverage"]
+            assert isinstance(coverage, dict)
+            assert coverage["limited_reads"] and "graph_continuations" not in coverage
+            counts = coverage["visible_task_counts"]
+            assert isinstance(counts, dict) and counts["done"] == 3
+            assert coverage["completion_dates"] == "NOT_CHECKED_DUE_DATES_ONLY"
+            raise SynthesisReached
+
+    with pytest.raises(SynthesisReached):
+        await h24.run_case("date", UntilSynthesis(recorded), MODEL)
 
 
 @pytest.mark.parametrize("key", h24.CASES)

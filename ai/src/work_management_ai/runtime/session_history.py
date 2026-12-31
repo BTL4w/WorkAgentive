@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from time import perf_counter_ns
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID, uuid5
@@ -53,7 +54,7 @@ class _Contract(BaseModel):
 
 # Arguments are the complete retained history and the two system prompt flags.
 type HistoryFit = Callable[[tuple[ToolItem, ...], bool, bool], bool | RequestCapacity]
-type HistoryEncoding = Literal["table", "evidence_only"]
+type HistoryEncoding = Literal["table_with_paths", "table", "evidence_only"]
 type HistoryReducer = Callable[
     [tuple[ToolItem, ...], int | HistoryEncoding | None],
     tuple[tuple[ToolItem, ...], tuple[ContextReference, ...]],
@@ -656,9 +657,10 @@ def _history_items(
         # Keep the existing path summaries when they fit. For tighter budgets
         # try tables with the original read pairs before the reduced read view.
         options: list[tuple[_CurrentHistory, HistoryEncoding | None]] = [(history, None)]
-        if original is not history:
-            options.append((original, "table"))
-        options.append((history, "table"))
+        for encoding in ("table_with_paths", "table"):
+            if original is not history:
+                options.append((original, encoding))
+            options.append((history, encoding))
         # Discard optional analysis before removing any evidence rows.
         options.append((history, "evidence_only"))
         for base, mode in options:
@@ -704,6 +706,7 @@ def _history_items(
 
 @dataclass(frozen=True, slots=True)
 class _PriorHistory:
+    current: _CurrentHistory
     items: tuple[ToolItem, ...]
     payloads: tuple[PayloadReference, ...]
     evidence: tuple[ContextReference, ...]
@@ -869,6 +872,7 @@ class SessionHistory:
         gaps: list[HistoryGap],
         request_fits: HistoryFit | None,
         offer_prior_reads: bool,
+        reduce_delegations: HistoryReducer | None,
     ) -> _PriorHistory:
         for prior in prior_turns:
             if (
@@ -958,15 +962,19 @@ class SessionHistory:
                 )
                 size = model_history_bytes(pair)
 
-                def measure(pair: tuple[ToolItem, ToolItem] = pair) -> bool | RequestCapacity:
+                def measure(
+                    items: tuple[ToolItem, ...] = current.items,
+                    pair: tuple[ToolItem, ToolItem] = pair,
+                    compacted: bool = bool(current.compacted_ids),
+                ) -> bool | RequestCapacity:
                     assert request_fits is not None
                     return request_fits(
                         (
                             *pair,
                             *(item for group, _ in reversed(retained) for item in group),
-                            *current.items,
+                            *items,
                         ),
-                        bool(current.compacted_ids),
+                        compacted,
                         len(retained) + 1 < len(prior_turns),
                     )
 
@@ -977,6 +985,43 @@ class SessionHistory:
                     history_bytes=max_bytes - remaining_bytes + size,
                     measure=measure if request_fits else None,
                 )
+                if (
+                    diagnostics.prior.reasons
+                    and index == 0
+                    and not offered
+                    and reduce_delegations is not None
+                    and diagnostics.visible_work_rows
+                    and not diagnostics.omitted_work_rows
+                ):
+                    # Before omitting the latest published pair, try one lossless row
+                    # encoding. Do not restore previously omitted data or alter access.
+                    compact, dropped = reduce_delegations(current.items, "table")
+                    saved = model_history_bytes(current.items) - model_history_bytes(compact)
+                    if (
+                        not dropped
+                        and saved > 0
+                        and len(compact) == len(current.items)
+                        and _work_rows(compact) == diagnostics.visible_work_rows
+                    ):
+                        check = diagnostics.check(
+                            items=total_items,
+                            payload_refs=payload_count,
+                            evidence_refs=evidence_count + len(new_sources),
+                            history_bytes=max_bytes - remaining_bytes + size - saved,
+                            measure=partial(measure, compact) if request_fits else None,
+                        )
+                        if not check.reasons:
+                            current = _CurrentHistory(
+                                compact, current.compacted_ids, current.refs, current.evidence
+                            )
+                            remaining_bytes += saved
+                            diagnostics.prior = check
+                            diagnostics.current = diagnostics.check(
+                                items=len(compact),
+                                payload_refs=len(current.refs),
+                                evidence_refs=len(current.evidence),
+                                history_bytes=model_history_bytes(compact),
+                            )
                 if not diagnostics.prior.reasons:
                     if offered:
                         read_refs = offered
@@ -992,6 +1037,7 @@ class SessionHistory:
         if omitted:
             gaps.append(HistoryGap(reason="HISTORY_LIMIT"))
         return _PriorHistory(
+            current,
             tuple(item for pair, _ in reversed(retained) for item in pair),
             tuple(ref for _, payloads in reversed(retained) for ref in payloads),
             tuple(evidence.values()),
@@ -1352,7 +1398,6 @@ class SessionHistory:
                 evidence=evidence,
             )
             await self._access(scope, (*current_refs, *current_evidence), access)
-            _summarize_current(diagnostics, current, len(current_evidence))
             # Same-conversation pairs share the budget. Prefer the current turn and
             # then the newest complete prior turns.
             prior = await self._prior_history(
@@ -1366,7 +1411,10 @@ class SessionHistory:
                 max_bytes=max_bytes,
                 access=access,
                 gaps=gaps,
+                reduce_delegations=reduce_delegations,
             )
+            current = prior.current
+            _summarize_current(diagnostics, current, len(current_evidence))
             diagnostics.omitted_prior_turns = prior.omitted
             diagnostics.prior_gaps = tuple(dict.fromkeys(gap.reason for gap in gaps))
             if prior.omitted:

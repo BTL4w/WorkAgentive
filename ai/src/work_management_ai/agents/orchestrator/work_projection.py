@@ -39,7 +39,9 @@ from work_management_ai.runtime.tool_loop_contracts import RunScope
 from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2, WorkAnswerRequest
 
 
-def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str, JsonValue]:
+def _page_summary(
+    reads: list[WorkReadCoverage], task_ids: set[str], task_projects: dict[str, str]
+) -> dict[str, JsonValue]:
     """Describe gaps in this result only. Page indices are one-based."""
     pending: list[JsonValue] = []
     checked: set[str] = set()
@@ -51,7 +53,7 @@ def _page_summary(reads: list[WorkReadCoverage], task_ids: set[str]) -> dict[str
             checked.add(task)
         if read.unread_filters(reads) is not None:
             pending.append({"after_read": index, "page": read.next_page})
-    graph: list[JsonValue] = list(pending_graph_pages(reads))
+    graph: list[JsonValue] = list(pending_graph_pages(reads, task_projects=task_projects))
     return {
         **({"graph_continuations": graph} if graph else {}),
         **(
@@ -217,11 +219,35 @@ def _downstream(
     tasks: dict[tuple[UUID, str], tuple[str, str]],
     edges: list[tuple[str, str]],
     organization: UUID,
+    edge_ids: list[str],
 ) -> dict[str, JsonValue] | None:
     """Label a single settled downstream traversal, including both sides of joins."""
     graph = [r for r in reads if r.tool == "work.read_dependency_graph"]
     if not graph or not edges:
         return None
+    scopes = [{**r.filters, "page": 1} for r in graph]
+    bound_edges: set[tuple[str, str]] | None = None
+    if any(scope != scopes[0] for scope in scopes):
+        # Mixed scopes may overlap. Require one unambiguous complete downstream
+        # traversal and its exact edges. Never let a partial read fill missing pages.
+        complete = [
+            r
+            for r in graph
+            if r.filters.get("direction") == "DOWNSTREAM" and r.scope_covered(graph)
+        ]
+        if not complete or len(set(edge_ids)) != len(edges):
+            return None
+        graph = complete
+        bindings = [key for r in graph for key in r.edge_ids]
+        by_id = dict(zip(edge_ids, edges, strict=True))
+        if (
+            not bindings
+            or len(set(bindings)) != len(bindings)
+            or any(len(r.edge_ids) != r.read for r in graph)
+            or not set(bindings) <= by_id.keys()
+        ):
+            return None
+        bound_edges = {by_id[key] for key in bindings}
     numbers: set[int] = set()
     for read in graph:
         page = read.filters.get("page", 1)
@@ -273,6 +299,15 @@ def _downstream(
     if (
         not direct
         or root in reachable
+        or (
+            bound_edges is not None
+            and bound_edges
+            != {
+                (source, target)
+                for source, target in edges
+                if source in reachable or source == root
+            }
+        )
         or sum(r.shown for r in graph) != sum(len(children.get(k, ())) for k in reachable | {root})
     ):
         return None
@@ -862,11 +897,16 @@ class WorkEvidenceProjection:
         self._grounded = grounded
         self._blocker_impact = blocker_impact
         self._compactable: dict[str, WorkIntelligenceOutput | None] = {}
+        self._paths_by_call: dict[str, dict[str, JsonValue]] = {}
         self._downstream_by_call: dict[str, dict[str, JsonValue]] = {}
         self._risk: dict[str, dict[str, JsonValue]] = {}
         self._risk_tasks: set[tuple[UUID, UUID, int | None]] = set()
         self._seen: dict[UUID, tuple[ContextReference, str, str]] = {}
         self._sources: dict[str, tuple[dict[str, JsonValue], tuple[ContextReference, ...]]] = {}
+
+    @property
+    def has_work_and_risk(self) -> bool:
+        return bool(self._sources and self._risk)
 
     def project(
         self,
@@ -901,14 +941,16 @@ class WorkEvidenceProjection:
         """Try representation-only compaction first, then rebuild from retained rows."""
         if limit == "evidence_only" and not self._blocker_impact:
             return items, ()
-        table = limit in ("table", "evidence_only")
+        if limit == "table_with_paths" and not self._paths_by_call:
+            return items, ()
+        table = limit in ("table_with_paths", "table", "evidence_only")
         if table and not self._grounded:
             return items, ()
         fresh = WorkEvidenceProjection(
             grounded=self._grounded,
             assignment_counts=self._assignment_counts,
             count_bypasses=self._count_bypasses,
-            blocker_impact=self._blocker_impact and limit in (None, "table"),
+            blocker_impact=self._blocker_impact and limit in (None, "table_with_paths", "table"),
         )
         omitted: list[ContextReference] = []
         result: list[ToolItem] = []
@@ -1045,6 +1087,14 @@ class WorkEvidenceProjection:
                         }
                 if table:
                     _edge_table(view)
+                # Encoding edges as a table also removes the full graph summary.
+                # Preserve verified route counts when the richer table fits.
+                coverage = view["work_coverage"]
+                assert isinstance(coverage, dict)
+                if (
+                    removed or limit == "table_with_paths"
+                ) and "visible_project_paths" not in coverage:
+                    coverage.update(self._paths_by_call.get(call_id, {}))
             result.append(item.model_copy(update={"content": view}))
         return tuple(result), tuple(omitted)
 
@@ -1103,6 +1153,7 @@ class WorkEvidenceProjection:
         self._sources[call_id] = output, refs
         self._compactable.pop(call_id, None)
         self._downstream_by_call.pop(call_id, None)
+        self._paths_by_call.pop(call_id, None)
 
         # Join by scoped IDs only. Titles are untrusted display data, never keys.
         tasks: dict[tuple[UUID, str], tuple[str, str]] = {}
@@ -1252,10 +1303,18 @@ class WorkEvidenceProjection:
                 reads = []
             if reads:
                 summary = _page_summary(
-                    reads, {str(r.resource_id) for r in refs if r.resource_type == "TASK"}
+                    reads,
+                    {str(r.resource_id) for r in refs if r.resource_type == "TASK"},
+                    {key: project for (_, key), (project, _) in tasks.items()},
                 )
                 if self._count_bypasses and not unverified_edges:
-                    impact = _downstream(reads, tasks, edges, refs[0].organization_id)
+                    impact = _downstream(
+                        reads,
+                        tasks,
+                        edges,
+                        refs[0].organization_id,
+                        [str(r.resource_id) for r in refs if r.resource_type == "DEPENDENCY"],
+                    )
                     if impact:
                         self._downstream_by_call[call_id] = impact
                         summary["downstream_by_task"] = impact
@@ -1274,6 +1333,16 @@ class WorkEvidenceProjection:
                     if "blocker_exposure" in paths:
                         summary["blocker_exposure"] = paths.pop("blocker_exposure")
                     summary["visible_project_paths"] = paths
+                    if self._count_bypasses and not unverified_edges and paths.get("joins"):
+                        # Reuse the bounded display summaries of the verified DAG.
+                        # No evidence IDs or new read permissions survive here.
+                        display = {"verified_joins_before_reduction": paths["joins"]}
+                        detail = {
+                            k: paths[k] for k in ("root_paths", "bypass_examples") if k in paths
+                        }
+                        if detail:
+                            display["verified_paths_before_reduction"] = detail
+                        self._paths_by_call[call_id] = display
                     if "direct_successors" in paths:
                         for row in projected:
                             if isinstance(row, dict):
@@ -1292,6 +1361,8 @@ class WorkEvidenceProjection:
                     blocker_reads.add(task_id)
                     if task := tasks.get((refs[0].organization_id, task_id)):
                         page = {**page, "observed_task_title": task[1]}
+                if isinstance(page, dict) and "edge_ids" in page:
+                    page = {k: v for k, v in page.items() if k != "edge_ids"}
                 labeled.append(page)
             projected_data["read_coverage"] = labeled
             if "project_blocker_pages" not in summary and any(

@@ -301,6 +301,8 @@ Trong mẫu này có 4/5 lượt `ANSWERED`, chỉ 2/5 đạt đủ yêu cầu. 
 - [ ] Chạy lại năm ca trước và sau từng thay đổi trên cùng bộ dữ liệu, giữ ca 3–4 trong cùng hội thoại mới cho mỗi lần lặp. Đo riêng chi phí tìm lại dự án, lượt đọc không thêm bằng chứng, sửa đầu ra và review. Chỉ loại bước thừa khi không làm giảm độ phủ hay bỏ xác minh.
 - [x] [Báo cáo T35](parallel-agent-t35.md) ghi số lượt đúng, thiếu, thất bại, p50/p95 chờ và chạy, thời gian toàn lượt, token và chi phí. Giữ lỗi và ghi rõ khoản chưa đo được. Theo [ngưỡng phát hành T28](#kiểm-thử-và-phát-hành), giữ mặc định tuần tự.
 
+[Kế hoạch T36–T42](parallel-agent-recovery-implementation-plan.md) tiếp nối T35 với các ca review thiếu lệnh kết thúc, Work trả lệnh lỗi liên tiếp và đồ thị chưa đủ độ sâu. [Khảo sát cơ chế phục hồi](parallel-agent-recovery-research.md) ghi kết quả đối chiếu OpenClaw, DeepSeek Harness và Claude Code cùng ba phép thử cục bộ.
+
 ## Kiểm thử và phát hành
 
 | Lớp | Nơi đặt test | Ca bắt buộc |

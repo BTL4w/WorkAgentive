@@ -8,6 +8,7 @@ import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import cast
 from uuid import UUID, uuid5
 
@@ -39,6 +40,12 @@ from app.modules.assistant.domain.session_usage import (
     vector,
 )
 from app.modules.identity.domain.auth import AuthenticatedActor
+
+
+def _remaining_seconds(interval: UsageEntry, now: datetime) -> float:
+    # PostgreSQL wall time can step backwards. Never credit more than the grant.
+    elapsed = max(0.0, (now - interval.started_at).total_seconds())
+    return interval.amount["active_milliseconds"] / 1000 - elapsed
 
 
 def reservation_identity(
@@ -195,10 +202,7 @@ class RunUsageService:
             or entry.job_owned != isinstance(lease, JobClaim)
         ):
             raise SessionError("ACTIVE_INTERVAL_INVALID")
-        seconds = (
-            entry.amount["active_milliseconds"] / 1000
-            - ((await repo.now()) - entry.started_at).total_seconds()
-        )
+        seconds = _remaining_seconds(entry, await repo.now())
         if seconds <= 0:
             limit = entry.amount["active_milliseconds"]
             raise UsageDenied("interval_ms", limit, limit + int(-seconds * 1000), None)
@@ -272,11 +276,7 @@ class RunUsageService:
                 ):
                     state = await SessionService.locked(repo, scope, parent)
                     assert state.lease is not None
-                    now = await repo.now()
-                    remaining = (
-                        old.amount["active_milliseconds"] / 1000
-                        - (now - old.started_at).total_seconds()
-                    )
+                    remaining = _remaining_seconds(old, await repo.now())
                     if old.closed or remaining <= 0:
                         raise SessionError("BUDGET_EXHAUSTED")
                     if old.fence != parent.fencing_token:
@@ -633,8 +633,7 @@ class RunUsageService:
             assert state.lease is not None
             now = await repo.now()
             seconds = min(
-                interval.amount["active_milliseconds"] / 1000
-                - (now - interval.started_at).total_seconds(),
+                _remaining_seconds(interval, now),
                 (state.lease.expires_at - now).total_seconds(),
             )
             if seconds <= 0:

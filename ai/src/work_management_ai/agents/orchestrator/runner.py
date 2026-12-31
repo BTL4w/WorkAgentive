@@ -45,6 +45,7 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.agents.orchestrator.work_review import (
     CompletionCoverageConflict,
+    ReviewEditError,
     WorkAnswerReview,
     WorkReview,
 )
@@ -57,6 +58,7 @@ from work_management_ai.model_gateway.answer_preview import (
     AnswerPreviewSink,
     answer_preview_scope,
 )
+from work_management_ai.model_gateway.contracts import ModelUsage
 from work_management_ai.model_gateway.errors import (
     ModelContextOverflowError,
     ModelInvalidOutputError,
@@ -287,7 +289,8 @@ class _SegmentRun:
     parallel_reads: tuple[str, ...] = ()
     delegation_pairs: frozenset[DelegationPair] = frozenset()
     single_decision_repair: bool = False
-    empty_answer_repair: bool = False
+    text_only_repair: bool = False
+    synthesis_only: bool = False
     model_refs: list[str] = field(default_factory=_empty_str_list)
     observed_evidence: list[ContextReference] = field(default_factory=_empty_evidence_list)
     history_evidence: tuple[ContextReference, ...] = ()
@@ -305,6 +308,8 @@ class _SegmentRun:
     resume_wait: WaitReference | None = None
     preview: AnswerPreviewSink | None = None
     review: WorkReview | None = None
+    review_repair_of: UUID | None = None
+    review_edit_repair: bool = False
 
     def synthesis_due(self) -> bool:
         return (
@@ -594,6 +599,7 @@ class OrchestratorRunner:
             deadline = started + interval_receipt.seconds_remaining - _SYNTHESIS_SECONDS
         binding = CandidateBudget(
             investigation_deadline=deadline,
+            resumed_interval=interval_receipt.replayed,
             scope=scope,
             lease=lease,
             store=self.budget,
@@ -932,6 +938,15 @@ def _repeated_delegation_overflow(records: tuple[SessionRecord, ...]) -> bool:
     return False
 
 
+class _RejectedReviewEdit(ModelInvalidOutputError):
+    """Only application-validated span errors can request an edit repair."""
+
+    def __init__(self, error: ReviewEditError, usage: ModelUsage | None) -> None:
+        super().__init__("WORK_REVIEW_INVALID_EDIT", usage=usage)
+        self.edit_reason = error.reason
+        self.hint = error.repair_hint
+
+
 class _GraphHandlers:
     def __init__(self, orchestrator: OrchestratorRunner, run: _SegmentRun) -> None:
         self._orch = orchestrator
@@ -954,7 +969,7 @@ class _GraphHandlers:
             max_output_tokens=None,
             model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
             if self._run.step_tools
-            or (self._run.observed_call_ids and not self._run.empty_answer_repair)
+            or (self._run.observed_call_ids and not self._run.text_only_repair)
             else None,
         )
 
@@ -1062,6 +1077,7 @@ class _GraphHandlers:
                 min(available.root_model_requests, available.total_model_requests) <= final_requests
                 or not available.total_tool_calls
                 or self._run.synthesis_due()
+                or self._run.synthesis_only
             ):
                 schemas.clear()
                 if adaptive:
@@ -1116,6 +1132,21 @@ class _GraphHandlers:
                 available,
                 self._orch.limits.segment_seconds,
             )
+        repair_hint = state["repair_hint"]
+        if (
+            not schemas
+            and self._run.tool_repair_items
+            and self._run.investigation_refs
+            and self._orch.prompt_version in SCORE_PROMPT_VERSIONS
+        ):
+            # A rejected call can consume the last investigation slot. The next
+            # request has no tools, so retrying its arguments is no longer possible.
+            self._run.tool_repair_items = ()
+            self._run.text_only_repair = self._orch.request_budget is None
+            repair_hint = (
+                "The rejected calls did not run. Answer in Markdown using only verified "
+                "observations. Identify any gaps. Do not request another tool."
+            )
         prompt = partial(
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
@@ -1126,7 +1157,7 @@ class _GraphHandlers:
             specialist_agents=specialists,
             tools_available=bool(schemas),
             parallel_read_tools=self._run.parallel_reads,
-            repair_hint=state["repair_hint"],
+            repair_hint=repair_hint,
             prompt_version=self._orch.prompt_version,
             remaining=available,
         )
@@ -1178,6 +1209,7 @@ class _GraphHandlers:
             )
 
         projected = None
+        view = None
         if use_counter:
             try:
                 view = work_view()
@@ -1207,6 +1239,21 @@ class _GraphHandlers:
                 reduce_delegations=view.reduce if view else None,
             )
         report = projected.diagnostics
+        if (
+            projected.status == "HISTORY_LIMIT"
+            and schemas
+            and self._orch.prompt_version in SCORE_PROMPT_VERSIONS
+            and view is not None
+            and view.has_work_and_risk
+            and report.current is not None
+            and report.current.reasons in (("input_bytes",), ("request_tokens",))
+            and retry is None
+            and not state["repair_hint"]
+        ):
+            # Both specialists returned evidence. Rebuild once without tool schemas
+            # before giving up. Keep the same history, access and dispatch limits.
+            self._run.synthesis_only = True
+            return {"route": "prepare"}
         self._run.diagnostics = report
         report.overflow_prompt_bytes = retry.prompt_bytes if retry else None
         if policy is not None:
@@ -1417,6 +1464,22 @@ class _GraphHandlers:
             return None
         return size if type(size) is int and size > 0 else None
 
+    def _dispatch_review(self, review: WorkReview, updates: dict[str, object]) -> dict[str, object]:
+        # The Markdown counter profile does not cover native structured output.
+        schema_bytes = len(json.dumps(review.schema.model_json_schema()).encode())
+        size = model_history_bytes(self._run.step_items)
+        self._run.request_bytes = size + schema_bytes + _REQUEST_FRAMING_BYTES
+        if (
+            size > self._orch.history_limits.max_bytes
+            or len(self._run.step_items) > self._orch.history_limits.max_items
+        ):
+            return {
+                "fallback_code": "HISTORY_LIMIT",
+                "fallback_stop_reason": "HISTORY_LIMIT",
+                "route": "fallback",
+            }
+        return {**updates, "candidate_final": None, "route": "model"}
+
     async def _review_answer(
         self, review: WorkReview, request: ToolModelRequest[ModelFinalResponse]
     ) -> ToolModelResponse[ModelFinalResponse]:
@@ -1437,7 +1500,16 @@ class _GraphHandlers:
         try:
             decision = review.schema.model_validate(result.final)
             final = review.apply(decision)
-        except (ValueError, ModelInvalidOutputError):
+            if self._run.review_edit_repair and final.blocks == review.draft.blocks:
+                raise ModelInvalidOutputError("WORK_REVIEW_UNCHANGED")
+        except (ValueError, ModelInvalidOutputError) as error:
+            logging.getLogger(__name__).info(
+                "Work review rejected run_id=%s reason=%s",
+                self._run.scope.orchestration_run_id,
+                error.reason if isinstance(error, ReviewEditError) else "invalid_output",
+            )
+            if isinstance(error, ReviewEditError):
+                raise _RejectedReviewEdit(error, result.usage) from None
             raise ModelInvalidOutputError("WORK_REVIEW_INVALID_EDIT", usage=result.usage) from None
         logging.getLogger(__name__).info(
             "Work answer review run_id=%s issues=%s",
@@ -1527,7 +1599,12 @@ class _GraphHandlers:
         if isinstance(self._orch.gateway, BudgetedToolLoopGateway):
             binding = current_candidate_budget()
             assert binding is not None
-            binding = replace(binding, operation_id=operation_id, retry_of=retry_of)
+            binding = replace(
+                binding,
+                operation_id=operation_id,
+                retry_of=retry_of,
+                repair_of=self._run.review_repair_of,
+            )
         else:
             try:
                 manual_receipt = await self._orch.budget.reserve(
@@ -1536,6 +1613,7 @@ class _GraphHandlers:
                         kind="MODEL",
                         operation_id=operation_id,
                         retry_of=retry_of,
+                        repair_of=self._run.review_repair_of,
                         interval_id=self._run.interval_id,
                     ),
                     lease=self._run.lease,
@@ -1603,7 +1681,7 @@ class _GraphHandlers:
             if not req.tools and empty_answer:
                 # Spend the existing repair on visible text only. Keep calibrated
                 # requests on their measured policy.
-                self._run.empty_answer_repair = self._orch.request_budget is None
+                self._run.text_only_repair = self._orch.request_budget is None
                 hint = (
                     "The last response had no visible answer. Write a short Markdown answer "
                     "using only verified observations. State what remains unknown."
@@ -1631,12 +1709,59 @@ class _GraphHandlers:
                 self._run.tool_repair_items = error.items
             else:
                 self._run.tool_repair_items = ()
-            cause = error.content_error or code
+            cause = error.reason or error.content_error or code
             if empty_answer:
                 cause = "empty_visible_answer"
             elif isinstance(error, MarkdownLimitError):
                 cause = "answer_size_limit"
             repair = await self._can_repair(state, cause)
+            review_hint = None
+            if error.reason == "missing_final_call":
+                review_hint = "Submit the review decision via the final function only."
+            elif (
+                isinstance(error, _RejectedReviewEdit)
+                and self._orch.prompt_version in SCORE_PROMPT_VERSIONS
+            ):
+                review_hint = error.hint
+            if (
+                self._run.review is not None
+                and review_hint is not None
+                and self._run.review_repair_of is None
+                # A reclaimed interval has no durable per-response repair counter.
+                and (active := current_candidate_budget()) is not None
+                and not active.resumed_interval
+                and state["repair_attempts"] < self._orch.limits.repair_per_response
+            ):
+                # Preserve the exact review, including its schema and evidence. Never
+                # return to prepare_step, which would reopen normal tool selection.
+                if denied := await self._publication_access_error():
+                    return {
+                        "fallback_code": denied,
+                        "fallback_stop_reason": denied,
+                        "route": "fallback",
+                    }
+                self._run.review_repair_of = operation_id
+                self._run.review_edit_repair = isinstance(error, _RejectedReviewEdit)
+                self._run.step_items += (
+                    ToolItem(
+                        kind="message",
+                        role="developer",
+                        content=review_hint,
+                    ),
+                )
+                logging.getLogger(__name__).info(
+                    "Review repair run_id=%s step=%d reason=%s",
+                    self._run.scope.orchestration_run_id,
+                    step,
+                    error.edit_reason if isinstance(error, _RejectedReviewEdit) else error.reason,
+                )
+                return self._dispatch_review(
+                    self._run.review,
+                    {
+                        "step": step,
+                        "repair_attempts": state["repair_attempts"] + 1,
+                    },
+                )
             logging.getLogger(__name__).info(
                 "Orchestrator output rejected run_id=%s step=%d final_only=%s cause=%s repair=%s",
                 self._run.scope.orchestration_run_id,
@@ -1774,7 +1899,7 @@ class _GraphHandlers:
 
         self._run.tool_repair_items = ()
         self._run.single_decision_repair = False
-        self._run.empty_answer_repair = False
+        self._run.text_only_repair = False
         calls = response.tool_calls
         if calls:
             # A slow model may cross the cutoff after receiving the tool list.
@@ -2058,14 +2183,7 @@ class _GraphHandlers:
         await self._orch.store.checkpoint(self._run.scope, updated, lease=self._run.lease)
         return {"route": "prepare"}
 
-    async def verify_final(self, state: ToolLoopGraphState) -> dict[str, object]:
-        candidate = state["candidate_final"]
-        if candidate is None:
-            return {
-                "fallback_code": "FINAL_VERIFICATION_FAILED",
-                "fallback_stop_reason": "FINAL_VERIFICATION_FAILED",
-                "route": "fallback",
-            }
+    async def _publication_access_error(self) -> str | None:
         # Shared by live and replayed delegations. Access can change while the
         # model is composing a response, even for evidence it does not cite.
         review_refs = (
@@ -2078,12 +2196,7 @@ class _GraphHandlers:
         sources: dict[UUID, ContextReference] = {}
         for ref in (*self._run.investigation_refs, *review_refs, *self._run.prior_evidence):
             if not sources.setdefault(ref.reference_id, ref).same_observation(ref):
-                await self._run.abort_preview()
-                return {
-                    "fallback_code": "CONTEXT_STALE",
-                    "fallback_stop_reason": "CONTEXT_STALE",
-                    "route": "fallback",
-                }
+                return "CONTEXT_STALE"
         refs = tuple(sources.values())
         if refs:
             try:
@@ -2101,9 +2214,20 @@ class _GraphHandlers:
                     code = "CONTEXT_STALE"
                 else:
                     code = None
-            if code:
-                await self._run.abort_preview()
-                return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
+            return code
+        return None
+
+    async def verify_final(self, state: ToolLoopGraphState) -> dict[str, object]:
+        candidate = state["candidate_final"]
+        if candidate is None:
+            return {
+                "fallback_code": "FINAL_VERIFICATION_FAILED",
+                "fallback_stop_reason": "FINAL_VERIFICATION_FAILED",
+                "route": "fallback",
+            }
+        if code := await self._publication_access_error():
+            await self._run.abort_preview()
+            return {"fallback_code": code, "fallback_stop_reason": code, "route": "fallback"}
         artifacts = ObservedArtifactState(
             draft_available=self._run.draft_available,
             proposal_pending=self._run.proposal_pending,
@@ -2155,20 +2279,7 @@ class _GraphHandlers:
                     focused=self._orch.prompt_version in FOCUSED_PROMPT_VERSIONS,
                     inline_dates=self._orch.prompt_version in SCORE_PROMPT_VERSIONS,
                 )
-                # The Markdown counter profile does not cover native structured output.
-                schema_bytes = len(json.dumps(review.schema.model_json_schema()).encode())
-                size = model_history_bytes(self._run.step_items)
-                self._run.request_bytes = size + schema_bytes + _REQUEST_FRAMING_BYTES
-                if (
-                    size > self._orch.history_limits.max_bytes
-                    or len(self._run.step_items) > self._orch.history_limits.max_items
-                ):
-                    return {
-                        "fallback_code": "HISTORY_LIMIT",
-                        "fallback_stop_reason": "HISTORY_LIMIT",
-                        "route": "fallback",
-                    }
-                return {"candidate_final": None, "route": "model"}
+                return self._dispatch_review(review, {})
             publication = published.model_dump(mode="json")
             retrieval_projection = self._orch.retrieval_projection
             if retrieval_projection is not None:

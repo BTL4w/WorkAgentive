@@ -8,7 +8,7 @@ from evaluations.skills.ablation.work_live import checkout
 from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
 from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
 from work_management_ai.agents.orchestrator.work_review import WorkReview
-from work_management_ai.model_gateway.errors import ModelTimeoutError
+from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelTimeoutError
 from work_management_ai.model_gateway.mock import MockModelGateway
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.delegation import work_delegation_output
@@ -32,7 +32,13 @@ CASES = {
 
 
 def graph_gateway(
-    project: UUID, target: UUID, title: str, *, timeout: bool = False, blocker: bool = False
+    project: UUID,
+    target: UUID,
+    title: str,
+    *,
+    timeout: bool = False,
+    blocker: bool = False,
+    malformed: bool = False,
 ) -> MockModelGateway:
     """Two graph pages, including the second input to the join and the rollout."""
     search, graph = "work__search_tasks", "work__read_dependency_graph"
@@ -85,6 +91,9 @@ def graph_gateway(
             }
         }
     )
+    if malformed:
+        for step in ("4", "5"):
+            fixtures[key + step] = ModelInvalidOutputError("private", reason="malformed_tool_call")
     return MockModelGateway(fixtures=fixtures)
 
 

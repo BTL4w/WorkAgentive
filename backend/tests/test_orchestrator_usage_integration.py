@@ -1161,6 +1161,17 @@ async def test_root_interval_keeps_original_deadline_across_renewable_leases(jou
         )
     first = await store.reserve(scope, request, lease=lease)
     assert 170 < first.seconds_remaining <= 180
+    # Simulate the database wall clock stepping back between claim and recovery.
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE orchestration_usage SET started_at=clock_timestamp()+interval "
+                "'10 seconds' WHERE operation_id=:id"
+            ),
+            {"id": request.operation_id},
+        )
+    skewed = await store.reserve(scope, request, lease=lease)
+    assert skewed.replayed and skewed.seconds_remaining == first.seconds_remaining
     async with engine.begin() as conn:
         await conn.execute(
             text(

@@ -80,6 +80,10 @@ class WorkReadCoverage(_StrictFrozenModel):
     depth_limited: bool = False
     page_limited: bool = False
 
+    # For overlapping traversals, only Work can bind an edge to its exact page.
+    # This metadata is discarded before projecting observations to the model.
+    edge_ids: list[str] = Field(default_factory=list, max_length=5, exclude_if=lambda v: not v)
+
     def empty_blocker_task(self) -> str | None:
         """Only an exhaustive empty page for ALL statuses can witness absence."""
         task_id = self.filters.get("task_id")
@@ -99,6 +103,13 @@ class WorkReadCoverage(_StrictFrozenModel):
 
     @model_validator(mode="after")
     def validate_counts(self) -> "WorkReadCoverage":
+        if self.edge_ids and (
+            self.tool != "work.read_dependency_graph"
+            or self.shown != len(set(self.edge_ids))
+            or self.shown != len(self.edge_ids)
+            or any(str(UUID(key)) != key for key in self.edge_ids)
+        ):
+            raise ValueError("invalid graph page bindings")
         if self.shown + self.omitted != self.read:
             raise ValueError("inconsistent page counts")
         return self
@@ -159,13 +170,73 @@ class WorkReadCoverage(_StrictFrozenModel):
         return expected
 
 
-def pending_graph_pages(reads: Sequence[WorkReadCoverage]) -> list[dict[str, JsonValue]]:
+def pending_graph_pages(
+    reads: Sequence[WorkReadCoverage],
+    *,
+    task_projects: dict[str, str] | None = None,
+) -> list[dict[str, JsonValue]]:
     """Suggest validated arguments only. Execution still checks scope and permissions."""
     pending: list[dict[str, JsonValue]] = []
     for read in reads:
         if read.tool != "work.read_dependency_graph" or read.page_limited:
             continue
         filters = read.unread_filters(reads)
+        if (
+            filters is None
+            and read.depth_limited
+            and read.resolution == "UNIQUE"
+            and read.next_page is None
+        ):
+            root = read.filters.get("task_id")
+            project = task_projects.get(root) if task_projects and isinstance(root, str) else None
+            if project and any(
+                other.tool == "work.read_project_dependencies"
+                and other.filters.get("project_id") == project
+                and other.scope_covered(reads)
+                and not any(p.omitted for p in reads if p.tool == other.tool)
+                for other in reads
+            ):
+                continue
+            # A depth boundary ends a traversal, not necessarily the connected
+            # component. Restart from page one, never splice two BFS scopes.
+            depth = read.filters.get("max_depth")
+            number = read.filters.get("page", 1)
+            if (
+                type(depth) is not int
+                or not 1 <= depth < 6
+                or type(number) is not int
+                or not 1 <= number <= 8
+            ):
+                continue
+            if any(
+                not any(
+                    prior.tool == read.tool
+                    and prior.filters == {**read.filters, "page": n}
+                    and prior.resolution == "UNIQUE"
+                    and prior.next_page == n + 1
+                    and not prior.page_limited
+                    and not prior.depth_limited
+                    for prior in reads
+                )
+                for n in range(1, number)
+            ):
+                continue
+            filters = {**read.filters, "max_depth": 6, "page": 1}
+            if any(
+                other.tool == read.tool
+                and (
+                    other.filters == filters
+                    or (
+                        type(hops := other.filters.get("max_depth")) is int
+                        and hops > depth
+                        and {**other.filters, "page": 1, "max_depth": 6} == filters
+                        and other.scope_covered(reads)
+                        and not other.omitted
+                    )
+                )
+                for other in reads
+            ):
+                continue
         if filters is None or filters in pending:
             continue
         try:

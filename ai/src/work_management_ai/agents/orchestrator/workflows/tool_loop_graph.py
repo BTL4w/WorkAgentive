@@ -95,6 +95,7 @@ class ToolLoopGraph:
             "prepare_step",
             _route,
             {
+                "prepare": "prepare_step",
                 "model": "call_model",
                 "execute_tool": "execute_tool",
                 "fallback": "fallback",
@@ -105,6 +106,7 @@ class ToolLoopGraph:
             "call_model",
             _route,
             {
+                "model": "call_model",
                 "execute_tool": "execute_tool",
                 "verify_final": "verify_final",
                 "prepare": "prepare_step",

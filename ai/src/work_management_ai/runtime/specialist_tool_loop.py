@@ -135,6 +135,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         max_steps: int,
         max_tool_calls: int,
         max_repairs: int = 1,
+        distinguish_malformed_calls: bool = False,
         parallel_reads: int = MAX_TOOL_CALLS_PER_STEP,
         finish_reads: Callable[[int, int, int], int] | None = None,
         read_batch_budget: Callable[[tuple[ToolCall, ...]], ReadBatchBudget | ReadBatchRepair]
@@ -147,6 +148,7 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
         self.max_steps = max_steps
         self.max_tool_calls = max_tool_calls
         self.max_repairs = max_repairs
+        self.distinguish_malformed_calls = distinguish_malformed_calls
         if not 1 <= parallel_reads <= MAX_TOOL_CALLS_PER_STEP:
             raise ValueError("INVALID_READ_CONCURRENCY")
         self.parallel_reads = parallel_reads
@@ -210,9 +212,17 @@ class SpecialistToolLoop[OutputT: BaseModel, ResultT, ReceiptT]:
                             step, attempt, history, tool_repair_items, repair_hint
                         )
                     except ModelInvalidOutputError as error:
-                        repair_hint = self._invalid_output_code(error)
+                        malformed = (
+                            self.distinguish_malformed_calls
+                            and error.reason == "malformed_tool_call"
+                        )
                         if repairs_used >= self.max_repairs or step >= self.max_steps:
-                            raise SpecialistLoopStop(repair_hint) from error
+                            if malformed and repair_hint == "MALFORMED_TOOL_CALL":
+                                raise SpecialistLoopStop("MALFORMED_TOOL_CALL") from error
+                            raise SpecialistLoopStop(self._invalid_output_code(error)) from error
+                        repair_hint = (
+                            "MALFORMED_TOOL_CALL" if malformed else self._invalid_output_code(error)
+                        )
                         tool_repair_items = (
                             error.items if isinstance(error, ModelInvalidToolCallsError) else ()
                         )

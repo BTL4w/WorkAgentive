@@ -620,6 +620,7 @@ class WorkInvestigation:
             gateway,
             self,
             max_steps=self.max_steps,
+            distinguish_malformed_calls=self.goal_reads,
             max_tool_calls=self.max_calls,
             read_batch_budget=self._read_batch_budget if self.live else None,
             on_batch_exhausted=self._finish_partial_batch if self.goal_reads else None,
@@ -834,7 +835,19 @@ class WorkInvestigation:
             and 0 < self._verification_slots() < len(self._project_risk_tasks())
         ):
             raise SpecialistLoopStop("WORK_RISK_INCOMPLETE")
-        graph = pending_graph_pages([page for page, _ in self.pages]) if remaining else []
+        graph = (
+            pending_graph_pages(
+                [page for page, _ in self.pages],
+                task_projects={
+                    str(row.resource_id): project
+                    for row in self.evidence.values()
+                    if row.resource_type == "TASK"
+                    and isinstance(project := row.fields.get("project_id"), str)
+                },
+            )
+            if remaining
+            else []
+        )
         tools: tuple[ToolSchema, ...] = ()
         if remaining and self.attempts + 1 < self.max_steps:
             tools = tuple(
@@ -870,6 +883,13 @@ class WorkInvestigation:
                     requested=1,
                 ),
             )
+        if repair_hint == "MALFORMED_TOOL_CALL":
+            if self._has_project_snapshot() and self._recoverable_reads():
+                tools = ()
+            repair_hint += (
+                " No calls from that response ran. Submit your coverage assessment using "
+                "verified observations, or make one authorized read if necessary and available."
+            )
         if repair_hint == "WORK_SOURCE_INVALID":
             repair_hint += (
                 " No reads ran for the rejected group. Follow the current assessment options "
@@ -902,7 +922,7 @@ class WorkInvestigation:
         )
         continuation = (
             " Continue relevant paths now with work__read_dependency_graph, using these exact "
-            "next-page arguments. Batch independent blocker checks if needed. "
+            "arguments for the next page or a deeper traversal from page 1. "
             "graph_continuations=" + json.dumps(graph, separators=(",", ":"))
             if graph and tools
             else ""
@@ -913,6 +933,13 @@ class WorkInvestigation:
                 + ", ".join(sorted(self.sources))
                 + ". A null next_page ends that scope. Include all necessary sources in the "
                 "assessment, even if missing. Use limitations for data unavailable in the records."
+                + (
+                    " A depth limit can hide further paths. For all affected tasks use a complete "
+                    "DOWNSTREAM traversal or complete project dependencies. Distinguish partial "
+                    "coverage from a verified total."
+                    if any(p.depth_limited for p, _ in self.pages)
+                    else ""
+                )
             )
         guidance = (
             f"Read slots remaining: {remaining if tools else 0}. "
@@ -1193,9 +1220,24 @@ class WorkInvestigation:
 
     def coverage(self, visible: set[str]) -> tuple[WorkReadCoverage, ...]:
         result: list[WorkReadCoverage] = []
+        graph = [page for page, _ in self.pages if page.tool == "work.read_dependency_graph"]
+        mixed = any(
+            {**page.filters, "page": 1} != {**graph[0].filters, "page": 1} for page in graph
+        )
         for page, ids in self.pages:
             shown = sum(key in visible for key in ids)
-            result.append(page.model_copy(update={"shown": shown, "omitted": len(ids) - shown}))
+            bindings = []
+            if (
+                mixed
+                and page.tool == "work.read_dependency_graph"
+                and page.filters.get("direction") == "DOWNSTREAM"
+            ):
+                bindings = [str(self.evidence[key].resource_id) for key in ids if key in visible]
+            result.append(
+                page.model_copy(
+                    update={"shown": shown, "omitted": len(ids) - shown, "edge_ids": bindings}
+                )
+            )
         return tuple(result)
 
     def _graph_request(
@@ -1210,7 +1252,7 @@ class WorkInvestigation:
                 {
                     "untrusted_data": facts,
                     "read_coverage": [
-                        page.model_dump(mode="json", exclude_defaults=True)
+                        page.model_dump(mode="json", exclude_defaults=True, exclude={"edge_ids"})
                         for page in self.coverage(set(facts))
                     ],
                 },
@@ -1274,7 +1316,9 @@ class WorkInvestigation:
                         **(
                             {
                                 "read_coverage": [
-                                    page.model_dump(mode="json", exclude_defaults=True)
+                                    page.model_dump(
+                                        mode="json", exclude_defaults=True, exclude={"edge_ids"}
+                                    )
                                     for page in self.coverage(set(facts))
                                 ]
                             }
@@ -1958,6 +2002,59 @@ class WorkInvestigation:
             return observed
         return cast(JsonValue, json.loads(assertion.value_json))
 
+    def _depth_covered(self, limited: WorkReadCoverage) -> bool:
+        """Prove an independent superset without treating different BFS pages as one."""
+        if limited.tool != "work.read_dependency_graph" or limited.page_limited:
+            return False
+        root = limited.filters.get("task_id")
+        depth = limited.filters.get("max_depth")
+        if not isinstance(root, str) or type(depth) is not int:
+            return False
+        projects = {
+            project
+            for row in self.evidence.values()
+            if row.resource_type == "TASK"
+            and str(row.resource_id) == root
+            and isinstance(project := row.fields.get("project_id"), str)
+        }
+        pages = [page for page, _ in self.pages]
+
+        def scope(page: WorkReadCoverage) -> dict[str, JsonValue]:
+            return {**page.filters, "page": 1}
+
+        required = {
+            key
+            for page, ids in self.pages
+            if page.tool == limited.tool and scope(page) == scope(limited)
+            for key in ids
+        }
+        for other in pages:
+            if other.tool == limited.tool:
+                deeper = other.filters.get("max_depth")
+                if (
+                    type(deeper) is not int
+                    or deeper <= depth
+                    or scope(other) != {**scope(limited), "max_depth": deeper}
+                ):
+                    continue
+            elif other.tool == "work.read_project_dependencies":
+                project = other.filters.get("project_id")
+                if not isinstance(project, str) or projects != {project}:
+                    continue
+            else:
+                continue
+            if not other.scope_covered(pages):
+                continue
+            observed = {
+                key
+                for page, ids in self.pages
+                if page.tool == other.tool and scope(page) == scope(other)
+                for key in ids
+            }
+            if required <= observed:
+                return True
+        return False
+
     def _check_sources(self, sources: set[str], exhaustive: bool) -> None:
         # Never echo model-provided source names or raw filters in diagnostics.
         self.evidence_gap = ()
@@ -1979,6 +2076,12 @@ class WorkInvestigation:
         elif exhaustive:
             for page in required:
                 if reason := page.coverage_gap(pages):
+                    if (
+                        reason == "WORK_DEPTH_LIMIT"
+                        and self.goal_reads
+                        and self._depth_covered(page)
+                    ):
+                        continue
                     self.evidence_gap = (reason, page.tool.upper().replace(".", "_"))
                     break
         if self.evidence_gap:
@@ -2517,7 +2620,7 @@ class WorkInvestigation:
         records = self._bounded_records(recent)
         return records, len(recent) - len(records)
 
-    def _has_graph_records(self) -> bool:
+    def _recoverable_reads(self) -> bool:
         """Only use settled, scoped reads. Incomplete pages retain their coverage gaps."""
         if (
             not self.goal_reads
@@ -2530,8 +2633,13 @@ class WorkInvestigation:
         ):
             return False
         pages = [p for p, _ in self.pages]
-        return any(p.tool == "work.read_dependency_graph" and p.read for p in pages) and all(
+        return bool(self.evidence) and all(
             p.coverage_gap(pages) in _PARTIAL_PAGE_GAPS for p in pages
+        )
+
+    def _has_graph_records(self) -> bool:
+        return self._recoverable_reads() and any(
+            p.tool == "work.read_dependency_graph" and p.read for p, _ in self.pages
         )
 
     def _redundant_dependency_recall(self, calls: tuple[ToolCall, ...]) -> bool:
@@ -2585,11 +2693,22 @@ class WorkInvestigation:
         return bool(tasks & blockers & dependencies)
 
     async def fallback(self, safe_code: str) -> GoalDirectedAgentResult:
-        if (
-            safe_code in ("NO_PROGRESS", "SPECIALIST_TIMEOUT", "MODEL_TIMEOUT")
-            and self._graph_deadline is not None
-            and self._has_graph_records()
-        ):
+        if safe_code == "MALFORMED_TOOL_CALL":
+            # Only a repeated native parse failure reaches this path. Withhold
+            # unverified results and never start new project score reads here.
+            if self._graph_deadline is None or not (
+                self._has_graph_records()
+                or (self._recoverable_reads() and self._has_project_snapshot())
+            ):
+                return self._failed("MODEL_INVALID_OUTPUT")
+            safe_code = "MODEL_INVALID_OUTPUT"
+            recover_reads = True
+        else:
+            recover_reads = (
+                safe_code in ("NO_PROGRESS", "SPECIALIST_TIMEOUT", "MODEL_TIMEOUT")
+                and self._has_graph_records()
+            )
+        if recover_reads and self._graph_deadline is not None:
             clock = asyncio.get_running_loop()
             if clock.time() >= self._graph_deadline:
                 return self._failed("SPECIALIST_TIMEOUT")

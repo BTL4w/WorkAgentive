@@ -216,3 +216,113 @@ def test_grounded_board_keeps_totals_and_deadlines(reverse: bool) -> None:
     assert gap["omitted_by_type"]["TASK"] == sum(r.resource_type == "TASK" for r in omitted) > 0
     assert "visible_task_counts" not in gap
     assert project.reduce((item,), limit) == ((result,), dropped)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["orchestrator-tool-loop.v21", "orchestrator-tool-loop.v24"])
+@pytest.mark.parametrize("mode", ["bytes", "tokens", "history_limit", "token_limit"])
+async def test_work_risk_handoff_keeps_evidence_for_final_only_synthesis(
+    version: str, mode: str
+) -> None:
+    import json
+
+    from fixtures.checkout_history import narrative
+    from pydantic import BaseModel
+
+    from work_management_ai.agents.orchestrator.tool_loop_contracts import ModelFinalResponse
+    from work_management_ai.evaluation.tool_loop_harness import FixtureToolBackend
+    from work_management_ai.model_gateway.contracts import ModelUsage
+    from work_management_ai.model_gateway.tool_contracts import ToolModelRequest
+    from work_management_ai.runtime.contracts import RequestedHandoff
+    from work_management_ai.runtime.request_budget import RequestBudget
+    from work_management_ai.runtime.session_history import HistoryDiagnostics, HistoryLimits
+    from work_management_ai.runtime.tool_loop_contracts import (
+        BackendToolResult,
+        RunScope,
+        ToolInvocationContext,
+    )
+    from work_management_ai.tools.delegation.contracts import DelegateAgentOutputV2
+
+    turn = CheckoutTurn("board24")
+    turn.work = turn.work.model_copy(update={"evidence": (*turn.work.evidence, turn.risk_item)})
+    turn.risk = turn.risk.model_copy(update={"fallback": False})
+    request = RequestedHandoff(
+        target_capability="risk.explain", objective=narrative(1900), typed_input={}
+    )
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        result = await turn.delegate(ctx, args)
+        assert isinstance(result.output, DelegateAgentOutputV2)
+        update: dict[str, object] = {"stop_reason": "COMPLETED"}
+        if result.output.agent_id == AgentId.WORK_INTELLIGENCE:
+            update = {"stop_reason": "REQUESTED_HANDOFF", "requested_handoff": request}
+        return result.model_copy(update={"output": result.output.model_copy(update=update)})
+
+    turn.backends["delegate_agent@2"] = FixtureToolBackend(delegate)
+    orch, value, scope, lease, gateway, store, *_ = make_harness(
+        responses=(
+            *turn.responses()[:-1],
+            {"final": "Draft"},
+            {"final": {"corrections": []}},
+        ),
+        message=turn.message,
+        backends=turn.backends,
+        prompt_version=version,
+        use_packaged_manifest=True,
+        usage=ModelUsage(1000, 20),
+        specialists=(
+            (AgentId.WORK_INTELLIGENCE, "Investigate work."),
+            (AgentId.RISK, "Explain stored risk."),
+        ),
+    )
+    if mode == "history_limit":
+        orch.history_limits = HistoryLimits(max_bytes=21000)
+    if mode in ("tokens", "token_limit"):
+
+        def count(req: ToolModelRequest[ModelFinalResponse]) -> int:
+            has_risk = any(
+                i.kind == "tool_result"
+                and isinstance(i.content, dict)
+                and i.content.get("agent_id") == "risk"
+                for i in req.items
+            )
+            # Stub a window that only fits the table plus a tool-free prompt.
+            if has_risk and (
+                req.tools or mode == "token_limit" or "task_table" not in str(req.items)
+            ):
+                return 27000
+            return 1000
+
+        orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 2000, count)
+    reports: list[HistoryDiagnostics] = []
+
+    def capture(_: RunScope, report: HistoryDiagnostics) -> None:
+        reports.append(report)
+
+    orch.history_sink = capture
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    if mode in ("history_limit", "token_limit"):
+        assert result.output.stop_reason == "HISTORY_LIMIT"
+        assert len(gateway.step_requests) == 3
+        assert not any(r.kind == "turn.completed" for r in store.records)
+        return
+    assert result.output.stop_reason == "ANSWERED"
+    gateway.assert_complete()
+    assert len(gateway.step_requests) == 5
+    synthesis, review = gateway.step_requests[-2:]
+    assert not synthesis.tools and not synthesis.parallel_tool_calls
+    assert not review.tools and review.model_policy == "work_answer_review"
+    assert isinstance(review.items[1].content, str)
+    observations = json.loads(review.items[1].content)["observations"]
+    assert len(observations) == 2
+    work, risk = observations.values()
+    assert work["requested_handoff"] == request.model_dump(mode="json")
+    assert risk["typed_output"]["score"] == "72"
+    assert all(str(ref.reference_id) in str(synthesis.items) for ref in turn.allowed[1:])
+    assert all(str(ref.reference_id) in str(observations) for ref in turn.allowed[1:])
+    assert not reports[-1].omitted_work_rows
+    assert reports[-1].schema_bytes == 0
+    assert reports[-1].method == ("token_counter" if mode == "tokens" else "byte_bound")
+    usage = (await orch.budget.remaining(scope)).usage
+    assert usage.total_tool_calls == 3 and usage.handoffs == 2

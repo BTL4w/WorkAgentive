@@ -14,6 +14,32 @@ from work_management_ai.runtime.contracts import ContextReference, JsonValue
 from work_management_ai.tools.delegation.contracts import WorkAnswerRequest
 
 
+class ReviewEditError(ValueError):
+    """Safe rejection category for telemetry, without quotes, IDs or replacements."""
+
+    def __init__(
+        self, reason: Literal["source", "quote", "ambiguous_quote", "section", "overlap"]
+    ) -> None:
+        self.reason = reason
+        super().__init__(
+            "WORK_REVIEW_OVERLAPPING_EDITS" if reason == "overlap" else "WORK_REVIEW_UNBOUND_EDIT"
+        )
+
+    @property
+    def repair_hint(self) -> str | None:
+        if self.reason in ("quote", "ambiguous_quote"):
+            problem = "Copy each quote exactly. Include enough Markdown to make it unique."
+        elif self.reason == "overlap":
+            problem = "The edits overlap. Combine corrections that share a span."
+        else:
+            return None
+        return (
+            f"{problem} No edits were applied. Resubmit the full corrected decision "
+            "against the original draft via the final function. Use distinct, verbatim "
+            "quotes, change the identified errors and cite only supplied observation IDs."
+        )
+
+
 class WorkCorrection(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
 
@@ -203,10 +229,10 @@ def _selected_lines(text: str, section: ScoreSection) -> tuple[int, str]:
     lines = text.split("\n")
     first, last = section.first_line, section.last_line
     if not 1 <= first <= last <= len(lines):
-        raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+        raise ReviewEditError("section")
     selected = "\n".join(lines[first - 1 : last])
     if not selected.strip():
-        raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+        raise ReviewEditError("section")
     return sum(len(line) + 1 for line in lines[: first - 1]), selected
 
 
@@ -221,7 +247,7 @@ def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
         # Preserve that paragraph and reapply the introduction limit.
         table = paragraphs[-2].splitlines()
         if len(table) < 2 or not all(line.lstrip().startswith("|") for line in table):
-            raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+            raise ReviewEditError("section")
         selected = selected.rstrip("\n").rsplit("\n\n", 1)[0]
         paragraphs = selected.rsplit("\n\n", 2)
     end = start + len(selected)
@@ -398,7 +424,11 @@ class WorkReview:
             if data["agent_id"] == "work_intelligence" and isinstance(coverage, dict):
                 counts = coverage.get("returned_by_type")
                 count = counts.get("TASK") if isinstance(counts, dict) else None
-                if (type(count) is int and count > 1) or "downstream_by_task" in coverage:
+                if (
+                    (type(count) is int and count > 1)
+                    or "downstream_by_task" in coverage
+                    or "verified_joins_before_reduction" in coverage
+                ):
                     multi_task = True
         if not multi_task:
             return None
@@ -494,8 +524,22 @@ For each correction copy call_id from allowed_correction_call_ids.
 Due dates do not establish when work stopped. No confirmed date does not imply silence.
 For requested downstream impact check both lists in downstream_by_task. Flag
 omissions and distinguish possible impact from a proven delay of a specific length."""
+        reduced_joins = any(
+            isinstance(obs, dict)
+            and isinstance(coverage := obs.get("work_coverage"), dict)
+            and "verified_joins_before_reduction" in coverage
+            for obs in self.observations.values()
+        )
+        if reduced_joins:
+            instructions += (
+                "\nUse verified_joins_before_reduction only for the listed targets. "
+                "A required input may be bypassed on some paths and still be necessary."
+            )
         if inline_dates:
             instructions += _INLINE_DATE_CHECKS
+        if reduced_joins and "allowed_correction_call_ids" not in payload:
+            payload["allowed_correction_call_ids"] = list(self.observations)
+            instructions += "\nFor each correction copy call_id from allowed_correction_call_ids."
         return (
             ToolItem(
                 kind="message",
@@ -515,7 +559,7 @@ omissions and distinguish possible impact from a proven delay of a specific leng
             and review.score_section is not None
         ):
             if self.table is None or not isinstance(review, self.schema):
-                raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                raise ReviewEditError("section")
             score_start, score_end = _score_span(text, review.score_section)
             edits.append((score_start, score_end, self.table))
             # Standalone, mixed and hypothetical answers keep ordinary review semantics.
@@ -526,18 +570,18 @@ omissions and distinguish possible impact from a proven delay of a specific leng
             elif isinstance(forecast, ForecastSection) and forecast.scope == "RECORDS_ONLY":
                 limit = self._forecast_limits().get(forecast.topic)
                 if not limit:
-                    raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                    raise ReviewEditError("section")
             if forecast is not None and limit:
                 start, selected = _selected_lines(text, forecast)
                 if any(line.lstrip().startswith("|") for line in selected.splitlines()):
-                    raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                    raise ReviewEditError("section")
                 end = start + len(selected)
                 if self.request is not None and self.request.assignment_status:
                     # If these ranges consume every answer, there is no separate
                     # assignment answer. Keep the prose for ordinary corrections.
                     (first, left), (right, last) = sorted(((score_start, score_end), (start, end)))
                     if left > right:
-                        raise ValueError("WORK_REVIEW_OVERLAPPING_EDITS")
+                        raise ReviewEditError("overlap")
                     if not (text[:first] + text[left:right] + text[last:]).strip():
                         limit = None
                 if limit:
@@ -548,6 +592,9 @@ omissions and distinguish possible impact from a proven delay of a specific leng
         """Bind every edit to the original draft before applying any of them."""
         text = self.draft.blocks[0].text
         assert text is not None
+        # An earlier span error must never mask an unbound source in the same decision.
+        if any(edit.call_id not in self.observations for edit in review.corrections):
+            raise ReviewEditError("source")
         edits = self.section_edits(review)
         if not edits and not review.corrections:
             return self.draft
@@ -555,21 +602,20 @@ omissions and distinguish possible impact from a proven delay of a specific leng
         for edit in review.corrections:
             start = text.find(edit.quote)
             if (
-                edit.call_id not in self.observations
-                or not edit.quote.strip()
+                not edit.quote.strip()
                 # A redundant edit must still bind, but need not invalidate a
                 # verified table replacement. Keep ordinary reviews strict.
                 or (not sections and edit.quote == edit.replacement)
                 or start < 0
             ):
-                raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                raise ReviewEditError("quote")
             # Repeated cells are harmless only if every occurrence is discarded.
             # Compare the outermost bounds, including overlapping matches.
             last = text.rfind(edit.quote)
             if any(lo <= start and last + len(edit.quote) <= hi for lo, hi, _ in sections):
                 continue
             if last != start:
-                raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+                raise ReviewEditError("ambiguous_quote")
             edits.append((start, start + len(edit.quote), edit.replacement))
         return apply_bound_edits(text, edits)
 
@@ -580,9 +626,9 @@ def apply_bound_edits(text: str, edits: list[tuple[int, int, str]]) -> ModelFina
     boundary = original_length
     for start, end, replacement in sorted(edits, reverse=True):
         if not 0 <= start < end <= original_length:
-            raise ValueError("WORK_REVIEW_UNBOUND_EDIT")
+            raise ReviewEditError("section")
         if end > boundary:
-            raise ValueError("WORK_REVIEW_OVERLAPPING_EDITS")
+            raise ReviewEditError("overlap")
         text = text[:start] + replacement + text[end:]
         boundary = start
     return ModelFinalResponse.from_markdown(text)

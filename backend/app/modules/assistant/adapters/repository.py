@@ -1153,14 +1153,23 @@ class PostgreSQLAssistantRepository:
     ) -> ContextUsage | None:
         run = OrchestrationRunModel
         turn = AssistantTurnModel
+        message = AssistantMessageModel
         pin = run.execution_plan["driver_pin"]
         runs = (
             select(
                 run.id,
+                message.sequence.label("turn_sequence"),
                 pin["model_provider"].as_string().label("provider"),
                 pin["model_ref"].as_string().label("model"),
             )
             .join(turn, (turn.organization_id == run.organization_id) & (turn.id == run.turn_id))
+            .join_from(
+                turn,
+                message,
+                (message.organization_id == turn.organization_id)
+                & (message.conversation_id == turn.conversation_id)
+                & (message.id == turn.user_message_id),
+            )
             .where(
                 run.organization_id == actor.organization_id,
                 run.actor_membership_id == actor.membership_id,
@@ -1178,6 +1187,7 @@ class PostgreSQLAssistantRepository:
                 usage.settled["output_tokens"].as_integer().label("output_tokens"),
                 usage.started_at.label("called_at"),
                 usage.operation_id.label("call_id"),
+                runs.c.turn_sequence,
                 runs.c.provider,
                 runs.c.model,
             )
@@ -1200,6 +1210,7 @@ class PostgreSQLAssistantRepository:
                 invocation.output_tokens,
                 invocation.created_at,
                 invocation.id,
+                runs.c.turn_sequence,
                 invocation.provider,
                 invocation.model,
             )
@@ -1225,7 +1236,12 @@ class PostgreSQLAssistantRepository:
                 measured.c.provider,
                 measured.c.model,
             )
-            .order_by(measured.c.called_at.desc(), measured.c.call_id.desc())
+            # The conversation lock assigns message order even if clocks move backwards.
+            .order_by(
+                measured.c.turn_sequence.desc(),
+                measured.c.called_at.desc(),
+                measured.c.call_id.desc(),
+            )
             .limit(1)
         )
         result = (await self._session.execute(query)).one_or_none()

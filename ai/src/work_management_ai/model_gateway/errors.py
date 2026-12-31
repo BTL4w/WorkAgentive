@@ -43,6 +43,18 @@ class ModelRateLimitError(ModelGatewayError):
     """The provider rejected the request because of a rate limit."""
 
 
+type NativeFailureReason = Literal[
+    "missing_final_call",
+    "malformed_tool_call",
+    "output_limit",
+    "content_filter",
+    "refusal",
+    "empty_visible_answer",
+    "unexpected_finish",
+    "finish_mismatch",
+]
+
+
 class ModelInvalidOutputError(ModelGatewayError):
     """The provider response did not match the requested output schema."""
 
@@ -51,11 +63,13 @@ class ModelInvalidOutputError(ModelGatewayError):
         message: str,
         *,
         usage: ModelUsage | None = None,
+        reason: NativeFailureReason | None = None,
         content_error: Literal["content_shape", "tool_markup"] | None = None,
         schema_issues: tuple[tuple[str, str], ...] = (),
     ) -> None:
         super().__init__(message)
         self.usage = usage
+        self.reason = reason
         self.content_error = content_error
         self.schema_issues = schema_issues
         self.model_changed = False

@@ -26,7 +26,7 @@ from app.modules.work.application.task_service import TaskService
 from tests.parallel_t0 import seed
 from tests.test_orchestrator_session_log_integration import Journal
 from tests.test_orchestrator_session_log_integration import journal as journal
-from tests.test_orchestrator_tool_loop_worker_integration import seed_manager
+from tests.test_orchestrator_tool_loop_worker_integration import make_job_due, seed_manager
 from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.runtime.tool_catalog import CatalogAccess
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
@@ -42,6 +42,7 @@ async def test_batch_checks_each_observation_and_reloads_on_next_guard(journal: 
     engine, sessions, actor, _, scope, _, _, job_id = journal
     ids = await seed(engine, sessions, actor, "BC")
     transactions = PostgreSQLAssistantTransactionFactory(sessions)
+    await make_job_due(engine, scope.organization_id, job_id)
     now = datetime.now(UTC)
     async with transactions(scope.organization_id) as tx:
         job = await tx.repository.claim_job(

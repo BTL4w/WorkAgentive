@@ -1,6 +1,8 @@
 """Exercise Work answer checks with scripted decisions, without a provider."""
 
+import asyncio
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -16,8 +18,16 @@ from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     ModelFinalResponse,
     PublishedResponse,
 )
-from work_management_ai.agents.orchestrator.work_review import WorkAnswerReview, WorkReview
-from work_management_ai.evaluation.tool_loop_harness import AllowContextAccess, make_harness
+from work_management_ai.agents.orchestrator.work_review import (
+    ReviewEditError,
+    WorkAnswerReview,
+    WorkReview,
+)
+from work_management_ai.evaluation.tool_loop_harness import (
+    AllowContextAccess,
+    InMemoryBudget,
+    make_harness,
+)
 from work_management_ai.model_gateway.answer_text import DSML_MARKER
 from work_management_ai.model_gateway.chat_completions_tools import ChatCompletionsToolGateway
 from work_management_ai.model_gateway.contracts import ModelUsage, ReasoningEffort
@@ -25,8 +35,10 @@ from work_management_ai.model_gateway.deepseek_counter import MODEL_1214
 from work_management_ai.model_gateway.errors import ModelInvalidOutputError, ModelTimeoutError
 from work_management_ai.model_gateway.tool_contracts import ToolItem
 from work_management_ai.runtime.contracts import AgentId, TextResponseBlock
+from work_management_ai.runtime.request_budget import RequestBudget
+from work_management_ai.runtime.run_budget import BudgetReceipt, UsageReservation
 from work_management_ai.runtime.session_history import HistoryLimits, RevalidatedContext
-from work_management_ai.runtime.tool_loop_contracts import RunScope, ToolLoopLimits
+from work_management_ai.runtime.tool_loop_contracts import RunLease, RunScope, ToolLoopLimits
 
 WORK = "work".ljust(48, "0")
 
@@ -37,14 +49,18 @@ def _check(issue: str, quote: str, replacement: str, call_id: str = WORK) -> dic
 
 def _harness(
     case: str,
-    draft: str,
+    draft: object,
     *reviews: object,
     version: str = REVIEW_PROMPT_VERSION,
     requests: int = 8,
 ):
     turn = CheckoutTurn(case)
     return make_harness(
-        responses=(*turn.responses()[:-1], {"final": draft}, *reviews),
+        responses=(
+            *turn.responses()[:-1],
+            {"final": draft} if isinstance(draft, str) else draft,
+            *reviews,
+        ),
         prompt_version=version,
         message=turn.message,
         backends=turn.backends,
@@ -242,10 +258,15 @@ def test_edits_use_original_offsets_and_reject_ambiguous_or_overlapping_quotes()
         return review.apply(WorkAnswerReview.model_validate({"corrections": edits})).blocks[0].text
 
     assert apply(_check("PATH", "A", "BC"), _check("CAUSE", "BC", "D")) == "BC D B"
-    with pytest.raises(ValueError, match="UNBOUND"):
+    with pytest.raises(ReviewEditError, match="UNBOUND") as missing:
+        apply(_check("STATUS", "private missing span", "D"))
+    assert missing.value.reason == "quote" and "private" not in str(missing.value)
+    with pytest.raises(ReviewEditError, match="UNBOUND") as ambiguous:
         apply(_check("STATUS", "B", "D"))
-    with pytest.raises(ValueError, match="OVERLAPPING"):
+    assert ambiguous.value.reason == "ambiguous_quote"
+    with pytest.raises(ReviewEditError, match="OVERLAPPING") as overlap:
         apply(_check("PATH", "BC", "D"), _check("CAUSE", "C", "A"))
+    assert overlap.value.reason == "overlap"
 
 
 def test_single_task_and_non_work_history_do_not_trigger_review() -> None:
@@ -283,4 +304,221 @@ async def test_direct_answer_uses_no_review(version: str) -> None:
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse) and result.output.stop_reason == "ANSWERED"
     assert len(gateway.step_requests) == 1
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["orchestrator-tool-loop.v21", "orchestrator-tool-loop.v24"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "corrected",
+        "twice",
+        "disabled",
+        "spent",
+        "revoked",
+        "unbound",
+        "no_budget",
+        "replay",
+        "expired",
+        "cancelled",
+    ],
+)
+async def test_missing_final_call_only_repairs_the_bound_review(
+    version: str, case: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="work_management_ai.agents.orchestrator.runner")
+    failure = ModelInvalidOutputError(
+        "private", reason="missing_final_call", usage=ModelUsage(35, 7)
+    )
+    draft: str | ModelInvalidOutputError = "Draft"
+    decisions: list[object] = [failure]
+    if case == "spent":
+        draft = ModelInvalidOutputError("empty", schema_issues=(("text", "empty_visible_answer"),))
+        decisions.insert(0, {"final": "Draft"})
+    if case == "twice":
+        decisions.append(failure)
+    if case in ("corrected", "unbound"):
+        edits = [_check("PATH", "Draft", "Checked", WORK if case == "corrected" else "other")]
+        decisions.append({"final": {"score_section": None, "corrections": edits}})
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", draft, *decisions, version=version, requests=4 if case == "no_budget" else 8
+    )
+    if case == "replay":
+
+        class ReplayBudget(InMemoryBudget):
+            async def reserve(
+                self, scope: RunScope, reservation: UsageReservation, *, lease: RunLease
+            ) -> BudgetReceipt:
+                receipt = await super().reserve(scope, reservation, lease=lease)
+                return receipt.model_copy(update={"replayed": reservation.kind == "INTERVAL"})
+
+        orch.budget = ReplayBudget(orch.limits)
+    if case == "disabled":
+        orch.limits = orch.limits.model_copy(update={"repair_per_response": 0})
+    if case in ("revoked", "expired", "cancelled"):
+        clock = asyncio.get_running_loop()
+
+        class Revoked(AllowContextAccess):
+            async def revalidate(
+                self, scope: RunScope, refs: tuple[Any, ...]
+            ) -> RevalidatedContext:
+                if len(gateway.step_requests) >= 4:
+                    if case == "expired":
+                        monkeypatch.setattr(clock, "time", lambda: 1e12)
+                        return await super().revalidate(scope, refs)
+                    if case == "cancelled":
+                        raise asyncio.CancelledError
+                    return RevalidatedContext(allowed=False, references=refs, fresh=True)
+                return await super().revalidate(scope, refs)
+
+        orch.access = Revoked()
+    if case == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+        assert len(gateway.step_requests) == 4
+        assert not any(r.kind == "turn.completed" for r in store.records)
+        return
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    reviews = [r for r in gateway.step_requests if r.model_policy == "work_answer_review"]
+    assert len(reviews) == (2 if case in ("corrected", "twice", "unbound") else 1)
+    assert all(not r.tools and r.response_schema is reviews[0].response_schema for r in reviews)
+    assert isinstance(orch.budget, InMemoryBudget)
+    charges = [r for r in orch.budget.reservations if r.kind == "MODEL"]
+    assert sum(r.repair_of is not None for r in charges) == len(reviews) - 1
+    if len(reviews) == 2:
+        assert charges[-1].repair_of == charges[-2].operation_id
+        assert charges[-1].operation_id != charges[-2].operation_id
+        assert reviews[1].items[:-1] == reviews[0].items
+        assert "private" not in str(reviews[1].items[-1].content)
+    if case == "corrected":
+        assert result.output.blocks == (TextResponseBlock(text="Checked"),)
+    else:
+        assert result.output.blocks[0].kind == "safe_error"
+        assert not any(r.kind == "turn.completed" for r in store.records)
+    if case == "unbound":
+        assert (
+            f"Work review rejected run_id={scope.orchestration_run_id} reason=source" in caplog.text
+        )
+        assert "Draft" not in caplog.text and "private" not in caplog.text
+    usage = (await orch.budget.remaining(scope)).usage
+    assert usage.root_model_requests == len(gateway.step_requests)
+    assert usage.total_tool_calls == 2 and usage.handoffs == 1
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("measured", [False, True])
+async def test_second_empty_synthesis_stops_without_a_review(measured: bool) -> None:
+    empty = ModelInvalidOutputError(
+        "private", schema_issues=(("text", "empty_visible_answer"),), usage=ModelUsage(1000, 8000)
+    )
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", empty, empty, version="orchestrator-tool-loop.v24", requests=4
+    )
+    if measured:
+        orch.request_budget = RequestBudget(orch.model_ref, 32000, 4000, 2000, lambda _: 1000)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+    assert not any(r.kind == "turn.completed" for r in store.records)
+    assert len(gateway.step_requests) == 4
+    for req in gateway.step_requests[-2:]:
+        assert not req.tools and req.model_policy != "work_answer_review"
+        assert any(item.kind == "tool_result" for item in req.items)
+    assert isinstance(orch.budget, InMemoryBudget)
+    assert sum(u.output_tokens for u in orch.budget.model_usage.values()) >= 16000
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["orchestrator-tool-loop.v21", "orchestrator-tool-loop.v24"])
+@pytest.mark.parametrize(
+    "case", ["quote", "ambiguous_quote", "overlap", "source", "twice", "unchanged"]
+)
+async def test_review_span_repair_is_atomic_and_bound_to_original_sources(
+    version: str, case: str
+) -> None:
+    draft = "A BC B"
+    edits = [_check("STATUS", "A", "private replacement")]
+    if case == "overlap":
+        edits.append(_check("PATH", "A BC", "D"))
+    elif case == "ambiguous_quote":
+        edits.append(_check("PATH", "B", "D"))
+    else:
+        edits.append(_check("PATH", "private missing span", "D"))
+    if case == "source":
+        edits.append(_check("PATH", "BC", "D", "unknown"))
+    rejected = {"final": {"score_section": None, "corrections": edits}}
+    fixed = {"final": {"score_section": None, "corrections": [_check("PATH", "BC", "D")]}}
+    decisions = [rejected]
+    if case == "twice":
+        decisions.append(rejected)
+    elif case == "unchanged":
+        decisions.append({"final": {"score_section": None, "corrections": []}})
+    elif case != "source":
+        decisions.append(fixed)
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", draft, *decisions, version=version
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    reviews = [req for req in gateway.step_requests if req.model_policy == "work_answer_review"]
+    assert len(reviews) == len(decisions)
+    if len(reviews) == 2:
+        original, retry = reviews
+        assert (
+            retry.items[:-1] == original.items and retry.response_schema is original.response_schema
+        )
+        assert not retry.tools and not retry.parallel_tool_calls
+        assert retry.items[-1].role == "developer" and "private" not in str(retry.items)
+        assert isinstance(orch.budget, InMemoryBudget)
+        charges = [r for r in orch.budget.reservations if r.kind == "MODEL"]
+        assert charges[-1].repair_of == charges[-2].operation_id
+    if case in ("quote", "ambiguous_quote", "overlap"):
+        assert result.output.blocks == (TextResponseBlock(text="A D B"),)
+        assert sum(r.kind == "turn.completed" for r in store.records) == 1
+    else:
+        assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+        assert not any(r.kind == "turn.completed" for r in store.records)
+    usage = (await orch.budget.remaining(scope)).usage
+    assert usage.total_tool_calls == 2 and usage.handoffs == 1
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [True, False])
+async def test_late_rejected_tool_does_not_instruct_synthesis_to_call_it_again(empty: bool) -> None:
+    invalid = {
+        "tool_call": {
+            "name": "delegate_agent",
+            "call_id": "rejected-argument-call",
+            "arguments": {"invalid": "private-argument"},
+        }
+    }
+    decisions: tuple[object, ...] = (
+        (ModelInvalidOutputError("empty", schema_issues=(("text", "empty_visible_answer"),)),)
+        if empty
+        else ({"final": "Draft"}, {"final": {"score_section": None, "corrections": []}})
+    )
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", invalid, *decisions, version="orchestrator-tool-loop.v21", requests=5
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    rejected, repair = gateway.step_requests[2:4]
+    assert rejected.tools and not repair.tools
+    assert "rejected-argument-call" not in str(repair.items)
+    assert "private-argument" not in str(repair.items)
+    assert "correct the calls" not in str(repair.items[0].content)
+    assert any(i.call_id == WORK and i.kind == "tool_result" for i in repair.items)
+    assert repair.model_policy is None
+    if empty:
+        assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+        assert all(r.kind != "turn.completed" for r in store.records)
+    else:
+        assert result.output.stop_reason == "ANSWERED"
+        assert gateway.step_requests[-1].model_policy == "work_answer_review"
+    assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 2
     gateway.assert_complete()

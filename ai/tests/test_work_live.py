@@ -2905,7 +2905,19 @@ async def test_downstream_followup_after_checkout_review(case: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["timeout", "bad_final", "both", "reordered", "revoked"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "timeout",
+        "bad_final",
+        "both",
+        "reordered",
+        "revoked",
+        "tight",
+        "too_large",
+        "malformed_and_empty",
+    ],
+)
 async def test_checkout_priority_in_same_conversation(case: str) -> None:
     """Script model choices, exercising actual history, Work, projection and review."""
     from datetime import UTC, datetime
@@ -2925,6 +2937,8 @@ async def test_checkout_priority_in_same_conversation(case: str) -> None:
     if case == "reordered":
         first, second = second, first
     prior_text = f"Ưu tiên xử lý ở Sao Mai Checkout\n1. {first}\n2. {second}"
+    if case in ("tight", "too_large"):
+        prior_text += " a" * (7600 if case == "tight" else 10500)
     question = "Nếu ưu tiên số 1 trễ thêm 5 ngày, việc nào có thể bị ảnh hưởng? Kiểm tra lại."
     scope = RunScope(
         organization_id=actor.organization_id,
@@ -2946,7 +2960,10 @@ async def test_checkout_priority_in_same_conversation(case: str) -> None:
         turn.allowed.append(project)
     target = next(t for t in turn.records.tasks if t.fields["title"] == first)
     timeout = case in ("timeout", "both")
-    work_model = graph_gateway(project.resource_id, target.resource_id, first, timeout=timeout)
+    malformed = case == "malformed_and_empty"
+    work_model = graph_gateway(
+        project.resource_id, target.resource_id, first, timeout=timeout, malformed=malformed
+    )
     turn.gateway = work_model
     delegation = turn.responses()[1]
     delegation["tool_call"]["arguments"].update(
@@ -2971,7 +2988,7 @@ async def test_checkout_priority_in_same_conversation(case: str) -> None:
         "Chưa đủ dữ liệu để kết luận độ trễ của từng việc."
     )
     responses: list[object] = [delegation]
-    if case in ("both", "bad_final"):
+    if case in ("both", "bad_final", "malformed_and_empty"):
         responses.append(
             ModelInvalidOutputError("private", schema_issues=(("text", "empty_visible_answer"),))
         )
@@ -3000,6 +3017,8 @@ async def test_checkout_priority_in_same_conversation(case: str) -> None:
         backends=turn.backends,
         use_packaged_manifest=True,
     )
+    if case in ("tight", "too_large"):
+        orch.history_limits = orch.history_limits.model_copy(update={"max_bytes": 24000})
     earlier = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
     request = await store.put_payload(
         earlier,
@@ -3033,9 +3052,17 @@ async def test_checkout_priority_in_same_conversation(case: str) -> None:
     if case == "revoked":
         assert not work_model.step_requests and first not in str(result.output.blocks)
         return
+    if case in ("tight", "too_large"):
+        synthesis = model.step_requests[1]
+        previous = [item.content for item in synthesis.items if item.role == "assistant"]
+        if case == "tight":
+            assert any(prior_text in str(v) for v in previous)
+            assert "dependency_table" in str(synthesis.items)
+        else:
+            assert not previous
     child = turn.children[0]
     assert child["stop"] == (
-        "WORK_VERIFIED_EVIDENCE_ONLY" if timeout else "WORK_INVESTIGATION_VERIFIED"
+        "WORK_VERIFIED_EVIDENCE_ONLY" if timeout or malformed else "WORK_INVESTIGATION_VERIFIED"
     )
     assert child["scope_ok"] and child["tools"] == [
         "work.search_tasks",

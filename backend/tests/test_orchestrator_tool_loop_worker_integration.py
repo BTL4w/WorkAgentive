@@ -89,6 +89,19 @@ async def seed_manager(
     )
 
 
+async def make_job_due(engine: AsyncEngine, organization_id: UUID, job_id: UUID) -> None:
+    # These fixtures exercise a ready job. A wall clock adjustment between
+    # submission and claim must not turn it into a future scheduled job.
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE assistant_jobs SET available_at=clock_timestamp()-interval '1 minute' "
+                "WHERE organization_id=:org AND id=:job AND status='QUEUED' AND attempt_count=0"
+            ),
+            {"org": organization_id, "job": job_id},
+        )
+
+
 @pytest.mark.parametrize("work_release", [False, True])
 async def test_candidate_worker_loads_completed_turns_and_executes_parallel_reads(
     work_release: bool,
@@ -151,6 +164,8 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                 actor=actor, locale="en", title=title, request_id=title, idempotency_key=title
             )
             conversations.append(conversation.conversation.id)
+
+        measured_runs: list[UUID] = []
 
         async def run_turn(
             conversation_id: UUID,
@@ -226,7 +241,10 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
                 handler=execution.execute,
                 organization_scopes={organization_id},
             )
+            await make_job_due(engine, organization_id, submitted.job.id)
             assert await worker.run_once(worker_id="history-test", organization_id=organization_id)
+            if usage is not None:
+                measured_runs.append(submitted.run.id)
             snapshot = await service.get_conversation(actor=actor, conversation_id=conversation_id)
             assert snapshot.turns[-1].status.value == "COMPLETED"
             gateway.assert_complete()
@@ -280,6 +298,21 @@ async def test_candidate_worker_loads_completed_turns_and_executes_parallel_read
             ("assistant", "Start with the current draft."),
             ("user", "Give me an example."),
         ]
+        # The clock can step backwards between turns. The later user message
+        # must still win over an older turn's measured invocation.
+        if work_release:
+            first_run, second_run = measured_runs
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE orchestration_usage SET started_at = "
+                        "(SELECT max(started_at) FROM orchestration_usage "
+                        "WHERE orchestration_run_id = :first AND kind = 'MODEL') "
+                        "- interval '1 second' "
+                        "WHERE orchestration_run_id = :second AND kind = 'MODEL'"
+                    ),
+                    {"first": first_run, "second": second_run},
+                )
         snapshot = await service.get_conversation(
             actor=actor, conversation_id=conversation, include_context_usage=True
         )
@@ -432,7 +465,7 @@ async def _interrupt_work(
         assert (
             await conn.scalar(
                 text(
-                    "UPDATE assistant_jobs SET lease_until=clock_timestamp()-interval '1 second' "
+                    "UPDATE assistant_jobs SET lease_until=clock_timestamp()-interval '1 minute' "
                     "WHERE id=:job AND organization_id=:org AND locked_by='lost-worker' "
                     "AND status='RUNNING' RETURNING attempt_count"
                 ),
@@ -443,7 +476,7 @@ async def _interrupt_work(
         await conn.execute(
             text(
                 "UPDATE orchestration_runtime_states "
-                "SET lease_until=clock_timestamp()-interval '1 second' "
+                "SET lease_until=clock_timestamp()-interval '1 minute' "
                 "WHERE orchestration_run_id=:run AND organization_id=:org"
             ),
             params,
@@ -473,12 +506,27 @@ async def test_work_release_recovery_across_rollback(
     )
 
 
+async def test_worker_settles_review_repair_without_repeating_work(
+    monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None]
+) -> None:
+    await _run_work_result(
+        False,
+        monkeypatch,
+        record_property,
+        profile="score",
+        investigation=True,
+        trial=True,
+        repair_review=True,
+    )
+
+
 async def _run_work_result(
     overflow: bool,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
     *,
     restart: RecoveryCase | None = None,
+    repair_review: bool = False,
     profile: Literal["historical", "grounded", "concise", "review", "focused", "score"]
     | None = None,
     investigation: bool = False,
@@ -633,6 +681,23 @@ async def _run_work_result(
                         ]
                     }
                 },
+            )
+        if repair_review:
+            responses = (
+                *responses[:-1],
+                {
+                    "final": {
+                        "corrections": [
+                            {
+                                "issue": "COVERAGE",
+                                "call_id": "work",
+                                "quote": "Nonexistent span",
+                                "replacement": "Rejected edit",
+                            }
+                        ]
+                    }
+                },
+                responses[-1],
             )
         gateway = MockModelGateway(fixtures={}, tool_sequence_fixtures={key: responses})
         registry, _ = build_agent_registry(work_skill_candidate=trial)
@@ -797,6 +862,7 @@ async def _run_work_result(
         )
         params = {"run": submitted.run.id}
         child_id = None
+        await make_job_due(engine, organization_id, submitted.job.id)
         if restart:
             child_id = await _interrupt_work(worker, engine, submitted.job, monkeypatch)
             assert len(dispatches) == len(gateway.step_requests) == 1
@@ -864,7 +930,8 @@ async def _run_work_result(
             usage = (
                 await connection.execute(
                     text(
-                        "SELECT kind,closed FROM orchestration_usage "
+                        "SELECT kind,closed,operation_id,attempt_parent,attempt_kind "
+                        "FROM orchestration_usage "
                         "WHERE orchestration_run_id=:run AND kind!='POOL'"
                     ),
                     params,
@@ -976,7 +1043,20 @@ async def _run_work_result(
                 str(ref.reference_id) in gateway.step_requests[-1].model_dump_json()
                 for ref in allowed
             )
-        assert len(gateway.step_requests) == (3 if reviewed else 2)
+        if repair_review:
+            assert len(gateway.step_requests) == 4
+            original, repair = gateway.step_requests[-2:]
+            assert original.model_policy == repair.model_policy == "work_answer_review"
+            assert repair.items[:-1] == original.items and not repair.tools
+            (attempt,) = [entry for entry in usage if entry.attempt_kind is not None]
+            assert attempt.attempt_kind == "REPAIR"
+            assert attempt.attempt_parent in {
+                entry.operation_id
+                for entry in usage
+                if entry.kind == "MODEL" and not entry.attempt_kind
+            }
+        else:
+            assert len(gateway.step_requests) == (3 if reviewed else 2)
         gateway.assert_complete()
     finally:
         await engine.dispose()

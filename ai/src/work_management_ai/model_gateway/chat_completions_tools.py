@@ -744,7 +744,7 @@ class ChatCompletionsToolGateway:
             )
             self._log_failure("output_limit", usage)
             raise ModelInvalidOutputError(
-                "model output reached the output token limit", usage=usage
+                "model output reached the output token limit", usage=usage, reason="output_limit"
             ) from None
         except ValidationError:
             self._log_failure("sdk_validation")
@@ -869,6 +869,7 @@ class ChatCompletionsToolGateway:
                 reason = "empty_visible_answer"
                 raise ModelInvalidOutputError(
                     "No visible answer",
+                    reason="empty_visible_answer",
                     usage=usage,
                     schema_issues=(("text", "empty_visible_answer"),),
                 )
@@ -912,6 +913,16 @@ class ChatCompletionsToolGateway:
             invalid = ModelInvalidOutputError(
                 "model output failed schema validation", usage=usage, schema_issues=issues
             )
+            if reason in (
+                "missing_final_call",
+                "malformed_tool_call",
+                "output_limit",
+                "content_filter",
+                "refusal",
+                "unexpected_finish",
+                "finish_mismatch",
+            ):
+                invalid.reason = reason
             if reason == "content_shape":
                 invalid.content_error = "content_shape"
             elif reason == "tool_markup":

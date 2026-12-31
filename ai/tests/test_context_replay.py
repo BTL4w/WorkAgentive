@@ -1,5 +1,6 @@
 """Offline fixture boundaries. The stub counter checks policy, not tokenizer accuracy."""
 
+import json
 from copy import deepcopy
 from typing import Any, cast
 
@@ -170,3 +171,40 @@ def test_non_monotonic_fit_prefers_more_verified_rows() -> None:
     report, _ = replay("board24", policy)
     assert 0 < sum(report.omitted_work_rows.values()) <= 4
     assert report.fit_checks <= 17 and report.dispatch and report.dispatch.fits
+
+
+@pytest.mark.parametrize("budget", [30000, 24000])
+def test_path_counts_survive_table_encoding_when_they_fit(budget: int) -> None:
+    from work_management_ai.agents.orchestrator.work_review import WorkReview
+
+    full: list[ToolModelRequest[ModelFinalResponse]] = []
+    report, request = replay(
+        "board24",
+        history_bytes=budget,
+        prompt_version="orchestrator-tool-loop.v24",
+        capture_full=full,
+    )
+    assert not report.omitted_work_rows
+    assert model_history_bytes(request.items[1:]) <= budget
+    work = cast(dict[str, Any], request.items[-3].content)
+    source = cast(dict[str, Any], full[0].items[-3].content)
+    assert_checkout_tables(work, source)
+    coverage = work["work_coverage"]
+    if budget == 24000:
+        assert "verified_paths_before_reduction" not in coverage
+        return
+    original = source["work_coverage"]["visible_project_paths"]
+    assert coverage["verified_joins_before_reduction"] == original["joins"]
+    paths = coverage["verified_paths_before_reduction"]["root_paths"]
+    assert paths == original["root_paths"]
+    acceptance = next(p for p in paths if p["target"] == "Nghiệm thu thanh toán QR")
+    callback = "Tích hợp callback thanh toán"
+    assert acceptance["paths_via_ancestor"][callback] == 2 and acceptance["total"] == 3
+    assert callback not in acceptance["on_every_root_path"]
+    review = WorkReview.prepare(ModelFinalResponse.from_markdown("Draft"), request.items)
+    assert review is not None
+    payload = json.loads(str(review.items("Question", focused=True, inline_dates=True)[1].content))
+    call_id = request.items[-3].call_id
+    reviewed = payload["observations"][call_id]["work_coverage"]
+    assert reviewed["verified_paths_before_reduction"]["root_paths"] == paths
+    assert call_id in payload["allowed_correction_call_ids"]
