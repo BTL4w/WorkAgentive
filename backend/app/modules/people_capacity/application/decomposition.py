@@ -172,7 +172,8 @@ async def source_for_split(
         )
     )
     # At most one owner per part. Even ideal packing cannot exceed this bound.
-    if sum(free[: request.count or 6]) < remaining:
+    # Joint simulation releases all selected parents before checking capacity.
+    if request.max_tasks == 1 and sum(free[: request.count or 6]) < remaining:
         return "INSUFFICIENT_CAPACITY"
     facts = SplitFacts(
         task=task.title,

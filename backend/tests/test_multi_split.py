@@ -3,6 +3,8 @@
 from dataclasses import replace
 from uuid import UUID
 
+import pytest
+
 from app.modules.people_capacity.application.decomposition import Source, simulate_split
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import TaskRequirements, TransferSnapshot
@@ -85,3 +87,31 @@ def test_single_task_baseline_cannot_clear_sixteen_hours() -> None:
     for source, draft in zip(sources, drafts, strict=True):
         result = simulate_split(data, source, SplitRequest(mode="IF_NEEDED"), draft, False)
         assert result.blocker == "SOURCE_STILL_OVER_CAPACITY"
+
+
+@pytest.mark.asyncio
+async def test_candidate_selection_filters_skills_and_ambiguous_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.modules.people_capacity.application import multi_split
+
+    data, sources, _ = fixture()
+    lookup = AsyncMock(side_effect=sources)
+    monkeypatch.setattr(multi_split, "source_for_split", lookup)
+    req = SplitRequest(mode="IF_NEEDED", max_tasks=3)
+    async with AsyncSession() as db:
+        selection = await multi_split.select_sources(db, UUID(int=5), data, req)
+        assert isinstance(selection, multi_split.Selection)
+        assert selection.sources == sources and not selection.limited
+        assert [call.args[3] for call in lookup.await_args_list] == ["Audit", "Test"]
+        w = data.workload
+        duplicate = replace(w.tasks[1], title="AUDIT")
+        changed = replace(data, workload=replace(w, tasks=(w.tasks[0], duplicate, w.tasks[2])))
+        assert (
+            await multi_split.select_sources(db, UUID(int=5), changed, req)
+            == "NO_ELIGIBLE_SPLIT_TASK"
+        )

@@ -10,6 +10,7 @@ from work_management_ai.runtime.contracts import JsonValue
 
 type Hours = Annotated[StrictInt, Field(ge=1, le=10000)]
 type Title = Annotated[str, Field(min_length=1, max_length=200)]
+type TaskLimit = Annotated[StrictInt, Field(ge=1, le=3)]
 type Count = Annotated[StrictInt, Field(ge=2, le=6)]
 
 
@@ -22,11 +23,14 @@ class SplitRequest(_Frozen):
     target_week: StrictInt | None = Field(
         default=None, ge=1, le=2147483647, exclude_if=lambda v: v is None
     )
+    max_tasks: TaskLimit = Field(default=1, exclude_if=lambda v: v == 1)
     redistribute: bool = Field(default=False, strict=True)
     count: Count | None = None
 
     @model_validator(mode="after")
     def comparison_only(self) -> "SplitRequest":
+        if self.max_tasks > 1 and self.mode != "IF_NEEDED":
+            raise ValueError("MULTI_SPLIT_REQUIRES_FALLBACK")
         if self.target_week is not None and self.mode != "COMPARE":
             raise ValueError("UNEXPECTED_DESTINATION")
         return self
@@ -129,6 +133,7 @@ class SplitPlan(_Frozen):
         Breakdown(parts=o.parts)
         if (
             self.request.mode == "COMPARE"
+            or self.request.max_tasks != 1
             or not (len(o.parts) == len(o.owners) == len(self.owner_ids))
             or sum(p.hours for p in o.parts) != o.remaining
             or o.remaining > o.total
