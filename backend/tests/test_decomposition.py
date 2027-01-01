@@ -32,3 +32,40 @@ def test_whole_task_baseline() -> None:
     scope = ReassignmentScope(week=1, team_balance=TeamBalance())
     assert not compare_team(constrained(), scope).options
     assert compare_team(sample(), scope).options[0].overload_after == 0
+
+
+def test_conserve_confirmed_remainder_and_requirements() -> None:
+    from datetime import date
+
+    from app.modules.people_capacity.application.decomposition import validate_parts
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    facts = SplitFacts(
+        task="Load",
+        description="Import",
+        criteria=(),
+        skills=("sql",),
+        due=date(2030, 1, 11),
+        total=14,
+        remaining=8,
+        started=True,
+        free_hours=(4, 4),
+    )
+    request = SplitRequest(mode="EXPLICIT", count=2)
+    first = Part(title="Extract", deliverable="Rows", skills=("sql",), hours=4, depends_on=())
+    second = first.model_copy(update={"title": "Check"})
+
+    def validate(**updates: object) -> str | None:
+        return validate_parts(
+            facts, request, Breakdown(parts=(first, second.model_copy(update=updates)))
+        )
+
+    assert validate() is None
+    assert validate(hours=10) == "EFFORT_MISMATCH"
+    assert validate(skills=("java",)) == "SKILL_REQUIREMENTS_CHANGED"
+    assert validate(title="Load") == "DUPLICATE_TASK_TITLE"
