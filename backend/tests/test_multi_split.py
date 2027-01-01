@@ -131,3 +131,47 @@ def test_joint_capacity_and_shared_recipient() -> None:
     a, b, c = data.team
     shared = replace(data, team=(a, replace(b, skills=a.skills), replace(c, skills=())))
     assert allocate(shared, pairs, req) == (None, False)
+
+
+def test_rank_subsets_and_reject_out_of_scope_or_invalid_drafts() -> None:
+    from app.modules.people_capacity.application.multi_split import Selection, simulate_batch
+    from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice
+
+    data, sources, drafts = fixture()
+    choice = BatchChoice(
+        choices=tuple(
+            TaskChoice(task=s.facts.task, breakdown=d, clarification=None)
+            for s, d in zip(sources, drafts, strict=True)
+        )
+    )
+    req = SplitRequest(mode="IF_NEEDED", max_tasks=3)
+    selection = Selection(sources, True)
+    result = simulate_batch(data, selection, req, choice)
+    assert result.bundle and len(result.bundle.tasks) == 2 and result.bundle.search_limited
+    assert not result.review and "review" not in result.observation()
+    assert (
+        simulate_batch(data, selection, req, BatchChoice(choices=choice.choices[::-1])).blocker
+        == "INVALID_SPLIT_SCOPE"
+    )
+    w = data.workload
+    smaller = replace(
+        data, workload=replace(w, tasks=(*w.tasks[:2], replace(w.tasks[2], effort=22)))
+    )
+    best = simulate_batch(smaller, selection, req, choice)
+    assert best.bundle and len(best.bundle.tasks) == 1 and best.bundle.overload_after == 0
+    for changes, reason in [
+        ({"hours": 1}, "EFFORT_MISMATCH"),
+        ({"skills": ("other",)}, "SKILL_REQUIREMENTS_CHANGED"),
+        ({"title": "Deploy"}, "DUPLICATE_TASK_TITLE"),
+    ]:
+        a, b = drafts[0].parts
+        invalid = Breakdown(parts=(a.model_copy(update=changes), b))
+        altered = BatchChoice(
+            choices=(choice.choices[0].model_copy(update={"breakdown": invalid}), choice.choices[1])
+        )
+        valid = simulate_batch(smaller, selection, req, altered)
+        assert (
+            valid.bundle
+            and valid.bundle.blockers == (reason,)
+            and valid.bundle.tasks[0].task == "Test"
+        )

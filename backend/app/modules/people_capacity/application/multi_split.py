@@ -3,6 +3,7 @@
 import hashlib
 from collections import Counter
 from dataclasses import dataclass
+from itertools import combinations
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,9 +16,11 @@ from app.modules.people_capacity.application.decomposition import (
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
 from app.modules.people_capacity.domain.workload_simulation import SimulationTask, allocations
 from work_management_ai.agents.planning.decomposition import (
+    BatchChoice,
     Breakdown,
     SplitAllocation,
     SplitBundle,
+    SplitComparison,
     SplitLoad,
     SplitRequest,
 )
@@ -182,3 +185,64 @@ def allocate(
         overload_after=before - sum(rows[i].overload_hours or 0 for i in touched),
         search_limited=limited,
     ), limited
+
+
+def simulate_batch(
+    data: TransferSnapshot, selection: Selection, request: SplitRequest, choice: BatchChoice
+) -> SplitComparison:
+    week = data.workload.weeks[0].number
+    if (
+        request.mode != "IF_NEEDED"
+        or len(selection.sources) > request.max_tasks
+        or tuple(c.task for c in choice.choices) != tuple(s.facts.task for s in selection.sources)
+    ):
+        return SplitComparison(week=week, blocker="INVALID_SPLIT_SCOPE")
+    drafts: list[Draft] = []
+    blockers: list[str] = []
+    questions: list[str] = []
+    existing = {t.title.casefold() for t in data.workload.tasks}
+    for source, c in zip(selection.sources, choice.choices, strict=True):
+        if not c.breakdown:
+            questions.append(f"{c.task} — {c.clarification}")
+            blockers.append("NEEDS_CLARIFICATION")
+            continue
+        reason = validate_parts(source.facts, request, c.breakdown)
+        if any(p.title.casefold() in existing for p in c.breakdown.parts):
+            reason = "DUPLICATE_TASK_TITLE"
+        if reason:
+            blockers.append(reason)
+            continue
+        drafts.append((source, c.breakdown))
+    limited = selection.limited
+    ranked: list[tuple[tuple[int, int, int, int, int, float], SplitBundle]] = []
+    for size in range(1, len(drafts) + 1):
+        for group in combinations(drafts, size):
+            titles = [p.title.casefold() for _, draft in group for p in draft.parts]
+            if len(set(titles)) != len(titles):
+                blockers.append("DUPLICATE_TASK_TITLE")
+                continue
+            bundle, pruned = allocate(data, group, request)
+            limited |= pruned
+            if not bundle:
+                continue
+            score = (
+                bundle.overload_after,
+                sum(s.facts.started for s, _ in group),
+                size,
+                sum(t.external_links for t in bundle.tasks),
+                sum(r.after == r.capacity and r.before < r.capacity for r in bundle.loads),
+                sum((r.after**2 - r.before**2) / max(1, r.capacity) for r in bundle.loads),
+            )
+            ranked.append((score, bundle))
+    question = "\n".join(questions) or None
+    if not ranked:
+        reason = "SEARCH_LIMITED" if limited else next(iter(blockers), "INSUFFICIENT_CAPACITY")
+        return SplitComparison(week=week, blocker=reason, clarification=question)
+    best = min(ranked, key=lambda item: item[0])[1]
+    return SplitComparison(
+        week=week,
+        clarification=question,
+        bundle=best.model_copy(
+            update={"search_limited": limited, "blockers": tuple(dict.fromkeys(blockers))}
+        ),
+    )
