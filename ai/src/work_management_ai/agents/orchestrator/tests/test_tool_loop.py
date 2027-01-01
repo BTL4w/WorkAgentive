@@ -4542,6 +4542,9 @@ def test_workload_synthesis_requires_a_result() -> None:
     assert not workload_ready(
         {"applied": False, "transfer": {"decomposition": True, "blocker": "STALE_TASK_CONTEXT"}}
     )
+    assert workload_ready(
+        {"applied": False, "transfer": {"decomposition": True, "bundle": {"overload_after": 0}}}
+    )
     for hours in (0, 2):
         assert workload_ready(
             {

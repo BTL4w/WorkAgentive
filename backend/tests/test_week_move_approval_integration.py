@@ -59,6 +59,7 @@ def team_scope(policy: str, **params: object) -> ReassignmentScope:
     + [
         ("split_" + case, True)
         for case in (
+            "batch",
             "started",
             "approve",
             "reject",
@@ -268,6 +269,82 @@ async def test_chat_task_decision(
                 await db.execute(
                     text("UPDATE tasks SET description='Extract and validate' WHERE id=:t"), params
                 )
+            if case == "batch":
+                from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice
+
+                async with engine.begin() as db:
+                    for sql in (
+                        "UPDATE capacity_entries SET hours=8 WHERE membership_id=:recipient",
+                        """INSERT INTO person_skills(id,organization_id,membership_id,
+                        skill_id,level,verified_by_membership_id,verified_at)
+                        SELECT gen_random_uuid(),:org,:m,id,3,:m,now() FROM skills
+                        WHERE organization_id=:org""",
+                        """INSERT INTO tasks(id,organization_id,project_id,project_week_id,
+                        title,assignee_membership_id,estimated_effort_hours,status,
+                        created_by_membership_id,updated_by_membership_id,due_date,
+                        description,required_skill_labels)
+                        SELECT :second,:org,:p,:a,'Audit',:m,6,'TO_DO',:m,:m,due_date,
+                        description,required_skill_labels FROM tasks WHERE id=:t""",
+                    ):
+                        await db.execute(text(sql), params)
+                scope = team_scope("ONLY_IF_NEEDED", max_tasks=2, count=2)
+                batch = await svc.split(ref, scope)
+                assert isinstance(batch, PreparedSplit) and len(batch.candidates) == 2
+                proposal = SplitAttempt(
+                    fingerprint=batch.fingerprint,
+                    choice=BatchChoice(
+                        choices=tuple(
+                            TaskChoice(
+                                task=f.task,
+                                clarification=None,
+                                breakdown=Breakdown(
+                                    parts=tuple(
+                                        Part(
+                                            title=f"{f.task} {h}",
+                                            deliverable="Report",
+                                            hours=h,
+                                            skills=f.skills,
+                                            depends_on=(),
+                                        )
+                                        for h in (2, 4)
+                                    )
+                                ),
+                            )
+                            for f in batch.candidates
+                        )
+                    ),
+                )
+                result = await svc.split(ref, scope, proposal)
+                assert isinstance(result, SplitComparison) and result.bundle and not result.review
+                assert sorted((r.before, r.after) for r in result.bundle.loads) == [(0, 8), (12, 4)]
+                assert (
+                    await svc.split(
+                        ref, scope, SplitAttempt.model_validate_json(proposal.model_dump_json())
+                    )
+                    == result
+                )
+                assert (
+                    await ReassignmentService(
+                        foreign, SimulationRepository(create_session_factory(engine))
+                    ).split(ref, scope, proposal)
+                    is None
+                )
+                async with engine.begin() as db:
+                    assert (
+                        await db.scalar(
+                            text("SELECT count(*) FROM tasks WHERE project_id=:p"), params
+                        )
+                        == 2
+                    )
+                    await db.execute(
+                        text("UPDATE tasks SET description='Changed' WHERE id=:second"), params
+                    )
+                stale_batch = await svc.split(ref, scope, proposal)
+                assert (
+                    isinstance(stale_batch, SplitComparison)
+                    and stale_batch.blocker == "STALE_TASK_CONTEXT"
+                )
+                return
             if case == "started":
                 progress = {**params, "draft": uuid4(), "update": uuid4(), "obs": uuid4()}
                 async with engine.begin() as db:

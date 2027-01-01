@@ -1176,3 +1176,104 @@ def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
             else "IF_NEEDED"
         )
         assert scope.split.mode == expected
+
+
+@pytest.mark.asyncio
+async def test_multiple_tasks_share_one_planning_call() -> None:
+    from datetime import date
+
+    from work_management_ai.agents.assignment.reassignment import ReassignmentScope
+    from work_management_ai.agents.planning.decomposition import (
+        BatchChoice,
+        PreparedSplit,
+        SplitAttempt,
+        SplitComparison,
+        SplitFacts,
+    )
+
+    actor = _actor()
+    ref = _ref(actor, "PROJECT", uuid4(), 3)
+    names = ("Audit", "Test", "Inspect")
+
+    class App:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            return "Balance the team. Split several tasks if needed."
+
+        async def compare(self, project: ContextReference, scope: ReassignmentScope) -> None:
+            raise AssertionError
+
+        async def split(
+            self,
+            project: ContextReference,
+            scope: ReassignmentScope,
+            attempt: SplitAttempt | None = None,
+        ) -> PreparedSplit | SplitComparison:
+            assert scope.split and scope.split.max_tasks == 3 and not scope.request_review
+            if not attempt:
+                return PreparedSplit(
+                    candidates=tuple(
+                        SplitFacts(
+                            task=name,
+                            description="Two reports",
+                            criteria=(),
+                            skills=("sql",),
+                            due=date(2030, 1, 12),
+                            total=8,
+                            remaining=8,
+                            started=False,
+                            free_hours=(4, 4),
+                        )
+                        for name in names
+                    ),
+                    fingerprint="b" * 64,
+                )
+            assert isinstance(attempt.choice, BatchChoice)
+            assert tuple(c.task for c in attempt.choice.choices) == names
+            return SplitComparison(week=1, blocker="INSUFFICIENT_CAPACITY")
+
+    app = App()
+    gateway = MockModelGateway(
+        fixtures={
+            "assignment_agent.vi.goal_intake": {
+                "operation": "ANALYZE_WORKLOAD",
+                "reassignment": {
+                    "week": 1,
+                    "goal": "BALANCE_TEAM",
+                    "split_policy": "ONLY_IF_NEEDED",
+                    "max_tasks": 3,
+                },
+            },
+            "planning_agent.vi.decompose_batch": {
+                "choices": [
+                    {
+                        "task": name,
+                        "clarification": None,
+                        "breakdown": {
+                            "parts": [
+                                {
+                                    "title": f"{name} {i}",
+                                    "deliverable": "Report",
+                                    "hours": 4,
+                                    "skills": ["sql"],
+                                    "depends_on": [],
+                                }
+                                for i in range(2)
+                            ]
+                        },
+                    }
+                    for name in names
+                ]
+            },
+        }
+    )
+    harness = AssignmentAgentHarness(
+        model_gateway=gateway,
+        tool_executor=RecordingToolExecutor({}),
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+        transfers=app,
+        source_turns=app,
+    )
+    result = await harness.run(_goal(actor, "Balance", ref))
+    assert result.status == AgentRunStatus.COMPLETED
+    assert result.model_attempts_used == result.tool_calls_used == 2 and not result.proposed_actions

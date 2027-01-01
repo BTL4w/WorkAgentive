@@ -478,6 +478,15 @@ def parse_comparison(
                 raise ValueError("COMPARISON_SCOPE_MISMATCH")
         else:
             split = SplitComparison.model_validate(value)
+        if split.bundle and (
+            scope.split.mode != "IF_NEEDED"
+            or scope.split.max_tasks < 2
+            or len(split.bundle.tasks) > scope.split.max_tasks
+            or any(
+                scope.split.count and len(t.parts) != scope.split.count for t in split.bundle.tasks
+            )
+        ):
+            raise ValueError("COMPARISON_SCOPE_MISMATCH")
         if split.week != scope.week or (
             split.review and (not scope.request_review or split.review.request != scope.split)
         ):

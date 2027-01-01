@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
-from work_management_ai.agents.planning.decomposition import Count, SplitRequest
+from work_management_ai.agents.planning.decomposition import Count, SplitRequest, TaskLimit
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     GoalDirectedAgentResult,
@@ -100,6 +100,11 @@ class WholeTeam(_TeamGoal):
 
 
 class ConditionalSplit(_TeamGoal):
+    max_tasks: TaskLimit = Field(
+        default=1,
+        description="Maximum parents to split. Use 3 when multiple tasks are "
+        "permitted, respecting smaller limits. Count applies per parent.",
+    )
     split_policy: Literal["ONLY_IF_NEEDED"] = Field(
         description="Split only if whole transfers fail to relieve overload."
     )
@@ -141,6 +146,7 @@ class LoadSelection(
             compare = choice.goal == "COMPARE_METHODS" and isinstance(choice, SplitAlternative)
             split = SplitRequest(
                 mode="COMPARE" if compare else "IF_NEEDED",
+                max_tasks=choice.max_tasks if isinstance(choice, ConditionalSplit) else 1,
                 target_week=choice.target_week if isinstance(choice, SplitAlternative) else None,
                 count=choice.count,
                 redistribute=True,

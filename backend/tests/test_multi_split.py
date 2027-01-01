@@ -146,6 +146,7 @@ def test_rank_subsets_and_reject_out_of_scope_or_invalid_drafts() -> None:
     )
     req = SplitRequest(mode="IF_NEEDED", max_tasks=3)
     selection = Selection(sources, True)
+    assert [s.free_hours for s in selection.planning_facts(data)] == [(10, 8), (10, 8)]
     result = simulate_batch(data, selection, req, choice)
     assert result.bundle and len(result.bundle.tasks) == 2 and result.bundle.search_limited
     assert not result.review and "review" not in result.observation()
@@ -175,3 +176,71 @@ def test_rank_subsets_and_reject_out_of_scope_or_invalid_drafts() -> None:
             and valid.bundle.blockers == (reason,)
             and valid.bundle.tasks[0].task == "Test"
         )
+
+
+def test_three_parents_preserve_completed_work_and_scope() -> None:
+    from app.modules.people_capacity.application.multi_split import Selection, simulate_batch
+    from app.modules.people_capacity.domain.reassignment import TeamMember
+    from work_management_ai.agents.assignment.reassignment import parse_comparison
+    from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice
+
+    data, sources, drafts = fixture()
+    w = data.workload
+    a, b, c = data.team
+    d = TeamMember(UUID(int=100), "Dan", ("cloud",))
+    data = replace(
+        data,
+        team=(replace(a, skills=(*a.skills, "cloud")), b, c, d),
+        requirements=(*data.requirements[:2], replace(data.requirements[2], in_progress=True)),
+        workload=replace(
+            w,
+            weeks=(
+                replace(w.weeks[0], other_efforts=(8,)),
+                *w.weeks[1:],
+                replace(w.weeks[0], member=d.id, other_efforts=(34,)),
+            ),
+        ),
+    )
+    deploy = Source(
+        w.tasks[2],
+        sources[0].facts.model_copy(
+            update=dict(
+                task="Deploy",
+                total=30,
+                remaining=28,
+                skills=("cloud",),
+                started=True,
+                done_text="Setup",
+            )
+        ),
+        "3" * 64,
+    )
+    draft = Breakdown(
+        parts=tuple(
+            Part(
+                title=f"Deploy {h}", deliverable="Build", hours=h, skills=("cloud",), depends_on=()
+            )
+            for h in (22, 6)
+        )
+    )
+    selection = Selection((*sources, deploy), False)
+    choice = BatchChoice(
+        choices=tuple(
+            TaskChoice(task=s.facts.task, breakdown=parts, clarification=None)
+            for s, parts in zip(selection.sources, (*drafts, draft), strict=True)
+        )
+    )
+    req = SplitRequest(mode="IF_NEEDED", max_tasks=3)
+    result = simulate_batch(data, selection, req, choice)
+    assert result.bundle and len(result.bundle.tasks) == 3
+    assert (result.bundle.overload_before, result.bundle.overload_after) == (24, 0)
+    assert sum(r.before - r.after for r in result.bundle.loads) == 2
+    payload = result.model_dump(mode="json")
+    assert parse_comparison(payload, ReassignmentScope(week=1, split=req)) == result
+    with pytest.raises(ValueError, match="COMPARISON_SCOPE_MISMATCH"):
+        parse_comparison(
+            payload, ReassignmentScope(week=1, split=SplitRequest(mode="IF_NEEDED", max_tasks=2))
+        )
+    payload["bundle"]["loads"][0]["after"] -= 1
+    with pytest.raises(ValueError, match="INVALID_JOINT_LOAD"):
+        parse_comparison(payload, ReassignmentScope(week=1, split=req))

@@ -407,7 +407,8 @@ Keep the original task, requested count, allocation constraints and review inten
 Delegate a comparison of splitting, reassignment and optional rescheduling as
 one Assignment request with the permitted destination week.
 When splitting is an allowed fallback, delegate both steps together. Assignment
-tests whole transfers first and only then evaluates a split. Do not delegate a
+tests whole transfers first and only then evaluates splitting. Preserve permission
+and limits for multiple tasks in the same week. Do not delegate a
 preliminary transfer check. Never split a transfer-only request.
 For decomposition results present each part, owner, effort, deliverable,
 prerequisites and load changes. Weekly capacity cannot guarantee daily timing.
@@ -423,6 +424,10 @@ a simulation from a pending review. When ranked_strategies is present, lead
 with the first feasible strategy. Compare remaining overload, started tasks,
 newly full slots, links and changes in that order. Report blockers separately.
 For NOT_EVALUATED, identify the missing input and leave feasibility open.
+For split options and bundles, Assignment matched every part to active skill
+records. Do not infer proficiency or uniqueness of the returned solution.
+For a bundle, group parts by parent and report shared loads once, remaining
+overload and skipped work. Bundles are simulations only and cannot be approved.
 Report the limits of the search. Do not claim a global optimum."""
     if has_assignment or assignment_ready or week_move_without_review:
         rules += """

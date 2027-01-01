@@ -124,3 +124,31 @@ Trong thư mục backend, dùng PostgreSQL kiểm thử riêng đã áp dụng m
 uv run pytest -q tests/test_workload_benchmark.py tests/test_decomposition.py tests/test_team_balance.py tests/test_reassignment.py
 RUN_POSTGRES_INTEGRATION=1 uv run pytest -q tests/test_week_move_approval_integration.py -k split_approve
 ```
+
+## T57.3 · Mô phỏng chia nhiều việc trong cùng tuần
+
+Khi người dùng cho phép chia nhiều việc nếu chuyển nguyên việc chưa đủ,
+Assignment dùng ONLY_IF_NEEDED với max_tasks từ 2 đến 3. Mặc định là 1.
+Trường count giới hạn số phần của từng việc, từ 2 đến 6. Chưa hỗ trợ phê duyệt
+cả nhóm, kết hợp chia với dời tuần hoặc thay đổi dữ liệu dự án.
+
+Backend kiểm tra tối đa 8 ứng viên theo tải của người giao, trạng thái,
+số giờ và ID. Planning nhận tối đa 3 việc trong một lần gọi. Các giờ trống
+là ước tính khi tạm gỡ tất cả việc được chọn. Backend tính lại từ đầu cho
+từng tập con, trừ toàn bộ giờ của việc gốc và chỉ phân lại giờ còn lại
+đã xác nhận. Mỗi bước giữ tối đa 32 cách phân công. Kết quả ưu tiên ít
+giờ quá tải còn lại, ít việc đang làm, ít việc cần chia, ít liên kết,
+ít người mới đầy tải rồi đến mức phân bổ tải. Khi search_limited bật,
+phải nêu giới hạn tìm kiếm. Tải tuần không bảo đảm lịch từng ngày.
+
+### Chạy lại từ thư mục backend
+
+- `uv run pytest -q tests/test_multi_split.py` kiểm tra ca 56/40 giờ,
+  hai người nhận mỗi người 8 giờ, ca trùng người nhận và ca ba việc
+  có 2 giờ đã hoàn tất. Các ca dùng dữ liệu tổng hợp và phương án cố định.
+- Với PostgreSQL kiểm thử đã chạy migration và cấu hình môi trường test,
+  `uv run pytest -q tests/test_week_move_approval_integration.py -k split_batch`
+  kiểm tra quyền truy cập, phân bổ 12/4 và 0/8 thành 4/4 và 8/8, chạy lại
+  cùng đề xuất, từ chối dữ liệu cũ và giữ nguyên số việc.
+- Từ thư mục ai, `uv run pytest -q src/work_management_ai/agents/assignment/tests/test_harness.py -k multiple_tasks`
+  kiểm tra giới hạn hai lần gọi model và hai lần gọi dịch vụ với model giả lập.

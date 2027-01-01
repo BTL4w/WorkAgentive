@@ -21,6 +21,7 @@ from work_management_ai.agents.planning.decomposition import (
     SplitAllocation,
     SplitBundle,
     SplitComparison,
+    SplitFacts,
     SplitLoad,
     SplitRequest,
 )
@@ -32,6 +33,29 @@ _MAX_INSPECTED = 8
 class Selection:
     sources: tuple[Source, ...]
     limited: bool
+
+    def planning_facts(self, data: TransferSnapshot) -> tuple[SplitFacts, ...]:
+        """Supply shared headroom after removing every shortlisted parent."""
+        free = {
+            r.member: (r.effective_hours or 0) - r.allocated_hours
+            for r in allocations(data.workload, ())
+        }
+        for s in self.sources:
+            free[s.task.member] += s.facts.total
+        result: list[SplitFacts] = []
+        for s in self.sources:
+            slots = tuple(
+                sorted(
+                    (
+                        max(0, free[m.id])
+                        for m in data.team
+                        if m.id in free and set(s.facts.skills) <= set(m.skills)
+                    ),
+                    reverse=True,
+                )
+            )
+            result.append(s.facts.model_copy(update={"free_hours": slots}))
+        return tuple(result)
 
     @property
     def fingerprint(self) -> str:

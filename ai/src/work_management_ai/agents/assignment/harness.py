@@ -43,7 +43,7 @@ from work_management_ai.agents.assignment.workflows.graph import (
     AssignmentAgentState,
 )
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
-from work_management_ai.agents.planning.breakdown import propose_parts
+from work_management_ai.agents.planning.breakdown import propose_batch, propose_parts
 from work_management_ai.agents.planning.decomposition import PreparedSplit, SplitAttempt
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
@@ -279,7 +279,7 @@ class AssignmentAgentHarness:
                         )
                     elif isinstance(comparison, PreparedSplit):
                         if (
-                            not comparison.facts
+                            not (comparison.facts or comparison.candidates)
                             or attempts >= budget.max_model_attempts
                             or budget.max_tool_calls < 2
                             or attempts + 3 > budget.max_iterations
@@ -290,14 +290,24 @@ class AssignmentAgentHarness:
                         if not original:
                             raise ValueError("MISSING_SOURCE")
                         attempts += 1
-                        decision = await propose_parts(
-                            self._model_gateway,
-                            budget,
-                            handoff.locale,
-                            original,
-                            transfer.split,
-                            comparison.facts,
-                        )
+                        if comparison.candidates:
+                            decision = await propose_batch(
+                                self._model_gateway,
+                                budget,
+                                handoff.locale,
+                                transfer.split,
+                                comparison.candidates,
+                            )
+                        else:
+                            assert comparison.facts
+                            decision = await propose_parts(
+                                self._model_gateway,
+                                budget,
+                                handoff.locale,
+                                original,
+                                transfer.split,
+                                comparison.facts,
+                            )
                         attempt = SplitAttempt(fingerprint=comparison.fingerprint, choice=decision)
                         extra["split_attempt"] = attempt.model_dump(mode="json")
                         calls += 1
@@ -410,6 +420,8 @@ class AssignmentAgentHarness:
                             "BALANCE_TEAM seeks relief, including a preferred method followed "
                             "by a fallback. COMPARE_METHODS requests a side-by-side comparison. "
                             "Use ONLY_IF_NEEDED for conditional permission even in comparisons. "
+                            "For permission to split multiple tasks set max_tasks to 3 or the "
+                            "requested smaller limit. Count is parts per task. "
                             "For explicit comparisons including a split, use INCLUDE_AS_OPTION "
                             "and set target_week to the requested rescheduling destination "
                             "or null without rescheduling. Team splits are simulations only. "

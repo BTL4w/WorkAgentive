@@ -9,6 +9,7 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
+from app.modules.people_capacity.application.multi_split import select_sources, simulate_batch
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from app.modules.people_capacity.domain.workload_simulation import allocations
@@ -21,6 +22,7 @@ from work_management_ai.agents.assignment.reassignment import (
     TransferComparison,
 )
 from work_management_ai.agents.planning.decomposition import (
+    BatchChoice,
     PreparedSplit,
     SplitAttempt,
     SplitChoice,
@@ -164,9 +166,26 @@ class ReassignmentService:
                         w, weeks=tuple(slot for slot in w.weeks if slot.number == scope.week)
                     ),
                 )
-            source = await source_for_split(
-                db, self.actor.organization_id, current, scope.task_title, req
-            )
+            if req.max_tasks > 1:
+                selection = await select_sources(db, self.actor.organization_id, current, req)
+                if isinstance(selection, str):
+                    return SplitComparison(week=scope.week, blocker=selection)
+                if len(selection.sources) != 1:
+                    if not attempt:
+                        return PreparedSplit(
+                            candidates=selection.planning_facts(current),
+                            fingerprint=selection.fingerprint,
+                        )
+                    if attempt.fingerprint != selection.fingerprint:
+                        return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+                    if not isinstance(attempt.choice, BatchChoice):
+                        return SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
+                    return simulate_batch(current, selection, req, attempt.choice)
+                source = selection.sources[0]
+            else:
+                source = await source_for_split(
+                    db, self.actor.organization_id, current, scope.task_title, req
+                )
             if isinstance(source, str):
                 result = SplitComparison(week=scope.week, blocker=source)
             elif not attempt:

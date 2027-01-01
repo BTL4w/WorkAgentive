@@ -350,7 +350,11 @@ def workload_ready(output: dict[str, JsonValue]) -> bool:
         return True
     if view.get("decomposition") is True:
         ranked = view.get("ranked_strategies")
-        return isinstance(view.get("option"), dict) or (isinstance(ranked, list) and bool(ranked))
+        return (
+            isinstance(view.get("bundle"), dict)
+            or isinstance(view.get("option"), dict)
+            or (isinstance(ranked, list) and bool(ranked))
+        )
     options = view.get("options")
     return (
         view.get("team_balance") is True
