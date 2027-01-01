@@ -1090,3 +1090,25 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
     )
     assert result.status == AgentRunStatus.COMPLETED
     assert result.model_attempts_used == result.tool_calls_used == 2 and not result.proposed_actions
+
+
+def test_assignment_model_scope_is_exclusive() -> None:
+    from pydantic import ValidationError
+
+    from work_management_ai.agents.assignment.contracts import AssignmentGoalChoice
+
+    def parse(**scope: object) -> AssignmentGoalChoice:
+        return AssignmentGoalChoice.model_validate(
+            {"operation": "ANALYZE_WORKLOAD", "reassignment": {"week": 5, **scope}}
+        )
+
+    fallback = {"mode": "IF_NEEDED"}
+    choice = parse(split=fallback)
+    assert choice.reassignment and choice.reassignment.split
+    assert choice.reassignment.split.mode == "IF_NEEDED"
+    for extra in ({"team_balance": {}}, {"recipient": "Lan"}, {"request_review": True}):
+        with pytest.raises(ValidationError):
+            parse(split=fallback, **extra)
+    team = parse(team_balance={"target_week": 6})
+    assert team.reassignment and team.reassignment.team_balance
+    assert team.reassignment.team_balance.target_week == 6

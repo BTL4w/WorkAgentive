@@ -6,9 +6,10 @@ from enum import StrEnum
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs, model_validator
 
-from work_management_ai.agents.assignment.reassignment import ReassignmentScope
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
+from work_management_ai.agents.planning.decomposition import SplitRequest
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     GoalDirectedAgentResult,
@@ -60,8 +61,39 @@ class TeamRevisionChoice(_StrictFrozenModel):
     replacement: TeamReplacement | None
 
 
+class _LoadRequest(_StrictFrozenModel):
+    week: int = Field(strict=True, ge=1, le=2147483647)
+    priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
+    request_review: bool = Field(default=False, strict=True)
+
+
+class SingleTransfer(_LoadRequest):
+    task_title: str | None = None
+    recipient: str | None = None
+
+
+class WholeTeam(_LoadRequest):
+    team_balance: TeamBalance
+
+
+class PartitionTask(_LoadRequest):
+    split: SplitRequest
+    task_title: str | None = None
+
+
+# Keep the stored scope and all of its cross-field checks. Only the model sees
+# separate shapes, so team limits and named recipients cannot leak into a split.
 class AssignmentGoalChoice(_StrictFrozenModel):
-    reassignment: ReassignmentScope | None = None
+    reassignment: (
+        Annotated[
+            ReassignmentScope,
+            ValidateAs(
+                PartitionTask | WholeTeam | SingleTransfer,
+                lambda request: ReassignmentScope.model_validate(request.model_dump()),
+            ),
+        ]
+        | None
+    ) = None
     operation: AssignmentOperation | None
     replacement: TeamReplacement | None = None
 
