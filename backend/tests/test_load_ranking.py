@@ -58,3 +58,34 @@ def test_equal_relief(trang: int, minh: int, leave: int, expected: str) -> None:
         expected,
     )
     assert team.options[0].overload_after == 0
+
+
+def test_sparse_metrics_include_unchanged_slots_and_zero_capacity() -> None:
+    from math import inf
+
+    from app.modules.people_capacity.domain.load_ranking import LoadProfile
+
+    profile = LoadProfile(
+        {"a": 48, "b": 32, "c": 24, "d": 38}, {"a": 40, "b": 40, "c": 40, "d": 40}
+    )
+    assert profile.measure({"a": 32, "b": 34}).peak == 0.95
+    assert profile.measure({"a": 40, "b": 40}).newly_full == 1
+    assert profile.measure({"a": 40, "c": 32}).newly_full == 0
+    assert (
+        profile.measure({"a": 40, "c": 32}).pressure_delta
+        < profile.measure({"a": 40, "b": 40}).pressure_delta
+    )
+    zero = LoadProfile({"a": 8, "b": 0}, {"a": 0, "b": 40})
+    assert zero.measure({"a": 1}).peak == inf
+    assert zero.measure({"a": 0, "b": 8}).peak == 0.2
+
+
+def test_priority_and_relief_precede_optional_headroom() -> None:
+    from app.modules.people_capacity.domain.load_ranking import LoadImpact
+
+    full = LoadImpact(1, 1, 0)
+    spare = LoadImpact(0, 0.9, -1)
+    assert full.rank(0, 1, "BALANCE") < spare.rank(1, 0, "BALANCE")
+    assert spare.rank(0, 1, "BALANCE") < full.rank(0, 0, "BALANCE")
+    assert full.rank(0, 0, "CONTINUITY") < spare.rank(0, 1, "CONTINUITY")
+    assert spare.rank(0, 0, "BALANCE") < LoadImpact(0, 0.95, -10).rank(0, 0, "BALANCE")
