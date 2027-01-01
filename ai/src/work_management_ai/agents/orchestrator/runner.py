@@ -341,6 +341,18 @@ class RetrievalAnswerProjection(Protocol):
     ) -> dict[str, JsonValue]: ...
 
 
+def workload_deadline_blocked(output: dict[str, JsonValue]) -> bool:
+    """Team comparisons and three-method plans expose different deadline evidence."""
+    view = output.get("transfer")
+    return isinstance(view, dict) and (
+        bool(view.get("deadline_conflict"))
+        or (
+            view.get("combined_plan") is True
+            and view.get("blocker") == "ALL_TASKS_DUE_BEFORE_TARGET_WEEK"
+        )
+    )
+
+
 def workload_ready(output: dict[str, JsonValue]) -> bool:
     """Only consume the validated, public projection of a completed comparison."""
     if "previous_option" in output:
@@ -412,10 +424,7 @@ async def _collect_delegation_evidence(
             and workload_ready(result.typed_output)
         ):
             run.assignment_ready = True
-        transfer = result.typed_output.get("transfer")
-        run.team_deadline_blocked = isinstance(transfer, dict) and bool(
-            transfer.get("deadline_conflict")
-        )
+        run.team_deadline_blocked = workload_deadline_blocked(result.typed_output)
     review = result.typed_output.get("planning_review")
     if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
         suggestion = ReviewSignalResult.model_validate(review).suggestion

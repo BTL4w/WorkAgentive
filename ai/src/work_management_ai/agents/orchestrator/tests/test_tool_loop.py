@@ -4533,6 +4533,19 @@ def test_team_deadline_evidence_survives_final_step_without_tools(blocked: bool)
     assert ("Transfer-only impact" in str(prompt.content)) is blocked
 
 
+def test_deadline_guidance_covers_both_assignment_representations() -> None:
+    from work_management_ai.agents.orchestrator.runner import workload_deadline_blocked
+
+    assert workload_deadline_blocked({"transfer": {"deadline_conflict": {"target_week": 5}}})
+    combined: dict[str, JsonValue] = {"combined_plan": True}
+    assert workload_deadline_blocked(
+        {"transfer": {**combined, "blocker": "ALL_TASKS_DUE_BEFORE_TARGET_WEEK"}}
+    )
+    assert not workload_deadline_blocked({"transfer": {**combined, "blocker": "NO_COMBINED_PLAN"}})
+    assert not workload_deadline_blocked({"transfer": combined})
+    assert not workload_deadline_blocked({"previous_option": 2})
+
+
 def test_workload_synthesis_requires_a_result() -> None:
     from work_management_ai.agents.orchestrator.runner import workload_ready
 

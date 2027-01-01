@@ -515,14 +515,18 @@ Choosing a task cannot waive a deadline or dependency. Explain the blocking
 evidence. Do not propose an exception, even in the closing question.
 For that move, offer only to recheck eligibility. Never promise a future card, including in
 the closing question. Staffing analysis cannot produce a week-move card.
+Distinguish a late move from WITHIN_WEEK, which requires checking the
+completion day. An unverified finish is not proof that a deadline will be
+missed. Do not generalize the failed checks of one trial to all trials.
 A simulated finish after a deadline does not establish
 that the deadline has already passed today."""
     if team_deadline_blocked:
         system += """
 
 The required week move was ruled out for every scoped task before simulating
-load changes. Give a brief conclusion with the deadline range, target start
-and current workload. Preserve the required combination. Transfer-only impact
+load changes. Give a brief conclusion with the latest deadline and target start.
+Include task count and current loads only when supplied. Preserve all constraints.
+Transfer-only impact
 was not evaluated. End after reporting the conflict and unchanged status.
 Do not offer alternatives, ask follow-up questions or repeat this check."""
     if has_workload:

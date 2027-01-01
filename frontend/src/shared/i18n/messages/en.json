@@ -534,6 +534,7 @@
       "edit": "Revise the split for “{task}” in week {week} of “{project}” as follows "
     },
     "teamComparison": {
+      "verifyDay": "Weekly capacity does not establish a finish date. Check the daily schedule against the due date.",
       "mixed": "Reassign and reschedule",
       "prepare": "Preview option {number}",
       "review": "Review option {number}",

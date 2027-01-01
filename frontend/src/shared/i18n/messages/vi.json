@@ -534,6 +534,7 @@
       "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
     },
     "teamComparison": {
+      "verifyDay": "Tải theo tuần chưa cho biết ngày hoàn thành. Hãy kiểm tra lịch từng ngày để giữ hạn giao.",
       "mixed": "Đổi người và dời tuần",
       "prepare": "Xem trước phương án {number}",
       "review": "Duyệt phương án {number}",

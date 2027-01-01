@@ -145,3 +145,13 @@ it("restores a pending review and never reports success after a failed decision"
   expect(screen.getByText("Chờ duyệt")).toBeVisible();
   expect(screen.queryByText("Đã áp dụng toàn bộ phương án")).toBeNull();
 });
+
+it("flags the daily schedule check for a dated week move even when weekly hours fit", () => {
+  const move = { ...plan.changes[1], due: "2030-01-17" };
+  const card = workloadReviewSchema.parse({
+    ...review, plan: { ...review.plan, method: "schedule", changes: [move] },
+  });
+  renderWithAppProviders(<WorkloadPanel message={{ workload_review: card }} />);
+  expect(screen.getByText(/Tải theo tuần chưa cho biết ngày hoàn thành/)).toBeVisible();
+  expect(screen.getByText(/Giữ hạn giao 17/)).toBeVisible();
+});

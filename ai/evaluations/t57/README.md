@@ -317,3 +317,49 @@ Kiểm thử trên cơ sở dữ liệu PostgreSQL riêng đã cập nhật sche
 - Trong `frontend`, chạy `pnpm test src/features/assistant --maxWorkers=1`
   và `pnpm typecheck`. Tải lại hội thoại trước khi duyệt để kiểm tra thẻ
   đã lưu. Khi mô phỏng lỗi mạng, giao diện phải yêu cầu kiểm tra lại kết quả.
+
+## T57.9 · Đánh giá từ chat đến dữ liệu đã ghi
+
+Xem [kết quả ngày 02/01/2027](results-2027-01-02.md). Script
+[live.cjs](live.cjs) gửi câu hỏi tiếng Việt qua Playwright, gọi model của
+ứng dụng và mở hội thoại mới cho từng ca. Riêng `team` gửi thêm một lượt
+chọn phương án 2 trong cùng hội thoại. Script dừng trước khi phê duyệt.
+Cần tài khoản quản lý demo qua `DEMO_EMAIL` và `DEMO_PASSWORD`.
+Chạy frontend trên localhost:3000, API và worker trên cùng một bản sao
+PostgreSQL độc lập, namespace Redis riêng. Đặt `TEST_API_PORT` bằng cổng
+API của bản sao. Không dùng dữ liệu thật cho bước duyệt.
+
+### Dữ liệu và các bước chạy lại
+
+1. Dùng bộ demo Hải Đăng Logistics tháng 1/2027, schema 0069, ngày hệ thống
+   trước tuần 4. Tuần 4 có 8 việc chưa bắt đầu, cùng hạn 24/01, đều do
+   Quân phụ trách (64/40 giờ). Trang còn trống 36 giờ. Tuần 5 Quân có
+   34 + 14 giờ, Trang có 28 giờ. Từ thư mục frontend chạy
+   `node ../ai/evaluations/t57/live.cjs team split deadline`.
+2. Đối chiếu thẻ ở bảng gốc với đúng hàng 2. Chỉ trên bản sao, bấm
+   **Duyệt toàn bộ**, tải lại và kiểm tra từng việc trong PostgreSQL.
+   Cần giữ nguyên tuần, hạn và giờ của cả 8 việc. Chỉ 4 việc đã chọn
+   thay đổi người nhận và tăng phiên bản một lần. Khôi phục dữ liệu
+   tuần 4 ban đầu trước khi thử các ca sau.
+3. Giảm ước lượng “Chuyển cụm lưu trữ sang vùng mới” từ 34 xuống 14 giờ
+   để Quân có 28/40 giờ ở tuần 5. Đặt hạn “Đồng bộ tồn kho” là 27/01.
+   Bổ sung mô tả “Gộp tuyến trùng” có hai tệp Bắc và Nam độc lập, mỗi
+   tệp cần 4 giờ để bàn giao bảng tuyến sạch. Chạy
+   `node ../ai/evaluations/t57/live.cjs move combined`.
+4. Với `move`, kiểm tra các dòng `trials` bằng [metrics.sql](metrics.sql).
+   Planning có thể chỉ trả lời bằng chữ. Từng việc phải vượt qua kiểm tra
+   hạn và phụ thuộc, giảm quá tải và không tạo quá tải mới ở tuần đích.
+   Thử thêm hạn 31/01, ngày cuối tuần 5, để phân biệt `CLEAR` với
+   `WITHIN_WEEK`. Với `combined`, kiểm tra từng phần việc, giờ ở hai
+   tuần và cảnh báo cần xác minh lịch ngày. Nếu duyệt, so sánh từng
+   thay đổi với thẻ đã lưu, loại việc cha khi cộng giờ, rồi tải lại.
+5. Từ thư mục backend với database kiểm thử đã migration, chạy
+   `RUN_POSTGRES_INTEGRATION=1 uv run pytest -q tests/test_{week_move_approval_integration,workload_simulation_integration,dependency_chain,workload_simulation,combined_balance,multi_split,load_ranking,team_balance}.py`.
+   Bộ này bao gồm thu hồi quyền, mất kỹ năng, chuỗi phụ thuộc, thay đổi
+   công suất, duyệt trùng và hoàn tác khi tạo việc con thất bại.
+
+Script kiểm tra dữ liệu có cấu trúc và giao diện. Đọc riêng câu trả lời
+để phát hiện kết luận sai hoặc gợi ý bỏ ràng buộc. Truy vấn
+`psql -v conversation_id=<UUID> -f ai/evaluations/t57/metrics.sql` bằng tài
+khoản có quyền trên bản sao. Kiểm tra số lượt đã quyết toán trước khi
+cộng token. Chi phí cần lấy từ trường `usage.cost` của nhà cung cấp.

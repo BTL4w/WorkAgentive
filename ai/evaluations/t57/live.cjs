@@ -1,0 +1,136 @@
+// Run from frontend against an isolated January demo. This runner never approves.
+const { chromium } = require(process.cwd() + '/node_modules/@playwright/test');
+const assert = require('node:assert/strict');
+const cases = {
+  team: 'Hãy cân bằng tải tuần 4 cho toàn đội Hải Đăng Logistics bằng cách đổi người nguyên việc trong tuần, giữ deadline. So sánh tối đa 3 phương án. Nêu giờ trước, sau và giờ dự phòng. Chỉ mô phỏng, không tạo thẻ.',
+  select: 'Chọn phương án 2 trong bảng cân bằng tải tuần 4 của Hải Đăng Logistics ở trên, chuẩn bị để tôi duyệt.',
+  split: 'Dự án Hải Đăng Logistics tuần 5, hãy chia công việc “Đối soát dữ liệu ba miền” thành đúng 3 việc thành phần theo từng miền và phân bổ lại cho đội để hết quá tải. Giữ nguyên hạn và tổng giờ. Chỉ mô phỏng, không tạo thẻ.',
+  deadline: 'Mô phỏng một phương án duy nhất cân bằng tải tuần 4 cho đội Hải Đăng Logistics. Bắt buộc kết hợp cả ba cách trong cùng phương án gồm đổi người nguyên việc, dời việc khác sang tuần 5 và chia một việc để phân bổ lại. Giữ nguyên deadline. Nếu không làm được thì nêu rõ vì sao. Không tạo thẻ.',
+  combined: 'Dự án Hải Đăng Logistics tuần 4, mô phỏng một phương án duy nhất bắt buộc đồng thời đổi người nguyên việc, dời một việc khác sang tuần 5 và chia “Gộp tuyến trùng” thành hai phần theo miền để phân bổ lại. Giữ deadline. Cho biết tải trước và sau. Không tạo thẻ.',
+  move: 'Chỉ mô phỏng dời nguyên việc từ tuần 4 sang tuần 5 cho cả đội Hải Đăng Logistics để giảm quá tải, giữ nguyên người phụ trách và deadline. Cho tôi xem phương án khả thi. Không tạo thẻ.',
+};
+
+function verify(name, last, review, rendered) {
+  assert(last.content_blocks.some(b => b.kind === 'text' && b.text?.trim()));
+  assert(!last.week_move && !last.reassignment);
+  if (name !== 'select') assert(!review);
+  if (name !== 'move') assert(rendered, 'Missing workload panel');
+  const view = last.workload_view;
+  switch (name) {
+    case 'team': {
+      const team = last.team_comparison;
+      assert.equal(team.week, 4);
+      assert.equal(team.options.length, 3);
+      for (const o of team.options) {
+        assert.equal(o.overload_before, 24);
+        assert.equal(o.overload_after, 0);
+        assert.equal(o.changes.reduce((sum, c) => sum + c.hours, 0), 30);
+        assert(o.changes.every(c => c.source_week === 4 && c.target_week === 4 &&
+          c.source !== c.target && c.due === '2027-01-24'));
+        assert.equal(o.loads.length, 2);
+        assert(o.loads.every(l => l.capacity - l.after === 6));
+      }
+      break;
+    }
+    case 'select':
+      assert.equal(review.status, 'PENDING');
+      assert.equal(review.option, 2);
+      assert.equal(review.plan.changes.length, 4);
+      break;
+    case 'split': {
+      const split = last.split_preview;
+      assert.equal(split.task, 'Đối soát dữ liệu ba miền');
+      assert.deepEqual(split.parts.map(p => p.hours).sort(), [4, 4, 6]);
+      assert.equal(split.due, '2027-01-29');
+      assert.equal(split.loads.length, 2);
+      assert(split.loads.every(l => l.after === l.capacity));
+      break;
+    }
+    case 'deadline':
+      assert.equal(view.kind, 'deadline');
+      assert.equal(view.task_count, 8);
+      assert.equal(view.latest_due, '2027-01-24');
+      assert.equal(view.target_start, '2027-01-25');
+      break;
+    case 'combined': {
+      assert.equal(view.kind, 'combined');
+      const [plan] = view.options;
+      assert.equal(plan.overload_before, 24);
+      assert.equal(plan.overload_after, 0);
+      assert(plan.changes.some(c => c.target_week === 5 && c.source === c.target && c.hours === 8));
+      assert(plan.changes.some(c => c.target_week === 4 && c.source !== c.target));
+      assert.equal(plan.splits[0].task, 'Gộp tuyến trùng');
+      assert.deepEqual(plan.splits[0].parts.map(p => p.hours), [4, 4]);
+      assert(plan.loads.every(l => l.after <= l.capacity));
+      break;
+    }
+    // Schedule-only Planning returns text. Inspect the recorded trials separately.
+    case 'move': break;
+  }
+}
+
+async function send(page, name, parent) {
+  if (!parent) await page.goto('/?view=assistant');
+  const start = Date.now();
+  await page.getByLabel('Nhắn cho Trợ lý AI').fill(cases[name]);
+  await page.getByRole('button', { name: 'Gửi', exact: true }).click();
+  await page.waitForURL(u => u.searchParams.has('conversation'));
+  const id = new URL(page.url()).searchParams.get('conversation');
+  if (parent) assert.equal(id, parent);
+  const endpoint = '/api/v1/ai/conversations/' + id + '?include_reassignments=true&include_week_moves=true';
+  while (Date.now() - start < 180000) {
+    await page.waitForTimeout(1200);
+    const url = new URL(endpoint, page.url());
+    if (process.env.TEST_API_PORT) url.port = process.env.TEST_API_PORT;
+    const response = await page.request.get(url.href);
+    assert(response.ok(), 'Snapshot HTTP ' + response.status());
+    const { messages } = await response.json();
+    const last = messages.at(-1);
+    if (messages.length < (parent ? 4 : 2) || last.role !== 'ASSISTANT' ||
+        !last.content_blocks.some(b => b.kind !== 'activity')) continue;
+    const ms = Date.now() - start;
+    const review = messages.find(m => m.workload_review)?.workload_review;
+
+    const panel = page.locator('section[aria-label^="Mô phỏng"],section[aria-label^="Duyệt phương án"],section[aria-label^="Không thể giữ"]').last();
+    if (name !== 'move') await panel.waitFor({ timeout: 10000 });
+    const rendered = await panel.isVisible();
+    console.log(JSON.stringify({ name, id, start, ms, rendered,
+      view: last.workload_view?.kind, options: last.team_comparison?.options.length,
+      parts: last.split_preview?.parts.map(p => p.hours), selected: review?.option, status: review?.status,
+      legacy: !!(last.week_move || last.reassignment) }));
+    verify(name, last, review, rendered);
+    if (name === 'select') {
+      assert.deepEqual(review.plan.changes, messages.find(m => m.team_comparison).team_comparison.options[1].changes);
+      await page.getByRole('button', { name: 'Duyệt toàn bộ', exact: true }).waitFor();
+    }
+    if (name === 'split') assert.equal(await panel.locator('ol.team-balance-changes > li').count(), 3);
+    return id;
+  }
+  throw new Error('Timed out ' + id);
+}
+(async () => {
+  assert(process.argv.length > 2, 'Specify team, split, deadline, move or combined');
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ baseURL: 'http://localhost:3000', locale: 'vi-VN' });
+    if (process.env.TEST_API_PORT) {
+      const port = Number(process.env.TEST_API_PORT);
+      assert(Number.isInteger(port) && port > 0 && port <= 65535);
+      await page.route('**/api/v1/**', route => {
+        const url = new URL(route.request().url());
+        url.port = String(port);
+        return route.continue({ url: url.href });
+      });
+    }
+    await page.goto('/login');
+    await page.getByLabel('Email').fill(process.env.DEMO_EMAIL);
+    await page.locator('input[type=password]').fill(process.env.DEMO_PASSWORD);
+    await page.locator('input[type=password]').press('Enter');
+    await page.waitForURL(u => u.pathname !== '/login');
+    for (const name of process.argv.slice(2)) {
+      assert(Object.hasOwn(cases, name) && name !== 'select');
+      const id = await send(page, name);
+      if (name === 'team') await send(page, 'select', id);
+    }
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e.message.split('\n')[0]); process.exitCode = 1; });

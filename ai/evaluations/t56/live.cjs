@@ -28,7 +28,7 @@ async function trial(browser) {
       if (!answer) continue;
       await page.waitForTimeout(1600);
       const preview = answer.split_preview;
-      const rendered = await page.locator('.week-move-card li').count();
+      const rendered = await page.locator('ol.team-balance-changes > li').count();
       const card = !!(answer.reassignment || answer.week_move);
       const team = answer.team_comparison;
       const best = team?.options[0];
