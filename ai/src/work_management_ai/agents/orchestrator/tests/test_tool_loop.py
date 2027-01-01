@@ -4623,18 +4623,22 @@ async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
             },
         }
     elif case in {"combined", "clear"}:
+        changes: list[JsonValue] = [
+            {
+                "task": "Dời",
+                "hours": 8,
+                "source_week": 4,
+                "target_week": 5,
+                "due": "2027-01-27" if case == "combined" else "2027-01-31",
+                "target_end": "2027-01-31",
+            }
+        ]
+        if case == "combined":
+            for title, hours in (("Kho", 5), ("GPS", 7), ("Nhập", 11)):
+                changes.append({"task": title, "hours": hours, "source_week": 4, "target_week": 4})
         data = {
             "applied": False,
-            "transfer": {
-                "combined_plan": True,
-                "split": {},
-                "changes": [
-                    {
-                        "due": "2027-01-27" if case == "combined" else "2027-01-31",
-                        "target_end": "2027-01-31",
-                    }
-                ],
-            },
+            "transfer": {"combined_plan": True, "split": {}, "changes": changes},
         }
     elif case == "exploration":
         data = {"exploration": {"trials": [{"checks": [check]}, {"checks": [check]}]}}
@@ -4704,6 +4708,8 @@ async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
     else:
         assert block.text.count("kiểm tra lịch từng ngày") == 1
         assert "27/01/2027" in block.text
+        if case == "combined":
+            assert "23 h — Kho (5 h), GPS (7 h), Nhập (11 h)" in block.text
 
 
 def test_workload_final_only_omits_unrelated_investigation_guidance() -> None:

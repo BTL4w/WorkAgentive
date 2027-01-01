@@ -50,6 +50,18 @@ def assignment_notes(output: dict[str, JsonValue], locale: str) -> Iterator[str]
     plans: list[tuple[str, dict[str, JsonValue]]] = []
     if view.get("combined_plan"):
         plans.append(("", view))
+        transfers: list[str] = []
+        total = 0
+        for change in _rows(view.get("changes")):
+            if change.get("source_week") != change.get("target_week"):
+                continue
+            title, hours = change.get("task"), change.get("hours")
+            if isinstance(title, str) and isinstance(hours, int):
+                transfers.append(f"{_label(title)} ({hours} h)")
+                total += hours
+        if len(transfers) > 1:
+            lead = "Mô phỏng đổi người nguyên việc" if vi else "Simulated whole-task transfers"
+            yield f"{lead} · {total} h — " + ", ".join(transfers) + "."
     if view.get("decomposition"):
         split = view.get("option") or view.get("bundle")
         if isinstance(split, dict):
