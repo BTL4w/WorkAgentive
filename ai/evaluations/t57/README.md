@@ -262,3 +262,30 @@ xung đột ngày và không tạo thẻ. Thời gian giao diện ghi nhận l�
 15,08 giây, 13,55 giây và 14,54 giây. Cả ba câu trả lời vẫn gợi ý xem xét riêng
 hoặc thay đổi điều kiện ở lượt sau. Ca có lời giải được kiểm tra bằng
 PostgreSQL với bản chia cố định, chưa kiểm tra qua model trên giao diện.
+
+## T57.7 · Giao diện mô phỏng trong chat
+
+Giao diện được ghép từ kết quả có cấu trúc của Assignment. Khi tải lại
+hội thoại với `include_reassignments=true`, backend kiểm tra quyền, chủ
+hội thoại và trạng thái lượt chạy trước khi tạo dữ liệu hiển thị. Chat
+giữ `team_comparison` cho các phương án nguyên việc và `split_preview`
+cho một việc. Trường tùy chọn `workload_view` bổ sung bốn dạng kết quả.
+
+| Dạng | Nội dung kiểm tra |
+| --- | --- |
+| `strategies` | Chỉ liệt kê phương thức có phương án, theo thứ tự xếp hạng đã lưu. |
+| `combined` | Hiện cùng lúc đổi người, dời tuần và chia việc. Mỗi người có một dòng cho mỗi tuần bị ảnh hưởng. |
+| `batch` | Mở từng việc gốc để xem các phần, người nhận, sản phẩm và thứ tự phụ thuộc. Tải là kết quả chung. |
+| `deadline` | Khi tất cả việc đến hạn trước tuần đích, hiện số việc, hạn muộn nhất và ngày bắt đầu tuần đích. |
+
+Chọn phương án trong bảng chỉ chuyển nội dung xem chi tiết. Thẻ duyệt
+nếu có vẫn gắn với đề xuất do backend xác nhận. Giao diện mô phỏng không
+thể thay đổi thẻ hoặc gửi quyết định. Khi `workload_view` sai cấu trúc,
+chat bỏ qua phần này và giữ câu trả lời.
+
+Từ thư mục frontend, chạy `pnpm test src/features/assistant --maxWorkers=2`
+và `pnpm typecheck`. Từ backend, chạy `uv run pytest -q tests/test_load_ranking.py`
+và ca PostgreSQL `split_combined` ở trên. Để kiểm tra giao diện thủ công,
+mở lại các hội thoại tuần 4 và 5 ở màn hình rộng và hẹp. Đổi phương án
+bằng bàn phím, mở chi tiết và kiểm tra số giờ dư bằng công suất trừ tải
+sau mô phỏng. Không cộng số việc giữa các phương án.

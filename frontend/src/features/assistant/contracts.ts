@@ -277,7 +277,47 @@ export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSche
 export type Reassignment = z.infer<typeof reassignmentSchema>;
 export type DecideReassignment = (...args: Parameters<DecideWeekMove>) => Promise<Reassignment>;
 
+const splitAllocationSchema = splitPreviewSchema.omit({ week: true, loads: true })
+  .refine(s => s.owners.length === s.parts.length &&
+    s.parts.reduce((sum, p) => sum + p.hours, 0) === s.remaining && s.remaining <= s.total);
+
+const workloadOptionSchema = strict({
+  method: z.enum(["transfers", "schedule", "split", "combined"]),
+  overload_before: hours, overload_after: hours,
+  changes: z.array(teamBalanceSchema.shape.changes.element).max(maxTeamChanges),
+  loads: z.array(teamBalanceSchema.shape.loads.element).min(1).max(2 * maxTeamChanges),
+  splits: z.array(splitAllocationSchema).max(3),
+  split_started: z.boolean().nullable(),
+}).refine(option => {
+  const moves = option.changes.filter(c => c.source_week !== c.target_week).length;
+  const transfers = option.changes.length - moves;
+  switch (option.method) {
+    case "combined": return moves > 0 && transfers > 0 && option.splits.length === 1;
+    case "split": return !option.changes.length && option.splits.length > 0;
+    case "transfers": return !moves && transfers > 0 && !option.splits.length;
+    case "schedule": return !transfers && moves > 0 && !option.splits.length;
+  }
+});
+
+export const workloadViewSchema = z.discriminatedUnion("kind", [
+  strict({
+    kind: z.literal("deadline"), week: positive, target_week: positive,
+    latest_due: z.iso.date(), target_start: z.iso.date(), task_count: positive,
+  }),
+  strict({
+    kind: z.enum(["combined", "batch", "strategies"]), week: positive,
+    search_limited: z.boolean(), options: z.array(workloadOptionSchema).min(1).max(3),
+  }),
+]).refine(view => {
+  if (view.kind === "deadline") return view.target_week > view.week && view.latest_due < view.target_start;
+  if (view.kind === "strategies") return view.options.every(o => o.method !== "combined");
+  return view.options.length === 1 && view.options[0].method === (view.kind === "batch" ? "split" : "combined");
+});
+export type WorkloadView = z.infer<typeof workloadViewSchema>;
+export type WorkloadOption = z.infer<typeof workloadOptionSchema>;
+
 export const assistantMessageSchema = strict({
+  workload_view: workloadViewSchema.optional().catch(undefined),
   split_preview: splitPreviewSchema.optional(),
   team_comparison: teamComparisonSchema.optional(),
   reassignment: reassignmentSchema.optional(),

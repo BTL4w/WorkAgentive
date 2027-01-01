@@ -1,4 +1,4 @@
-import { TeamComparisonTable } from "./team-comparison-table";
+import { WorkloadPanel } from "./workload-panel";
 import { fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
@@ -92,17 +92,22 @@ it("shows cumulative loads and approves all edits through one immutable card ID"
 });
 
 it("compares ten simulations and expands details without any decision controls", () => {
-  renderWithAppProviders(<TeamComparisonTable comparison={{
-    priority: "BALANCE", week: 1, search_limited: true, options: Array(10).fill(plan),
-  }} />);
+  const options = Array.from({ length: 10 }, (_, i) => ({
+    ...plan, changes: [{ ...plan.changes[0], task: `Task ${i + 1}` }, plan.changes[1]],
+  }));
+  renderWithAppProviders(<WorkloadPanel message={{ team_comparison: {
+    priority: "BALANCE", week: 1, search_limited: true, options,
+  } }} />);
   expect(screen.getAllByRole("row")).toHaveLength(11);
   expect(screen.getByText(/Đã giới hạn tìm kiếm/)).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
-  expect(screen.getByText("#10").closest("summary")).toHaveTextContent("2 việc · 10 h");
-  fireEvent.click(screen.getByText("#10"));
-  expect(screen.getAllByText("Minh → Lan")[9]).toBeVisible();
-  expect(screen.getAllByText(/48 → 38\/40 h/)[9]).toBeVisible();
-  expect(screen.getAllByText("Minh → Lan")[0]).not.toBeVisible();
+  expect(screen.getByRole("radio", { name: "Phương án 1" })).toBeChecked();
+  fireEvent.click(screen.getByRole("radio", { name: "Phương án 10" }));
+  expect(screen.queryByText("Task 1 · 6 h")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Đổi người · 1 việc · 6 h"));
+  expect(screen.getByText("Task 10 · 6 h")).toBeVisible();
+  expect(screen.getByText("Minh → Lan")).toBeVisible();
+  expect(screen.getByText("Còn 2 h")).toBeVisible();
 });
 
 it("shows split scope and dependency order before one bound decision", async () => {

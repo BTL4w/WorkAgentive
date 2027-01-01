@@ -525,6 +525,7 @@
   },
   "assistant": {
     "split": {
+      "simulationLinks": "Việc gốc giữ {count} liên kết phụ thuộc bên ngoài.",
       "title": "Duyệt chia công việc",
       "applied": "Đã tạo {count} việc thành phần",
       "hours": "{total} giờ ban đầu · {remaining} giờ còn lại · {count} phần",
@@ -533,6 +534,23 @@
       "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
     },
     "teamComparison": {
+      "compare": "So sánh phương án",
+      "number": "Phương án {number}",
+      "spare": "Còn {hours} h",
+      "over": "Vượt {hours} h",
+      "full": "Đầy tải",
+      "unavailable": "Không có giờ khả dụng",
+      "split": "Chia việc",
+      "combined": "Phương án kết hợp",
+      "strategies": "So sánh cách phân bổ",
+      "batch": "Chia nhiều việc",
+      "transfers": "Đổi người",
+      "schedule": "Dời tuần",
+      "parts": "{count} phần",
+      "blocked": "Không thể giữ hạn giao khi dời tuần",
+      "latest": "Hạn cuối tuần {week}",
+      "starts": "Tuần {week} bắt đầu",
+      "conflict": "Cả {count} việc đều đến hạn trước tuần {week}. Không thể kết hợp đủ ba cách mà vẫn giữ hạn giao.",
       "title": "Mô phỏng tuần {week}",
       "BALANCE": "Cân bằng tải",
       "CONTINUITY": "Hạn chế gián đoạn",

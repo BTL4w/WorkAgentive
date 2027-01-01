@@ -525,6 +525,7 @@
   },
   "assistant": {
     "split": {
+      "simulationLinks": "The parent retains {count, plural, one {# external link} other {# external links}}.",
       "title": "Review task split",
       "applied": "Created {count} subtasks",
       "hours": "{total} original hours · {remaining} remaining · {count} parts",
@@ -533,6 +534,23 @@
       "edit": "Revise the split for “{task}” in week {week} of “{project}” as follows "
     },
     "teamComparison": {
+      "compare": "Compare options",
+      "number": "Option {number}",
+      "spare": "{hours} h spare",
+      "over": "{hours} h over",
+      "full": "At capacity",
+      "unavailable": "No capacity",
+      "split": "Task split",
+      "combined": "Combined plan",
+      "strategies": "Compare methods",
+      "batch": "Multiple task splits",
+      "transfers": "Reassignments",
+      "schedule": "Week moves",
+      "parts": "{count} parts",
+      "blocked": "Week move conflicts with deadlines",
+      "latest": "Latest due date in week {week}",
+      "starts": "Week {week} starts",
+      "conflict": "All {count} tasks are due before week {week}. The combined plan cannot preserve the deadlines.",
       "title": "Week {week} simulation",
       "BALANCE": "Balance workload",
       "CONTINUITY": "Minimize disruption",
@@ -542,7 +560,7 @@
       "links": "Open links",
       "loads": "Weekly loads",
       "limited": "Search was bounded. Other options may exist.",
-      "tasks": "{count} tasks",
+      "tasks": "{count, plural, one {# task} other {# tasks}}",
       "preferred": "Preferred"
     },
     "teamBalance": {
