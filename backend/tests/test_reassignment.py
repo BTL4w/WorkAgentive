@@ -154,3 +154,20 @@ def test_continuity_prefers_not_started_when_both_remove_overload() -> None:
         .task_title
         == "Load"
     )
+
+
+def test_team_plan_requires_distinct_tasks_and_valid_scope() -> None:
+    from pydantic import ValidationError
+    from work_management_ai.agents.assignment.reassignment import TeamBalance
+
+    for limits in (
+        {"min_changes": 2, "max_changes": 1},
+        {"target_week": 1},
+        {"allow_transfers": False},
+        {"min_changes": 6},
+    ):
+        with pytest.raises(ValidationError):
+            ReassignmentScope(week=1, team_balance=TeamBalance.model_validate(limits))
+    with pytest.raises(ValidationError):
+        ReassignmentScope(week=1, team_balance=TeamBalance(), recipient="Lan")
+    assert "team_balance" not in ReassignmentScope(week=1).model_dump()

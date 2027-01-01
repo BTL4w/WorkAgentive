@@ -13,7 +13,22 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class TeamBalance(_Frozen):
+    """Allowed changes to distinct tasks from one project week."""
+
+    allow_transfers: bool = Field(default=True, strict=True)
+    target_week: PositiveInt | None = Field(default=None, strict=True, le=2147483647)
+    keep_started: bool = Field(default=False, strict=True)
+    min_changes: PositiveInt = Field(default=1, strict=True, le=5)
+    max_changes: PositiveInt = Field(default=5, strict=True, le=5)
+
+
 class ReassignmentScope(_Frozen):
+    team_balance: TeamBalance | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Use for a team-wide or combined plan. Null for a single transfer.",
+    )
     week: PositiveInt = Field(le=2147483647, strict=True)
     task_title: str | None = Field(default=None, min_length=1, max_length=300)
     recipient: str | None = Field(
@@ -27,6 +42,19 @@ class ReassignmentScope(_Frozen):
     )
     priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
     request_review: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_team_scope(self) -> "ReassignmentScope":
+        team = self.team_balance
+        if team and (
+            self.task_title
+            or self.recipient
+            or team.min_changes > team.max_changes
+            or (team.target_week is None and not team.allow_transfers)
+            or (team.target_week is not None and team.target_week <= self.week)
+        ):
+            raise ValueError("INVALID_TEAM_SCOPE")
+        return self
 
 
 class TransferOption(_Frozen):
@@ -71,7 +99,8 @@ class ReassignmentPlan(_Frozen):
     @model_validator(mode="after")
     def validate_binding(self) -> "ReassignmentPlan":
         if (
-            not self.scope.request_review
+            self.scope.team_balance is not None
+            or not self.scope.request_review
             or self.source_id == self.target_id
             or self.scope.task_title not in (None, self.option.task_title)
             or self.scope.recipient not in (None, self.option.target)
@@ -120,7 +149,104 @@ class TransferComparison(_Frozen):
         return self
 
 
+class TeamChange(_Frozen):
+    task: str
+    source: str
+    target: str
+    source_week: PositiveInt
+    target_week: PositiveInt
+    hours: PositiveInt
+    due: date | None
+    skills: tuple[str, ...]
+    in_progress: bool
+    open_links: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def one_effect(self) -> "TeamChange":
+        move = self.source_week != self.target_week
+        if move != (self.source == self.target) or (not move and not self.skills):
+            raise ValueError("INVALID_TEAM_CHANGE")
+        return self
+
+
+class TeamLoad(_Frozen):
+    member: str
+    week: PositiveInt
+    before: int = Field(ge=0)
+    after: int = Field(ge=0)
+    capacity: int = Field(ge=0)
+
+
+class TeamOption(_Frozen):
+    changes: tuple[TeamChange, ...] = Field(min_length=1, max_length=5)
+    loads: tuple[TeamLoad, ...] = Field(min_length=2, max_length=10)
+    overload_before: int = Field(ge=0)
+    overload_after: int = Field(ge=0)
+
+
+class BoundChange(_Frozen):
+    task_id: UUID
+    task_version: PositiveInt
+    source_id: UUID
+    target_id: UUID
+    move_week: bool
+
+
+class TeamPlan(_Frozen):
+    project_id: UUID
+    project_version: PositiveInt
+    project_name: str
+    scope: ReassignmentScope
+    option: TeamOption
+    edits: tuple[BoundChange, ...]
+    baseline_fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_binding(self) -> "TeamPlan":
+        team = self.scope.team_balance
+        if (
+            not team
+            or not self.scope.request_review
+            or not team.min_changes <= len(self.edits) <= team.max_changes
+            or len(self.edits) != len(self.option.changes)
+            or len({e.task_id for e in self.edits}) != len(self.edits)
+        ):
+            raise ValueError("INVALID_TEAM_PLAN")
+        for edit, change in zip(self.edits, self.option.changes, strict=True):
+            if (
+                edit.source_id == edit.target_id
+                or change.source_week != self.scope.week
+                or edit.move_week != (change.target_week != change.source_week)
+                or (edit.move_week and change.target_week != team.target_week)
+                or (not edit.move_week and not team.allow_transfers)
+                or (team.keep_started and change.in_progress)
+            ):
+                raise ValueError("TEAM_PLAN_OUT_OF_SCOPE")
+        return self
+
+
+class TeamComparison(_Frozen):
+    week: PositiveInt
+    options: tuple[TeamOption, ...] = Field(max_length=3)
+    blockers: tuple[str, ...]
+    search_limited: bool
+    review: TeamPlan | None = None
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> "TeamComparison":
+        if self.review and (
+            not self.options
+            or self.review.option != self.options[0]
+            or self.review.scope.week != self.week
+        ):
+            raise ValueError("INVALID_TEAM_SELECTION")
+        return self
+
+    def observation(self) -> dict[str, JsonValue]:
+        return {"team_balance": True, **self.model_dump(mode="json", exclude={"review"})}
+
+
 class ReassignmentPort(Protocol):
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
-    ) -> TransferComparison | None: ...
+    ) -> TransferComparison | TeamComparison | None: ...

@@ -37,6 +37,7 @@ async def load_transfer_snapshot(
     project: UUID,
     version: int,
     number: int,
+    target_week: int | None = None,
 ) -> TransferSnapshot | None:
     """Caller owns the authorized project read or locked approval transaction."""
     w = ProjectWeekModel
@@ -118,8 +119,22 @@ async def load_transfer_snapshot(
         for row in tasks
         if row.assignee_membership_id is not None
     ]
+    weeks = {week.id: week}
+    if target_week is not None:
+        destination = await db.scalar(
+            select(w).where(
+                w.organization_id == org,
+                w.project_id == project,
+                w.week_number == target_week,
+                w.status != ProjectWeekStatus.COMPLETED,
+                w.start_date > week.end_date,
+            )
+        )
+        if destination is None:
+            return None
+        weeks[destination.id] = destination
     workload = await repo.load_snapshot(
-        db, org, project, version, selected, {(mid, week.id) for mid in skills}, {week.id: week}
+        db, org, project, version, selected, {(mid, wid) for mid in skills for wid in weeks}, weeks
     )
     if workload is None:
         return None
