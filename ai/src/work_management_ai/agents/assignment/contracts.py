@@ -128,8 +128,22 @@ class SplitAlternative(_TeamGoal):
     count: Count | None = None
 
 
+class CombinedTeam(_LoadRequest):
+    goal: Literal["COMBINE_METHODS"]
+    target_week: int = Field(strict=True, ge=1, le=2147483647)
+    task_title: str | None = Field(default=None, description="Parent to split, if specified.")
+    count: Count | None = None
+
+
 class LoadSelection(
-    RootModel[ConditionalSplit | SplitAlternative | WholeTeam | PartitionTask | SingleTransfer]
+    RootModel[
+        CombinedTeam
+        | ConditionalSplit
+        | SplitAlternative
+        | WholeTeam
+        | PartitionTask
+        | SingleTransfer
+    ]
 ):
     def scope(self) -> ReassignmentScope:
         choice = self.root
@@ -137,7 +151,14 @@ class LoadSelection(
             return ReassignmentScope.model_validate(
                 choice.model_dump(exclude={"goal", "split_policy"})
             )
-        if isinstance(choice, PartitionTask):
+        if isinstance(choice, CombinedTeam):
+            split = SplitRequest(
+                mode="COMBINE",
+                target_week=choice.target_week,
+                count=choice.count,
+                redistribute=True,
+            )
+        elif isinstance(choice, PartitionTask):
             split = SplitRequest(
                 mode="EXPLICIT", count=choice.count, redistribute=choice.redistribute
             )

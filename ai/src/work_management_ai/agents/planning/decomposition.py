@@ -19,7 +19,7 @@ class _Frozen(BaseModel):
 
 
 class SplitRequest(_Frozen):
-    mode: Literal["EXPLICIT", "IF_NEEDED", "COMPARE"]
+    mode: Literal["EXPLICIT", "IF_NEEDED", "COMPARE", "COMBINE"]
     target_week: StrictInt | None = Field(
         default=None, ge=1, le=2147483647, exclude_if=lambda v: v is None
     )
@@ -31,7 +31,9 @@ class SplitRequest(_Frozen):
     def comparison_only(self) -> "SplitRequest":
         if self.max_tasks > 1 and self.mode != "IF_NEEDED":
             raise ValueError("MULTI_SPLIT_REQUIRES_FALLBACK")
-        if self.target_week is not None and self.mode != "COMPARE":
+        if self.mode == "COMBINE" and (self.target_week is None or not self.redistribute):
+            raise ValueError("INVALID_COMBINED_SCOPE")
+        if self.target_week is not None and self.mode not in {"COMPARE", "COMBINE"}:
             raise ValueError("UNEXPECTED_DESTINATION")
         return self
 
@@ -195,7 +197,7 @@ class SplitPlan(_Frozen):
         o = self.option
         Breakdown(parts=o.parts)
         if (
-            self.request.mode == "COMPARE"
+            self.request.mode in {"COMPARE", "COMBINE"}
             or self.request.max_tasks != 1
             or not (len(o.parts) == len(o.owners) == len(self.owner_ids))
             or sum(p.hours for p in o.parts) != o.remaining

@@ -16,6 +16,7 @@ from pydantic import (
 
 from work_management_ai.agents.planning.decomposition import (
     PreparedSplit,
+    SplitAllocation,
     SplitAttempt,
     SplitComparison,
     SplitRequest,
@@ -240,6 +241,68 @@ class TeamOption(_Frozen):
     loads: tuple[TeamLoad, ...] = Field(min_length=2, max_length=2 * MAX_TEAM_CHANGES)
     overload_before: int = Field(ge=0)
     overload_after: int = Field(ge=0)
+
+
+class CombinedPlan(TeamOption):
+    """One read-only simulation. Every row reflects all three kinds of changes."""
+
+    week: PositiveInt
+    target_week: PositiveInt
+    split: SplitAllocation
+    split_started: bool
+    search_limited: Literal[True] = True
+    review: None = None
+
+    @model_validator(mode="after")
+    def reconciled(self) -> "CombinedPlan":
+        delta: dict[tuple[str, int], int] = {}
+
+        def add(member: str, week: int, hours: int) -> None:
+            key = member, week
+            delta[key] = delta.get(key, 0) + hours
+
+        parent = self.split
+        add(parent.source, self.week, -parent.total)
+        for part, owner in zip(parent.parts, parent.owners, strict=True):
+            add(owner, self.week, part.hours)
+        for c in self.changes:
+            add(c.source, c.source_week, -c.hours)
+            add(c.target, c.target_week, c.hours)
+        tasks = [parent.task, *(c.task for c in self.changes), *(p.title for p in parent.parts)]
+        rows = {(r.member, r.week): r for r in self.loads}
+        relief = sum(
+            max(0, r.before - r.capacity) - max(0, r.after - r.capacity)
+            for r in self.loads
+            if r.week == self.week
+        )
+        if (
+            self.target_week <= self.week
+            or {c.target_week for c in self.changes} != {self.week, self.target_week}
+            or any(c.source_week != self.week for c in self.changes)
+            or len(set(tasks)) != len(tasks)
+            or rows.keys() != delta.keys()
+            or len(rows) != len(self.loads)
+            or any(r.before + delta[key] != r.after for key, r in rows.items())
+            or any(
+                rows[c.target, c.target_week].after > rows[c.target, c.target_week].capacity
+                for c in self.changes
+            )
+            or any(
+                rows[m, self.week].after > rows[m, self.week].capacity
+                for m in (*parent.owners, parent.source)
+            )
+            or relief <= 0
+            or self.overload_before - self.overload_after != relief
+        ):
+            raise ValueError("INVALID_COMBINED_PLAN")
+        return self
+
+    def observation(self) -> dict[str, JsonValue]:
+        return {
+            "combined_plan": True,
+            **self.model_dump(mode="json", exclude={"review"}),
+            "newly_full_slots": sum(r.before < r.capacity == r.after for r in self.loads),
+        }
 
 
 class BoundChange(_Frozen):
@@ -509,8 +572,23 @@ class StrategyComparison(SplitComparison):
 
 def parse_comparison(
     value: object, scope: ReassignmentScope
-) -> TransferComparison | TeamComparison | SplitComparison:
+) -> TransferComparison | TeamComparison | SplitComparison | CombinedPlan:
     if scope.split:
+        if scope.split.mode == "COMBINE":
+            if isinstance(value, dict) and "changes" in value:
+                plan = CombinedPlan.model_validate(value)
+                if (
+                    plan.week != scope.week
+                    or plan.target_week != scope.split.target_week
+                    or (scope.task_title and plan.split.task != scope.task_title)
+                    or (scope.split.count and len(plan.split.parts) != scope.split.count)
+                ):
+                    raise ValueError("COMPARISON_SCOPE_MISMATCH")
+                return plan
+            blocked = SplitComparison.model_validate(value)
+            if blocked.week != scope.week or not blocked.blocker:
+                raise ValueError("COMPARISON_SCOPE_MISMATCH")
+            return blocked
         if scope.split.mode == "COMPARE":
             split = StrategyComparison.model_validate(value)
             if bool(split.schedule) != bool(scope.split.target_week) or (
@@ -569,4 +647,4 @@ class SplitPort(Protocol):
         project: ContextReference,
         scope: ReassignmentScope,
         attempt: SplitAttempt | None = None,
-    ) -> PreparedSplit | SplitComparison | TeamComparison | None: ...
+    ) -> PreparedSplit | SplitComparison | TeamComparison | CombinedPlan | None: ...

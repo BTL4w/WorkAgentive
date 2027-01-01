@@ -1114,6 +1114,14 @@ def test_assignment_model_scope_is_exclusive() -> None:
             {"operation": "ANALYZE_WORKLOAD", "reassignment": {"week": 5, **scope}}
         )
 
+    mixed = parse(goal="COMBINE_METHODS", target_week=6, task_title="Load", count=2)
+    assert mixed.reassignment and mixed.reassignment.split
+    assert mixed.reassignment.split.mode == "COMBINE"
+    assert mixed.reassignment.split.target_week == 6
+    assert mixed.reassignment.split.count == 2 and mixed.reassignment.task_title == "Load"
+    for bad in ({}, {"target_week": 5}, {"target_week": 6, "request_review": True}):
+        with pytest.raises(ValidationError):
+            parse(goal="COMBINE_METHODS", **bad)
     fallback = {"goal": "BALANCE_TEAM", "split_policy": "ONLY_IF_NEEDED"}
     invalid: list[dict[str, object]] = [
         {"team_balance": {"keep_started": True}},
