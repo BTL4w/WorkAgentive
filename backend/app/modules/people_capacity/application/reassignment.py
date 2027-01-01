@@ -3,7 +3,7 @@
 import hashlib
 import json
 from dataclasses import asdict, dataclass, replace
-from math import inf
+from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
@@ -11,6 +11,7 @@ from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.multi_split import select_sources, simulate_batch
 from app.modules.people_capacity.application.team_balance import compare_team
+from app.modules.people_capacity.domain.load_ranking import LoadProfile
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -36,21 +37,31 @@ def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> Transfe
         raise ValueError("TEAM_SCOPE_REQUIRES_COMBINED_COMPARISON")
     choices, reasons = simulate(data, scope)
 
-    def rank(c: Candidate) -> tuple[int, float, float, int, str, str]:
+    rows = [
+        r
+        for r in allocations(data.workload, ())
+        if r.number == scope.week and not r.unknown_efforts and r.effective_hours is not None
+    ]
+    profile = LoadProfile(
+        {r.member: r.allocated_hours for r in rows},
+        {r.member: r.effective_hours or 0 for r in rows},
+    )
+
+    def rank(c: Candidate) -> tuple[tuple[int, int, int, float, float, int], int, UUID, UUID]:
         opt = c.option
         relief = min(opt.source_before - opt.source_capacity, opt.hours)
-        # Minimize the higher utilization. A zero-capacity source retains
-        # infinite pressure unless all its work has been moved.
-        remaining = opt.source_before - opt.hours
-        pressure = max(
-            remaining / opt.source_capacity if opt.source_capacity else (inf if remaining else 0),
-            (opt.target_before + opt.hours) / opt.target_capacity,
+        impact = profile.measure(
+            {
+                c.task.member: opt.source_before - opt.hours,
+                c.recipient: opt.target_before + opt.hours,
+            }
         )
-        started = int(opt.in_progress)
-        first, second = (
-            (started, pressure) if scope.priority == "CONTINUITY" else (pressure, started)
+        return (
+            impact.rank(-relief, int(opt.in_progress), scope.priority),
+            opt.open_links,
+            c.task.id,
+            c.recipient,
         )
-        return (-relief, first, second, opt.open_links, str(c.task.id), str(c.recipient))
 
     choices.sort(key=rank)
     plan = None

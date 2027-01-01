@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from app.modules.people_capacity.application.week_move_policy import review_plan
+from app.modules.people_capacity.domain.load_ranking import LoadImpact, LoadProfile
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot, transfer_pairs
 from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -40,7 +41,7 @@ class _State:
     actions: tuple[_Action, ...]
     loads: dict[Slot, int]
     overload: int
-    pressure: float
+    impact: LoadImpact
     started: int
     links: int
 
@@ -169,15 +170,12 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
     if limits.target_week and not moves:
         reasons.add("NO_ELIGIBLE_WEEK_MOVE")
 
-    # Weighted squared utilization penalizes concentrating work on smaller slots.
-    # Compare deltas only. Other projects' hours remain in each baseline.
-    def rank(s: _State) -> tuple[int, float, float, int, int]:
-        first, second = (
-            (s.started, s.pressure) if scope.priority == "CONTINUITY" else (s.pressure, s.started)
-        )
-        return s.overload, first, second, len(s.actions), s.links
+    profile = LoadProfile(initial, capacity)
 
-    empty = _State((), {}, total, 0, 0, 0)
+    def rank(s: _State) -> tuple[tuple[int, int, int, float, float, int], int, int]:
+        return s.impact.rank(s.overload, s.started, scope.priority), len(s.actions), s.links
+
+    empty = _State((), {}, total, profile.measure({}), 0, 0)
     levels: list[list[_State]] = [[empty]] + [[] for _ in range(limits.max_changes)]
     # Depth one visits every candidate once. Later levels expand a bounded
     # number of partial plans for each task, even for a 40 x 100 roster.
@@ -212,15 +210,13 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                         continue
                     relief = min(h, max(0, before - capacity[src]))
                     added = max(0, current + h - capacity[dst]) - max(0, current - capacity[dst])
-                    delta = ((current + h) ** 2 - current**2) / capacity[dst] + (
-                        (before - h) ** 2 - before**2
-                    ) / max(1, capacity[src])
+                    loads = {**state.loads, src: before - h, dst: current + h}
                     pool.append(
                         _State(
                             (*state.actions, action),
-                            {**state.loads, src: before - h, dst: current + h},
+                            loads,
                             state.overload - relief + added,
-                            round(state.pressure + delta, 9),
+                            profile.measure(loads),
                             state.started + int(action.public.in_progress),
                             state.links + action.public.open_links,
                         )
@@ -233,7 +229,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             s
             for level in levels[limits.min_changes :]
             for s in level
-            if (s.overload < total or (s.overload == total and s.pressure < 0))
+            if (s.overload < total or (s.overload == total and s.impact < empty.impact))
             and all(s.loads[a.target] <= capacity[a.target] for a in s.actions)
             and (not limits.require_both or len({a.edit.move_week for a in s.actions}) == 2)
         ),
