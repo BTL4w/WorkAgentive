@@ -74,8 +74,7 @@ class TransferOption(_Frozen):
     @model_validator(mode="after")
     def validate_load(self) -> "TransferOption":
         if (
-            self.source_before <= self.source_capacity
-            or self.hours > self.source_before
+            self.hours > self.source_before
             or self.target_before + self.hours > self.target_capacity
             or self.source == self.target
         ):
@@ -101,6 +100,7 @@ class ReassignmentPlan(_Frozen):
         if (
             self.scope.team_balance is not None
             or not self.scope.request_review
+            or self.option.source_before <= self.option.source_capacity
             or self.source_id == self.target_id
             or self.scope.task_title not in (None, self.option.task_title)
             or self.scope.recipient not in (None, self.option.target)
@@ -137,6 +137,8 @@ class TransferComparison(_Frozen):
 
     @model_validator(mode="after")
     def validate_selection(self) -> "TransferComparison":
+        if any(o.source_before <= o.source_capacity for o in self.options):
+            raise ValueError("SOURCE_NOT_OVERLOADED")
         if len(self.options) != min(self.eligible_count, 3) or (
             self.review is not None
             and (

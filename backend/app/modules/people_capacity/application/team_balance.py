@@ -1,0 +1,229 @@
+"""Compare complete bundles against one consistent project workload."""
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass
+from uuid import UUID
+
+from app.modules.people_capacity.application.week_move_policy import review_plan
+from app.modules.people_capacity.domain.reassignment import TransferSnapshot, simulate
+from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
+from work_management_ai.agents.assignment.reassignment import (
+    BoundChange,
+    ReassignmentScope,
+    TeamChange,
+    TeamComparison,
+    TeamLoad,
+    TeamOption,
+    TeamPlan,
+)
+
+# Retain alternative partial solutions separately for each number of changes.
+_WIDTH = 16
+type Slot = tuple[UUID, UUID]
+
+
+@dataclass(frozen=True)
+class _Action:
+    edit: BoundChange
+    public: TeamChange
+    source: Slot
+    target: Slot
+
+
+@dataclass(frozen=True)
+class _State:
+    actions: tuple[_Action, ...]
+    loads: dict[Slot, int]
+    overload: int
+    pressure: float
+    started: int
+    links: int
+
+
+def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamComparison:
+    limits = scope.team_balance
+    if limits is None:
+        raise ValueError("MISSING_TEAM_SCOPE")
+    w = data.workload
+    names = {m.id: m.name for m in data.team}
+    reqs = {r.id: r for r in data.requirements}
+    rows = {(r.member, r.week): r for r in allocations(w, ())}
+    initial = {key: r.allocated_hours for key, r in rows.items()}
+    capacity = {key: r.effective_hours or 0 for key, r in rows.items()}
+    total = sum(r.overload_hours or 0 for r in rows.values() if r.number == scope.week)
+
+    def blocked(*codes: str) -> TeamComparison:
+        return TeamComparison(week=scope.week, options=(), blockers=codes, search_limited=False)
+
+    if not rows or any(r.unknown_efforts or r.effective_hours is None for r in rows.values()):
+        return blocked("INCOMPLETE_TEAM_LOAD")
+    if len(set(names.values())) != len(names):
+        return blocked("AMBIGUOUS_TEAM")
+    if not w.tasks:
+        return blocked("NO_OPEN_TEAM_TASKS")
+
+    choices: dict[UUID, list[_Action]] = defaultdict(list)
+    reasons: set[str] = set()
+    if limits.allow_transfers:
+        candidates, blockers = simulate(data, scope)
+        reasons.update(blockers)
+        for c in candidates:
+            t, o = c.task, c.option
+            if limits.keep_started and o.in_progress:
+                reasons.add("KEEP_STARTED")
+                continue
+            choices[t.id].append(
+                _Action(
+                    BoundChange(
+                        task_id=t.id,
+                        task_version=t.version,
+                        source_id=t.member,
+                        target_id=c.recipient,
+                        move_week=False,
+                    ),
+                    TeamChange(
+                        task=o.task_title,
+                        source=o.source,
+                        target=o.target,
+                        source_week=scope.week,
+                        target_week=scope.week,
+                        hours=o.hours,
+                        due=o.due,
+                        skills=o.skills,
+                        in_progress=o.in_progress,
+                        open_links=o.open_links,
+                    ),
+                    (t.member, t.week),
+                    (c.recipient, t.week),
+                )
+            )
+    if limits.target_week:
+        dest = next((s for s in w.weeks if s.number == limits.target_week), None)
+        if not dest or not dest.start or dest.start <= data.today:
+            return blocked("DESTINATION_WEEK_UNAVAILABLE")
+        titles = Counter(t.title for t in w.tasks)
+        for t in w.tasks:
+            req = reqs[t.id]
+            if (limits.keep_started and req.in_progress) or titles[t.title] != 1:
+                reasons.add("STARTED_OR_AMBIGUOUS_TASK")
+                continue
+            plan = review_plan(w, WeekMove(t.id, dest.week))
+            if not plan:
+                reasons.add("WEEK_MOVE_INELIGIBLE")
+                continue
+            choices[t.id].append(
+                _Action(
+                    BoundChange(
+                        task_id=t.id,
+                        task_version=t.version,
+                        source_id=t.week,
+                        target_id=dest.week,
+                        move_week=True,
+                    ),
+                    TeamChange(
+                        task=t.title,
+                        source=names[t.member],
+                        target=names[t.member],
+                        source_week=scope.week,
+                        target_week=dest.number,
+                        hours=plan.hours,
+                        due=t.due,
+                        skills=(),
+                        in_progress=req.in_progress,
+                        open_links=sum(link.task == t.id for link in w.links),
+                    ),
+                    (t.member, t.week),
+                    (t.member, dest.week),
+                )
+            )
+
+    # Weighted squared utilization penalizes concentrating work on smaller slots.
+    # Compare deltas only. Other projects' hours remain in each baseline.
+    def rank(s: _State) -> tuple[int, float, float, int, int]:
+        first, second = (
+            (s.started, s.pressure) if scope.priority == "CONTINUITY" else (s.pressure, s.started)
+        )
+        return s.overload, first, second, len(s.actions), s.links
+
+    empty = _State((), {}, total, 0, 0, 0)
+    levels: list[list[_State]] = [[empty]] + [[] for _ in range(limits.max_changes)]
+    limited = False
+    for task_id in sorted(choices):
+        # Descending depth ensures each task can appear only once per option.
+        for depth in range(limits.max_changes, 0, -1):
+            pool = levels[depth]
+            for state in levels[depth - 1]:
+                for action in choices[task_id]:
+                    src, dst = action.source, action.target
+                    before = state.loads.get(src, initial[src])
+                    current = state.loads.get(dst, initial[dst])
+                    h = action.public.hours
+                    if current + h > capacity[dst] or before < h:
+                        continue
+                    relief = min(h, max(0, before - capacity[src]))
+                    delta = ((current + h) ** 2 - current**2) / capacity[dst] + (
+                        (before - h) ** 2 - before**2
+                    ) / max(1, capacity[src])
+                    pool.append(
+                        _State(
+                            (*state.actions, action),
+                            {**state.loads, src: before - h, dst: current + h},
+                            state.overload - relief,
+                            round(state.pressure + delta, 9),
+                            state.started + int(action.public.in_progress),
+                            state.links + action.public.open_links,
+                        )
+                    )
+            if len(pool) > _WIDTH:
+                limited = True
+                levels[depth] = sorted(pool, key=rank)[:_WIDTH]
+    best = sorted(
+        (
+            s
+            for level in levels[limits.min_changes :]
+            for s in level
+            if s.overload < total or (s.overload == total and s.pressure < 0)
+        ),
+        key=rank,
+    )[:3]
+
+    def option(s: _State) -> TeamOption:
+        return TeamOption(
+            changes=tuple(a.public for a in s.actions),
+            loads=tuple(
+                TeamLoad(
+                    member=names[key[0]],
+                    week=rows[key].number,
+                    before=initial[key],
+                    after=s.loads[key],
+                    capacity=capacity[key],
+                )
+                for key in sorted(s.loads, key=lambda k: (rows[k].number, names[k[0]]))
+            ),
+            overload_before=total,
+            overload_after=s.overload,
+        )
+
+    options = tuple(option(s) for s in best)
+    review = None
+    if options and scope.request_review:
+        review = TeamPlan(
+            project_id=w.project_id,
+            project_version=w.version,
+            project_name=w.project_name,
+            scope=scope,
+            option=options[0],
+            edits=tuple(a.edit for a in best[0].actions),
+            baseline_fingerprint=hashlib.sha256(
+                json.dumps(asdict(data), default=str, sort_keys=True).encode()
+            ).hexdigest(),
+        )
+    return TeamComparison(
+        week=scope.week,
+        options=options,
+        review=review,
+        search_limited=limited,
+        blockers=() if options else tuple(sorted(reasons | {"NO_IMPROVING_PLAN_FOUND"})),
+    )

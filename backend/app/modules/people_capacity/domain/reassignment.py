@@ -79,7 +79,7 @@ def simulate(
         ):
             reasons.add("INCOMPLETE_OR_AMBIGUOUS_TASK")
             continue
-        if not src.overload_hours:
+        if not src.overload_hours and scope.team_balance is None:
             reasons.add("SOURCE_NOT_OVERLOADED")
             continue
         slot = slots[task.member, task.week]
