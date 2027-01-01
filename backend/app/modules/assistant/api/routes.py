@@ -60,6 +60,7 @@ from app.modules.assistant.domain.week_moves import (
     WeekMoveCard,
     WeekMoveDecision,
 )
+from app.modules.assistant.domain.workload_view import DeadlineView, WorkloadView
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
 from work_management_ai.agents.planning.decomposition import SplitOption
@@ -255,6 +256,8 @@ async def get_conversation(
                 table = tables.pop(original.turn_id, None)
                 if isinstance(table, SplitOption):
                     message.split_preview = table
+                elif isinstance(table, (WorkloadView, DeadlineView)):
+                    message.workload_view = table
                 elif table and table.options:
                     message.team_comparison = table
                 card = cards.pop(original.turn_id, None)

@@ -191,6 +191,12 @@ def test_strategy_comparison_uses_common_baseline_and_survives_replay() -> None:
     scope = ReassignmentScope(week=1, split=req)
     result = compare_strategies(data, scope, split, False)
     assert result.strategy_order == ("split", "transfers")
+    from app.modules.assistant.domain.workload_view import WorkloadView, workload_preview
+
+    view = workload_preview(result.model_dump(mode="json"))
+    assert isinstance(view, WorkloadView)
+    assert tuple(o.method for o in view.options) == result.strategy_order
+    assert len(view.options[0].splits) == len(view.options[1].changes) == 1
     assert (
         StrategyComparison.model_validate_json(result.model_dump_json()).ranked()[0].strategy
         == "split"

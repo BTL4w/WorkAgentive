@@ -242,6 +242,27 @@ async def test_chat_task_decision(
             version=1,
             observed_at=datetime.now(UTC),
         )
+
+        async def save_result(output: object) -> None:
+            async with engine.begin() as db:
+                await db.execute(
+                    text("""INSERT INTO agent_runs(id,organization_id,
+                    orchestration_run_id,agent_id,agent_version,
+                    manifest_fingerprint,capability,typed_input,typed_output,budget,status,created_at)
+                    VALUES (:agent,:org,:run,:specialist,'2.8.0','test',
+                    :capability,'{}',cast(:body AS jsonb),
+                    '{}','COMPLETED',now()-:age*interval '1 minute')"""),
+                    {
+                        **params,
+                        "specialist": "assignment" if transfer else "planning",
+                        "capability": "assignment.analyze_workload"
+                        if transfer
+                        else "planning.explain",
+                        "body": json.dumps({"typed_output": output}),
+                        "age": 31 if case == "expired" else 0,
+                    },
+                )
+
         if split:
             from work_management_ai.agents.planning.decomposition import (
                 Breakdown,
@@ -347,6 +368,26 @@ async def test_chat_task_decision(
                 assert (mixed.overload_before, mixed.overload_after) == (9, 0)
                 assert parse_comparison(mixed.model_dump(mode="json"), scope) == mixed
                 assert await svc.split(ref, scope, draft) == mixed
+                await save_result({"transfer": mixed.model_dump(mode="json")})
+                app.dependency_overrides[get_authenticated_actor] = lambda: actor
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    url = f"/api/v1/ai/conversations/{chat}"
+                    assert "workload_view" not in (await client.get(url)).json()["messages"][-1]
+                    response = await client.get(url + "?include_reassignments=true")
+                    assert response.status_code == 200
+                    message = response.json()["messages"][-1]
+                    panel = message["workload_view"]
+                    assert panel["kind"] == "combined" and "reassignment" not in message
+                    option = panel["options"][0]
+                    assert len(option["changes"]) == 2 and len(option["loads"]) == 3
+                    assert option["splits"][0]["owners"][1] == "Lan"
+                    assert str(task) not in json.dumps(panel) and "review" not in json.dumps(panel)
+                    app.dependency_overrides[get_authenticated_actor] = lambda: foreign
+                    assert (
+                        await client.get(url + "?include_reassignments=true")
+                    ).status_code == 404
                 assert (
                     await ReassignmentService(
                         foreign, SimulationRepository(create_session_factory(engine))
@@ -385,6 +426,13 @@ async def test_chat_task_decision(
                 assert conflict.task_count == 3 and conflict.latest_due == date(2030, 1, 13)
                 assert conflict.target_start == date(2030, 1, 14)
                 assert parse_comparison(conflict.model_dump(mode="json"), scope) == conflict
+                from app.modules.assistant.domain.workload_view import (
+                    DeadlineView,
+                    workload_preview,
+                )
+
+                notice = workload_preview(conflict.model_dump(mode="json"))
+                assert isinstance(notice, DeadlineView) and notice.task_count == 3
                 return
             if case == "batch":
                 from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice
@@ -568,22 +616,7 @@ async def test_chat_task_decision(
             )
             assert result and result.review
             output = {"week_move_review": result.review.model_dump(mode="json")}
-        async with engine.begin() as db:
-            await db.execute(
-                text("""INSERT INTO agent_runs(id,organization_id,
-                orchestration_run_id,agent_id,agent_version,
-                manifest_fingerprint,capability,typed_input,typed_output,budget,status,created_at)
-                VALUES (:agent,:org,:run,:specialist,'2.8.0','test',
-                :capability,'{}',cast(:body AS jsonb),
-                '{}','COMPLETED',now()-:age*interval '1 minute')"""),
-                {
-                    **params,
-                    "specialist": "assignment" if transfer else "planning",
-                    "capability": "assignment.analyze_workload" if transfer else "planning.explain",
-                    "body": json.dumps({"typed_output": output}),
-                    "age": 31 if case == "expired" else 0,
-                },
-            )
+        await save_result(output)
         app.dependency_overrides[get_authenticated_actor] = lambda: actor
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             url = f"/api/v1/ai/conversations/{chat}"

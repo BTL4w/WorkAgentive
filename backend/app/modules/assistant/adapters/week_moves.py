@@ -23,7 +23,6 @@ from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     SplitCard,
     TeamCard,
-    TeamTable,
     WeekMoveCard,
     WeekMoveDecision,
     pending_card,
@@ -31,6 +30,7 @@ from app.modules.assistant.domain.week_moves import (
     team_card,
     transfer_card,
 )
+from app.modules.assistant.domain.workload_view import Preview, workload_preview
 from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -49,14 +49,10 @@ from app.modules.work.application.task_service import TaskService
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
     ReassignmentPlan,
-    StrategyComparison,
-    TeamComparison,
     TeamPlan,
 )
 from work_management_ai.agents.planning.decomposition import (
     Breakdown,
-    SplitComparison,
-    SplitOption,
     SplitPlan,
 )
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
@@ -110,7 +106,7 @@ async def reviews(
     *,
     transfer: bool = False,
     lock: bool = False,
-    tables: dict[UUID, TeamTable | SplitOption] | None = None,
+    tables: dict[UUID, Preview] | None = None,
 ) -> list[PendingMove]:
     if actor.role not in (MembershipRole.MANAGER, MembershipRole.ADMIN):
         return []
@@ -160,26 +156,13 @@ async def reviews(
     pending: dict[UUID, PendingMove] = {}
     for turn_id, agent_id, created, data in rows:
         if transfer and tables is not None and isinstance(data, dict):
-            if turn_id not in tables and "option" in data and "blocker" in data:
+            if turn_id not in tables:
                 try:
-                    split = (
-                        StrategyComparison if "transfers" in data else SplitComparison
-                    ).model_validate(data)
+                    view = workload_preview(cast(dict[str, object], data))
                 except ValidationError:
                     continue
-                if split.option and not split.review:
-                    tables[turn_id] = split.option
-            if turn_id not in tables and "search_limited" in data:
-                try:
-                    comparison = TeamComparison.model_validate(data)
-                except ValidationError:
-                    continue
-                tables[turn_id] = TeamTable(
-                    week=comparison.week,
-                    priority=comparison.priority,
-                    search_limited=comparison.search_limited,
-                    options=comparison.options,
-                )
+                if view is not None:
+                    tables[turn_id] = view
             data = cast(dict[str, object], data).get("review")
             if data is None:
                 continue
@@ -251,9 +234,9 @@ class TaskReviewService:
         self, actor: AuthenticatedActor, conversation_id: UUID
     ) -> tuple[
         dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard | SplitCard],
-        dict[UUID, TeamTable | SplitOption],
+        dict[UUID, Preview],
     ]:
-        tables: dict[UUID, TeamTable | SplitOption] = {}
+        tables: dict[UUID, Preview] = {}
         async with self.sessions.begin() as db:
             items = await reviews(db, actor, conversation_id, transfer=self.transfer, tables=tables)
             return {item.turn: item.card for item in items}, tables
