@@ -1,9 +1,10 @@
 schema_version: "4.0"
 delegation_summary: >-
-  Analyze workload for a verified PROJECT reference. Balance a team from a
-  known week using transfers, later-week moves or combinations of up to five
-  tasks. Compare cumulative loads, deadlines, skills and handoff risks.
-  Advice is read-only. Can prepare one requested plan for human approval.
+  Analyze verified PROJECT workload. Balance a team from a
+  known week using transfers or later-week moves. Compare up to 3 plans of
+  5 tasks by default. Preserve requested limits (up to 10 plans, 40 changes
+  each), deadlines and exclusions. Report skills and handoff risks.
+  Read-only advice or one requested plan for approval.
   Team staffing proposals and named assignments are separate.
 agent:
   id: assignment

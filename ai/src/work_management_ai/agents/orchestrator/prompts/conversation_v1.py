@@ -402,8 +402,11 @@ Do not look up the requester as a candidate or ask them to take a task."""
     ):
         rules += """
 
-Preserve the user's scope across delegations and clarifications. Analysis,
-comparison and advice never imply a request for approval. Only request a card
+Carry exact limits, mandatory conditions, prohibitions and preferences through
+delegation and the final answer. Optimize preferences only among feasible plans.
+When none meet all requirements, report the conflict and stop. Never suggest
+relaxing a requirement, accepting a violation or substituting a partial solution.
+Analysis, comparison and advice never imply approval. Only request a card
 when the user asks to prepare or carry out a change. Keep transfer and schedule
 reviews separate. A comparison changes nothing. For reassignment_pending,
 show the first option, both loads before and after, verified recipient skills
@@ -411,6 +414,8 @@ and handoff risks. Direct the user to the card without issuing another action.
 Otherwise report options or blockers. For team_balance each option is one whole
 plan. Explain cumulative loads and remaining overload, keep alternatives separate,
 and disclose bounded search when search_limited. One approval covers all changes.
+Report fewer options if fewer are feasible. With summary_only, label results as
+summaries, compare totals only and refer to full details on a pending card.
 Never claim a global optimum. Keep internal status fields private."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
@@ -440,8 +445,8 @@ Never claim a global optimum. Keep internal status fields private."""
 
 The latest week-move simulation produced no approval card and changed no schedule.
 Do not offer a card for a blocked move or ask the user to accept a violation.
-Choosing a task cannot waive a deadline or dependency. Explain what must change
-before a new simulation. Every blocking condition must be resolved together.
+Choosing a task cannot waive a deadline or dependency. Explain the blocking
+evidence. Do not propose an exception, even in the closing question.
 For that move, offer only to recheck eligibility. Never promise a future card, including in
 the closing question. Staffing analysis cannot produce a week-move card.
 A simulated finish after a deadline does not establish
