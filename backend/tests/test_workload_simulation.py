@@ -1,9 +1,11 @@
 from dataclasses import replace
+from datetime import date
 from uuid import uuid4
 
 import pytest
 
 from app.modules.people_capacity.domain.workload_simulation import (
+    RelatedTask,
     SimulationTask,
     WeekLoad,
     WeekMove,
@@ -81,3 +83,51 @@ def test_batch_conserves_hours_per_person_across_opposite_moves() -> None:
     assert [w.allocated_hours for w in comparison.before] == [30, 30, 24, 36]
     assert [w.allocated_hours for w in comparison.after] == [24, 36, 30, 30]
     assert [w.overload_hours for w in comparison.after] == [0, 4, 0, 0]
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (None, "UNKNOWN"),
+        (3, "LATE"),
+        (4, "WITHIN_WEEK"),
+        (9, "WITHIN_WEEK"),
+        (10, "CLEAR"),
+        (11, "CLEAR"),
+    ],
+)
+def test_deadlines_use_actual_destination_dates(day: int | None, expected: str) -> None:
+    s = snapshot()
+    src, dst = s.weeks
+    task = replace(s.tasks[0], due=date(2027, 1, day) if day else None)
+    dst = replace(dst, start=date(2027, 1, 4), end=date(2027, 1, 10))
+    result = simulate_week_moves(
+        replace(s, tasks=(task,), weeks=(src, dst)), (WeekMove(task.id, dst.week),)
+    )
+    assert result.checks[0].deadline == expected
+
+
+def test_direct_edges_follow_joint_moves_and_preserve_unknown_order() -> None:
+    s = snapshot()
+    a, b = s.tasks
+    src, dst = s.weeks
+    src = replace(src, start=date(2027, 1, 4), end=date(2027, 1, 10))
+    dst = replace(dst, start=date(2027, 1, 11), end=date(2027, 1, 17))
+    links = (
+        RelatedTask(a.id, b.id, False, src.start, src.end, None),
+        RelatedTask(a.id, uuid4(), True, date(2027, 1, 18), date(2027, 1, 24), None),
+        RelatedTask(a.id, uuid4(), False, None, None, None),
+        RelatedTask(a.id, uuid4(), True, src.start, src.end, None),
+        RelatedTask(a.id, uuid4(), False, date(2027, 1, 18), date(2027, 1, 24), None),
+    )
+    s = replace(s, weeks=(src, dst), links=links)
+    move = WeekMove(a.id, dst.week)
+    single = simulate_week_moves(s, (move,)).checks[0]
+    assert (single.checked_links, single.blocks, single.blocked_by, single.uncertain_links) == (
+        5,
+        1,
+        1,
+        1,
+    )
+    batch = simulate_week_moves(s, (move, WeekMove(b.id, dst.week))).checks[0]
+    assert (batch.blocks, batch.blocked_by, batch.uncertain_links) == (0, 1, 2)

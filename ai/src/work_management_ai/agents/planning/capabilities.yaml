@@ -66,6 +66,7 @@ capabilities:
   - id: planning.explain
     name: Explain a Plan
     description: >-
+      Explore options for weekly overload even when no tasks are specified.
       Compare workload before and after moving tasks between project weeks when
       simulation is available. Supply the verified project reference. No schedule changes.
       Read details for an identified proposal. Adaptive Planning can explain an

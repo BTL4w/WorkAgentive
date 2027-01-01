@@ -1,5 +1,6 @@
 """Scoped read contract for Adaptive Planning."""
 
+from datetime import date
 from typing import Annotated, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -39,7 +40,51 @@ class WeeklyChange(_Contract):
     overload_after: int | None = Field(ge=0)
 
 
+class MoveCheck(_Contract):
+    due: date | None
+    start: date | None
+    end: date | None
+    deadline: Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "CLEAR"]
+    blocked_by: int = Field(ge=0)
+    blocks: int = Field(ge=0)
+    uncertain_links: int = Field(ge=0)
+    checked_links: int = Field(ge=0)
+
+    @property
+    def clear(self) -> bool:
+        return self.deadline == "CLEAR" and not (
+            self.blocked_by or self.blocks or self.uncertain_links
+        )
+
+    def summary(self, vi: bool) -> str:
+        reasons = {
+            "LATE": ("trễ hạn", "past deadline"),
+            "UNKNOWN": ("chưa rõ hạn", "deadline unknown"),
+            "WITHIN_WEEK": ("cần kiểm tra ngày hoàn thành", "verify completion day"),
+            "CLEAR": ("trong hạn", "within deadline"),
+        }
+        parts = [
+            f"{self.start} - {self.end}, "
+            f"{reasons[self.deadline][0 if vi else 1]} ({self.due or '?'})"
+        ]
+        for count, label_vi, label_en in (
+            (self.blocked_by, "việc tiên quyết ở tuần sau", "later prerequisites"),
+            (self.blocks, "việc phụ thuộc bị ảnh hưởng", "successors at risk"),
+            (self.uncertain_links, "quan hệ chưa rõ thứ tự", "unresolved dependencies"),
+        ):
+            if count:
+                parts.append(f"{count} {label_vi if vi else label_en}")
+        if not (self.blocks or self.blocked_by or self.uncertain_links):
+            parts.append(
+                "không thấy xung đột phụ thuộc trực tiếp"
+                if vi
+                else "no direct dependency conflict found"
+            )
+        return ", ".join(parts)
+
+
 class SimulationResult(_Contract):
+    checks: tuple[MoveCheck, ...] = ()
     observed_at: AwareDatetime
     baseline_fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
     changes: tuple[WeeklyChange, ...] = Field(min_length=2, max_length=10)
@@ -81,6 +126,12 @@ class SimulationResult(_Contract):
                 else "Total excess hours across affected weeks"
             )
             lines.append(f"{label} {total_before} → {total_after}")
+        for index, check in enumerate(self.checks, 1):
+            lines.append(f"#{index} · {check.summary(vi)}")
+        if any(not check.clear for check in self.checks):
+            lines.append(
+                "Chưa khuyến nghị dời lịch." if vi else "Do not recommend applying this move."
+            )
         return "\n".join(lines)
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
@@ -29,7 +29,15 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.exploration import (
+    Candidate,
+    ExplorationInput,
+    ExplorationResult,
+    MemberLoad,
+    Trial,
+)
 from work_management_ai.tools.planning.simulation import (
+    MoveCheck,
     SimulationInput,
     SimulationResult,
     WeeklyChange,
@@ -940,3 +948,242 @@ def test_simulation_contract_rejects_unsafe_or_incomplete_requests(conflict: str
                 else None,
             }
         )
+
+
+class _ExplorationApp(_SimulationApp):
+    def __init__(self, case: str) -> None:
+        super().__init__()
+        self.case = case
+        self.queries: list[ExplorationInput] = []
+
+    async def explore(
+        self, ref: ContextReference, request: ExplorationInput
+    ) -> ExplorationResult | None:
+        assert request.scope.project_ref == ref.reference_id
+        self.queries.append(request)
+        if request.options:
+            assert request.baseline_fingerprint == "a" * 64
+            if self.case == "stale":
+                return None
+        return ExplorationResult(
+            observed_at=datetime.now(UTC),
+            baseline_fingerprint="a" * 64,
+            source_week=1,
+            target_week=2,
+            incomplete=self.case == "unknown",
+            loads=(
+                MemberLoad(member=1, source=48, source_capacity=40, target=8, target_capacity=40),
+            ),
+            candidates=()
+            if self.case == "unknown"
+            else (
+                Candidate(index=1, title="Small", member=1, hours=4),
+                Candidate(index=2, title="Review", member=1, hours=8),
+            ),
+            trials=tuple(
+                Trial(
+                    indices=o,
+                    checks=tuple(
+                        MoveCheck(
+                            due=None
+                            if self.case == "undated"
+                            else date(2027, 1, 3 if self.case == "late" and i == 1 else 10),
+                            start=date(2027, 1, 4),
+                            end=date(2027, 1, 10),
+                            deadline="UNKNOWN"
+                            if self.case == "undated"
+                            else "LATE"
+                            if self.case == "late" and i == 1
+                            else "CLEAR",
+                            blocked_by=0,
+                            blocks=int(
+                                self.case == "blocked" or (self.case == "alternative" and i == 1)
+                            ),
+                            uncertain_links=0,
+                            checked_links=1,
+                        )
+                        for i in o
+                    ),
+                    overload_before=8,
+                    overload_after=4 if o == (1,) else 0,
+                    moved_hours=4 if o == (1,) else 8,
+                    new_target_overload=0,
+                )
+                for o in request.options
+            ),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "continue",
+        "blocked",
+        "late",
+        "undated",
+        "alternative",
+        "preference",
+        "stop",
+        "repeat",
+        "invalid",
+        "stale",
+        "unknown",
+        "budget",
+        "legacy",
+        "local",
+        "foreign",
+    ],
+)
+async def test_explore_uses_observations_and_never_writes(case: str) -> None:
+    actor = _actor()
+    project = _planning_ref(actor, "project", 3)
+    version = {"legacy": "2.6.0", "local": "2.7.1"}.get(case, "2.7.0")
+    handoff = _adaptive_handoff(actor, (project,), version=version)
+    if case == "budget":
+        handoff = handoff.model_copy(
+            update={"budget": handoff.budget.model_copy(update={"max_model_attempts": 2})}
+        )
+    app = _ExplorationApp(case)
+    app.source_text = "How can I reduce week one overload?"
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": {
+                "operation": None,
+                "explore_week_moves": {
+                    "project_ref": str(uuid4() if case == "foreign" else project.reference_id),
+                    "baseline_version": 3,
+                    "source_week": 1,
+                },
+            },
+            "planning_agent.en.explore_options_1": {
+                "options": [[3]]
+                if case == "invalid"
+                else [[1], [2]]
+                if case == "preference"
+                else [[1], [1]]
+            },
+            "planning_agent.en.explore_options_2": {
+                "options": {"stop": [], "repeat": [[1]], "preference": []}.get(case, [[2]]),
+                "preferred": [1]
+                if case in ("preference", "alternative", "blocked", "late", "undated")
+                else None,
+            },
+        }
+    )
+    result = await _research_harness(actor, app, _PlanningResearch(actor), gateway).run(handoff)
+    assert not app.effects and not app.reads and not result.proposed_actions and not app.simulations
+    assert result.model_attempts_used == len(gateway.requests)
+    assert result.tool_calls_used == len(app.queries)
+    if case in ("legacy", "foreign", "invalid"):
+        assert result.status == AgentRunStatus.FAILED and len(app.queries) == int(case == "invalid")
+        return
+    if case == "stale":
+        assert (
+            result.interaction_outcome == InteractionOutcome.NEEDS_INPUT and len(app.queries) == 2
+        )
+        return
+    assert result.evidence == (project,)
+    summary = str(result.typed_output["public_summary"])
+    assert "cannot apply week moves" in summary
+    assert "Initial load · week 1 = 48/40 h, week 2 = 8/40 h" in summary
+    if case == "unknown":
+        assert len(app.queries) == 1 and "Prefer" not in summary
+        return
+    if case == "preference":
+        assert result.typed_output["recommended_indices"] == [1]
+        return
+    if case == "late":
+        assert result.typed_output["recommended_indices"] == [2]
+        assert "past deadline" in summary
+        assert (
+            json.loads(gateway.requests[2][-1])["previous_trials"][0]["checks"][0]["deadline"]
+            == "LATE"
+        )
+    if case == "undated":
+        assert result.typed_output["recommended_indices"] is None
+        assert "deadline unknown" in summary and "No tested move" in summary
+        return
+    if case == "blocked":
+        assert result.typed_output["recommended_indices"] is None
+        assert "No tested move" in summary and "successors at risk" in summary
+        return
+    if case == "alternative":
+        assert result.typed_output["recommended_indices"] == [2]
+        assert json.loads(gateway.requests[2][-1])["previous_trials"][0]["checks"][0]["blocks"] == 1
+    assert app.queries[1].options == ((1,),)
+    assert "8 → 4" in summary and "44/40 h" in summary and "12/40 h" in summary
+    if case == "budget":
+        assert len(gateway.requests) == 2 and result.typed_output["limited"]
+        return
+    assert json.loads(gateway.requests[2][-1])["previous_trials"][0]["overload_after"] == 4
+    if case in ("stop", "repeat"):
+        assert len(app.queries) == 2
+    else:
+        assert app.queries[2].options == ((2,),)
+        assert 'Prefer "Review" (8 h)' in summary
+        assert ExplorationResult.model_validate(result.typed_output["exploration"]).trials[
+            0
+        ].indices == (2,)
+        assert summary.index("Review") < summary.index("Small") and "8 → 0" in summary
+
+
+@pytest.mark.parametrize("field", ["operation", "simulate_week_moves", "assess", "target_version"])
+def test_exploration_excludes_other_intents(field: str) -> None:
+    scope = {"project_ref": uuid4(), "baseline_version": 3, "source_week": 1}
+    value = {
+        "operation": "CREATE",
+        "simulate_week_moves": {
+            "project_ref": scope["project_ref"],
+            "baseline_version": 3,
+            "moves": [{"task_title": "Review", "target_week": 2}],
+        },
+        "assess": True,
+        "target_version": 2,
+    }[field]
+    with pytest.raises(ValueError):
+        contracts.ExplorationIntent.model_validate(
+            {"operation": None, "explore_week_moves": scope, field: value}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget,valid_repair", [(3, True), (3, False), (2, True)])
+async def test_exploration_repairs_invalid_intake_within_budget(
+    budget: int, valid_repair: bool
+) -> None:
+    actor = _actor()
+    project = _planning_ref(actor, "project", 3)
+    handoff = _adaptive_handoff(actor, (project,), version="2.7.0")
+    handoff = handoff.model_copy(
+        update={"budget": handoff.budget.model_copy(update={"max_model_attempts": budget})}
+    )
+    app = _ExplorationApp("continue")
+    app.source_text = "How can I reduce week one overload?"
+    intent = {
+        "operation": None,
+        "explore_week_moves": {
+            "project_ref": str(project.reference_id),
+            "baseline_version": 3,
+            "source_week": 1,
+        },
+    }
+    conflict = {**intent, "assess": True}
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": conflict,
+            "planning_agent.en.adaptive_goal_intake_repair": intent if valid_repair else conflict,
+            "planning_agent.en.explore_options_1": {"options": [[2]]},
+        }
+    )
+    result = await _research_harness(actor, app, _PlanningResearch(actor), gateway).run(handoff)
+    assert result.model_attempts_used == result.iterations_used == len(gateway.requests) <= budget
+    assert not app.effects and not app.reads and not result.proposed_actions
+    if valid_repair and budget == 3:
+        assert result.status == AgentRunStatus.COMPLETED
+        assert result.tool_calls_used == len(app.queries) == 2
+        assert "8 → 0" in str(result.typed_output["public_summary"])
+    else:
+        assert result.interaction_outcome == InteractionOutcome.NEEDS_INPUT
+        assert len(gateway.requests) == budget - 1
+        assert not app.queries

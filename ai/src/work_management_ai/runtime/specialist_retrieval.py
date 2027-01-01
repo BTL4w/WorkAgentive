@@ -26,19 +26,21 @@ PLANNING_RESEARCH_MANIFEST = "agent.adaptive-skills.v3.yaml"
 PLANNING_GROUNDED_VERSION = "2.4.0"
 PLANNING_GROUNDED_MANIFEST = "agent.adaptive-skills.v4.yaml"
 PLANNING_V5_VERSION = "2.5.0"
-PLANNING_LIVE_VERSION = "2.6.0"
+PLANNING_V6_VERSION = "2.6.0"
+PLANNING_LIVE_VERSION = "2.7.0"
 PLANNING_RESEARCH_MANIFESTS = {
     PLANNING_RESEARCH_VERSION: PLANNING_RESEARCH_MANIFEST,
     PLANNING_GROUNDED_VERSION: PLANNING_GROUNDED_MANIFEST,
     PLANNING_V5_VERSION: "agent.adaptive-skills.v5.yaml",
-    PLANNING_LIVE_VERSION: "agent.adaptive-skills.v6.yaml",
+    PLANNING_V6_VERSION: "agent.adaptive-skills.v6.yaml",
+    PLANNING_LIVE_VERSION: "agent.adaptive-skills.v7.yaml",
 }
 NATIVE_RETRIEVE_VERSION = "1.2.0"
 RETRIEVE_EVIDENCE_TOOL = "retrieve_evidence@1"
 
 
 def specialist_retrieve_version(planning_version: str) -> str:
-    if planning_version in (PLANNING_V5_VERSION, PLANNING_LIVE_VERSION):
+    if planning_version in (PLANNING_V5_VERSION, PLANNING_V6_VERSION, PLANNING_LIVE_VERSION):
         return RETRIEVE_LIVE_VERSION
     if planning_version == PLANNING_GROUNDED_VERSION:
         return NATIVE_RETRIEVE_VERSION

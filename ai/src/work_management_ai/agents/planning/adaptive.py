@@ -24,12 +24,15 @@ from work_management_ai.agents.planning.contracts import (
     AdaptivePlanningReceipt,
     AdaptivePlanningResearchFollowup,
     AdaptivePlanningResearchIntent,
+    ExplorationIntent,
+    ExplorationResearchIntent,
     PlanningOperation,
     PlanningProjectRequest,
     SimulationIntent,
     SimulationResearchIntent,
     planning_target_kind,
 )
+from work_management_ai.agents.planning.exploration import choice_messages, exploration_summary
 from work_management_ai.agents.planning.skills import EVALUATE_PLAN, load_adaptive_skill
 from work_management_ai.agents.retrieve.contracts import (
     GroundedSummary,
@@ -46,7 +49,7 @@ from work_management_ai.model_gateway.contracts import (
     ModelRequestLimits,
     StructuredModelRequest,
 )
-from work_management_ai.model_gateway.errors import ModelGatewayError
+from work_management_ai.model_gateway.errors import ModelGatewayError, ModelInvalidOutputError
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
@@ -77,6 +80,14 @@ from work_management_ai.runtime.specialist_retrieval import (
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.exploration import (
+    EXPLORE,
+    ExplorationChoice,
+    ExplorationInput,
+    ExplorationPort,
+    ExplorationResult,
+    Trial,
+)
 from work_management_ai.tools.planning.simulation import SIMULATE, SimulationPort
 from work_management_ai.workflows.planning.adaptive_materialization import shareable_plan_outline
 from work_management_ai.workflows.planning.adaptive_patch import validate_chat_edit_scope
@@ -154,13 +165,179 @@ class AdaptivePlanningHarness:
                         )
                         else None
                     )
-                    intent = await self._choose_intent(
-                        handoff,
-                        source,
-                        research is not None,
-                        project_context_available,
-                        simulation is not None,
+                    round_limit = min(
+                        3,
+                        handoff.budget.max_tool_calls,
+                        handoff.budget.max_model_attempts,
+                        handoff.budget.max_iterations,
+                        self._manifest.runtime.max_model_attempts,
                     )
+                    exploration_available = (
+                        simulation is not None
+                        and EXPLORE in self._manifest.allowed_tools
+                        and isinstance(app, ExplorationPort)
+                        and round_limit >= 2
+                    )
+                    while True:
+                        try:
+                            intent = await self._choose_intent(
+                                handoff,
+                                source,
+                                research is not None,
+                                project_context_available,
+                                simulation is not None,
+                                exploration_available,
+                                repair=attempts > 1,
+                            )
+                            break
+                        except ModelInvalidOutputError:
+                            if not exploration_available:
+                                raise
+                            # Reserve a decision for selecting moves after discovery.
+                            if attempts > 1 or round_limit < 3:
+                                return self._needs_input(
+                                    "Bạn mô tả rõ hơn mục tiêu cần xử lý nhé?"
+                                    if handoff.locale == "vi"
+                                    else "Could you clarify your planning goal?",
+                                    attempts,
+                                    iterations=iterations,
+                                )
+                            attempts += 1
+                            iterations += 1
+                            if research is not None:
+                                research = await self._available_research(handoff, spent=1)
+                    if (
+                        isinstance(intent, ExplorationIntent)
+                        and intent.explore_week_moves is not None
+                    ):
+                        scope = intent.explore_week_moves
+                        matches = [
+                            r
+                            for r in handoff.context_references
+                            if r.reference_id == scope.project_ref
+                            and r.resource_type.upper() == "PROJECT"
+                            and r.version == scope.baseline_version
+                        ]
+                        if (
+                            not exploration_available
+                            or not isinstance(app, ExplorationPort)
+                            or len(matches) != 1
+                        ):
+                            raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
+                        ref = matches[0]
+                        query = ExplorationInput(scope=scope, options=())
+                        baseline: ExplorationResult | None = None
+                        trials: list[Trial] = []
+                        seen: set[tuple[int, ...]] = set()
+                        preferred: tuple[int, ...] | None = None
+                        limited = False
+                        vi = handoff.locale == "vi"
+                        while True:
+                            await self._authorize(
+                                handoff,
+                                "planning.explain",
+                                RiskLevel.READ_ONLY,
+                                requested_tool_ids=(EXPLORE,),
+                            )
+                            async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                                calls += 1
+                                observation = await app.explore(ref, query)
+                            if observation is None or (
+                                baseline is not None
+                                and observation.baseline_fingerprint
+                                != baseline.baseline_fingerprint
+                            ):
+                                return self._needs_input(
+                                    "Không xác minh được tải. Bạn xác nhận lại "
+                                    "dự án và hai tuần hoặc chọn vài việc cụ thể nhé?"
+                                    if vi
+                                    else "Please confirm the project and weeks "
+                                    "or select specific tasks.",
+                                    attempts,
+                                    calls=calls,
+                                    iterations=iterations,
+                                )
+                            if baseline is None:
+                                baseline = observation
+                            if (
+                                observation.candidates != baseline.candidates
+                                or tuple(t.indices for t in observation.trials) != query.options
+                            ):
+                                raise AdaptivePlanningError("PLANNING_RECEIPT_MISMATCH")
+                            trials.extend(observation.trials)
+                            available = {c.index for c in baseline.candidates}
+                            if not available or (len(available) == 1 and trials):
+                                break
+                            if attempts >= round_limit:
+                                limited = True
+                                break
+                            attempts += 1
+                            iterations += 1
+                            choice = await self._model.generate_structured(
+                                StructuredModelRequest(
+                                    invocation_key=(
+                                        f"planning_agent.{handoff.locale}.explore_options_{calls}"
+                                    ),
+                                    output_schema=ExplorationChoice,
+                                    timeout_seconds=min(handoff.budget.timeout_seconds, 30),
+                                    model_policy=self._manifest.runtime.model_policy,
+                                    messages=choice_messages(source, baseline, trials),
+                                )
+                            )
+                            if choice.parsed.preferred:
+                                pick = tuple(sorted(choice.parsed.preferred))
+                                if any(t.indices == pick and t.eligible for t in trials):
+                                    preferred = pick
+                            options: list[tuple[int, ...]] = []
+                            for option in choice.parsed.options:
+                                key = tuple(sorted(option))
+                                if key not in seen and set(key) <= available:
+                                    seen.add(key)
+                                    options.append(key)
+                            if not options:
+                                if choice.parsed.options and not trials:
+                                    raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
+                                break
+                            query = ExplorationInput(
+                                scope=scope,
+                                options=tuple(options),
+                                baseline_fingerprint=baseline.baseline_fingerprint,
+                            )
+                        # Keep the structured result and the displayed ranking in sync.
+                        trials.sort(
+                            key=lambda t: (
+                                not t.eligible,
+                                t.indices != preferred,
+                                t.overload_after,
+                                t.new_target_overload,
+                                len(t.indices),
+                                t.moved_hours,
+                            )
+                        )
+                        return GoalDirectedAgentResult(
+                            agent_id=AgentId.PLANNING,
+                            agent_version=self._manifest.agent.version,
+                            status=AgentRunStatus.COMPLETED,
+                            interaction_outcome=InteractionOutcome.RESULT_READY,
+                            typed_output={
+                                "public_summary": exploration_summary(
+                                    baseline, trials, vi, limited
+                                ),
+                                "exploration": baseline.model_copy(
+                                    update={"trials": tuple(trials)}
+                                ).model_dump(mode="json"),
+                                "limited": limited,
+                                "recommended_indices": list(trials[0].indices)
+                                if trials and trials[0].eligible
+                                else None,
+                            },
+                            evidence=(ref,),
+                            resolved_action="planning.explain",
+                            model_attempts_used=attempts,
+                            iterations_used=iterations,
+                            tool_calls_used=calls,
+                            stop_reason="EXPLORATION_LIMIT" if limited else "COMPLETED",
+                        )
                     if (
                         isinstance(intent, SimulationIntent)
                         and intent.simulate_week_moves is not None
@@ -420,7 +597,9 @@ class AdaptivePlanningHarness:
         elif handoff.context_references:
             raise AdaptivePlanningError("PLANNING_CONTEXT_UNAVAILABLE")
 
-    async def _available_research(self, handoff: AgentHandoffV2) -> SpecialistEvidencePort | None:
+    async def _available_research(
+        self, handoff: AgentHandoffV2, *, spent: int = 0
+    ) -> SpecialistEvidencePort | None:
         port = self._specialist_retrieval
         budget = handoff.budget
         retrieval_budget = specialist_evidence_budget(
@@ -429,8 +608,8 @@ class AdaptivePlanningHarness:
         if (
             port is None
             or RETRIEVE_EVIDENCE_TOOL not in self._manifest.allowed_tools
-            or budget.max_model_attempts < 2 + retrieval_budget.max_model_attempts
-            or budget.max_iterations < 2
+            or budget.max_model_attempts < spent + 2 + retrieval_budget.max_model_attempts
+            or budget.max_iterations < spent + 2
             or budget.max_tool_calls < 1 + retrieval_budget.max_tool_calls
             or budget.max_input_tokens == 0
             or budget.max_output_tokens == 0
@@ -446,6 +625,9 @@ class AdaptivePlanningHarness:
         research_available: bool,
         project_context_available: bool,
         simulation_available: bool,
+        exploration_available: bool,
+        *,
+        repair: bool = False,
     ) -> AdaptivePlanningIntent:
         evaluate = EVALUATE_PLAN in self._manifest.allowed_skills
         assessment_hint = (
@@ -499,14 +681,29 @@ class AdaptivePlanningHarness:
                 "work_management_ai.tools.planning", "simulate.yaml", ToolManifest
             )
             project_hint += " " + (tool.description or "")
+            if exploration_available:
+                output_schema = (
+                    ExplorationResearchIntent if research_available else ExplorationIntent
+                )
+                exploration = load_yaml_resource(
+                    "work_management_ai.tools.planning", "explore.yaml", ToolManifest
+                )
+                project_hint += " " + (exploration.description or "")
             available_projects = [
                 {"project_reference_id": str(ref.reference_id), "baseline_version": ref.version}
                 for ref in handoff.context_references
                 if ref.resource_type.upper() == "PROJECT" and ref.version is not None
             ]
+        intake = "adaptive_goal_intake_repair" if repair else "adaptive_goal_intake"
+        if repair:
+            project_hint += (
+                " The previous decision failed schema validation. Reconsider the original "
+                "request. Return one valid decision with operation present. For a simulation "
+                "set operation=null, assess=false and omit unrelated optional fields."
+            )
         result = await self._model.generate_structured(
             StructuredModelRequest(
-                invocation_key=f"planning_agent.{handoff.locale}.adaptive_goal_intake",
+                invocation_key=f"planning_agent.{handoff.locale}.{intake}",
                 output_schema=output_schema,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
                 model_policy=self._manifest.runtime.model_policy,

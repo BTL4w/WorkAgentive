@@ -22,5 +22,6 @@ description: >-
   task titles and destination project week numbers. NEXT means the week following
   the task's scheduled week. Ask for clarification if ambiguous. Keep operation
   null. This read never drafts, reschedules, reassigns, or predicts delivery.
-  Missing capacity or effort leaves overload unknown. Refresh stale references
+  Checks deadlines and direct dependencies by week. Same-week ordering
+  needs verification. Missing capacity or effort leaves overload unknown. Refresh stale references
   and clarify missing or ambiguous targets before retrying.

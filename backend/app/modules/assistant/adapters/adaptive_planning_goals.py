@@ -39,6 +39,7 @@ from work_management_ai.agents.planning.contracts import (
 from work_management_ai.runtime.contracts import AgentHandoffV2, ContextReference
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.exploration import ExplorationInput, ExplorationResult
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationResult
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
@@ -202,6 +203,13 @@ class AssistantAdaptivePlanning:
     project_context: PlanningProjectContextReader | None = None
 
     simulations: SimulationService | None = None
+
+    async def explore(
+        self, ref: ContextReference, request: ExplorationInput
+    ) -> ExplorationResult | None:
+        if self.simulations is None:
+            return None
+        return await self.simulations.explore(actor=self.actor, ref=ref, request=request)
 
     def can_simulate(self) -> bool:
         return self.simulations is not None

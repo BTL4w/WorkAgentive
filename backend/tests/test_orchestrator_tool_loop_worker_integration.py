@@ -1319,7 +1319,7 @@ async def run_candidate_turn(
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
         planning_version = (
-            ("2.6.1" if skills else "2.0.0")
+            ("2.7.1" if skills else "2.0.0")
             if adaptive
             else next(
                 item.version for item in artifacts.specialist_pins if item.reference == "planning"
@@ -1451,6 +1451,7 @@ async def run_candidate_turn(
             handler=execute,
             organization_scopes={organization_id},
         )
+        await make_job_due(engine, organization_id, submitted.job.id)
         if interrupt is not None:
             await interrupt(engine, submitted.job, worker, unexpected)
         assert await worker.run_once(worker_id="candidate-test", organization_id=organization_id)
@@ -1513,7 +1514,18 @@ async def run_candidate_turn(
                         ),
                         {"org": organization_id},
                     )
-                assert started_version == "2.6.1"
+                assert started_version == "2.7.1"
+            # As with make_job_due, exercise an immediately claimable start job.
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE workflow_jobs SET "
+                        "available_at=clock_timestamp()-interval '1 minute' "
+                        "WHERE organization_id=:org AND job_type='planning.start' "
+                        "AND status='QUEUED' AND attempt_count=0"
+                    ),
+                    {"org": organization_id},
+                )
             assert await planning_worker.run_once("planning-test", organization_id)
             assert await projection.project_once(organization_id=organization_id)
             wake_worker = AssistantJobService(

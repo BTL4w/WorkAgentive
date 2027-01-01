@@ -27,6 +27,7 @@ from work_management_ai.runtime.contracts import (
     InteractionOutcome,
     ResolvedActorContext,
 )
+from work_management_ai.tools.planning.exploration import ExplorationInput, ExplorationScope
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 
 pytestmark = [
@@ -147,6 +148,91 @@ async def test_simulation_preserves_unrelated_load_and_checks_version_and_access
         ]
         assert str(hidden) not in result.model_dump_json()
         assert "0 → 4" in result.summary(vi=True)
+        discovery = ExplorationInput(
+            scope=ExplorationScope(project_ref=ref.reference_id, baseline_version=1, source_week=1),
+            options=(),
+        )
+        first = await service.explore(actor=actor, ref=ref, request=discovery)
+        assert first and not first.candidates and not first.incomplete
+        assert await service.explore(actor=foreign, ref=ref, request=discovery) is None
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("""INSERT INTO tasks (id,organization_id,project_id,project_week_id,title,
+                assignee_membership_id,estimated_effort_hours,status,
+                created_by_membership_id,updated_by_membership_id)
+                VALUES (gen_random_uuid(),:org,:p,:a,'Import',:m,39,'TO_DO',:m,:m)"""),
+                params,
+            )
+        baseline = await service.explore(actor=actor, ref=ref, request=discovery)
+        assert baseline and len(baseline.candidates) == 2
+        assert (
+            "Other work" not in baseline.model_dump_json()
+            and str(hidden) not in baseline.model_dump_json()
+        )
+        assert baseline.loads[0].source == 45 and baseline.loads[0].target == 30
+        indices = {c.title: c.index for c in baseline.candidates}
+        query = ExplorationInput(
+            scope=discovery.scope,
+            baseline_fingerprint=baseline.baseline_fingerprint,
+            options=((indices["Review"],), (indices["Import"],), tuple(indices.values())),
+        )
+        compared = await service.explore(actor=actor, ref=ref, request=query)
+        assert compared and [
+            (t.overload_before, t.overload_after, t.new_target_overload) for t in compared.trials
+        ] == [(13, 11, 4), (13, 37, 37), (13, 43, 43)]
+        assert (
+            await service.explore(
+                actor=actor, ref=ref, request=query.model_copy(update={"options": ((3,),)})
+            )
+            is None
+        )
+        async with engine.begin() as conn:
+            assert (
+                await conn.scalar(
+                    text("SELECT count(*) FROM tasks WHERE project_week_id=:a"), params
+                )
+                == 2
+            )
+            await conn.execute(
+                text(
+                    "UPDATE tasks SET estimated_effort_hours=38 "
+                    "WHERE project_id=:p AND title='Import'"
+                ),
+                params,
+            )
+        assert await service.explore(actor=actor, ref=ref, request=query) is None
+        assert result.checks[0].deadline == "UNKNOWN"
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE tasks SET due_date='2027-01-10' WHERE id=:t"), params)
+        late = await service.compare(actor=actor, ref=ref, request=request)
+        assert late and late.checks[0].deadline == "LATE"
+        assert "trễ hạn" in late.summary(True)
+        fresh = await service.explore(actor=actor, ref=ref, request=discovery)
+        assert fresh and fresh.baseline_fingerprint != baseline.baseline_fingerprint
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("""INSERT INTO task_dependencies
+                (id,organization_id,predecessor_task_id,successor_task_id,
+                 created_by_membership_id,updated_by_membership_id)
+                SELECT gen_random_uuid(),:org,:t,id,:m,:m FROM tasks
+                WHERE project_id=:p AND title='Import'"""),
+                params,
+            )
+        stale = query.model_copy(update={"baseline_fingerprint": fresh.baseline_fingerprint})
+        assert await service.explore(actor=actor, ref=ref, request=stale) is None
+        linked = await service.compare(actor=actor, ref=ref, request=request)
+        assert linked and linked.checks[0].blocks == 1
+        assert "Import" not in linked.model_dump_json()
+        updated = await service.explore(actor=actor, ref=ref, request=discovery)
+        assert updated
+        batch = await service.explore(
+            actor=actor,
+            ref=ref,
+            request=query.model_copy(update={"baseline_fingerprint": updated.baseline_fingerprint}),
+        )
+        assert batch and batch.trials[0].checks[0].blocks == 1
+        assert all(c.uncertain_links == 1 for c in batch.trials[2].checks)
+        assert not any(trial.eligible for trial in batch.trials)
         repeated = request.model_copy(update={"moves": request.moves * 2})
         assert await service.compare(actor=actor, ref=ref, request=repeated) is None
         unavailable = request.model_copy(
@@ -182,10 +268,12 @@ async def test_simulation_preserves_unrelated_load_and_checks_version_and_access
         assert "?" in partial.summary(vi=True)
         async with engine.begin() as conn:
             await conn.execute(text("UPDATE memberships SET role='EMPLOYEE' WHERE id=:m"), params)
+        assert await service.explore(actor=actor, ref=ref, request=discovery) is None
         assert await service.compare(actor=actor, ref=ref, request=request) is None
         async with engine.begin() as conn:
             await conn.execute(text("UPDATE memberships SET role='MANAGER' WHERE id=:m"), params)
             await conn.execute(text("UPDATE projects SET version=2 WHERE id=:p"), params)
+        assert await service.explore(actor=actor, ref=ref, request=discovery) is None
         assert await service.compare(actor=actor, ref=ref, request=request) is None
     finally:
         await engine.dispose()

@@ -23,6 +23,7 @@ from work_management_ai.runtime.specialist_retrieval import (
 )
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.exploration import ExplorationScope
 from work_management_ai.tools.planning.simulation import SimulationInput
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
@@ -139,9 +140,10 @@ class PlanningStepPlan(_StrictFrozenModel):
 ADAPTIVE_PLANNING_AGENT_VERSION = "2.0.0"
 LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.1.0"
 ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.2.0"
-LOCAL_SIMULATION_VERSION = "2.6.1"
+LOCAL_SIMULATION_VERSION = "2.7.1"
 ADAPTIVE_PLANNING_MANIFESTS = {
-    LOCAL_SIMULATION_VERSION: "agent.adaptive-skills.v6-local.yaml",
+    "2.6.1": "agent.adaptive-skills.v6-local.yaml",
+    LOCAL_SIMULATION_VERSION: "agent.adaptive-skills.v7-local.yaml",
     ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
@@ -269,6 +271,27 @@ class SimulationIntent(AdaptivePlanningContextAssessmentIntent):
 
 
 class SimulationResearchIntent(SimulationIntent, AdaptivePlanningResearchIntent):
+    pass
+
+
+class ExplorationIntent(SimulationIntent):
+    explore_week_moves: ExplorationScope | None = None
+
+    @model_validator(mode="after")
+    def standalone_exploration(self) -> "ExplorationIntent":
+        if self.explore_week_moves is not None and (
+            self.simulate_week_moves is not None
+            or self.operation is not None
+            or self.assess
+            or self.target_version is not None
+            or self.read_project_context is not None
+            or getattr(self, "retrieve_evidence", None) is not None
+        ):
+            raise ValueError("EXPLORATION_MUST_BE_STANDALONE")
+        return self
+
+
+class ExplorationResearchIntent(ExplorationIntent, AdaptivePlanningResearchIntent):
     pass
 
 

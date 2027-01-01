@@ -1,0 +1,30 @@
+schema_version: "1.0"
+name: planning.explore_week_moves
+version: "1.0.0"
+owner: planning-agent
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.planning.exploration.ExplorationInput
+output_contract: work_management_ai.tools.planning.exploration.ExplorationResult
+timeout_seconds: 10
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status]
+description: >-
+  Find workload relief options for an overloaded project week when the user
+  wants recommendations or has not chosen tasks. Set explore_week_moves alone
+  with project_ref, baseline_version, source_week and target_week (NEXT if
+  unspecified). Copy project_reference_id into project_ref. Set operation
+  to null and assess to false. Omit read_project_context, target_version,
+  retrieve_evidence and simulate_week_moves because discovery reads the
+  workload itself. Do not invent task names. For one specific
+  requested move use simulate_week_moves instead. Discovers open assigned work
+  and compares alternative task sets on the same baseline. A missing result
+  requires refreshed scope or a narrower request. Read only, no schedule or
+  assignment changes. Checks due dates and direct dependencies at week
+  granularity. Unresolved schedule risks preclude recommending the move.
