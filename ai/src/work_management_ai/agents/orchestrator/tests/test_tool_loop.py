@@ -4512,6 +4512,8 @@ def test_alternative_reads_respect_current_catalog(
     assert ("reassess the original goal" in content) is tools_available
     assert "check same-week workload" not in content
     assert ("Analyze capacity." in content) is assignment_available
+    assert ("current PROJECT reference_id" in content) is assignment_available
+    assert ("validates the saved option" in content) is assignment_available
     assert "Only request a card" in content
     assert "produced no approval card" in content
 

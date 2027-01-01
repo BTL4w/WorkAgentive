@@ -67,3 +67,29 @@ Lượt dời `0d1286` hết số lần thử. Lượt đổi người `dc3627` 
 dự án. Năm lượt `326ef4`, `5ea314`, `7e0d4c`, `59de08`, `7f6d30`
 bị `MODEL_UNAVAILABLE` khi proxy trả HTTP 401. Không dùng các lượt này
 để đo thay đổi hiệu năng. Chưa đủ điều kiện đóng T57.
+
+## Kiểm tra lại lựa chọn bằng số
+
+Trong `runtime/delegation.py`, Assignment cần tham chiếu dự án do runtime
+cấp ở lượt hiện tại. Các tham chiếu đọc giữ lại cho Work và Risk không
+cấp quyền này. Orchestrator nay được hướng dẫn tra lại dự án khi cần
+và chuyển số phương án cho Assignment. Dịch vụ vẫn xác minh người dùng,
+dự án và kết quả ngay trước tin nhắn chọn. Không mở rộng quyền hay yêu
+cầu model dựng lại danh sách công việc.
+
+Chạy hai lần `node ../ai/evaluations/t57/live.cjs team` trong hai hội
+thoại mới với dữ liệu ở bước 1. Mỗi lần kiểm tra ba dòng, chọn số 2
+bằng tin nhắn và so sánh toàn bộ thay đổi trên thẻ với hàng 2. Chỉ
+kiểm tra nút duyệt, không bấm.
+
+| Ca | Mã | Giây | Gọi model | Token vào | Token ra |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Đổi người | 0b2614 | 36,82 | 5 | 21.615 | 829 |
+| Chọn số 2 | 0b2614 | 30,93 | 5 | 21.528 | 462 |
+| Đổi người | 6306df | 33,02 | 5 | 21.761 | 927 |
+| Chọn số 2 | 6306df | 26,41 | 5 | 21.926 | 432 |
+
+Cả hai lượt chọn đều tạo đúng thẻ `PENDING` cho bốn việc ở hàng 2.
+Trước sửa, không lượt nào trong hai hội thoại tạo được thẻ bằng tin
+nhắn. Lượt thành công cần 5 lần gọi model so với 2 lần khi dừng sớm.
+Mẫu này chưa đủ để kết luận về độ ổn định ở các dự án khác.

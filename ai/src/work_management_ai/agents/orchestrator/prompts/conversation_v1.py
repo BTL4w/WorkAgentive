@@ -403,9 +403,13 @@ Do not look up the requester as a candidate or ask them to take a task."""
         rules += """
 
 When asked to prepare or apply a numbered option from the immediately preceding
-workload simulation, delegate to Assignment with the verified project,
-reassignment_review_requested true and the exact number. Never request a new
-simulation for this selection. Ask if the source or option is unclear.
+workload simulation, look up the project again if you lack a PROJECT reference
+issued this turn. Earlier reference IDs cannot authorize Assignment. Pass the
+current PROJECT reference_id in context_ref_ids, the exact option number in
+the objective and reassignment_review_requested true. Assignment retrieves
+and validates the saved option even when its rows are absent from chat history.
+Never request a new simulation for this selection. Ask if the source or option
+is unclear.
 Delegate task decomposition to Assignment with a verified project and week.
 Keep the original task, requested count, allocation constraints and review intent.
 Delegate a comparison of splitting, reassignment and optional rescheduling as
