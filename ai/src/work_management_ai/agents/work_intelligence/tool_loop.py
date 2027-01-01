@@ -1050,6 +1050,19 @@ class WorkInvestigation:
             )
         hint = ""
         if (
+            self.live
+            and self.handoff.dependency_paths
+            and self.sources.isdisjoint(
+                {"work__read_dependency_graph", "work__read_project_dependencies"}
+            )
+            and any(t.reference == "work.read_dependency_graph@1" for t in tools)
+        ):
+            hint += (
+                " Requested dependency paths are still unchecked. For affected tasks trace"
+                " DOWNSTREAM from the verified task through all branches and pages."
+                " UPSTREAM checks prerequisites only. Project dependencies can cover both."
+            )
+        if (
             not self.live
             and not graph
             and is_investigation_version(self.manifest.agent.version)
@@ -1227,10 +1240,13 @@ class WorkInvestigation:
         for page, ids in self.pages:
             shown = sum(key in visible for key in ids)
             bindings = []
-            if (
-                mixed
-                and page.tool == "work.read_dependency_graph"
-                and page.filters.get("direction") == "DOWNSTREAM"
+            if page.tool == "work.read_dependency_graph" and (
+                (mixed and page.filters.get("direction") == "DOWNSTREAM")
+                or (
+                    self.handoff.dependency_paths
+                    and not mixed
+                    and page.filters.get("direction") == "BOTH"
+                )
             ):
                 bindings = [str(self.evidence[key].resource_id) for key in ids if key in visible]
             result.append(

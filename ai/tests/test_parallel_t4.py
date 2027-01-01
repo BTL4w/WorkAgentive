@@ -102,6 +102,11 @@ def test_replay_standalone_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
 
     path = Path(__file__).resolve().parents[1] / "evaluations/skills/parallel-agent-t4-agy.jsonl"
     scope = json.loads(path.with_name("work-h28-scope.json").read_text())
+    # The archived commands predate per-project counts.
+    monkeypatch.setattr(
+        "work_management_ai.agents.orchestrator.prompts.conversation_v1.PROJECT_COMPARISON_RULES",
+        "",
+    )
     monkeypatch.setattr(
         "work_management_ai.agents.orchestrator.prompts.conversation_v1.PROJECT_COMPLETION_RULES",
         scope["rules"],

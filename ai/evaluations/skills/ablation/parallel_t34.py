@@ -120,6 +120,11 @@ async def prepare(case: str) -> WorkReview:
         or "downstream_by_task" not in coverage
     ):
         raise ValueError("INCOMPLETE_GRAPH")
+    # Reconstruct the exact T34 input for comparison with the archived CLI decisions.
+    impact = coverage["downstream_by_task"]
+    if isinstance(impact, dict):
+        impact.pop("counts", None)
+        impact.pop("direct_successors", None)
     review = WorkReview.prepare(
         ModelFinalResponse.from_markdown(draft),
         (ToolItem(kind="tool_result", call_id="work", content=view),),

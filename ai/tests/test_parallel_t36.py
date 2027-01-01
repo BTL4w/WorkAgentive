@@ -141,7 +141,9 @@ async def test_work_after_two_invalid_native_calls(case: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["both", "deeper", "only_shallow", "partial_deep", "project"])
+@pytest.mark.parametrize(
+    "case", ["both", "deeper", "only_shallow", "partial_deep", "project", "full_both"]
+)
 async def test_checkout_overlapping_graph_scopes(case: str) -> None:
     from typing import cast
 
@@ -152,6 +154,8 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
     from work_management_ai.runtime.delegation import work_delegation_output
 
     loop, reads = checkout(t34.CASES["coverage"][0], "agent.v1_7.yaml")
+    requested = case != "only_shallow"
+    loop.handoff = loop.handoff.model_copy(update={"dependency_paths": requested})
     project = str(reads.project_ref.resource_id)
     root = str(next(t.resource_id for t in reads.records.tasks if t.fields["title"] == t34.ROOT))
     graph = "work__read_dependency_graph"
@@ -161,29 +165,31 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
             read("work__read_project_" + name, 1, project_id=project)
             for name in ("tasks", "dependencies")
         )
-    steps: list[object] = [
-        {"tool_calls": calls},
-        {
-            "tool_call": read(
-                graph,
-                2,
-                task_id=root,
-                direction="DOWNSTREAM" if case == "deeper" else "BOTH",
-                max_depth=1,
-                page=1,
-                limit=5,
-            )
-        },
-    ]
+    steps: list[object] = [{"tool_calls": calls}]
+    if case != "full_both":
+        steps.append(
+            {
+                "tool_call": read(
+                    graph,
+                    2,
+                    task_id=root,
+                    direction="DOWNSTREAM" if case == "deeper" else "BOTH",
+                    max_depth=1,
+                    page=1,
+                    limit=5,
+                )
+            }
+        )
     if case not in ("project", "only_shallow"):
-        for n in range(1, 2 if case == "partial_deep" else 3):
+        last = {"partial_deep": 1, "full_both": 3}.get(case, 2)
+        for n in range(1, last + 1):
             steps.append(
                 {
                     "tool_call": read(
                         graph,
-                        n + 2,
+                        len(steps) + 1,
                         task_id=root,
-                        direction="DOWNSTREAM",
+                        direction="BOTH" if case == "full_both" else "DOWNSTREAM",
                         max_depth=6,
                         page=n,
                         limit=5,
@@ -216,12 +222,16 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
         if case in ("deeper", "project")
         else "WORK_VERIFIED_EVIDENCE_ONLY"
     )
+    hint = "Requested dependency paths are still unchecked"
+    assert (hint in str(model.step_requests[0].items)) is requested
+    assert (hint in str(model.step_requests[1].items)) is (requested and case != "project")
+    assert hint not in str(model.step_requests[-1].items)
     output = work_delegation_output(UUID(int=36), result)
     payload = output.model_dump(mode="json")
     projection = WorkEvidenceProjection.for_prompt("orchestrator-tool-loop.v24")
     view = cast(dict[str, Any], projection("work", payload, output.evidence))
     summary = view["work_coverage"]
-    assert summary["limited_reads"]
+    assert bool(summary["limited_reads"]) is (case != "full_both")
     if case in ("only_shallow", "partial_deep"):
         assert "downstream_by_task" not in summary
         assert summary["graph_continuations"]
@@ -230,8 +240,24 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
         assert "graph_continuations" not in summary
         assert "visible_project_paths" in summary
     else:
-        assert len(summary["downstream_by_task"]["direct"]) == 1
-        assert len(summary["downstream_by_task"]["indirect_only"]) == 5
+        impact = summary["downstream_by_task"]
+        assert impact["counts"] == {"direct": 1, "indirect_only": 5}
+        callback = "Tích hợp callback thanh toán"
+        qr = "Kiểm thử giao dịch QR đầu cuối"
+        export = "Xuất bảng đối soát theo ngày"
+        history = "Hiển thị lịch sử thanh toán cho thu ngân"
+        acceptance = "Nghiệm thu thanh toán QR"
+        pilot = "Triển khai thử tại 5 cửa hàng"
+        assert impact["direct"] == [callback]
+        assert set(impact["indirect_only"]) == {qr, export, history, acceptance, pilot}
+        assert impact["direct_successors"] == {
+            t34.ROOT: [callback],
+            callback: [qr, export],
+            export: [history],
+            history: [acceptance],
+            qr: [acceptance],
+            acceptance: [pilot],
+        }
         assert "edge_ids" not in str(view)
     items = (ToolItem(kind="tool_result", call_id="work", content=view),)
     for limit in (1, 5):
@@ -248,11 +274,16 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
         else:
             assert coverage["downstream_by_task"] == summary["downstream_by_task"]
     assert "edge_ids" not in str(model.step_requests[-1].items)
-    if case == "both":
-        # Replayed data without trustworthy provenance must not certify a mixed scope.
+    if case in ("both", "full_both"):
+        # Missing and foreign page bindings cannot certify a traversal.
         pages = payload["typed_output"]["read_coverage"]
         for item in pages:
             if item.get("edge_ids"):
+                if case == "full_both":
+                    bindings = item.pop("edge_ids")
+                    missing = cast(dict[str, Any], projection("missing", payload, output.evidence))
+                    assert "downstream_by_task" not in missing["work_coverage"]
+                    item["edge_ids"] = bindings
                 item["edge_ids"][0] = str(UUID(int=37))
                 break
         bad = cast(dict[str, Any], projection("bad", payload, output.evidence))

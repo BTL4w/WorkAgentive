@@ -262,10 +262,21 @@ def _downstream(
         numbers.add(page)
     scope = {k: v for k, v in graph[0].filters.items() if k != "page"}
     root = scope.get("task_id")
-    if not isinstance(root, str) or scope.get("direction") != "DOWNSTREAM":
+    if not isinstance(root, str) or scope.get("direction") not in ("DOWNSTREAM", "BOTH"):
         return None
     if any({k: v for k, v in r.filters.items() if k != "page"} != scope for r in graph):
         return None
+    both = scope["direction"] == "BOTH"
+    if both:
+        # A complete two-way read also includes incoming and sibling edges.
+        # Bind every edge to these pages before selecting directed descendants.
+        bindings = [key for r in graph for key in r.edge_ids]
+        if (
+            len(bindings) != len(edges)
+            or len(set(bindings)) != len(edges)
+            or set(bindings) != set(edge_ids)
+        ):
+            return None
     start = tasks.get((organization, root))
     if not start:
         return None
@@ -308,14 +319,28 @@ def _downstream(
                 if source in reachable or source == root
             }
         )
-        or sum(r.shown for r in graph) != sum(len(children.get(k, ())) for k in reachable | {root})
+        or (
+            not both
+            and sum(r.shown for r in graph)
+            != sum(len(children.get(k, ())) for k in reachable | {root})
+        )
     ):
         return None
-    return {
+    impact: dict[str, JsonValue] = {
         "root": start[1],
         "direct": [*sorted(titles[key] for key in direct)],
         "indirect_only": [*sorted(titles[key] for key in reachable - direct)],
+        "counts": {"direct": len(direct), "indirect_only": len(reachable - direct)},
     }
+    # Group the certified traversal by source. A project read may also contain
+    # incoming edges from outside this traversal. They do not belong here.
+    arrows: dict[str, JsonValue] = {
+        titles[key]: list[JsonValue](sorted(titles[target] for target in children[key]))
+        for key in sorted(children.keys() & (reachable | {root}))
+    }
+    if len(json.dumps(arrows, ensure_ascii=False).encode()) <= 1024:
+        impact["direct_successors"] = arrows
+    return impact
 
 
 def _project_paths(
@@ -706,6 +731,7 @@ def _compact_work_view(
             if omissions["TASK"]:
                 coverage.pop("visible_task_counts", None)
                 coverage.pop("visible_task_status", None)
+                coverage.pop("visible_task_counts_by_project", None)
             _compact_task_fields(rows, coverage)
         coverage["omitted_from_model_view"] = removed
         coverage["scope"] = "PARTIAL"
@@ -1203,6 +1229,7 @@ class WorkEvidenceProjection:
         scored = 0
         edges: list[tuple[str, str]] = []
         statuses: dict[str, str] = {}
+        project_counts: dict[str, Counter[str]] = {}
         assigned = unassigned = 0
         overdue = done = not_due = 0
         projected: list[JsonValue] = []
@@ -1248,8 +1275,14 @@ class WorkEvidenceProjection:
                     assigned += task_fields.get("is_assigned") is True
                     unassigned += task_fields.get("is_assigned") is False
                 status = task_fields.get("status")
+                project_id = task_fields.get("project_id")
+                bucket = None
                 if isinstance(status, str) and status in {"TO_DO", "IN_PROGRESS", "DONE"}:
                     statuses[str(ref.resource_id)] = status
+                    if self._count_bypasses and isinstance(project_id, str) and project_id:
+                        bucket = project_counts.setdefault(project_id, Counter())
+                        bucket["total"] += 1
+                        bucket[status] += 1
                 if status == "DONE":
                     done += 1
                 due = task_fields.get("due_date")
@@ -1266,6 +1299,8 @@ class WorkEvidenceProjection:
                         item["days_overdue"] = max(0, days)
                         if days > 0:
                             overdue += 1
+                            if bucket is not None:
+                                bucket["overdue"] += 1
                         else:
                             not_due += 1
             if ref.resource_type == "DEPENDENCY":
@@ -1400,6 +1435,23 @@ class WorkEvidenceProjection:
                     "overdue": overdue,
                     "unfinished_not_overdue": not_due,
                 }
+                # One Work call can carry several projects. Never divide its
+                # call-wide total between projects or infer a missing deadline.
+                if (
+                    single_org
+                    and len(project_counts) > 1
+                    and sum(c["total"] for c in project_counts.values()) == len(counts)
+                ):
+                    summary["visible_task_counts_by_project"] = {
+                        key: {
+                            "total": c["total"],
+                            "done": c["DONE"],
+                            "in_progress": c["IN_PROGRESS"],
+                            "to_do": c["TO_DO"],
+                            "overdue": c["overdue"],
+                        }
+                        for key, c in project_counts.items()
+                    }
             elif single_org and len(statuses) == len(task_keys) == len(counts) and counts:
                 # A missing deadline prevents overdue arithmetic, not a status count.
                 summary["visible_task_status"] = {"total": len(counts), "done": done}

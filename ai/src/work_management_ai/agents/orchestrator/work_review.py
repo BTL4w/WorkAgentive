@@ -1,6 +1,7 @@
 """One bounded consistency check over the Work evidence visible during synthesis."""
 
 import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Literal
@@ -256,6 +257,40 @@ def _score_span(text: str, section: ScoreSection) -> tuple[int, int]:
     return start, end
 
 
+def _without_replayed_table(draft: ModelFinalResponse) -> ModelFinalResponse:
+    """Collapse only a verbatim replay of the separator and *entire* Markdown body."""
+    text = draft.blocks[0].text
+    if not text or "```" in text or "~~~" in text:
+        return draft
+    lines = text.split("\n")
+    start = 0
+    clean: list[str] = []
+    while start < len(lines):
+        end = start
+        while end < len(lines) and lines[end].startswith("|") and lines[end].endswith("|"):
+            end += 1
+        if end == start:
+            clean.append(lines[start])
+            start += 1
+            continue
+        table = lines[start:end]
+        body = table[1:]
+        half = len(body) // 2
+        if half >= 2 and body[:half] == body[half:]:
+            cells = body[0][1:-1].split("|")
+            if (
+                len(cells) >= 2
+                and table[0].count("|") == len(cells) + 1
+                and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in cells)
+            ):
+                table = table[: half + 1]
+        clean.extend(table)
+        start = end
+    if len(clean) == len(lines):
+        return draft
+    return ModelFinalResponse.from_markdown("\n".join(clean))
+
+
 class CompletionCoverageConflict(ValueError):
     """Task evidence contradicts the scope of the Work read."""
 
@@ -432,6 +467,8 @@ class WorkReview:
                     multi_task = True
         if not multi_task:
             return None
+        # Bind reviewer quotes and line numbers to the same normalized draft.
+        draft = _without_replayed_table(draft)
         table = score_table(observations, score_refs, locale) if score_refs else None
         # Only the journaled call paired with a unique completed Work result
         # can supply scope. A Risk follow-up or a failed call cannot override it.
@@ -502,34 +539,41 @@ class WorkReview:
                 if limits := self._forecast_limits():
                     payload["forecast_limits"] = dict[str, JsonValue](limits)
             payload["draft"] = {str(i): line for i, line in enumerate(text.split("\n"), 1)}
-        if any(
-            isinstance(obs, dict)
-            and isinstance(coverage := obs.get("work_coverage"), dict)
-            and "complete_project_assignment" in coverage
+        coverages = [
+            coverage
             for obs in self.observations.values()
-        ):
+            if isinstance(obs, dict) and isinstance(coverage := obs.get("work_coverage"), dict)
+        ]
+        if any("complete_project_assignment" in coverage for coverage in coverages):
             instructions += (
                 "\nFor assignment counts, complete_project_assignment covers all checked "
                 "project pages even when only some rows are displayed. Keep unknowns separate."
             )
-        if any(
-            isinstance(obs, dict)
-            and isinstance(coverage := obs.get("work_coverage"), dict)
-            and "downstream_by_task" in coverage
-            for obs in self.observations.values()
-        ):
+        if any("downstream_by_task" in coverage for coverage in coverages):
             payload["allowed_correction_call_ids"] = list(self.observations)
             instructions += """
 For each correction copy call_id from allowed_correction_call_ids.
 Due dates do not establish when work stopped. No confirmed date does not imply silence.
 For requested downstream impact check both lists in downstream_by_task. Flag
 omissions and distinguish possible impact from a proven delay of a specific length."""
-        reduced_joins = any(
-            isinstance(obs, dict)
-            and isinstance(coverage := obs.get("work_coverage"), dict)
-            and "verified_joins_before_reduction" in coverage
-            for obs in self.observations.values()
-        )
+        if any("visible_task_counts_by_project" in coverage for coverage in coverages):
+            instructions += (
+                "\nCompare each project row and the conclusion against that project's "
+                "visible_task_counts_by_project. The call total spans several projects. "
+                "Overdue counts only unfinished tasks past their deadline."
+            )
+            payload["allowed_correction_call_ids"] = list(self.observations)
+        if any(
+            isinstance(impact := coverage.get("downstream_by_task"), dict)
+            and "direct_successors" in impact
+            for coverage in coverages
+        ):
+            instructions += (
+                "\nTrace each claimed link using downstream_by_task.direct_successors. "
+                "Keep intermediate tasks and both inputs at joins. Check the conclusion "
+                "against counts even if the table is correct."
+            )
+        reduced_joins = any("verified_joins_before_reduction" in coverage for coverage in coverages)
         if reduced_joins:
             instructions += (
                 "\nUse verified_joins_before_reduction only for the listed targets. "

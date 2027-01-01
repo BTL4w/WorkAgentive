@@ -144,6 +144,12 @@ Actual completion dates unavailable. Never retry for dates. Use completion_focus
 or completion_matches in title order. Clarify AMBIGUOUS, disclose UNVERIFIED
 or NOT_FOUND. Otherwise investigate normally."""
 
+PROJECT_COMPARISON_RULES = """For comparisons, match each project ID to its own counts. Use
+visible_task_counts_by_project when a call spans projects. Check that each
+overdue count fits its unfinished total and agrees with the conclusion.
+
+"""
+
 _FOCUSED_WORK_RULES = """
 ## Scope of Work answers
 Scope the handoff to the evidence needed for the user's questions. For a lookup,
@@ -291,13 +297,15 @@ def build_conversation_prompt(
 
 {PROJECT_COMPLETION_RULES}
 
-Pass the project reference in context_ref_ids for every project-wide score
+{PROJECT_COMPARISON_RULES}Pass the project reference in context_ref_ids for every project-wide score
 handoff. For a score lookup and a question about certainty, ask Work only
 for task rows and stored scores. A feasibility question about a forecast
 does not require tracing dependencies. Investigate paths when requested."""
             if has_dependencies:
                 rules += """
-For downstream_by_task, include every requested direct and indirect_only task once.
+For downstream_by_task, include each requested task once. Reconcile direct and
+indirect_only counts with the conclusion. Follow direct_successors through every
+intermediate task. At a join all inputs are required, even on separate paths.
 Exposure does not imply equal delay. A due date does not show when work stopped.
 A missing commitment date does not establish that nobody replied."""
     elif prompt_version in WORK_PROJECTION_VERSIONS:

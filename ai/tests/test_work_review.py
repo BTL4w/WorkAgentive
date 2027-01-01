@@ -522,3 +522,44 @@ async def test_late_rejected_tool_does_not_instruct_synthesis_to_call_it_again(e
         assert gateway.step_requests[-1].model_policy == "work_answer_review"
     assert (await orch.budget.remaining(scope)).usage.total_tool_calls == 2
     gateway.assert_complete()
+
+
+@pytest.mark.parametrize(
+    "case", ["replay", "different", "fenced", "repeated_row", "no_rule", "bad_rule", "width"]
+)
+def test_review_only_removes_a_complete_replayed_markdown_table_body(case: str) -> None:
+    header = "| Priority | Task |\n"
+    rule = "|:---|---:|\n" if case != "no_rule" else "| 0 | Task |\n"
+    if case == "bad_rule":
+        rule = "|::---|---:|\n"
+    if case == "width":
+        header = "| Priority | Task | Owner |\n"
+    row = "| 1 | QR |\n"
+    body = rule + row + "| 2 | Export |\n"
+    text = header + body + body + "End"
+    if case == "different":
+        text = header + body + body.replace("Export", "History") + "End"
+    if case == "repeated_row":
+        text = header + rule + row * 2 + "End"
+    if case == "fenced":
+        text = "```md\n" + text + "\n```"
+    expected = header + body + "End" if case == "replay" else text
+    work = ToolItem(
+        kind="tool_result",
+        call_id=WORK,
+        content={
+            "status": "COMPLETED",
+            "agent_id": "work_intelligence",
+            "work_coverage": {"returned_by_type": {"TASK": 2}},
+        },
+    )
+    draft = ModelFinalResponse.from_markdown(text)
+    review = WorkReview.prepare(draft, (work,))
+    assert review is not None and review.draft.blocks[0].text == expected
+    assert review.apply(WorkAnswerReview(corrections=())).blocks[0].text == expected
+    if case == "replay":
+        check = WorkAnswerReview.model_validate(
+            {"corrections": [_check("PATH", "Export", "History")]}
+        )
+        assert review.apply(check).blocks[0].text == expected.replace("Export", "History")
+    assert draft.blocks[0].text == text

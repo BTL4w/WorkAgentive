@@ -1688,6 +1688,7 @@ class DelegationAdapterV2:
                 if args.work_request and args.work_request.completion_lookup
                 else None
             ),
+            dependency_paths=args.work_request is not None and args.work_request.dependency_paths,
             prefer_task_assignments=(
                 args.work_request is not None and args.work_request.assignment_status
             ),

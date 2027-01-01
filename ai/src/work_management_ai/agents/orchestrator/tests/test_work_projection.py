@@ -1035,3 +1035,68 @@ def test_local_task_numbers_never_join_by_title_or_across_scopes(case: str) -> N
     else:
         assert "dependency_table" not in visible
         assert result["work_coverage"]["unverified_dependency_endpoints"] == 1
+
+
+@pytest.mark.parametrize("case", ["complete", "duplicate", "tenant", "date", "project", "status"])
+def test_project_counts_require_unambiguous_task_scope(case: str) -> None:
+    org = uuid4()
+    a, b = str(uuid4()), str(uuid4())
+    tasks = [_source().model_copy(update={"organization_id": org}) for _ in range(20)]
+    if case == "duplicate":
+        tasks[-1] = tasks[-1].model_copy(update={"resource_id": tasks[0].resource_id})
+    if case == "tenant":
+        tasks[-1] = _source()
+    refs = tuple(tasks)
+    output = _work(*refs)
+    data = output["typed_output"]
+    data["local_date"] = "2026-12-31"
+    rows = data["evidence"]
+    statuses = ["DONE"] * 4 + ["TO_DO"] * 6 + ["DONE"] * 2 + ["IN_PROGRESS"] * 2 + ["TO_DO"] * 6
+    for index, (row, status) in enumerate(zip(rows, statuses, strict=True)):
+        row["fields"].update(
+            project_id=a if index < 10 else b, status=status, due_date="2026-12-30"
+        )
+    if case == "date":
+        rows[-1]["fields"]["due_date"] = "invalid"
+    if case == "project":
+        del rows[-1]["fields"]["project_id"]
+    if case == "status":
+        del rows[-1]["fields"]["status"]
+    saved = deepcopy(output)
+    projection = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
+    key = "visible_task_counts_by_project"
+    for call in ("first", "repeat"):
+        view = cast(dict[str, Any], projection(call, output, refs))
+        if case != "complete":
+            assert key not in str(view)
+            continue
+        coverage = view["work_coverage"]
+        assert coverage["visible_task_counts"]["overdue"] == 14
+        assert coverage[key] == {
+            a: {"total": 10, "done": 4, "in_progress": 0, "to_do": 6, "overdue": 6},
+            b: {"total": 10, "done": 2, "in_progress": 2, "to_do": 6, "overdue": 8},
+        }
+    assert output == saved
+
+
+def test_project_counts_do_not_survive_partial_task_history() -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolItem
+
+    org = uuid4()
+    refs = tuple(_source().model_copy(update={"organization_id": org}) for _ in range(4))
+    output = _work(*refs)
+    output["stop_reason"] = "WORK_VERIFIED_EVIDENCE_ONLY"
+    data = output["typed_output"]
+    data.update(question_kind="EVIDENCE", claims=[], local_date="2026-12-31")
+    for row in data["evidence"]:
+        row["fields"].update(project_id=str(uuid4()), status="IN_PROGRESS", due_date="2026-12-31")
+    projection = WorkEvidenceProjection.for_prompt(SCORE_PROMPT_VERSION)
+    item = ToolItem(kind="tool_result", call_id="read", content=projection("read", output, refs))
+    key = "visible_task_counts_by_project"
+    full = cast(dict[str, Any], item.content)["work_coverage"][key]
+    assert len(full) == 4 and all(counts["overdue"] == 0 for counts in full.values())
+    reduced, dropped = projection.reduce((item,), 2)
+    assert len(dropped) == 2
+    coverage = cast(dict[str, Any], reduced[0].content)["work_coverage"]
+    assert coverage["scope"] == "PARTIAL"
+    assert key not in coverage and "visible_task_counts" not in coverage

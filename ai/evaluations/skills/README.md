@@ -1,5 +1,7 @@
 # So sánh hướng dẫn điều tra Work
 
+Xem [T46 · So sánh tiến độ và truy vết phụ thuộc](parallel-agent-t46.md) để đối chiếu hai vòng đo Luna và Terra.
+
 Xem [T45 · Chạy Codex Proxy cùng make dev](parallel-agent-t45.md) để cài đặt, kiểm tra TLS và xem kết quả Luna và Terra.
 
 Xem [T44 · Cấu hình Codex Proxy chạy riêng](parallel-agent-t44.md) để tự quản lý máy chủ proxy.

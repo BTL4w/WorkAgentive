@@ -295,7 +295,7 @@ async def test_work_handoff_resolves_set_again_on_recovery(
             risk_scores=False,
             delay_cause=False,
             finish_date=False,
-            dependency_paths=False,
+            dependency_paths=not completion,
             user_assumptions=False,
             other_requested=False,
         ),
@@ -324,6 +324,8 @@ async def test_work_handoff_resolves_set_again_on_recovery(
     assert sent.context_references == sample.evidence
     assert sent.evidence_set_ref == invocation
     assert sent.prefer_task_assignments is not completion
+    assert sent.dependency_paths is not completion
+    assert ("dependency_paths" in sent.model_dump()) is not completion
     assert sent.project_completion_only is completion
     assert sent.completion_task_title == (title if completion else None)
     assert sent.completion_task_titles == (titles if completion else None)

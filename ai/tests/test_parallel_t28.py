@@ -13,7 +13,12 @@ from evaluations.skills.ablation import parallel_t28 as t28
 DATA = Path(__file__).resolve().parents[1] / "evaluations/skills/parallel-agent-t28-agy.jsonl"
 
 
-def test_grid_and_receipts() -> None:
+def test_grid_and_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Rebuild the original CLI inputs before checking the recorded hashes.
+    monkeypatch.setattr(
+        "work_management_ai.agents.orchestrator.prompts.conversation_v1.PROJECT_COMPARISON_RULES",
+        "",
+    )
     remaining = {
         (case, trial, enabled)
         for case in t28.ROUTES

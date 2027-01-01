@@ -176,6 +176,8 @@ class AgentHandoffV2(_StrictFrozenModel):
     brief: DelegationBrief
     # Presentation preference only. It never changes scope or authorizes reads.
     prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    # Advisory evidence goal from the validated Work request, never a read grant.
+    dependency_paths: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     locked_task: ContextReference | None = Field(default=None, exclude_if=lambda v: v is None)
     project_completion_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     completion_task_titles: CompletionTitles | None = Field(
