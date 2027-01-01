@@ -28,6 +28,7 @@ class SimulationInput(_Contract):
 
 
 class WeeklyChange(_Contract):
+    display_name: str | None = None
     membership_id: UUID
     week_id: UUID
     week_number: PositiveInt
@@ -102,11 +103,8 @@ class SimulationResult(_Contract):
         members = list(dict.fromkeys(c.membership_id for c in self.changes))
         for c in self.changes:
             who = members.index(c.membership_id) + 1
-            label = (
-                f"Người {who}, tuần {c.week_number}"
-                if vi
-                else f"Member {who}, week {c.week_number}"
-            )
+            name = c.display_name or (f"Người {who}" if vi else f"Member {who}")
+            label = f"{name}, tuần {c.week_number}" if vi else f"{name}, week {c.week_number}"
             capacity = c.capacity if c.capacity is not None else "?"
             before = c.overload_before if c.overload_before is not None else "?"
             after = c.overload_after if c.overload_after is not None else "?"

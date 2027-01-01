@@ -40,6 +40,7 @@ class WeekLoad:
     other_efforts: tuple[int | None, ...]
     start: date | None = None
     end: date | None = None
+    display_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

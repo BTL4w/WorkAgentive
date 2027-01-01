@@ -55,8 +55,12 @@ def exploration_summary(
         else f"Simulation week {a} → {b}. I cannot apply week moves automatically."
     ]
     week = "tuần" if vi else "week"
+    labels_by_member = {
+        row.member: row.display_name or (f"Người {row.member}" if vi else f"Member {row.member}")
+        for row in baseline.loads
+    }
     for load in baseline.loads:
-        who = f"Người {load.member}" if vi else f"Member {load.member}"
+        who = labels_by_member[load.member]
         initial = "Tải trước khi dời" if vi else "Initial load"
         lines.append(
             f"{who} · {initial} · {week} {a} = {load.source}/{load.source_capacity} h, "
@@ -90,7 +94,7 @@ def exploration_summary(
         for n, t in enumerate(trials, 1):
             labels = " + ".join(
                 f"{json.dumps(tasks[i].title, ensure_ascii=False)} "
-                f"({tasks[i].hours} h, #{tasks[i].member})"
+                f"({tasks[i].hours} h, {labels_by_member[tasks[i].member]})"
                 for i in t.indices
             )
             extra = "giờ vượt tải tăng thêm ở tuần đích" if vi else "added destination overload"
@@ -107,7 +111,7 @@ def exploration_summary(
                 moved = sum(tasks[i].hours for i in t.indices if tasks[i].member == load.member)
                 if moved:
                     lines.append(
-                        f"{load_label} #{load.member} · {week} {a} = "
+                        f"{load_label} {labels_by_member[load.member]} · {week} {a} = "
                         f"{load.source - moved}/{load.source_capacity} h, "
                         f"{week} {b} = {load.target + moved}/{load.target_capacity} h"
                     )

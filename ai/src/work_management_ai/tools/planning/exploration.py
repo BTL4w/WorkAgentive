@@ -69,6 +69,7 @@ class Candidate(_Contract):
 
 
 class MemberLoad(_Contract):
+    display_name: str | None = None
     member: int
     source: int
     source_capacity: int

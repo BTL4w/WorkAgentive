@@ -147,6 +147,8 @@ async def test_simulation_preserves_unrelated_load_and_checks_version_and_access
             (30, 36, 4),
         ]
         assert str(hidden) not in result.model_dump_json()
+        assert "Assistant, tuần 1" in result.summary(True)
+        assert "Assistant, week 2" in result.summary(False)
         assert "0 → 4" in result.summary(vi=True)
         discovery = ExplorationInput(
             scope=ExplorationScope(project_ref=ref.reference_id, baseline_version=1, source_week=1),
@@ -169,6 +171,7 @@ async def test_simulation_preserves_unrelated_load_and_checks_version_and_access
             "Other work" not in baseline.model_dump_json()
             and str(hidden) not in baseline.model_dump_json()
         )
+        assert baseline.loads[0].display_name == "Assistant"
         assert baseline.loads[0].source == 45 and baseline.loads[0].target == 30
         indices = {c.title: c.index for c in baseline.candidates}
         query = ExplorationInput(

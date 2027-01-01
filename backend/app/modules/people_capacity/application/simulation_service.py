@@ -87,6 +87,7 @@ class SimulationService:
         before = allocations(snapshot, ())
         source = {a.member: a for a in before if a.number == scope.source_week}
         target = {a.member: a for a in before if a.number != scope.source_week}
+        names = {w.member: w.display_name for w in snapshot.weeks}
         loads: list[MemberLoad] = []
         members: dict[UUID, int] = {}
         incomplete = False
@@ -108,6 +109,7 @@ class SimulationService:
             loads.append(
                 MemberLoad(
                     member=members[mid],
+                    display_name=names[mid],
                     source=src.allocated_hours,
                     source_capacity=src.effective_hours,
                     target=dest.allocated_hours,
@@ -184,6 +186,7 @@ class SimulationService:
             return None
         result = simulate_week_moves(baseline, moves)
         tasks = {t.id: t for t in baseline.tasks}
+        names = {w.member: w.display_name for w in baseline.weeks}
         return SimulationResult(
             review=review_plan(baseline, moves[0]) if len(moves) == 1 else None,
             observed_at=observed_at,
@@ -192,6 +195,7 @@ class SimulationService:
             changes=tuple(
                 WeeklyChange(
                     membership_id=a.member,
+                    display_name=names[a.member],
                     week_id=a.week,
                     week_number=a.number,
                     move_indices=tuple(

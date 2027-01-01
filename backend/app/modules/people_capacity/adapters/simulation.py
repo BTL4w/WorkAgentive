@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.identity.adapters.active_scope import active_actor_scope
+from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
@@ -245,16 +246,20 @@ class SimulationRepository:
     ) -> WorkloadSnapshot | None:
         week = ProjectWeekModel
         members = {m for m, _ in slots}
-        active = set(
-            await db.scalars(
-                select(MembershipModel.id).where(
+        names = {
+            mid: name
+            for mid, name in await db.execute(
+                select(MembershipModel.id, UserModel.display_name)
+                .join(UserModel, UserModel.id == MembershipModel.user_id)
+                .where(
+                    UserModel.is_active.is_(True),
                     MembershipModel.organization_id == org,
                     MembershipModel.id.in_(members),
                     MembershipModel.is_active.is_(True),
                 )
             )
-        )
-        if active != members:
+        }
+        if names.keys() != members:
             return None
         capacities = (
             await db.scalars(
@@ -303,7 +308,15 @@ class SimulationRepository:
             efforts = tuple(e for m, d, e in others if m == member and d == w.start_date)
             loads.append(
                 WeekLoad(
-                    member, wid, w.week_number, capacity, leave, efforts, w.start_date, w.end_date
+                    member,
+                    wid,
+                    w.week_number,
+                    capacity,
+                    leave,
+                    efforts,
+                    w.start_date,
+                    w.end_date,
+                    names[member],
                 )
             )
         # Only adjacent edges are needed. Keep out-of-project endpoints unresolved.
