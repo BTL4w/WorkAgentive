@@ -233,6 +233,7 @@ const singleTransferSchema = weekMoveSchema.omit({
 });
 const positive = z.number().int().positive();
 const hours = z.number().int().nonnegative();
+const maxTeamChanges = 40;
 export const teamBalanceSchema = weekMoveSchema.pick({
   id: true, project: true, expires_at: true, status: true,
 }).extend({
@@ -242,11 +243,11 @@ export const teamBalanceSchema = weekMoveSchema.pick({
     source_week: positive, target_week: positive, hours: positive,
     due: z.iso.date().nullable(), skills: z.array(z.string()),
     in_progress: z.boolean(), open_links: hours,
-  })).min(1).max(5),
+  })).min(1).max(maxTeamChanges),
   loads: z.array(strict({
     member: z.string(), week: positive, before: hours, after: hours, capacity: hours,
-  })).min(2).max(10),
-  applied_versions: z.array(positive).max(5),
+  })).min(2).max(2 * maxTeamChanges),
+  applied_versions: z.array(positive).max(maxTeamChanges),
 });
 export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSchema]);
 export type Reassignment = z.infer<typeof reassignmentSchema>;

@@ -522,6 +522,7 @@
   },
   "assistant": {
     "teamBalance": {
+      "expand": "Details for {count} tasks",
       "title": "Review team workload plan",
       "overload": "Total weekly overload",
       "started": "Work in progress. Check progress before approval.",

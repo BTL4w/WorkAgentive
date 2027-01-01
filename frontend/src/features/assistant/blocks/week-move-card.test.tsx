@@ -1,7 +1,7 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
-import type { WeekMove } from "../contracts";
+import { teamBalanceSchema, type WeekMove } from "../contracts";
 import { WeekMoveCard } from "./week-move-card";
 
 const card: WeekMove = {
@@ -50,8 +50,7 @@ it("presents the verified people and risks and submits only the reassignment dec
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
-it("shows cumulative loads and approves all edits through one immutable card ID", async () => {
-  const plan = {
+const plan = {
     id: card.id, project: card.project, week: 1, expires_at: card.expires_at,
     status: "PENDING" as const, applied_versions: [], overload_before: 8, overload_after: 0,
     changes: [
@@ -66,6 +65,19 @@ it("shows cumulative loads and approves all edits through one immutable card ID"
       { member: "Minh", week: 2, before: 8, after: 12, capacity: 40 },
     ],
   };
+
+it("keeps every change available in a large approval", () => {
+  const changes = Array.from({ length: 40 }, (_, i) => ({ ...plan.changes[0]!, task: `Task ${i + 1}` }));
+  const large = teamBalanceSchema.parse({ ...plan, changes });
+  expect(teamBalanceSchema.safeParse({ ...plan, changes: changes.concat(changes) }).success).toBe(false);
+  renderWithAppProviders(<WeekMoveCard card={large} decide={vi.fn()} />);
+  const last = screen.getByText(/Task 40 ·/);
+  expect(last).not.toBeVisible();
+  fireEvent.click(screen.getByText("Chi tiết 40 công việc"));
+  expect(last).toBeVisible();
+});
+
+it("shows cumulative loads and approves all edits through one immutable card ID", async () => {
   const decide = vi.fn().mockResolvedValue({ ...plan, status: "APPLIED", applied_versions: [2, 3] });
   renderWithAppProviders(<WeekMoveCard card={plan} decide={decide} />);
   expect(screen.getByText("8 → 0 h")).toBeVisible();

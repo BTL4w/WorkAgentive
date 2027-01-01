@@ -522,6 +522,7 @@
   },
   "assistant": {
     "teamBalance": {
+      "expand": "Chi tiết {count} công việc",
       "title": "Duyệt phương án cân bằng tải",
       "overload": "Tổng giờ quá tải trong tuần",
       "started": "Việc đang làm dở. Kiểm tra tiến độ trước khi duyệt.",

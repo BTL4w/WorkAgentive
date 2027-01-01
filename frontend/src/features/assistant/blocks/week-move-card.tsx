@@ -43,6 +43,19 @@ export function WeekMoveCard({ card, decide }: CardProps) {
       : t(status, { version: "applied_version" in result ? result.applied_version ?? 0 : 0 });
   const time = new Date(card.expires_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
 
+  const changes = team ? <ol className="team-balance-changes">
+    {card.changes.map(change => <li key={change.task}>
+      <strong>{change.task} · {change.hours} h</strong>
+      <div>{change.source_week === change.target_week
+        ? `${change.source} → ${change.target}`
+        : `${change.source} · ${t("week", { week: change.source_week })} → ${t("week", { week: change.target_week })}`}</div>
+      <p>{change.due ? t("due", { date: change.due }) : t("unknown")}</p>
+      {change.skills.length > 0 && <p>{r("skills", { skills: change.skills.join(", ") })}</p>}
+      {change.open_links > 0 && <p>{r("links", { count: change.open_links })}</p>}
+      {change.in_progress && <p>{balance("started")}</p>}
+    </li>)}
+  </ol> : null;
+
   return <section className="week-move-card" aria-label={title} aria-busy={busy}>
     <header><strong>{title}</strong><span role="status">{statusLabel}</span></header>
     {team ? <>
@@ -51,18 +64,10 @@ export function WeekMoveCard({ card, decide }: CardProps) {
         <strong>{balance("overload")}</strong>
         <span>{card.overload_before} → {card.overload_after} h</span>
       </div>
-      <ol className="team-balance-changes">
-        {card.changes.map(change => <li key={change.task}>
-          <strong>{change.task} · {change.hours} h</strong>
-          <div>{change.source_week === change.target_week
-            ? `${change.source} → ${change.target}`
-            : `${change.source} · ${t("week", { week: change.source_week })} → ${t("week", { week: change.target_week })}`}</div>
-          <p>{change.due ? t("due", { date: change.due }) : t("unknown")}</p>
-          {change.skills.length > 0 && <p>{r("skills", { skills: change.skills.join(", ") })}</p>}
-          {change.open_links > 0 && <p>{r("links", { count: change.open_links })}</p>}
-          {change.in_progress && <p>{balance("started")}</p>}
-        </li>)}
-      </ol>
+      {card.changes.length > 5 ? <details>
+        <summary>{balance("expand", { count: card.changes.length })}</summary>
+        {changes}
+      </details> : changes}
       <table>
         <caption>{t("hours")}</caption>
         <tbody>{card.loads.map(load => <tr key={JSON.stringify([load.member, load.week])}>
