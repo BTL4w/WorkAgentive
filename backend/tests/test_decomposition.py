@@ -69,3 +69,53 @@ def test_conserve_confirmed_remainder_and_requirements() -> None:
     assert validate(hours=10) == "EFFORT_MISMATCH"
     assert validate(skills=("java",)) == "SKILL_REQUIREMENTS_CHANGED"
     assert validate(title="Load") == "DUPLICATE_TASK_TITLE"
+
+
+def test_split_relieves_overload_with_no_single_recipient() -> None:
+    from app.modules.people_capacity.application.decomposition import Source, simulate_split
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    data = constrained()
+    task = data.workload.tasks[0]
+    assert task.due
+    source = Source(
+        task,
+        SplitFacts(
+            task=task.title,
+            description="Import",
+            criteria=(),
+            skills=("sql",),
+            due=task.due,
+            total=14,
+            remaining=14,
+            started=False,
+            free_hours=(6, 6, 6),
+        ),
+        "a" * 64,
+    )
+    draft = Breakdown(
+        parts=tuple(
+            Part(title=name, deliverable=name, skills=("sql",), hours=h, depends_on=())
+            for name, h in (("Extract", 6), ("Clean", 4), ("Check", 4))
+        )
+    )
+    request = SplitRequest(mode="EXPLICIT", redistribute=True)
+    result = simulate_split(data, source, request, draft, True)
+    assert result.review and result.option
+    assert len(set(result.option.owners)) == 3
+    assert all(r.after <= r.capacity for r in result.option.loads)
+    assert sum(r.after - r.before for r in result.option.loads) == 0
+    preview = simulate_split(data, source, request, draft, False)
+    assert not preview.review and result.observation() == preview.observation()
+    assert str(task.id) not in str(preview.observation())
+    assert (
+        simulate_split(data, source, SplitRequest(mode="EXPLICIT"), draft, True).blocker
+        == "INSUFFICIENT_CAPACITY"
+    )
+    unskilled = replace(data, team=tuple(replace(m, skills=()) for m in data.team))
+    assert simulate_split(unskilled, source, request, draft, True).blocker == "NO_VERIFIED_ASSIGNEE"

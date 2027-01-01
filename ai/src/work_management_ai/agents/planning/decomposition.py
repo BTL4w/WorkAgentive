@@ -19,6 +19,7 @@ class _Frozen(BaseModel):
 
 class SplitRequest(_Frozen):
     mode: Literal["EXPLICIT", "IF_NEEDED"]
+    redistribute: bool = Field(default=False, strict=True)
     count: Count | None = None
 
 

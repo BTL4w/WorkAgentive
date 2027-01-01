@@ -19,7 +19,11 @@ from app.modules.work.planning.adapters.database_models import AcceptanceCriteri
 from work_management_ai.agents.planning.decomposition import (
     Breakdown,
     PreparedSplit,
+    SplitComparison,
     SplitFacts,
+    SplitLoad,
+    SplitOption,
+    SplitPlan,
     SplitRequest,
 )
 
@@ -168,3 +172,98 @@ async def source_for_split(
     ]
     digest = hashlib.sha256(json.dumps(payload, default=str, sort_keys=True).encode()).hexdigest()
     return Source(task, facts, digest)
+
+
+def simulate_split(
+    data: TransferSnapshot, source: Source, request: SplitRequest, draft: Breakdown, review: bool
+) -> SplitComparison:
+    task, facts = source.task, source.facts
+    rows = {r.member: r for r in allocations(data.workload, ())}
+    week = rows[task.member].number
+
+    def blocked(code: str) -> SplitComparison:
+        return SplitComparison(week=week, blocker=code)
+
+    reason = validate_parts(facts, request, draft)
+    if reason:
+        return blocked(reason)
+    titles = {t.title.casefold() for t in data.workload.tasks}
+    if any(p.title.casefold() in titles for p in draft.parts):
+        return blocked("DUPLICATE_TASK_TITLE")
+    members = {
+        m.id: m
+        for m in data.team
+        if set(facts.skills) <= set(m.skills)
+        and (request.redistribute or request.mode == "IF_NEEDED" or m.id == task.member)
+    }
+    if not members:
+        return blocked("NO_VERIFIED_ASSIGNEE")
+    capacity = {mid: r.effective_hours or 0 for mid, r in rows.items()}
+    base = {mid: r.allocated_hours for mid, r in rows.items()}
+    # The parent leaves the open workload. Only remaining executable hours return.
+    base[task.member] -= facts.total
+    if base[task.member] > capacity[task.member]:
+        return blocked("SOURCE_STILL_OVER_CAPACITY")
+    # Every part inherits all requirements. For a fixed owner the incremental
+    # squared load is monotone, so keep a bounded set of best partial allocations.
+    states: list[tuple[float, tuple[UUID, ...], dict[UUID, int]]] = [(0.0, (), {})]
+    limited = False
+    for part in draft.parts:
+        pool: list[tuple[float, tuple[UUID, ...], dict[UUID, int]]] = []
+        for cost, owners, loads in states:
+            for mid in members:
+                before = loads.get(mid, base[mid])
+                after = before + part.hours
+                if after <= capacity[mid]:
+                    pool.append(
+                        (
+                            cost + (after**2 - before**2) / capacity[mid],
+                            (*owners, mid),
+                            {**loads, mid: after},
+                        )
+                    )
+        if not pool:
+            return blocked("SEARCH_LIMITED" if limited else "INSUFFICIENT_CAPACITY")
+        limited |= len(pool) > 32
+        states = sorted(pool, key=lambda s: (s[0], len(set(s[1])), s[1]))[:32]
+    _, ids, loads = states[0]
+    loads.setdefault(task.member, base[task.member])
+    names = {m.id: m.name for m in data.team}
+    option = SplitOption(
+        task=task.title,
+        source=names[task.member],
+        week=week,
+        due=facts.due,
+        total=facts.total,
+        remaining=facts.remaining,
+        parts=draft.parts,
+        owners=tuple(names[i] for i in ids),
+        loads=tuple(
+            SplitLoad(
+                member=names[i],
+                before=rows[i].allocated_hours,
+                after=loads[i],
+                capacity=capacity[i],
+            )
+            for i in sorted(loads)
+        ),
+        external_links=sum(link.task == task.id for link in data.workload.links),
+    )
+    w = data.workload
+    plan = (
+        SplitPlan(
+            project_id=w.project_id,
+            project_name=w.project_name,
+            project_version=w.version,
+            task_id=task.id,
+            task_version=task.version,
+            source_id=task.member,
+            owner_ids=ids,
+            fingerprint=source.fingerprint,
+            request=request,
+            option=option,
+        )
+        if review
+        else None
+    )
+    return SplitComparison(week=week, option=option, review=plan)
