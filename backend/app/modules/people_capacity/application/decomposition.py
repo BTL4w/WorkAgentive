@@ -9,7 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
-from app.modules.people_capacity.domain.workload_simulation import SimulationTask, allocations
+from app.modules.people_capacity.domain.workload_simulation import (
+    DependencyGraph,
+    SimulationTask,
+    allocations,
+)
 from app.modules.progress.adapters.daily_update_models import (
     TaskActualProjectionModel,
     TaskProgressObservationModel,
@@ -89,15 +93,11 @@ async def source_for_split(
         or not max(slot.start, data.today) <= task.due <= slot.end
     ):
         return "DEADLINE_UNVERIFIED_OR_PAST"
-    for link in w.links:
-        if link.task != task.id:
-            continue
-        if (
-            link.is_predecessor
-            or not link.start
-            or (link.start <= task.due and (not link.due or link.due <= task.due))
-        ):
-            return "DEPENDENCY_CONFLICT_OR_UNKNOWN"
+    # A split cannot redistribute a parent with an unfinished prerequisite.
+    if any(link.task == task.id and link.is_predecessor for link in w.links) or (
+        DependencyGraph(w.links).check(task, slot, today=data.today).dependency_risk
+    ):
+        return "DEPENDENCY_CONFLICT_OR_UNKNOWN"
     row = await db.scalar(
         select(TaskModel).where(
             TaskModel.organization_id == org,

@@ -23,9 +23,7 @@ def review_plan(snapshot: WorkloadSnapshot, move: WeekMove) -> WeekMovePlan | No
         or check.start is None
         or check.end is None
         or (task.due is not None and not check.start <= task.due <= check.end)
-        or check.blocks
-        or check.blocked_by
-        or check.uncertain_links
+        or check.dependency_risk
         or src.effective_hours is None
         or dst.effective_hours is None
         or src.unknown_efforts

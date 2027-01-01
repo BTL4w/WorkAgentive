@@ -6,6 +6,7 @@ from datetime import date
 from uuid import UUID
 
 from app.modules.people_capacity.domain.workload_simulation import (
+    DependencyGraph,
     SimulationTask,
     WorkloadSnapshot,
     allocations,
@@ -68,6 +69,7 @@ def transfer_pairs(
     slots = {(w.member, w.week): w for w in data.weeks}
     names = Counter(m.name for m in snapshot.team)
     titles = Counter(t.title for t in data.tasks)
+    graph = DependencyGraph(data.links)
     reasons: set[str] = set()
     candidates: list[TransferPair] = []
     if scope.recipient and names[scope.recipient] != 1:
@@ -109,23 +111,7 @@ def transfer_pairs(
             reasons.add("DEADLINE_UNVERIFIED_OR_PAST")
             continue
         links = [link for link in data.links if link.task == task.id]
-        # Equal or missing deadlines cannot establish order for overlapping weeks.
-        if any(
-            link.start is None
-            or link.end is None
-            or (
-                (
-                    link.end >= slot.start
-                    and (link.start > slot.end or link.due is None or link.due >= task.due)
-                )
-                if link.is_predecessor
-                else (
-                    link.start <= slot.end
-                    and (link.end < slot.start or link.due is None or link.due <= task.due)
-                )
-            )
-            for link in links
-        ):
+        if graph.check(task, slot, today=snapshot.today).dependency_risk:
             reasons.add("DEPENDENCY_CONFLICT_OR_UNKNOWN")
             continue
         required = tuple(sorted({" ".join(label.lower().split()) for label in req.skills}))

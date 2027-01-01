@@ -64,6 +64,10 @@ class ScheduleCheck:
     checked_links: int
 
     @property
+    def dependency_risk(self) -> bool:
+        return bool(self.blocks or self.blocked_by or self.uncertain_links)
+
+    @property
     def deadline(self) -> Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "CLEAR"]:
         if self.due is None or self.start is None or self.end is None:
             return "UNKNOWN"
@@ -101,44 +105,82 @@ class WorkloadComparison:
     checks: tuple[ScheduleCheck, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _Window:
+    start: date | None
+    end: date | None
+    due: date | None
+
+    def valid(self, today: date | None) -> bool:
+        if self.start is None or self.end is None or self.start > self.end:
+            return False
+        if self.due and not self.start <= self.due <= self.end:
+            return False
+        return today is None or (self.due or self.end) >= today
+
+
+class DependencyGraph:
+    """Inspect only ancestors and descendants. Never cross into a sibling branch."""
+
+    def __init__(self, links: tuple[RelatedTask, ...]) -> None:
+        self.edges: dict[tuple[UUID, bool], list[RelatedTask]] = {}
+        for link in links:
+            self.edges.setdefault((link.task, link.is_predecessor), []).append(link)
+
+    def check(
+        self,
+        task: SimulationTask,
+        slot: WeekLoad,
+        *,
+        today: date | None = None,
+        targets: dict[UUID, WeekLoad] | None = None,
+    ) -> ScheduleCheck:
+        root = _Window(slot.start, slot.end, task.due)
+        blocked_by = blocks = uncertain = checked = 0
+        for backward in (True, False):
+            pending = [(task.id, root)]
+            seen: set[UUID] = set()
+            while pending:
+                current, window = pending.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                for edge in self.edges.get((current, backward), ()):
+                    checked += 1
+                    dst = targets.get(edge.other) if targets else None
+                    other = _Window(
+                        dst.start if dst else edge.start, dst.end if dst else edge.end, edge.due
+                    )
+                    pending.append((edge.other, other))
+                    earlier, later = (other, window) if backward else (window, other)
+                    if (earlier.start and later.end and earlier.start > later.end) or (
+                        earlier.start and later.due and earlier.start > later.due
+                    ):
+                        if backward:
+                            blocked_by += 1
+                        else:
+                            blocks += 1
+                    elif not other.valid(today) or not window.start or not window.end:
+                        uncertain += 1
+                    elif earlier.end and later.start and earlier.end < later.start:
+                        continue
+                    # Existing deadlines establish order for unchanged weeks only.
+                    # A hypothetical move still needs review for overlapping windows.
+                    elif targets is not None or not (
+                        earlier.due and later.due and earlier.due < later.due
+                    ):
+                        uncertain += 1
+        return ScheduleCheck(task.due, slot.start, slot.end, blocked_by, blocks, uncertain, checked)
+
+
 def _schedule_checks(
     snapshot: WorkloadSnapshot, moves: tuple[WeekMove, ...]
 ) -> tuple[ScheduleCheck, ...]:
     tasks = {t.id: t for t in snapshot.tasks}
     weeks = {w.week: w for w in snapshot.weeks}
     targets = {m.task_id: weeks[m.target_week_id] for m in moves}
-    checks: list[ScheduleCheck] = []
-    for task, dst in targets.items():
-        blocked_by = blocks = uncertain = checked = 0
-        for link in snapshot.links:
-            if link.task != task:
-                continue
-            checked += 1
-            # Both ends may move in the same independent hypothesis.
-            other = targets.get(link.other)
-            start = other.start if other else link.start
-            end = other.end if other else link.end
-            if dst.start is None or dst.end is None:
-                uncertain += 1
-            elif link.is_predecessor and start is not None and start > dst.end:
-                blocked_by += 1
-            elif not link.is_predecessor and (
-                (end is not None and end < dst.start)
-                or (link.due is not None and link.due < dst.start)
-            ):
-                blocks += 1
-            elif (
-                start is None
-                or end is None
-                or (end >= dst.start if link.is_predecessor else start <= dst.end)
-            ):
-                uncertain += 1
-        checks.append(
-            ScheduleCheck(
-                tasks[task].due, dst.start, dst.end, blocked_by, blocks, uncertain, checked
-            )
-        )
-    return tuple(checks)
+    graph = DependencyGraph(snapshot.links)
+    return tuple(graph.check(tasks[task], dst, targets=targets) for task, dst in targets.items())
 
 
 def simulate_week_moves(
