@@ -53,7 +53,12 @@ from app.modules.assistant.application.service import (
     IdempotencyConflictError,
     ResourceNotFoundError,
 )
-from app.modules.assistant.domain.week_moves import ReassignmentCard, WeekMoveCard, WeekMoveDecision
+from app.modules.assistant.domain.week_moves import (
+    ReassignmentCard,
+    TeamCard,
+    WeekMoveCard,
+    WeekMoveDecision,
+)
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
 
@@ -246,7 +251,7 @@ async def get_conversation(
                 and any(b.kind != "activity" for b in message.content_blocks)
                 and (card := cards.pop(original.turn_id, None))
             ):
-                if isinstance(card, ReassignmentCard):
+                if isinstance(card, (ReassignmentCard, TeamCard)):
                     message.reassignment = card
                 else:
                     message.week_move = card
@@ -497,7 +502,7 @@ async def decide_week_move(
 
 @router.post(
     "/ai/conversations/{conversation_id}/reassignments/{card_id}/decision",
-    response_model=ReassignmentCard,
+    response_model=ReassignmentCard | TeamCard,
     responses=_ERROR_RESPONSES,
 )
 async def decide_reassignment(
@@ -506,9 +511,9 @@ async def decide_reassignment(
     payload: WeekMoveDecision,
     request: Request,
     actor: ActorDependency,
-) -> ReassignmentCard:
+) -> ReassignmentCard | TeamCard:
     card = await _decide_review(conversation_id, card_id, payload, request, actor, transfer=True)
-    assert isinstance(card, ReassignmentCard)
+    assert isinstance(card, (ReassignmentCard, TeamCard))
     return card
 
 
@@ -520,7 +525,7 @@ async def _decide_review(
     actor: ActorDependency,
     *,
     transfer: bool,
-) -> WeekMoveCard | ReassignmentCard:
+) -> WeekMoveCard | ReassignmentCard | TeamCard:
     service = TaskReviewService(
         create_session_factory(request.app.state.database_engine), transfer=transfer
     )

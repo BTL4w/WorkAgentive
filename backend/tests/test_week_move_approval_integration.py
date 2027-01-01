@@ -21,7 +21,7 @@ from app.modules.people_capacity.application.reassignment import ReassignmentSer
 from app.modules.people_capacity.application.simulation_service import SimulationService
 from tests.test_orchestrator_tool_loop_worker_integration import seed_manager
 from tests.test_task_api_integration import seed_approved_project_team
-from work_management_ai.agents.assignment.reassignment import ReassignmentScope
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
 from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 
@@ -39,9 +39,18 @@ pytestmark = [
         for case in ("approve", "reject", "revise", "expired", "stale", "revoked", "race")
         for transfer in (True, False)
     ]
-    + [("left_team", True), ("lost_skill", True)],
+    + [("left_team", True), ("lost_skill", True)]
+    + [
+        ("team_" + case, True)
+        for case in ("approve", "race", "stale", "lost_skill", "reject", "rollback")
+    ],
 )
-async def test_chat_task_decision(case: str, transfer: bool) -> None:
+async def test_chat_task_decision(
+    case: str, transfer: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    team = case.startswith("team_")
+    case = case.removeprefix("team_")
+    second = uuid4()
     app = create_app(Settings(environment="test", ai_provider="mock"))
     engine: AsyncEngine = app.state.database_engine
     org, member, project, src, dst, task, chat, turn, run, msg, agent = (uuid4() for _ in range(11))
@@ -50,6 +59,7 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
         foreign = await seed_manager(engine, uuid4(), uuid4())
         recipient = uuid4()
         params = dict(
+            second=second,
             recipient=recipient,
             user=uuid4(),
             email=f"{recipient}@example.test",
@@ -133,6 +143,15 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
                 WHERE organization_id=:org"""),
                     params,
                 )
+        if team:
+            async with engine.begin() as db:
+                await db.execute(
+                    text("""INSERT INTO tasks(id,organization_id,project_id,
+                project_week_id,title,assignee_membership_id,estimated_effort_hours,status,
+                created_by_membership_id,updated_by_membership_id)
+                VALUES (:second,:org,:p,:a,'Later',:m,3,'TO_DO',:m,:m)"""),
+                    params,
+                )
         service = SimulationService(SimulationRepository(create_session_factory(engine)))
         ref = ContextReference(
             reference_id=uuid4(),
@@ -145,7 +164,14 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
         if transfer:
             comparison = await ReassignmentService(
                 actor, SimulationRepository(create_session_factory(engine))
-            ).compare(ref, ReassignmentScope(week=1, request_review=True))
+            ).compare(
+                ref,
+                ReassignmentScope(
+                    week=1,
+                    request_review=True,
+                    team_balance=TeamBalance(target_week=2, min_changes=2) if team else None,
+                ),
+            )
             assert comparison and comparison.review
             output = {"transfer": comparison.model_dump(mode="json")}
         else:
@@ -190,6 +216,9 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
 
             card = await read_card()
             assert card["status"] == ("EXPIRED" if case == "expired" else "PENDING")
+            if team:
+                assert len(card["changes"]) == 2 and "edits" not in card
+                assert card["overload_before"] == 5 and card["overload_after"] == 0
             endpoint = url + f"/{route}/{card['id']}/decision"
             body = {"decision": {"reject": "REJECT", "revise": "REVISE"}.get(case, "APPROVE")}
             app.dependency_overrides[get_authenticated_actor] = lambda: foreign
@@ -216,8 +245,26 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
                 )
                 assert 200 in [r.status_code for r in responses]
                 assert all(r.status_code in (200, 409) for r in responses)
+            calls = 0
+            if case == "rollback":
+                from app.modules.work.application.task_service import TaskService
+                from app.modules.work.domain.tasks import TaskError
+
+                update = TaskService.update_task
+
+                async def fail_second(service: TaskService, **kwargs: Any) -> Any:
+                    nonlocal calls
+                    calls += 1
+                    if calls == 2:
+                        raise TaskError()
+                    return await update(service, **kwargs)
+
+                monkeypatch.setattr(TaskService, "update_task", fail_second)
             response = await client.post(endpoint, json=body)
-            if case == "revoked":
+            if case == "rollback":
+                assert response.status_code == 409 and calls == 2
+                assert (await read_card())["status"] == "PENDING"
+            elif case == "revoked":
                 assert response.status_code == 404
             else:
                 assert response.status_code == 200, response.text
@@ -256,7 +303,29 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
                     text("SELECT count(*) FROM reassignment_receipts WHERE organization_id=:org"),
                     params,
                 )
-                assert receipts == int(case not in ("revoked", "expired"))
+                assert receipts == int(case not in ("revoked", "expired", "rollback"))
+                if team:
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT count(*) FROM week_move_receipts WHERE organization_id=:org"
+                            ),
+                            params,
+                        )
+                        == receipts
+                    )
+                    other = (
+                        await db.execute(
+                            text(
+                                "SELECT project_week_id,version,assignee_membership_id "
+                                "FROM tasks WHERE id=:second"
+                            ),
+                            params,
+                        )
+                    ).one()
+                    assert tuple(other) == (dst if changed else src, 2 if changed else 1, member)
+                    if changed:
+                        assert response.json()["applied_versions"] == [2, 2]
             else:
                 assert tuple(row) == (dst if changed else src, 2 if changed else 1, None, member)
     finally:

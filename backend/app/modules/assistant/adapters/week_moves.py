@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import ValidationError
 from sqlalchemy import select, text
@@ -20,9 +20,11 @@ from app.modules.assistant.adapters.database_models import (
 )
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
+    TeamCard,
     WeekMoveCard,
     WeekMoveDecision,
     pending_card,
+    team_card,
     transfer_card,
 )
 from app.modules.feedback.adapters.payload_repository import live_payload
@@ -32,13 +34,18 @@ from app.modules.organization.domain.roles import MembershipRole
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.reassignment import compare_options
+from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.application.week_move_policy import review_plan
 from app.modules.work.adapters.actor_scope import activate_actor
 from app.modules.work.adapters.database_models import ProjectModel
 from app.modules.work.adapters.task_repository import SqlAlchemyTaskRepository
 from app.modules.work.application.task_ports import TaskRepository
 from app.modules.work.application.task_service import TaskService
-from work_management_ai.agents.assignment.reassignment import ReassignmentPlan
+from work_management_ai.agents.assignment.reassignment import (
+    BoundChange,
+    ReassignmentPlan,
+    TeamPlan,
+)
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 from work_management_ai.tools.planning.week_move import WeekMovePlan
 
@@ -47,8 +54,26 @@ from work_management_ai.tools.planning.week_move import WeekMovePlan
 class PendingMove:
     turn: UUID
     agent_run_id: UUID
-    plan: WeekMovePlan | ReassignmentPlan
-    card: WeekMoveCard | ReassignmentCard
+    plan: WeekMovePlan | ReassignmentPlan | TeamPlan
+    card: WeekMoveCard | ReassignmentCard | TeamCard
+
+    def changes(self) -> tuple[tuple[UUID, BoundChange], ...]:
+        """Keep legacy IDs. Each team edit has its own immutable task receipt."""
+        plan = self.plan
+        if isinstance(plan, TeamPlan):
+            return tuple((uuid5(self.card.id, str(e.task_id)), e) for e in plan.edits)
+        return (
+            (
+                self.card.id,
+                BoundChange(
+                    task_id=plan.task_id,
+                    task_version=plan.task_version,
+                    source_id=plan.source_id,
+                    target_id=plan.target_id,
+                    move_week=isinstance(plan, WeekMovePlan),
+                ),
+            ),
+        )
 
 
 async def reviews(
@@ -107,7 +132,10 @@ async def reviews(
         if turn_id in pending:
             continue
         try:
-            if transfer:
+            if transfer and isinstance(data, dict) and "edits" in data:
+                plan = TeamPlan.model_validate(data)
+                card = team_card(agent_id, plan, created, now)
+            elif transfer:
                 plan = ReassignmentPlan.model_validate(data)
                 card = transfer_card(agent_id, plan, created, now)
             else:
@@ -118,25 +146,42 @@ async def reviews(
         pending[turn_id] = PendingMove(turn_id, agent_id, plan, card)
     if not pending:
         return []
-    receipt = ReassignmentReceiptModel if transfer else WeekMoveReceiptModel
-    decisions = await db.scalars(
-        select(receipt).where(
-            receipt.organization_id == org,
-            receipt.actor_membership_id == member,
-            receipt.id.in_([p.card.id for p in pending.values()]),
-        )
-    )
-    by_id = {r.id: r for r in decisions}
-    for item in pending.values():
-        if saved := by_id.get(item.card.id):
-            card = type(item.card).model_validate(
-                {
-                    **item.card.model_dump(),
-                    "status": saved.status,
-                    "applied_version": saved.applied_version,
-                }
+    by_id: dict[UUID, WeekMoveReceiptModel | ReassignmentReceiptModel] = {}
+    for move, receipt in ((True, WeekMoveReceiptModel), (False, ReassignmentReceiptModel)):
+        ids = [
+            rid
+            for item in pending.values()
+            for rid, edit in item.changes()
+            if edit.move_week == move
+        ]
+        if ids:
+            decisions = await db.scalars(
+                select(receipt).where(
+                    receipt.organization_id == org,
+                    receipt.actor_membership_id == member,
+                    receipt.id.in_(ids),
+                )
             )
-            pending[item.turn] = PendingMove(item.turn, item.agent_run_id, item.plan, card)
+            by_id.update({r.id: r for r in decisions})
+    for item in list(pending.values()):
+        changes = item.changes()
+        saved = [by_id[rid] for rid, _ in changes if rid in by_id]
+        if not saved:
+            continue
+        if len(saved) != len(changes) or len({r.status for r in saved}) != 1:
+            # Never reoffer a partially recorded decision.
+            pending.pop(item.turn)
+            continue
+        versions = [r.applied_version for r in saved if r.applied_version is not None]
+        fields = (
+            {"applied_versions": versions}
+            if isinstance(item.card, TeamCard)
+            else {"applied_version": saved[0].applied_version}
+        )
+        card = type(item.card).model_validate(
+            {**item.card.model_dump(), "status": saved[0].status, **fields}
+        )
+        pending[item.turn] = PendingMove(item.turn, item.agent_run_id, item.plan, card)
     return list(pending.values())
 
 
@@ -147,7 +192,7 @@ class TaskReviewService:
 
     async def cards(
         self, actor: AuthenticatedActor, conversation_id: UUID
-    ) -> dict[UUID, WeekMoveCard | ReassignmentCard]:
+    ) -> dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard]:
         async with self.sessions.begin() as db:
             return {
                 item.turn: item.card
@@ -161,7 +206,7 @@ class TaskReviewService:
         card_id: UUID,
         decision: WeekMoveDecision,
         request_id: str,
-    ) -> WeekMoveCard | ReassignmentCard | None:
+    ) -> WeekMoveCard | ReassignmentCard | TeamCard | None:
         async with self.sessions.begin() as db:
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
             items = await reviews(db, actor, conversation_id, transfer=self.transfer, lock=True)
@@ -171,38 +216,42 @@ class TaskReviewService:
             card = item.card
             if card.status != "PENDING":
                 return card
-            version = None
+            versions: tuple[int, ...] = ()
             if decision.decision == "APPROVE":
-                version = await self._apply(db, actor, item, request_id)
-                status = "APPLIED" if version is not None else "STALE"
+                versions = await self._apply(db, actor, item, request_id)
+                status = "APPLIED" if versions else "STALE"
             else:
                 status = "REJECTED" if decision.decision == "REJECT" else "REVISE"
-            values = dict(
-                id=card_id,
-                organization_id=actor.organization_id,
-                actor_membership_id=actor.membership_id,
-                task_id=item.plan.task_id,
-                status=status,
-                applied_version=version,
-            )
-            if isinstance(item.plan, ReassignmentPlan):
-                db.add(
-                    ReassignmentReceiptModel(
-                        **values,
-                        source_id=item.plan.source_id,
-                        target_id=item.plan.target_id,
-                        agent_run_id=item.agent_run_id,
-                    )
+            for index, (rid, edit) in enumerate(item.changes()):
+                values = dict(
+                    id=rid,
+                    organization_id=actor.organization_id,
+                    actor_membership_id=actor.membership_id,
+                    task_id=edit.task_id,
+                    status=status,
+                    applied_version=versions[index] if versions else None,
                 )
-            else:
-                db.add(WeekMoveReceiptModel(**values))
-            return type(card).model_validate(
-                {**card.model_dump(), "status": status, "applied_version": version}
+                if edit.move_week:
+                    db.add(WeekMoveReceiptModel(**values))
+                else:
+                    db.add(
+                        ReassignmentReceiptModel(
+                            **values,
+                            source_id=edit.source_id,
+                            target_id=edit.target_id,
+                            agent_run_id=item.agent_run_id,
+                        )
+                    )
+            fields = (
+                {"applied_versions": versions}
+                if isinstance(card, TeamCard)
+                else {"applied_version": versions[0] if versions else None}
             )
+            return type(card).model_validate({**card.model_dump(), "status": status, **fields})
 
     async def _apply(
         self, db: AsyncSession, actor: AuthenticatedActor, item: PendingMove, request_id: str
-    ) -> int | None:
+    ) -> tuple[int, ...]:
         plan = item.plan
         project = await db.scalar(
             select(ProjectModel.id)
@@ -214,8 +263,8 @@ class TaskReviewService:
             .with_for_update()
         )
         if not project:
-            return None
-        if isinstance(plan, ReassignmentPlan):
+            return ()
+        if isinstance(plan, (ReassignmentPlan, TeamPlan)):
             snapshot = await load_transfer_snapshot(
                 SimulationRepository(self.sessions),
                 db,
@@ -223,9 +272,11 @@ class TaskReviewService:
                 project,
                 plan.project_version,
                 plan.scope.week,
+                plan.scope.team_balance.target_week if plan.scope.team_balance else None,
             )
-            if not snapshot or compare_options(snapshot, plan.scope).review != plan:
-                return None
+            compare = compare_team if isinstance(plan, TeamPlan) else compare_options
+            if not snapshot or compare(snapshot, plan.scope).review != plan:
+                return ()
         else:
             request = SimulationInput(
                 project_ref=project,
@@ -236,31 +287,33 @@ class TaskReviewService:
                 db, actor.organization_id, project, request
             )
             if not loaded or review_plan(loaded[0], loaded[1][0]) != plan:
-                return None
+                return ()
         if datetime.now(UTC) >= item.card.expires_at:
-            return None
+            return ()
 
         @asynccontextmanager
         async def bound_transaction() -> AsyncGenerator[TaskRepository]:
             yield SqlAlchemyTaskRepository(db)
 
-        result = await TaskService(bound_transaction).update_task(
-            actor=actor,
-            task_id=plan.task_id,
-            expected_version=plan.task_version,
-            project_week_id=plan.target_id if isinstance(plan, WeekMovePlan) else None,
-            project_week_supplied=isinstance(plan, WeekMovePlan),
-            title=None,
-            title_supplied=False,
-            description=None,
-            description_supplied=False,
-            assignee_membership_id=plan.target_id if isinstance(plan, ReassignmentPlan) else None,
-            assignee_supplied=isinstance(plan, ReassignmentPlan),
-            due_date=None,
-            due_date_supplied=False,
-            request_id=request_id,
-            idempotency_key=f"reassign:{item.card.id}"
-            if isinstance(plan, ReassignmentPlan)
-            else f"week-move:{item.card.id}",
-        )
-        return result.task.version
+        service = TaskService(bound_transaction)
+        versions: list[int] = []
+        for rid, edit in item.changes():
+            result = await service.update_task(
+                actor=actor,
+                task_id=edit.task_id,
+                expected_version=edit.task_version,
+                project_week_id=edit.target_id if edit.move_week else None,
+                project_week_supplied=edit.move_week,
+                title=None,
+                title_supplied=False,
+                description=None,
+                description_supplied=False,
+                assignee_membership_id=None if edit.move_week else edit.target_id,
+                assignee_supplied=not edit.move_week,
+                due_date=None,
+                due_date_supplied=False,
+                request_id=request_id,
+                idempotency_key=f"week-move:{rid}" if edit.move_week else f"reassign:{rid}",
+            )
+            versions.append(result.task.version)
+        return tuple(versions)
