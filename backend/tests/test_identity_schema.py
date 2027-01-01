@@ -161,6 +161,8 @@ def test_active_phase_tables_are_registered() -> None:
         "assistant_conversations",
         "assistant_messages",
         "assistant_turns",
+        "week_move_receipts",
+        "reassignment_receipts",
         "orchestration_runs",
         "agent_runs",
         "agent_handoffs",

@@ -116,3 +116,84 @@ def test_strategy_order_prioritizes_relief_then_exposure_then_changes() -> None:
         best.model_copy(update={"overload_after": 1}),
     ]
     assert sorted(reversed(ordered), key=StrategyImpact.rank) == ordered
+
+
+@pytest.mark.parametrize(
+    ("source", "recipient", "hours", "winner"),
+    [
+        (34, 10, (6, 4, 4), "transfers"),
+        (34, 22, (6, 4, 4), "split"),  # whole transfer consumes the last free hour
+        (34, 23, (6, 4, 4), "split"),
+        (34, 28, (6, 4, 4), "split"),  # demo, both finish at capacity
+        (34, 29, (6, 4, 4), None),
+        (34, 28, (7, 7), None),  # aggregate capacity is enough, neither can take both
+        (34, 28, (8, 6), "split"),
+        (34, 28, (9, 5), None),
+        (34, 28, (4, 4, 3, 3), "split"),
+        (34, 28, (4, 3, 3, 2, 2), "split"),
+        (34, 28, (4, 2, 2, 2, 2, 2), "split"),
+        (35, 27, (9, 5), "split"),
+        (36, 26, (6, 4, 4), "split"),
+        (40, 22, (8, 6), "transfers"),
+        (42, 10, (8, 6), "transfers"),  # partial relief only
+    ],
+)
+def test_split_vs_transfer_benchmark(
+    source: int, recipient: int, hours: tuple[int, ...], winner: str | None
+) -> None:
+    from app.modules.people_capacity.application.decomposition import Source, simulate_split
+    from app.modules.people_capacity.application.reassignment import compare_strategies
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    data = sample()
+    w = data.workload
+    task = w.tasks[0]
+    assert task.due
+    a, b = w.weeks
+    data = replace(
+        data,
+        team=(replace(data.team[0], skills=("sql",)), data.team[1]),
+        workload=replace(
+            w,
+            weeks=(
+                replace(a, other_efforts=(source,)),
+                replace(b, other_efforts=(recipient,)),
+            ),
+        ),
+    )
+    facts = SplitFacts(
+        task=task.title,
+        description="Import by warehouse",
+        criteria=(),
+        skills=("sql",),
+        due=task.due,
+        total=14,
+        remaining=14,
+        started=False,
+        free_hours=(max(0, 40 - source), 36 - recipient),
+    )
+    draft = Breakdown(
+        parts=tuple(
+            Part(
+                title=f"Warehouse {i}",
+                deliverable=f"Report {i}",
+                hours=h,
+                skills=("sql",),
+                depends_on=(),
+            )
+            for i, h in enumerate(hours)
+        )
+    )
+    request = SplitRequest(mode="COMPARE")
+    split = simulate_split(data, Source(task, facts, "a" * 64), request, draft, False)
+    result = compare_strategies(data, ReassignmentScope(week=1, split=request), split, False)
+    order = result.ranked()
+    assert (order[0].strategy if order else None) == winner
+    assert result.review is None
+    if order:
+        assert order[0].overload_after == max(0, source - 40)
