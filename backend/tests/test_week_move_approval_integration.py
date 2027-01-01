@@ -39,6 +39,21 @@ pytestmark = [
         for case in ("approve", "reject", "revise", "expired", "stale", "revoked", "race")
         for transfer in (True, False)
     ]
+    + [
+        ("split_" + case, True)
+        for case in (
+            "approve",
+            "reject",
+            "revise",
+            "race",
+            "stale",
+            "rollback",
+            "revoked",
+            "expired",
+            "lost_skill",
+            "simulate",
+        )
+    ]
     + [("left_team", True), ("lost_skill", True)]
     + [
         ("team_" + case, True)
@@ -61,6 +76,8 @@ pytestmark = [
 async def test_chat_task_decision(
     case: str, transfer: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    split = case.startswith("split_")
+    case = case.removeprefix("split_")
     team = case.startswith("team_")
     case = case.removeprefix("team_")
     second = uuid4()
@@ -190,7 +207,53 @@ async def test_chat_task_decision(
             version=1,
             observed_at=datetime.now(UTC),
         )
-        if transfer:
+        if split:
+            from work_management_ai.agents.planning.decomposition import (
+                Breakdown,
+                Part,
+                PreparedSplit,
+                SplitAttempt,
+                SplitChoice,
+                SplitComparison,
+                SplitRequest,
+            )
+
+            svc = ReassignmentService(actor, SimulationRepository(create_session_factory(engine)))
+            split_scope = ReassignmentScope(
+                week=1,
+                task_title="Review",
+                split=SplitRequest(mode="EXPLICIT", count=2, redistribute=True),
+                request_review=case != "simulate",
+            )
+            missing = await svc.split(ref, split_scope)
+            assert (
+                isinstance(missing, SplitComparison)
+                and missing.blocker == "NEED_DESCRIPTION_OR_CRITERIA"
+            )
+            async with engine.begin() as db:
+                await db.execute(
+                    text("UPDATE tasks SET description='Extract and validate' WHERE id=:t"), params
+                )
+            prepared = await svc.split(ref, split_scope)
+            assert isinstance(prepared, PreparedSplit)
+            parts = tuple(
+                Part(
+                    title=t,
+                    deliverable=t,
+                    hours=3,
+                    skills=("fixture-skill",),
+                    depends_on=(1,) if i else (),
+                )
+                for i, t in enumerate(("Extract", "Validate"))
+            )
+            attempt = SplitAttempt(
+                fingerprint=prepared.fingerprint,
+                choice=SplitChoice(breakdown=Breakdown(parts=parts), clarification=None),
+            )
+            plan = await svc.split(ref, split_scope, attempt)
+            assert isinstance(plan, SplitComparison) and plan.option
+            output = {"transfer": plan.model_dump(mode="json")}
+        elif transfer:
             comparison = await ReassignmentService(
                 actor, SimulationRepository(create_session_factory(engine))
             ).compare(
@@ -254,6 +317,10 @@ async def test_chat_task_decision(
                 reply = (await client.get(url + "?include_reassignments=true")).json()["messages"][
                     -1
                 ]
+                if split:
+                    assert "reassignment" not in reply and len(reply["split_preview"]["parts"]) == 2
+                    assert str(task) not in json.dumps(reply["split_preview"])
+                    return
                 table = reply["team_comparison"]
                 assert "reassignment" not in reply and len(table["options"][0]["changes"]) == 2
                 assert str(task) not in json.dumps(table) and "review" not in table
@@ -262,6 +329,10 @@ async def test_chat_task_decision(
                 return
             card = await read_card()
             assert card["status"] == ("EXPIRED" if case == "expired" else "PENDING")
+            if split:
+                assert (
+                    len(card["parts"]) == 2 and "owner_ids" not in card and card["remaining"] == 6
+                )
             if team:
                 assert len(card["changes"]) == 2 and "edits" not in card
                 assert card["overload_before"] == (2 if case == "swap" else 5)
@@ -294,19 +365,23 @@ async def test_chat_task_decision(
                 assert all(r.status_code in (200, 409) for r in responses)
             calls = 0
             if case == "rollback":
+                from app.modules.work.adapters.task_repository import SqlAlchemyTaskRepository
                 from app.modules.work.application.task_service import TaskService
                 from app.modules.work.domain.tasks import TaskError
 
-                update = TaskService.update_task
+                update = SqlAlchemyTaskRepository.create_task if split else TaskService.update_task
 
-                async def fail_second(service: TaskService, **kwargs: Any) -> Any:
+                async def fail_second(service: Any, **kwargs: Any) -> Any:
                     nonlocal calls
                     calls += 1
                     if calls == 2:
                         raise TaskError()
                     return await update(service, **kwargs)
 
-                monkeypatch.setattr(TaskService, "update_task", fail_second)
+                if split:
+                    monkeypatch.setattr(SqlAlchemyTaskRepository, "create_task", fail_second)
+                else:
+                    monkeypatch.setattr(TaskService, "update_task", fail_second)
             response = await client.post(endpoint, json=body)
             if case == "rollback":
                 assert response.status_code == 409 and calls == 2
@@ -339,6 +414,53 @@ async def test_chat_task_decision(
                 )
             ).one()
             changed = case in ("approve", "race", "both_transfers", "swap")
+            if split:
+                created = case in ("approve", "race")
+                children = (
+                    await db.execute(
+                        text(
+                            "SELECT id, estimated_effort_hours,assignee_membership_id "
+                            "FROM tasks WHERE parent_task_id=:t"
+                        ),
+                        params,
+                    )
+                ).all()
+                assert len(children) == (2 if created else 0)
+                assert row[3] == (None if created else member)
+                if created:
+                    assert sum(c[1] for c in children) == 6 and all(
+                        c[2] == recipient for c in children
+                    )
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT count(*) FROM task_dependencies WHERE organization_id=:org"
+                            ),
+                            params,
+                        )
+                        == 1
+                    )
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT count(*) FROM acceptance_criteria "
+                                "WHERE organization_id=:org"
+                            ),
+                            params,
+                        )
+                        == 2
+                    )
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT split_total_hours FROM tasks WHERE id=:t "
+                                "AND estimated_effort_hours IS NULL"
+                            ),
+                            params,
+                        )
+                        == 6
+                    )
+                return
             if transfer:
                 assert tuple(row) == (
                     src,

@@ -55,12 +55,14 @@ from app.modules.assistant.application.service import (
 )
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
+    SplitCard,
     TeamCard,
     WeekMoveCard,
     WeekMoveDecision,
 )
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
+from work_management_ai.agents.planning.decomposition import SplitOption
 
 router = APIRouter(tags=["AI assistant"])
 
@@ -251,12 +253,14 @@ async def get_conversation(
                 and any(b.kind != "activity" for b in message.content_blocks)
             ):
                 table = tables.pop(original.turn_id, None)
-                if table and table.options:
+                if isinstance(table, SplitOption):
+                    message.split_preview = table
+                elif table and table.options:
                     message.team_comparison = table
                 card = cards.pop(original.turn_id, None)
                 if not card:
                     continue
-                if isinstance(card, (ReassignmentCard, TeamCard)):
+                if isinstance(card, (ReassignmentCard, TeamCard, SplitCard)):
                     message.reassignment = card
                 else:
                     message.week_move = card
@@ -507,7 +511,7 @@ async def decide_week_move(
 
 @router.post(
     "/ai/conversations/{conversation_id}/reassignments/{card_id}/decision",
-    response_model=ReassignmentCard | TeamCard,
+    response_model=ReassignmentCard | TeamCard | SplitCard,
     responses=_ERROR_RESPONSES,
 )
 async def decide_reassignment(
@@ -516,9 +520,9 @@ async def decide_reassignment(
     payload: WeekMoveDecision,
     request: Request,
     actor: ActorDependency,
-) -> ReassignmentCard | TeamCard:
+) -> ReassignmentCard | TeamCard | SplitCard:
     card = await _decide_review(conversation_id, card_id, payload, request, actor, transfer=True)
-    assert isinstance(card, (ReassignmentCard, TeamCard))
+    assert isinstance(card, (ReassignmentCard, TeamCard, SplitCard))
     return card
 
 
@@ -530,7 +534,7 @@ async def _decide_review(
     actor: ActorDependency,
     *,
     transfer: bool,
-) -> WeekMoveCard | ReassignmentCard | TeamCard:
+) -> WeekMoveCard | ReassignmentCard | TeamCard | SplitCard:
     service = TaskReviewService(
         create_session_factory(request.app.state.database_engine), transfer=transfer
     )

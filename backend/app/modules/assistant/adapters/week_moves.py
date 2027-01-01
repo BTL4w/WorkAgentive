@@ -21,11 +21,13 @@ from app.modules.assistant.adapters.database_models import (
 )
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
+    SplitCard,
     TeamCard,
     TeamTable,
     WeekMoveCard,
     WeekMoveDecision,
     pending_card,
+    split_card,
     team_card,
     transfer_card,
 )
@@ -35,6 +37,7 @@ from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.reassignment import compare_options
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.application.week_move_policy import review_plan
@@ -49,6 +52,12 @@ from work_management_ai.agents.assignment.reassignment import (
     TeamComparison,
     TeamPlan,
 )
+from work_management_ai.agents.planning.decomposition import (
+    Breakdown,
+    SplitComparison,
+    SplitOption,
+    SplitPlan,
+)
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 from work_management_ai.tools.planning.week_move import WeekMovePlan
 
@@ -57,12 +66,26 @@ from work_management_ai.tools.planning.week_move import WeekMovePlan
 class PendingMove:
     turn: UUID
     agent_run_id: UUID
-    plan: WeekMovePlan | ReassignmentPlan | TeamPlan
-    card: WeekMoveCard | ReassignmentCard | TeamCard
+    plan: WeekMovePlan | ReassignmentPlan | TeamPlan | SplitPlan
+    card: WeekMoveCard | ReassignmentCard | TeamCard | SplitCard
 
     def changes(self) -> tuple[tuple[UUID, BoundChange], ...]:
         """Keep legacy IDs. Each team edit has its own immutable task receipt."""
         plan = self.plan
+        if isinstance(plan, SplitPlan):
+            return tuple(
+                (
+                    uuid5(self.card.id, f"part-{i}"),
+                    BoundChange(
+                        task_id=plan.task_id,
+                        task_version=plan.task_version,
+                        source_id=plan.source_id,
+                        target_id=mid,
+                        move_week=False,
+                    ),
+                )
+                for i, mid in enumerate(plan.owner_ids)
+            )
         if isinstance(plan, TeamPlan):
             return tuple((uuid5(self.card.id, str(e.task_id)), e) for e in plan.edits)
         return (
@@ -86,7 +109,7 @@ async def reviews(
     *,
     transfer: bool = False,
     lock: bool = False,
-    tables: dict[UUID, TeamTable] | None = None,
+    tables: dict[UUID, TeamTable | SplitOption] | None = None,
 ) -> list[PendingMove]:
     if actor.role not in (MembershipRole.MANAGER, MembershipRole.ADMIN):
         return []
@@ -136,6 +159,13 @@ async def reviews(
     pending: dict[UUID, PendingMove] = {}
     for turn_id, agent_id, created, data in rows:
         if transfer and tables is not None and isinstance(data, dict):
+            if turn_id not in tables and "option" in data and "blocker" in data:
+                try:
+                    split = SplitComparison.model_validate(data)
+                except ValidationError:
+                    continue
+                if split.option and not split.review:
+                    tables[turn_id] = split.option
             if turn_id not in tables and "search_limited" in data:
                 try:
                     comparison = TeamComparison.model_validate(data)
@@ -153,7 +183,10 @@ async def reviews(
         if turn_id in pending:
             continue
         try:
-            if transfer and isinstance(data, dict) and "edits" in data:
+            if transfer and isinstance(data, dict) and "owner_ids" in data:
+                plan = SplitPlan.model_validate(data)
+                card = split_card(agent_id, plan, created, now)
+            elif transfer and isinstance(data, dict) and "edits" in data:
                 plan = TeamPlan.model_validate(data)
                 card = team_card(agent_id, plan, created, now)
             elif transfer:
@@ -196,7 +229,7 @@ async def reviews(
         versions = [r.applied_version for r in saved if r.applied_version is not None]
         fields = (
             {"applied_versions": versions}
-            if isinstance(item.card, TeamCard)
+            if isinstance(item.card, (TeamCard, SplitCard))
             else {"applied_version": saved[0].applied_version}
         )
         card = type(item.card).model_validate(
@@ -213,8 +246,11 @@ class TaskReviewService:
 
     async def cards(
         self, actor: AuthenticatedActor, conversation_id: UUID
-    ) -> tuple[dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard], dict[UUID, TeamTable]]:
-        tables: dict[UUID, TeamTable] = {}
+    ) -> tuple[
+        dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard | SplitCard],
+        dict[UUID, TeamTable | SplitOption],
+    ]:
+        tables: dict[UUID, TeamTable | SplitOption] = {}
         async with self.sessions.begin() as db:
             items = await reviews(db, actor, conversation_id, transfer=self.transfer, tables=tables)
             return {item.turn: item.card for item in items}, tables
@@ -226,7 +262,7 @@ class TaskReviewService:
         card_id: UUID,
         decision: WeekMoveDecision,
         request_id: str,
-    ) -> WeekMoveCard | ReassignmentCard | TeamCard | None:
+    ) -> WeekMoveCard | ReassignmentCard | TeamCard | SplitCard | None:
         async with self.sessions.begin() as db:
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
             items = await reviews(db, actor, conversation_id, transfer=self.transfer, lock=True)
@@ -264,7 +300,7 @@ class TaskReviewService:
                     )
             fields = (
                 {"applied_versions": versions}
-                if isinstance(card, TeamCard)
+                if isinstance(card, (TeamCard, SplitCard))
                 else {"applied_version": versions[0] if versions else None}
             )
             return type(card).model_validate({**card.model_dump(), "status": status, **fields})
@@ -284,6 +320,32 @@ class TaskReviewService:
         )
         if not project:
             return ()
+        if isinstance(plan, SplitPlan):
+            snapshot = await load_transfer_snapshot(
+                SimulationRepository(self.sessions),
+                db,
+                actor.organization_id,
+                project,
+                plan.project_version,
+                plan.option.week,
+            )
+            if snapshot is None:
+                return ()
+            source = await source_for_split(
+                db, actor.organization_id, snapshot, plan.option.task, plan.request
+            )
+            if (
+                isinstance(source, str)
+                or simulate_split(
+                    snapshot, source, plan.request, Breakdown(parts=plan.option.parts), True
+                ).review
+                != plan
+                or datetime.now(UTC) >= item.card.expires_at
+            ):
+                return ()
+            return await SqlAlchemyTaskRepository(db).create_parts(
+                actor, plan, item.card.id, request_id
+            )
         if isinstance(plan, (ReassignmentPlan, TeamPlan)):
             snapshot = await load_transfer_snapshot(
                 SimulationRepository(self.sessions),

@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -44,12 +44,18 @@ from app.modules.work.domain.tasks import (
     TaskStatus,
     TaskVersionMismatchError,
 )
-from app.modules.work.planning.adapters.database_models import MilestoneModel, ProjectWeekModel
+from app.modules.work.planning.adapters.database_models import (
+    AcceptanceCriterionModel,
+    MilestoneModel,
+    ProjectWeekModel,
+    TaskDependencyModel,
+)
 from app.modules.work.planning.assignment.adapters.repository import (
     validate_project_team_assignee,
 )
 from app.modules.work.planning.assignment.application.assignment_service import AssignmentError
 from app.modules.work.planning.domain.project_weeks import ProjectWeekStatus
+from work_management_ai.agents.planning.decomposition import SplitPlan
 
 _TTL = timedelta(hours=24)
 
@@ -454,6 +460,107 @@ class SqlAlchemyTaskRepository:
             )
         )
 
+    async def create_parts(
+        self, actor: AuthenticatedActor, plan: SplitPlan, card_id: UUID, request_id: str
+    ) -> tuple[int, ...]:
+        """Only called after serializable approval replay. Never commit a partial family."""
+        if actor.role not in (MembershipRole.ADMIN, MembershipRole.MANAGER):
+            raise TaskForbiddenError
+        db = self._session
+        parent = await db.scalar(
+            select(TaskModel)
+            .where(
+                TaskModel.organization_id == actor.organization_id,
+                TaskModel.project_id == plan.project_id,
+                TaskModel.id == plan.task_id,
+            )
+            .with_for_update()
+        )
+        if (
+            not parent
+            or parent.version != plan.task_version
+            or not parent.project_week_id
+            or parent.assignee_membership_id != plan.source_id
+            or parent.status == TaskStatus.DONE
+            or parent.parent_task_id
+            or parent.estimated_effort_hours != plan.option.total
+        ):
+            return ()
+        ids: list[UUID] = []
+        versions: list[int] = []
+        before: dict[str, object] = {
+            "assignee_membership_id": str(plan.source_id),
+            "estimated_effort_hours": plan.option.total,
+        }
+        parent.split_total_hours = plan.option.total
+        parent.split_completed_hours = plan.option.total - plan.option.remaining
+        parent.estimated_effort_hours = None
+        parent.assignee_membership_id = None
+        parent.updated_by_membership_id = actor.membership_id
+        parent.updated_at = datetime.now(UTC)
+        parent.version += 1
+        await db.flush()
+        for i, (part, owner) in enumerate(zip(plan.option.parts, plan.owner_ids, strict=True)):
+            draft = TaskDraft.create(
+                project_id=parent.project_id,
+                project_week_id=parent.project_week_id,
+                milestone_id=parent.milestone_id,
+                title=part.title,
+                description=part.deliverable,
+                assignee_membership_id=owner,
+                required_skill_labels=part.skills,
+                estimated_effort_hours=part.hours,
+                due_date=parent.due_date,
+            )
+            result = await self.create_task(
+                actor=actor,
+                draft=draft,
+                request_id=request_id,
+                idempotency_key=f"split:{card_id}:{i}",
+                request_fingerprint=plan.fingerprint,
+                capture_baseline=False,
+            )
+            child = await db.get(TaskModel, result.task.id)
+            if not child or result.replayed or child.organization_id != actor.organization_id:
+                raise TaskReferenceError("parent_task_id")
+            child.parent_task_id = parent.id
+            ids.append(child.id)
+            versions.append(child.version)
+            metadata = dict(
+                organization_id=actor.organization_id,
+                created_by_membership_id=actor.membership_id,
+                updated_by_membership_id=actor.membership_id,
+            )
+            db.add(
+                AcceptanceCriterionModel(
+                    id=uuid4(), task_id=child.id, text=part.deliverable, position=1, **metadata
+                )
+            )
+            for predecessor in part.depends_on:
+                db.add(
+                    TaskDependencyModel(
+                        id=uuid4(),
+                        predecessor_task_id=ids[predecessor - 1],
+                        successor_task_id=child.id,
+                        **metadata,
+                    )
+                )
+        await db.flush()
+        key = f"split:{card_id}"
+        self._audit(
+            actor=actor,
+            action="task.updated",
+            task_id=parent.id,
+            request_id=request_id,
+            key=key,
+            before=before,
+            after={"parts": [str(i) for i in ids], "version": parent.version},
+        )
+        await capture_project_baselines(
+            db, actor, parent.project_id, request_id=request_id, idempotency_key=key
+        )
+        return tuple(versions)
+
     async def create_task(
         self,
         *,
@@ -753,22 +860,23 @@ class SqlAlchemyTaskRepository:
             )
             if not parent or parent.status == TaskStatus.DONE:
                 raise InvalidStatusTransitionError
-            if target in (TaskStatus.IN_PROGRESS, TaskStatus.DONE):
-                from app.modules.work.planning.adapters.database_models import TaskDependencyModel
-
-                edge = TaskDependencyModel
-                if await self._session.scalar(
-                    select(TaskModel.id)
-                    .join(edge, edge.predecessor_task_id == TaskModel.id)
-                    .where(
-                        edge.organization_id == actor.organization_id,
-                        TaskModel.organization_id == actor.organization_id,
-                        edge.successor_task_id == task_id,
-                        TaskModel.status != TaskStatus.DONE,
-                    )
-                    .limit(1)
-                ):
-                    raise InvalidStatusTransitionError
+        if target in (TaskStatus.IN_PROGRESS, TaskStatus.DONE):
+            edge = TaskDependencyModel
+            # An external successor still depends on the entire original task.
+            if await self._session.scalar(
+                select(TaskModel.id)
+                .join(edge, edge.predecessor_task_id == TaskModel.id)
+                .where(
+                    edge.organization_id == actor.organization_id,
+                    TaskModel.organization_id == actor.organization_id,
+                    edge.successor_task_id == task_id,
+                    TaskModel.status != TaskStatus.DONE,
+                    true() if model.parent_task_id else TaskModel.split_total_hours.is_not(None),
+                )
+                .limit(1)
+                .with_for_update(of=TaskModel)
+            ):
+                raise InvalidStatusTransitionError
         if (model.status, target) not in {
             (TaskStatus.TO_DO, TaskStatus.IN_PROGRESS),
             (TaskStatus.IN_PROGRESS, TaskStatus.TO_DO),

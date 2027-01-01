@@ -11,10 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from app.modules.assistant.domain.models import AssistantConversation, AssistantMessage
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
+    SplitCard,
     TeamCard,
     TeamTable,
     WeekMoveCard,
 )
+from work_management_ai.agents.planning.decomposition import SplitOption
 from work_management_ai.agents.risk.contracts import RiskCardContent
 from work_management_ai.runtime.contracts import (
     PlanningDraftResponseBlock,
@@ -316,8 +318,9 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    split_preview: SplitOption | None = Field(default=None, exclude_if=lambda v: v is None)
     team_comparison: TeamTable | None = Field(default=None, exclude_if=lambda value: value is None)
-    reassignment: ReassignmentCard | TeamCard | None = Field(
+    reassignment: ReassignmentCard | TeamCard | SplitCard | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     week_move: WeekMoveCard | None = Field(default=None, exclude_if=lambda value: value is None)

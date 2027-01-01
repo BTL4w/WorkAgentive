@@ -12,6 +12,7 @@ from work_management_ai.agents.assignment.reassignment import (
     TeamPlan,
     TransferOption,
 )
+from work_management_ai.agents.planning.decomposition import SplitOption, SplitPlan
 from work_management_ai.tools.planning.week_move import WeekMovePlan
 
 REVIEW_TTL = timedelta(minutes=30)
@@ -116,6 +117,25 @@ def team_card(run_id: UUID, plan: TeamPlan, created: datetime, now: datetime) ->
         id=uuid5(run_id, "team-balance-v1:" + plan.model_dump_json()),
         project=plan.project_name,
         week=plan.scope.week,
+        expires_at=expires,
+        status="EXPIRED" if now >= expires else "PENDING",
+    )
+
+
+class SplitCard(SplitOption):
+    id: UUID
+    project: str
+    expires_at: AwareDatetime
+    status: Literal["PENDING", "REJECTED", "REVISE", "EXPIRED", "STALE", "APPLIED"]
+    applied_versions: tuple[PositiveInt, ...] = ()
+
+
+def split_card(run_id: UUID, plan: SplitPlan, created: datetime, now: datetime) -> SplitCard:
+    expires = created + REVIEW_TTL
+    return SplitCard(
+        **plan.option.model_dump(),
+        id=uuid5(run_id, "split-v1:" + plan.model_dump_json()),
+        project=plan.project_name,
         expires_at=expires,
         status="EXPIRED" if now >= expires else "PENDING",
     )
