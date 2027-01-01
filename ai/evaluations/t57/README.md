@@ -152,3 +152,31 @@ phải nêu giới hạn tìm kiếm. Tải tuần không bảo đảm lịch t�
   cùng đề xuất, từ chối dữ liệu cũ và giữ nguyên số việc.
 - Từ thư mục ai, `uv run pytest -q src/work_management_ai/agents/assignment/tests/test_harness.py -k multiple_tasks`
   kiểm tra giới hạn hai lần gọi model và hai lần gọi dịch vụ với model giả lập.
+
+## T57.5 · Chuỗi phụ thuộc và hạn giao
+
+Với chuỗi A → B → C, mô phỏng A kiểm tra cả B → C. Mô phỏng C cũng kiểm tra
+A → B. Nếu B có thêm một đầu vào D, mô phỏng A không đi ngược từ B sang D.
+Các việc đã hoàn tất kết thúc nhánh đang xét. Việc ngoài dự án được đánh dấu
+thiếu dữ liệu và không được truy vấn tiếp. Mỗi lần đọc giới hạn 32 lượt
+truy vấn theo tầng và 4.096 liên kết có hướng. Nếu chưa đọc đủ, hệ thống
+không tạo phương án từ dữ liệu thiếu.
+
+- **Đổi người và chia việc** giữ nguyên tuần. Với hai tuần giao nhau, hạn
+  của việc trước phải sớm hơn hạn của việc sau. Hạn bằng nhau, thiếu căn cứ
+  sắp thứ tự hoặc việc còn mở đã quá hạn đều chặn phương án liên quan.
+  Việc còn điều kiện tiên quyết chưa hoàn thành vẫn không được chia.
+- **Dời tuần** dùng lịch giả định của tất cả việc được dời cùng lúc.
+  Hai khoảng tuần giao nhau cần xác minh thêm. Hạn trước tuần đích là
+  `LATE`, hạn sau tuần đích là `AFTER_WEEK`. Cả hai loại phương án khỏi
+  danh sách khuyến nghị và phê duyệt. Thiếu hạn giao vẫn cần người duyệt.
+- **Phê duyệt** đọc lại chuỗi. Thay đổi hạn của C có thể làm thẻ đổi người
+  cho A hết hiệu lực ngay cả khi thứ tự A → B → C vẫn hợp lệ.
+
+Kiểm tra theo tuần và hạn giao không bảo đảm thời gian thực hiện trong ngày.
+`open_links` đếm quan hệ trực tiếp với việc đang xét. `checked_links` đếm
+các liên kết đã kiểm tra trong chuỗi cho từng việc được dời.
+
+Từ thư mục backend, chạy `uv run pytest -q tests/test_dependency_chain.py tests/test_workload_simulation.py`.
+Với PostgreSQL kiểm thử đã cấu hình, chạy thêm
+`uv run pytest -q tests/test_workload_simulation_integration.py tests/test_week_move_approval_integration.py`.

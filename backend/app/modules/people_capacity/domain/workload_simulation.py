@@ -68,11 +68,13 @@ class ScheduleCheck:
         return bool(self.blocks or self.blocked_by or self.uncertain_links)
 
     @property
-    def deadline(self) -> Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "CLEAR"]:
+    def deadline(self) -> Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "AFTER_WEEK", "CLEAR"]:
         if self.due is None or self.start is None or self.end is None:
             return "UNKNOWN"
         if self.due < self.start:
             return "LATE"
+        if self.due > self.end:
+            return "AFTER_WEEK"
         return "WITHIN_WEEK" if self.due < self.end else "CLEAR"
 
 

@@ -46,7 +46,7 @@ class MoveCheck(_Contract):
     due: date | None
     start: date | None
     end: date | None
-    deadline: Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "CLEAR"]
+    deadline: Literal["UNKNOWN", "LATE", "WITHIN_WEEK", "AFTER_WEEK", "CLEAR"]
     blocked_by: int = Field(ge=0)
     blocks: int = Field(ge=0)
     uncertain_links: int = Field(ge=0)
@@ -63,6 +63,7 @@ class MoveCheck(_Contract):
             "LATE": ("trễ hạn", "past deadline"),
             "UNKNOWN": ("chưa rõ hạn", "deadline unknown"),
             "WITHIN_WEEK": ("cần kiểm tra ngày hoàn thành", "verify completion day"),
+            "AFTER_WEEK": ("hạn giao sau tuần đích", "due date after target week"),
             "CLEAR": ("trong hạn", "within deadline"),
         }
         parts = [
@@ -78,9 +79,9 @@ class MoveCheck(_Contract):
                 parts.append(f"{count} {label_vi if vi else label_en}")
         if not (self.blocks or self.blocked_by or self.uncertain_links):
             parts.append(
-                "không thấy xung đột phụ thuộc trực tiếp"
+                "không thấy xung đột trong chuỗi phụ thuộc"
                 if vi
-                else "no direct dependency conflict found"
+                else "no dependency chain conflict found"
             )
         return ", ".join(parts)
 

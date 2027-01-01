@@ -1,6 +1,6 @@
 schema_version: "1.0"
 name: planning.explore_week_moves
-version: "1.0.0"
+version: "1.1.0"
 owner: planning-agent
 tenant_scope: actor_membership
 roles: [ADMIN, MANAGER]
@@ -26,5 +26,6 @@ description: >-
   requested move use simulate_week_moves instead. Discovers open assigned work
   and compares alternative task sets on the same baseline. A missing result
   requires refreshed scope or a narrower request. Read only, no schedule or
-  assignment changes. Checks due dates and direct dependencies at week
-  granularity. Unresolved schedule risks preclude recommending the move.
+  assignment changes. Checks due dates and open dependency chains at week
+  granularity. Due dates must stay within the destination week.
+  Unresolved schedule risks preclude recommending the move.

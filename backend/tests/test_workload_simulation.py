@@ -93,7 +93,7 @@ def test_batch_conserves_hours_per_person_across_opposite_moves() -> None:
         (4, "WITHIN_WEEK"),
         (9, "WITHIN_WEEK"),
         (10, "CLEAR"),
-        (11, "CLEAR"),
+        (11, "AFTER_WEEK"),
     ],
 )
 def test_deadlines_use_actual_destination_dates(day: int | None, expected: str) -> None:

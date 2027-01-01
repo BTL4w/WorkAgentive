@@ -1,6 +1,6 @@
 schema_version: "1.0"
 name: planning.simulate_week_moves
-version: "1.0.0"
+version: "1.1.0"
 owner: planning-agent
 tenant_scope: actor_membership
 roles: [ADMIN, MANAGER]
@@ -22,6 +22,7 @@ description: >-
   task titles and destination project week numbers. NEXT means the week following
   the task's scheduled week. Ask for clarification if ambiguous. Keep operation
   null. This read never drafts, reschedules, reassigns, or predicts delivery.
-  Checks deadlines and direct dependencies by week. Same-week ordering
-  needs verification. Missing capacity or effort leaves overload unknown. Refresh stale references
+  Checks deadlines and open dependency chains by week. Same-week ordering
+  needs verification. A due date outside the destination week prevents a move.
+  Missing capacity or effort leaves overload unknown. Refresh stale references
   and clarify missing or ambiguous targets before retrying.

@@ -21,7 +21,7 @@ def choice_messages(
                 "Even when due dates look restrictive, test relevant options to obtain verified "
                 "schedule and load impacts before ruling them out. Avoid assuming calendar dates "
                 "from week numbers. Inspect previous trials. If a move misses a "
-                "deadline, disrupts a direct dependency or lacks evidence, try another useful "
+                "deadline, disrupts a dependency chain or lacks evidence, try another useful "
                 "option within scope. For a preference set preferred to a previous trial's indices "
                 "only if it reduces overload without adding destination overload, all deadlines "
                 "are CLEAR and blocked_by, blocks and uncertain_links are zero. Consider user "

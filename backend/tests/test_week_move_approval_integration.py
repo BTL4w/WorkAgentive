@@ -73,7 +73,7 @@ def team_scope(policy: str, **params: object) -> ReassignmentScope:
             "simulate",
         )
     ]
-    + [("left_team", True), ("lost_skill", True)]
+    + [("left_team", True), ("lost_skill", True), ("chain_changed", True)]
     + [
         ("team_" + case, True)
         for case in (
@@ -192,6 +192,21 @@ async def test_chat_task_decision(
                 WHERE organization_id=:org"""),
                     params,
                 )
+        if case == "chain_changed":
+            third = uuid4()
+            async with engine.begin() as db:
+                for sql in (
+                    """INSERT INTO tasks(id,organization_id,project_id,project_week_id,title,
+                    assignee_membership_id,estimated_effort_hours,status,due_date,
+                    created_by_membership_id,updated_by_membership_id) VALUES
+                    (:second,:org,:p,:b,'Build',:m,1,'TO_DO','2030-01-18',:m,:m),
+                    (:third,:org,:p,:b,'Ship',:m,1,'TO_DO','2030-01-19',:m,:m)""",
+                    """INSERT INTO task_dependencies(id,organization_id,predecessor_task_id,
+                    successor_task_id,created_by_membership_id,updated_by_membership_id) VALUES
+                    (gen_random_uuid(),:org,:t,:second,:m,:m),
+                    (gen_random_uuid(),:org,:second,:third,:m,:m)""",
+                ):
+                    await db.execute(text(sql), {**params, "third": third})
         if team:
             async with engine.begin() as db:
                 await db.execute(
@@ -513,6 +528,8 @@ async def test_chat_task_decision(
                 await client.post(endpoint, json={**body, "task_id": str(uuid4())})
             ).status_code in (400, 422)
             changes = {
+                "chain_changed": "UPDATE tasks SET due_date='2030-01-20' "
+                "WHERE project_id=:p AND title='Ship'",
                 "stale": "UPDATE capacity_entries SET hours=31 WHERE organization_id=:org",
                 "revoked": "UPDATE memberships SET role='EMPLOYEE' WHERE id=:m",
                 "left_team": "UPDATE project_team_memberships SET active=false "
@@ -561,6 +578,7 @@ async def test_chat_task_decision(
                     "reject": "REJECTED",
                     "revise": "REVISE",
                     "stale": "STALE",
+                    "chain_changed": "STALE",
                     "left_team": "STALE",
                     "lost_skill": "STALE",
                     "expired": "EXPIRED",
