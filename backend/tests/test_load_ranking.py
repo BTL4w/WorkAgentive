@@ -199,3 +199,34 @@ def test_strategy_comparison_uses_common_baseline_and_survives_replay() -> None:
     payload["strategy_order"] = ["split", "split"]
     with pytest.raises(ValueError, match="INVALID_STRATEGY_ORDER"):
         StrategyComparison.model_validate(payload)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_equal_load_tie_exposes_fewer_handoffs_only_when_decisive(started: bool) -> None:
+    data = workload(32, 37)
+    w = data.workload
+    task = w.tasks[0]
+    tasks = (task, *(replace(task, id=UUID(int=i), title=f"Part {i}", effort=4) for i in (11, 12)))
+    data = replace(
+        data,
+        workload=replace(
+            w, tasks=tasks, weeks=(replace(w.weeks[0], other_efforts=(32,)), *w.weeks[1:])
+        ),
+        requirements=tuple(
+            replace(data.requirements[0], id=t.id, in_progress=started and t.id != task.id)
+            for t in tasks
+        ),
+    )
+    result = compare_team(data, ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=2)))
+    assert len(result.options[0].changes) == 1
+    assert len(result.options[1].changes) == 2
+    for summary in (True, False):
+        view = result.observation(summaries=summary)
+        if started:
+            assert "same_load_more_changes_options" not in view
+        else:
+            assert view["same_load_more_changes_options"] == [2]
+        rows = view["options"]
+        assert isinstance(rows, list) and isinstance(rows[0], dict) and isinstance(rows[1], dict)
+        assert (rows[0]["change_count"], rows[1]["change_count"]) == (1, 2)
+        assert rows[1]["started_tasks"] == (2 if started else 0)

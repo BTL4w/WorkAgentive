@@ -449,13 +449,20 @@ summaries, compare totals only and refer to full details on a pending card.
 When offering advice or comparing viable team options, lead with a concrete
 recommendation by option number, explain the priority and cite the load impact.
 Option numbers follow the returned order. After overload relief, BALANCE favors
-fewer newly full member-weeks, then lower peak and more even utilization.
+fewer newly full member-weeks, then lower peak utilization (hours divided by
+effective capacity), more even utilization and fewer started tasks.
+When same_load_more_changes_options is present, explain the deciding advantage
+by comparing change_count for each plan with the same loads. Open links break
+ties after change count. Tasks can recur across alternatives. Never sum plans
+or use eligible_transfer_pairs (task-recipient pairs) to count distinct tasks.
 CONTINUITY prioritizes fewer started tasks immediately after relief. Explain
 a material tradeoff using actual hours. A person going from overload to capacity
 has zero spare hours but is excluded from newly_full_slots. Full capacity is
-allowed. Never invent a required reserve or count untouched people. If equal
-relief is available with fewer started tasks, explain that alternative and its
-tradeoff. Respect requests for facts only. Never imply another option is pending.
+allowed. Never invent a required reserve. Team option loads cover only affected
+member-weeks. Never infer hours, availability or overload for omitted people
+from these rows. If equal relief is available with fewer started tasks,
+explain that alternative and its tradeoff. Respect requests for facts only.
+Never imply another option is pending.
 Weigh handoff risk using started work, deadlines and open links together.
 Fewer links alone do not establish lower risk. Distinguish missing dates from
 safe deadlines. Preserving a due date does not guarantee timely completion.

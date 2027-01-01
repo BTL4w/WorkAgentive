@@ -337,6 +337,15 @@ class TeamComparison(_Frozen):
             view["recommended_option"] = 1
             best = self.options[0]
             started = sum(c.in_progress for c in best.changes)
+            more_changes: list[JsonValue] = [
+                i
+                for i, option in enumerate(self.options[1:], 2)
+                if option.loads == best.loads
+                and len(option.changes) > len(best.changes)
+                and sum(c.in_progress for c in option.changes) == started
+            ]
+            if more_changes:
+                view["same_load_more_changes_options"] = more_changes
             alternatives = [
                 (sum(c.in_progress for c in option.changes), i)
                 for i, option in enumerate(self.options[1:], 2)
@@ -350,6 +359,7 @@ class TeamComparison(_Frozen):
         def exposure(option: TeamOption) -> dict[str, JsonValue]:
             # Counts describe evidence, not a probability or a severity classification.
             return {
+                "change_count": len(option.changes),
                 "started_tasks": sum(c.in_progress for c in option.changes),
                 "newly_full_slots": sum(r.before < r.capacity == r.after for r in option.loads),
                 "open_links": sum(c.open_links for c in option.changes),
@@ -370,7 +380,6 @@ class TeamComparison(_Frozen):
         view["summary_only"] = True
         view["options"] = [
             {
-                "change_count": len(o.changes),
                 "hours": sum(c.hours for c in o.changes),
                 "week_moves": sum(c.source_week != c.target_week for c in o.changes),
                 **exposure(o),

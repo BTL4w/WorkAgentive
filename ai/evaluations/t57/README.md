@@ -180,3 +180,33 @@ các liên kết đã kiểm tra trong chuỗi cho từng việc được dời.
 Từ thư mục backend, chạy `uv run pytest -q tests/test_dependency_chain.py tests/test_workload_simulation.py`.
 Với PostgreSQL kiểm thử đã cấu hình, chạy thêm
 `uv run pytest -q tests/test_workload_simulation_integration.py tests/test_week_move_approval_integration.py`.
+
+## T57.6 · Xếp hạng khi giảm quá tải như nhau
+
+Với các phương án cho cả đội, BALANCE ưu tiên ít người mới chạm trần
+trong từng tuần, tỷ lệ sử dụng cao nhất thấp hơn, tải phân bố đều hơn,
+rồi ít việc đang làm bị ảnh hưởng hơn. CONTINUITY đưa số việc đang làm
+lên ngay sau số giờ quá tải còn lại. Nếu vẫn hòa, ưu tiên ít thay đổi hơn,
+sau đó ít liên kết mở hơn.
+
+Từ thư mục backend, chạy `uv run pytest -q tests/test_load_ranking.py`.
+Ca cuối kiểm tra cả bản đầy đủ và tóm tắt. Khi tải từng người theo tuần
+giống nhau nhưng số việc đang làm khác nhau, phần giải thích không được
+coi số thay đổi là tiêu chí quyết định.
+
+### Kiểm tra trên giao diện
+
+Dùng dữ liệu demo Hải Đăng Logistics đầu tháng 1/2027. Mở ba hội thoại
+riêng, mỗi lần gửi cùng yêu cầu sau.
+
+> Hãy cân bằng tải tuần 4 cho toàn đội Hải Đăng Logistics bằng cách đổi người nguyên việc trong tuần, giữ deadline. So sánh tối đa 3 phương án. Khi cùng mức giảm quá tải, ưu tiên hạn chế người mới đạt 100% công suất. Nêu giờ trước, sau, giờ dự phòng và giải thích vì sao chọn phương án đầu. Chỉ mô phỏng, không tạo thẻ.
+
+- Cả ba phương án chuyển 30 giờ, đưa quá tải từ 24 về 0 giờ. Quân từ
+  64 xuống 34/40 giờ, Trang từ 0 lên 30/36 giờ. Mỗi người còn 6 giờ.
+- Phương án 1 chuyển 3 việc, phương án 2 và 3 mỗi phương án chuyển 4 việc.
+  Không có việc đang làm bị ảnh hưởng. Chọn phương án 1 vì ít bàn giao hơn.
+- Có 8 cặp việc và người nhận đủ điều kiện. Một việc có thể xuất hiện trong
+  nhiều phương án. Không cộng các phương án hoặc lấy số cặp làm số việc.
+- Chỉ suy ra tải của những người có trong phương án. Không gán 0 giờ cho
+  thành viên vắng mặt trong bảng.
+- Nêu giới hạn tìm kiếm và kiểm tra không tạo thẻ phê duyệt.
