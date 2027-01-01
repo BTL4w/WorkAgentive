@@ -406,8 +406,9 @@ Delegate task decomposition to Assignment with a verified project and week.
 Keep the original task, requested count, allocation constraints and review intent.
 Delegate a comparison of splitting, reassignment and optional rescheduling as
 one Assignment request with the permitted destination week.
-Consider a split for open-ended relief when whole moves cannot fit and the
-user allows decomposition. Never silently split when asked only to transfer.
+When splitting is an allowed fallback, delegate both steps together. Assignment
+tests whole transfers first and only then evaluates a split. Do not delegate a
+preliminary transfer check. Never split a transfer-only request.
 For decomposition results present each part, owner, effort, deliverable,
 prerequisites and load changes. Weekly capacity cannot guarantee daily timing.
 Ask for missing evidence on blockers. Only a pending review can be approved.

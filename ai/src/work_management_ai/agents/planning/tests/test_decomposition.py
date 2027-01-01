@@ -66,6 +66,7 @@ async def test_planning_can_decline_ambiguous_breakdown(fallback: bool) -> None:
     payload = json.loads(capture.generate_structured.await_args.args[0].messages[-1].content)
     assert payload["original_request"] == (None if fallback else "Split")
     assert payload["task_data"]["task"] == facts.task
+    assert payload["work_state"] == "IN_PROGRESS"
 
 
 def test_fallback_only_normalizes_the_identical_whole_task_search() -> None:

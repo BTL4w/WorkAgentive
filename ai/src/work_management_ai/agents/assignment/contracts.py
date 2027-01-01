@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
-from work_management_ai.agents.planning.decomposition import SplitRequest
+from work_management_ai.agents.planning.decomposition import Count, SplitRequest
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     GoalDirectedAgentResult,
@@ -76,35 +76,47 @@ class _LoadRequest(_StrictFrozenModel):
 
 
 class SingleTransfer(_LoadRequest):
+    strategy: Literal["SINGLE_TRANSFER"]
     task_title: str | None = None
     recipient: str | None = None
 
 
 class WholeTeam(_LoadRequest):
+    strategy: Literal["WHOLE_ONLY"]
     team_balance: TeamBalance
 
 
 class PartitionTask(_LoadRequest):
-    split: SplitRequest
+    strategy: Literal["EXPLICIT", "IF_NEEDED", "COMPARE"]
     task_title: str | None = None
+    count: Count | None = None
+    redistribute: bool = Field(default=False, strict=True)
+    target_week: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
 
 
 class LoadSelection(RootModel[PartitionTask | WholeTeam | SingleTransfer]):
-    pass
+    def scope(self) -> ReassignmentScope:
+        choice = self.root
+        if isinstance(choice, PartitionTask):
+            return ReassignmentScope(
+                week=choice.week,
+                priority=choice.priority,
+                request_review=choice.request_review,
+                task_title=choice.task_title,
+                split=SplitRequest(
+                    mode=choice.strategy,
+                    count=choice.count,
+                    redistribute=choice.redistribute,
+                    target_week=choice.target_week,
+                ),
+            )
+        return ReassignmentScope.model_validate(choice.model_dump(exclude={"strategy"}))
 
 
-# Keep the stored scope and all of its cross-field checks. Only the model sees
-# separate shapes, so team limits and named recipients cannot leak into a split.
+# Only the intake model sees these choices. Receipts retain the verified scope.
 class AssignmentGoalChoice(_StrictFrozenModel):
     reassignment: (
-        Annotated[
-            ReassignmentScope,
-            ValidateAs(
-                LoadSelection,
-                lambda request: ReassignmentScope.model_validate(request.model_dump()),
-            ),
-        ]
-        | None
+        Annotated[ReassignmentScope, ValidateAs(LoadSelection, LoadSelection.scope)] | None
     ) = None
     operation: AssignmentOperation | None
     replacement: TeamReplacement | None = None

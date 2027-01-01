@@ -973,7 +973,11 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(
             fixtures={
                 "assignment_agent.vi.goal_intake": {
                     "operation": "ANALYZE_WORKLOAD",
-                    "reassignment": {"week": 1, "request_review": review},
+                    "reassignment": {
+                        "strategy": "SINGLE_TRANSFER",
+                        "week": 1,
+                        "request_review": review,
+                    },
                 }
             }
         ),
@@ -1060,7 +1064,8 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
                 "reassignment": {
                     "week": 1,
                     "request_review": True,
-                    "split": {"mode": "EXPLICIT", "count": 2},
+                    "strategy": "EXPLICIT",
+                    "count": 2,
                 },
             },
             "planning_agent.vi.decompose": {
@@ -1106,8 +1111,8 @@ def test_assignment_model_scope_is_exclusive() -> None:
             {"operation": "ANALYZE_WORKLOAD", "reassignment": {"week": 5, **scope}}
         )
 
-    fallback = {"mode": "IF_NEEDED"}
-    choice = parse(split=fallback)
+    fallback = "IF_NEEDED"
+    choice = parse(strategy=fallback)
     assert choice.reassignment and choice.reassignment.split
     assert choice.reassignment.split.mode == "IF_NEEDED"
     invalid: list[dict[str, object]] = [
@@ -1117,7 +1122,12 @@ def test_assignment_model_scope_is_exclusive() -> None:
     ]
     for extra in invalid:
         with pytest.raises(ValidationError):
-            parse(split=fallback, **extra)
-    team = parse(team_balance={"target_week": 6})
+            parse(strategy=fallback, **extra)
+    team = parse(strategy="WHOLE_ONLY", team_balance={"target_week": 6})
     assert team.reassignment and team.reassignment.team_balance
     assert team.reassignment.team_balance.target_week == 6
+    compare = parse(strategy="COMPARE", target_week=6)
+    assert compare.reassignment and compare.reassignment.split
+    assert compare.reassignment.split.target_week == 6
+    with pytest.raises(ValidationError):
+        parse(team_balance={})
