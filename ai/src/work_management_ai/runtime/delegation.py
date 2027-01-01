@@ -349,6 +349,11 @@ def filtered_delegate_v2_tool_schema(
         or "work_request" not in properties
     ):
         overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
+    if AgentId.ASSIGNMENT not in summaries:
+        overrides["reassignment_review_requested"] = (
+            SkipJsonSchema[Literal[False]],
+            Field(default=False, exclude=True),
+        )
     if not allow_evidence_sets or AgentId.WORK_INTELLIGENCE not in summaries:
         # Preserve the old provider schema and canonical argument hash for other pins.
         overrides["evidence_set_ref"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
@@ -1690,6 +1695,7 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            reassignment_review_requested=args.reassignment_review_requested,
             project_completion_only=(
                 args.work_request is not None and args.work_request.completion_lookup
             ),

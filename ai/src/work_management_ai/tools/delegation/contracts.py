@@ -599,6 +599,17 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=500,
         description="Short description of the expected result.",
     )
+    reassignment_review_requested: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda value: not value,
+        description=(
+            "For Assignment only. True when the user explicitly wants a transfer prepared "
+            "for approval or carried out, including when they ask you to choose and apply it. "
+            "False for analysis, comparisons, recommendations or unclear intent. "
+            "This records intent and cannot authorize execution."
+        ),
+    )
     work_request: WorkAnswerRequest | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
@@ -628,6 +639,8 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
+        if self.reassignment_review_requested and self.agent_id != AgentId.ASSIGNMENT:
+            raise ValueError("REASSIGNMENT_REVIEW_TARGET_INVALID")
         if self.work_request is not None and self.agent_id != AgentId.WORK_INTELLIGENCE:
             raise ValueError("WORK_REQUEST_TARGET_INVALID")
         if self.evidence_set_ref is None:

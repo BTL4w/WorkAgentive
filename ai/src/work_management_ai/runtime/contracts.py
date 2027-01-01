@@ -174,6 +174,10 @@ class AgentHandoffV2(_StrictFrozenModel):
     target_agent_id: AgentId
     target_agent_version: str = Field(min_length=1, max_length=64)
     brief: DelegationBrief
+    # A ceiling on the requested outcome, never an execution grant.
+    reassignment_review_requested: bool = Field(
+        default=False, strict=True, exclude_if=lambda v: not v
+    )
     # Presentation preference only. It never changes scope or authorizes reads.
     prefer_task_assignments: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     # Advisory evidence goal from the validated Work request, never a read grant.

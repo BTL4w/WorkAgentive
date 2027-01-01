@@ -189,7 +189,9 @@ async def evaluate_orchestrator_tool_loop() -> dict[str, object]:
     target = properties.get("agent_id") if isinstance(properties, dict) else None
     flat_handoff = (
         isinstance(properties, dict)
-        and properties.keys() == DelegateAgentInputV2.model_fields.keys() - {"work_request"}
+        and properties.keys()
+        == DelegateAgentInputV2.model_fields.keys()
+        - {"work_request", "reassignment_review_requested"}
         and scoped.parameters.get("additionalProperties") is False
         and isinstance(target, dict)
         and target.get("const") == AgentId.WORK_INTELLIGENCE.value

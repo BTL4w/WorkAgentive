@@ -263,6 +263,7 @@ async def test_candidate_accepts_markdown_without_sending_a_final_schema(
         "context_ref_ids",
         "constraints",
         "expected_result",
+        "reassignment_review_requested",
     }
     assert params["additionalProperties"] is False
     assert params["properties"]["agent_id"]["enum"] == ["assignment", "work_intelligence"]
@@ -2284,6 +2285,7 @@ async def test_filtered_delegate_specialists_hide_inactive_branches_from_model_r
         "context_ref_ids",
         "constraints",
         "expected_result",
+        "reassignment_review_requested",
     }
     assert "anyOf" not in json.dumps(delegate_schema.parameters)
     assert "work_intelligence: Answers work questions from evidence." in delegate_schema.description

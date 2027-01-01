@@ -122,6 +122,32 @@ def test_delegate_v2_exports_flat_scoped_schema():
         )
 
 
+def test_reassignment_review_requires_an_explicit_assignment_scope() -> None:
+    registry = ToolRegistry.from_resources(
+        (("work_management_ai.tools.delegation", "delegate.v2.yaml"),)
+    )
+    (base,) = registry.candidate_schemas(("delegate_agent@2",))
+    schema = filtered_delegate_v2_tool_schema(
+        base, allowed_specialists=((AgentId.ASSIGNMENT, "Compare transfers"),)
+    )
+    properties = schema.parameters["properties"]
+    assert isinstance(properties, dict) and "reassignment_review_requested" in properties
+    args = {"agent_id": "assignment", "objective": "Compare", "expected_result": "Options"}
+    read = DelegateAgentInputV2.model_validate(args)
+    assert not read.reassignment_review_requested
+    assert "reassignment_review_requested" not in read.model_dump()
+    proposal = {**args, "reassignment_review_requested": True}
+    assert schema.input_contract is not None
+    assert (
+        schema.input_contract.model_validate(proposal).model_dump()["reassignment_review_requested"]
+        is True
+    )
+    with pytest.raises(ValidationError, match="REASSIGNMENT_REVIEW_TARGET_INVALID"):
+        DelegateAgentInputV2.model_validate({**proposal, "agent_id": "risk"})
+    with pytest.raises(ValidationError):
+        DelegateAgentInputV2.model_validate({**args, "reassignment_review_requested": "true"})
+
+
 def test_delegate_v2_rejects_self_and_forged_source_turn():
     with pytest.raises(ValidationError, match="DELEGATION_SELF_FORBIDDEN"):
         DelegateAgentInputV2(
