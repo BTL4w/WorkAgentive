@@ -1,5 +1,9 @@
 schema_version: "4.0"
-delegation_summary: Analyze workload, propose Project Teams, and handle verified explicit assignment requests.
+delegation_summary: >-
+  Analyze workload using a verified Project reference. Spare hours alone do
+  not establish task fit. Suggest staffing options as advice only. There is
+  no reassignment approval card. Project Team proposals are separate. Assign
+  a task only on an explicit request identifying the task and person.
 agent:
   id: assignment
   name: Assignment Agent

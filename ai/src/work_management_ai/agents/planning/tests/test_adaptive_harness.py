@@ -1190,8 +1190,10 @@ async def test_exploration_repairs_invalid_intake_within_budget(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("review", [True, False])
-async def test_week_change_requires_review_intent_and_verified_preview(review: bool) -> None:
+@pytest.mark.parametrize(("review", "eligible"), [(True, True), (False, True), (True, False)])
+async def test_week_change_requires_review_intent_and_verified_preview(
+    review: bool, eligible: bool
+) -> None:
     from work_management_ai.tools.planning.week_move import WeekMovePlan
 
     actor = _actor()
@@ -1225,7 +1227,7 @@ async def test_week_change_requires_review_intent_and_verified_preview(review: b
         ) -> SimulationResult | None:
             result = await super().simulate(ref, request)
             assert result
-            return result.model_copy(update={"review": preview})
+            return result.model_copy(update={"review": preview if eligible else None})
 
     app = ReviewApp("review")
     app.source_text = "Move Review to week 2." if review else "What if Review moves to week 2?"
@@ -1246,6 +1248,8 @@ async def test_week_change_requires_review_intent_and_verified_preview(review: b
     assert result.status == AgentRunStatus.COMPLETED
     assert not app.effects and not result.proposed_actions
     assert result.typed_output.get("week_move_review") == (
-        preview.model_dump(mode="json") if review else None
+        preview.model_dump(mode="json") if review and eligible else None
     )
     assert "review" not in str(result.typed_output["simulation"])
+    if review and not eligible:
+        assert "No approval card" in str(result.typed_output["public_summary"])

@@ -4436,3 +4436,54 @@ async def test_context_recovery_does_not_repeat_settled_delegation() -> None:
     assert len(gateway.step_requests) == 2
     assert sum(event.kind == "tool.observed" for event in store.records) == 1
     assert (await orch.budget.remaining(scope)).usage.handoffs == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "review", "warn"),
+    [
+        ("simulation", False, True),
+        ("exploration", False, True),
+        ("other", False, False),
+        ("simulation", True, False),
+    ],
+)
+async def test_week_move_without_review_informs_next_answer(
+    kind: str, review: bool, warn: bool
+) -> None:
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.PLANNING,
+                agent_version="2.8.0",
+                resolved_action="planning.explain",
+                child_agent_run_id=uuid4(),
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                typed_output={kind: {}, "week_move_review": {"task_id": str(uuid4())}}
+                if review
+                else {kind: {}},
+                summary="Result",
+                stop_reason="COMPLETED",
+            )
+        )
+
+    call = {
+        "tool_call": {
+            "call_id": "week",
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": "planning",
+                "objective": "Compare weeks",
+                "expected_result": "Impact",
+            },
+        }
+    }
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(call, _answer_fixture("No change.")),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+    )
+    await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    before, after = gateway.step_requests
+    assert "produced no approval card" not in str(before.items[0].content)
+    assert ("produced no approval card" in str(after.items[0].content)) is warn

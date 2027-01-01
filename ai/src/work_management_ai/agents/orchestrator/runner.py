@@ -299,6 +299,7 @@ class _SegmentRun:
     observed_call_ids: list[str] = field(default_factory=_empty_str_list)
     draft_available: bool = False
     proposal_pending: bool = False
+    week_move_without_review: bool = False
     applied_write: bool = False
     verified_blocks: list[ResponseBlock] = field(default_factory=_empty_block_list)
     last_progress_signature: tuple[str, str, str, str] | None = None
@@ -362,6 +363,13 @@ async def _collect_delegation_evidence(
             run.verified_blocks.append(
                 project_retrieval_answer(retrieval, context_run_id=result.child_agent_run_id)
             )
+    if (
+        result.agent_id is AgentId.PLANNING
+        and result.resolved_action == "planning.explain"
+        and result.status is AgentRunStatus.COMPLETED
+        and ("simulation" in result.typed_output or "exploration" in result.typed_output)
+    ):
+        run.week_move_without_review = not result.typed_output.get("week_move_review")
     review = result.typed_output.get("planning_review")
     if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
         suggestion = ReviewSignalResult.model_validate(review).suggestion
@@ -1150,6 +1158,7 @@ class _GraphHandlers:
         prompt = partial(
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
+            week_move_without_review=self._run.week_move_without_review,
             has_dependencies=any(
                 ref.resource_type == "DEPENDENCY" for ref in self._run.investigation_refs
             ),

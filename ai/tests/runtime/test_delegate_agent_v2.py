@@ -1115,6 +1115,119 @@ async def test_verified_followup_hands_off_without_another_project_search(order:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 54, 100])
+async def test_workload_read_preserves_all_rows_or_settles_once(count: int) -> None:
+    from work_management_ai.model_gateway.tool_contracts import ToolCall
+    from work_management_ai.runtime.session_history import ToolResultPayload
+
+    orch, _, scope, lease, _, store, *_ = make_harness(responses=())
+    registry = _agent_registry()
+    registry.register_resource("work_management_ai.agents.assignment", "agent.v2.yaml")
+    rows: list[dict[str, JsonValue]] = [
+        dict(
+            membership_id=str(uuid4()),
+            project_week_id=str(uuid4()),
+            allocated_effort_hours=48,
+            effective_capacity_hours=40,
+            residual_capacity_hours=0,
+            workload_ratio="1.2",
+        )
+        for _ in range(count)
+    ]
+    project = str(uuid4())
+    child = GoalDirectedAgentResult(
+        agent_id=AgentId.ASSIGNMENT,
+        agent_version="1.1.0",
+        status=AgentRunStatus.COMPLETED,
+        interaction_outcome=InteractionOutcome.RESULT_READY,
+        resolved_action="assignment.analyze_workload",
+        stop_reason="COMPLETED",
+        typed_output={
+            "operation": "ANALYZE_WORKLOAD",
+            "deterministic_result": {
+                "workloads": [*rows],
+                "project_id": project,
+                "organization_id": str(scope.organization_id),
+                "observed_at": FIXTURE_TIME.isoformat(),
+            },
+            "explanation_status": "AVAILABLE",
+            "explanation": {
+                "project_id": project,
+                "member_reasons": [
+                    {
+                        "membership_id": row["membership_id"],
+                        "project_week_id": row["project_week_id"],
+                        "workload_ratio": "1.2",
+                        "text": "Đã phân bổ 48 giờ trên năng lực 40 giờ.",
+                    }
+                    for row in rows
+                ],
+            },
+        },
+    )
+    record = (uuid4(), child)
+    dispatches: list[str] = []
+
+    class Assignment:
+        async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            dispatches.append(handoff.idempotency_key)
+            return record
+
+        async def reconcile(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            return record
+
+    async def check(current: RunScope, refs: tuple[ContextReference, ...]) -> None:
+        assert current == scope
+
+    orch.pipeline.backends["delegate_agent@2"] = DelegationAdapterV2(
+        scope=scope,
+        parent_agent_run_id=uuid4(),
+        actor_role="MANAGER",
+        locale="vi",
+        timezone="UTC",
+        agent_registry=registry,
+        specialist_pins=registry.specialist_pins(goal_directed=True),
+        references=VerifiedDelegationReferences(
+            scope=scope, exploration=(), active_context=(), completed_specialists=(), recheck=check
+        ),
+        runners={AgentId.ASSIGNMENT: Assignment()},
+    )
+    call = ToolCall(
+        call_id="workload",
+        name="delegate_agent",
+        arguments={
+            "agent_id": "assignment",
+            "objective": "Analyze workload",
+            "expected_result": "Evidence",
+        },
+    )
+    admitted = orch.catalog.prepare(scope, model_ref=orch.model_ref)
+    binding = CandidateBudget(scope=scope, lease=lease, store=orch.budget, interval_id=uuid4())
+    try:
+        with candidate_budget(binding):
+            first = await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease)
+            if count == 100:
+                assert first.kind == "REJECTED" and first.safe_code == "TOOL_OUTPUT_LIMIT"
+                assert not first.stop_segment
+            else:
+                assert first.kind == "COMPLETED"
+                saved = ToolResultPayload.model_validate(
+                    await store.get_payload(scope, first.payload_ref)
+                )
+                value = DelegateAgentOutputV2.model_validate(saved.output)
+                assert (
+                    value.typed_output["deterministic_result"]
+                    == child.typed_output["deterministic_result"]
+                )
+                assert (value.typed_output["explanation"] is None) == (count == 54)
+            assert await orch.pipeline.execute(scope, call, admitted=admitted, lease=lease) == first
+            assert child.typed_output["explanation"] is not None
+            assert len(dispatches) == 1
+    finally:
+        admitted.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action", "interrupted"),
     [

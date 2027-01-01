@@ -18,6 +18,8 @@ from pydantic.json_schema import SkipJsonSchema
 
 from work_management_ai.agents.assignment.contracts import (
     AssignmentAgentOutput,
+    AssignmentOperation,
+    ProjectWorkloadSnapshot,
     TeamRecommendationSnapshot,
 )
 from work_management_ai.agents.daily_update.contracts import DailyUpdateResult
@@ -2082,6 +2084,15 @@ class DelegationAdapterV2:
             child_run_id=child_id,
             workflow_state=workflow,
         )
+        workload_read = (
+            result.agent_id is AgentId.ASSIGNMENT
+            and action == "assignment.analyze_workload"
+            and not result.proposed_actions
+            and result.requested_handoff is None
+            and committed is None
+            and generation_id is None
+            and workflow_id is None
+        )
         if failure is not None:
             if context.group_handoff is not None and result.stop_reason in {
                 "RISK_CONTEXT_CHANGED",
@@ -2098,16 +2109,7 @@ class DelegationAdapterV2:
                 "WORK_CONTEXT_UNAVAILABLE",
             }:
                 raise DelegationError("CONTEXT_REVOKED", terminal=True, stop_segment=True)
-            # Assignment can write, but a recorded workload analysis only reads.
-            # Never infer safety from the absence of a known mutation name.
-            read_only = manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY or (
-                result.agent_id is AgentId.ASSIGNMENT
-                and action == "assignment.analyze_workload"
-                and not result.proposed_actions
-                and result.requested_handoff is None
-                and committed is None
-                and generation_id is None
-            )
+            read_only = manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY or workload_read
             terminal = read_only and result.status is AgentRunStatus.FAILED and workflow_id is None
             raise DelegationError(
                 failure,
@@ -2134,6 +2136,41 @@ class DelegationAdapterV2:
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )
+        if (
+            workload_read
+            and value.status is AgentRunStatus.COMPLETED
+            and value.interaction_outcome is InteractionOutcome.RESULT_READY
+            and tool_output_size_bytes(value) > tool_output_limit(value)
+        ):
+            # Keep every member/week and reference. Only the child receipt needs
+            # the optional prose repeating those figures. Replay uses the same projection.
+            validate_output_visibility(value)
+            data = AssignmentAgentOutput.model_validate(value.typed_output)
+            snapshot = ProjectWorkloadSnapshot.model_validate(data.deterministic_result)
+            if (
+                data.operation is not AssignmentOperation.ANALYZE_WORKLOAD
+                or snapshot.organization_id != context.scope.organization_id
+                or any(
+                    ref.organization_id != context.scope.organization_id for ref in value.evidence
+                )
+            ):
+                raise DelegationError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
+            value = value.model_copy(
+                update={
+                    "typed_output": {
+                        **value.typed_output,
+                        "explanation": None,
+                        "explanation_status": "UNAVAILABLE",
+                    }
+                }
+            )
+            if tool_output_size_bytes(value) > tool_output_limit(value):
+                # A confirmed read has no outstanding effect to reconcile.
+                if value.evidence:
+                    if self._references is None:
+                        raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=True)
+                    await self._references.revalidate(context.scope, value.evidence)
+                raise DelegationError("TOOL_OUTPUT_LIMIT", terminal=True)
         if (
             value.agent_id is AgentId.WORK_INTELLIGENCE
             and manifest.permissions.risk_ceiling is RiskLevel.READ_ONLY

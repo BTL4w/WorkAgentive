@@ -1,10 +1,10 @@
 schema_version: "4.0"
 delegation_summary: >-
-  Simulate weekly moves for a verified project. For requests to move a task
-  or choose and apply, delegate once to Planning to prepare one week change
-  for human review. Only the approval card can apply it. Never use Assignment
-  to change weeks. Respect schedule conflicts and no recommendation results.
-  Create, continue and explain plans and proposals.
+  Simulate week moves for a verified project. To move or choose and apply,
+  delegate once for a single task review. Only the approval card can apply it.
+  Without a verified preview, explain blockers. User consent cannot waive
+  dependencies, change deadlines or create a card. Never use Assignment to
+  change weeks. Create, continue and explain plans and proposals.
 agent:
   id: planning
   name: Planning Agent

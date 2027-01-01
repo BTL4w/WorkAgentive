@@ -238,6 +238,7 @@ def build_conversation_prompt(
     delegation_pairs: frozenset[DelegationPair] = frozenset(),
     repair_hint: str | None = None,
     has_dependencies: bool = False,
+    week_move_without_review: bool = False,
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
     prompt_version: str = PROMPT_VERSION,
@@ -406,6 +407,17 @@ in business language without internal field names, codes or IDs."""
             "\n\nNo tools are available for this step. Reply directly in Markdown using "
             "the information already available."
         )
+    if week_move_without_review:
+        system += """
+
+The latest week-move simulation produced no approval card and changed no schedule.
+Do not offer a card for a blocked move or ask the user to accept a violation.
+Choosing a task cannot waive a deadline or dependency. Explain what must change
+before a new simulation. Every blocking condition must be resolved together.
+Offer only to recheck eligibility. Never promise a future card, including in
+the closing question. Staffing analysis cannot produce a week-move card.
+A simulated finish after a deadline does not establish
+that the deadline has already passed today."""
     if has_compacted_observations:
         system += (
             "\n\nCOMPACTED_TOOL_OBSERVATIONS contains earlier reads from this run. "
