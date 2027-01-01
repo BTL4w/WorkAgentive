@@ -7,10 +7,20 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.people_capacity.application.decomposition import Source, source_for_split
+from app.modules.people_capacity.application.decomposition import (
+    Source,
+    source_for_split,
+    validate_parts,
+)
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
 from app.modules.people_capacity.domain.workload_simulation import SimulationTask, allocations
-from work_management_ai.agents.planning.decomposition import SplitRequest
+from work_management_ai.agents.planning.decomposition import (
+    Breakdown,
+    SplitAllocation,
+    SplitBundle,
+    SplitLoad,
+    SplitRequest,
+)
 
 _MAX_INSPECTED = 8
 
@@ -87,3 +97,88 @@ async def select_sources(
     if not sources:
         return "SEARCH_LIMITED" if limited else reason
     return Selection(tuple(sources), limited)
+
+
+type Draft = tuple[Source, Breakdown]
+type State = tuple[float, tuple[UUID, ...], dict[UUID, int]]
+
+
+def allocate(
+    data: TransferSnapshot, drafts: tuple[Draft, ...], request: SplitRequest
+) -> tuple[SplitBundle | None, bool]:
+    """Release selected parents together, then pack the most constrained parts first."""
+    rows = {r.member: r for r in allocations(data.workload, ())}
+    capacity = {i: r.effective_hours or 0 for i, r in rows.items()}
+    base = {i: r.allocated_hours for i, r in rows.items()}
+    names = {m.id: m.name for m in data.team}
+    touched: set[UUID] = set()
+    titles = {t.title.casefold() for t in data.workload.tasks}
+    jobs: list[tuple[int, int, int, tuple[UUID, ...]]] = []
+    for n, (source, draft) in enumerate(drafts):
+        facts = source.facts
+        if validate_parts(facts, request, draft):
+            return None, False
+        owner = source.task.member
+        base[owner] -= facts.total
+        touched.add(owner)
+        eligible = tuple(
+            m.id for m in data.team if m.id in rows and set(facts.skills) <= set(m.skills)
+        )
+        for k, p in enumerate(draft.parts):
+            if p.title.casefold() in titles:
+                return None, False
+            titles.add(p.title.casefold())
+            jobs.append((n, k, p.hours, eligible))
+    if any(base[i] > capacity[i] for i in touched):
+        return None, False
+    jobs.sort(key=lambda j: (len(j[3]), -j[2], j[0], j[1]))
+    states: list[State] = [(0.0, (), {})]
+    limited = False
+    for _, _, hours, eligible in jobs:
+        pool: list[State] = []
+        for cost, owners, loads in states:
+            for i in eligible:
+                before = loads.get(i, base[i])
+                after = before + hours
+                if after <= capacity[i]:
+                    pool.append(
+                        (
+                            cost + (after**2 - before**2) / capacity[i],
+                            (*owners, i),
+                            {**loads, i: after},
+                        )
+                    )
+        if not pool:
+            return None, limited
+        limited |= len(pool) > 32
+        states = sorted(pool, key=lambda s: (s[0], len(set(s[1])), s[1]))[:32]
+    _, ids, loads = states[0]
+    assigned = {(job[0], job[1]): names[i] for job, i in zip(jobs, ids, strict=True)}
+    before = sum(r.overload_hours or 0 for r in rows.values())
+    return SplitBundle(
+        tasks=tuple(
+            SplitAllocation(
+                task=s.facts.task,
+                source=names[s.task.member],
+                due=s.facts.due,
+                total=s.facts.total,
+                remaining=s.facts.remaining,
+                parts=d.parts,
+                owners=tuple(assigned[n, k] for k in range(len(d.parts))),
+                external_links=sum(link.task == s.task.id for link in data.workload.links),
+            )
+            for n, (s, d) in enumerate(drafts)
+        ),
+        loads=tuple(
+            SplitLoad(
+                member=names[i],
+                before=rows[i].allocated_hours,
+                after=loads.get(i, base[i]),
+                capacity=capacity[i],
+            )
+            for i in sorted(touched.union(ids))
+        ),
+        overload_before=before,
+        overload_after=before - sum(rows[i].overload_hours or 0 for i in touched),
+        search_limited=limited,
+    ), limited

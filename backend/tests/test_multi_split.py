@@ -115,3 +115,19 @@ async def test_candidate_selection_filters_skills_and_ambiguous_titles(
             await multi_split.select_sources(db, UUID(int=5), changed, req)
             == "NO_ELIGIBLE_SPLIT_TASK"
         )
+
+
+def test_joint_capacity_and_shared_recipient() -> None:
+    from app.modules.people_capacity.application.multi_split import allocate
+
+    data, sources, drafts = fixture()
+    req = SplitRequest(mode="IF_NEEDED", max_tasks=2)
+    pairs = tuple(zip(sources, drafts, strict=True))
+    result, limited = allocate(data, pairs, req)
+    assert result and not limited
+    assert (result.overload_before, result.overload_after) == (16, 0)
+    assert sorted((r.before, r.after) for r in result.loads) == [(28, 36), (32, 40), (56, 40)]
+    assert [t.owners for t in result.tasks] == [(data.team[0].name, m.name) for m in data.team[1:]]
+    a, b, c = data.team
+    shared = replace(data, team=(a, replace(b, skills=a.skills), replace(c, skills=())))
+    assert allocate(shared, pairs, req) == (None, False)

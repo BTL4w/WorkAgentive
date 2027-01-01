@@ -117,17 +117,65 @@ class SplitLoad(_Frozen):
     capacity: int
 
 
-class SplitOption(_Frozen):
+class SplitAllocation(_Frozen):
     task: Title
     source: str
-    week: int
     due: date
     total: Hours
     remaining: Hours
     parts: tuple[Part, ...]
     owners: tuple[str, ...]
-    loads: tuple[SplitLoad, ...]
     external_links: int
+
+    @model_validator(mode="after")
+    def conserved(self) -> "SplitAllocation":
+        Breakdown(parts=self.parts)
+        if (
+            len(self.parts) != len(self.owners)
+            or self.remaining > self.total
+            or sum(p.hours for p in self.parts) != self.remaining
+        ):
+            raise ValueError("INVALID_SPLIT_ALLOCATION")
+        return self
+
+
+class SplitOption(SplitAllocation):
+    week: int
+    loads: tuple[SplitLoad, ...]
+
+
+class SplitBundle(_Frozen):
+    tasks: tuple[SplitAllocation, ...] = Field(min_length=1, max_length=3)
+    loads: tuple[SplitLoad, ...]
+    overload_before: StrictInt = Field(ge=1)
+    overload_after: StrictInt = Field(ge=0)
+    search_limited: bool
+    blockers: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def reconciled(self) -> "SplitBundle":
+        rows = {r.member: r for r in self.loads}
+        delta: dict[str, int] = {}
+        titles = [t.task.casefold() for t in self.tasks]
+        for t in self.tasks:
+            delta[t.source] = delta.get(t.source, 0) - t.total
+            for part, owner in zip(t.parts, t.owners, strict=True):
+                titles.append(part.title.casefold())
+                delta[owner] = delta.get(owner, 0) + part.hours
+        relief = sum(max(0, r.before - r.capacity) for r in self.loads)
+        if (
+            len(set(titles)) != len(titles)
+            or len(rows) != len(self.loads)
+            or rows.keys() != delta.keys()
+            or not relief
+            or self.overload_before - self.overload_after != relief
+            or any(
+                r.before + delta[r.member] != r.after or not 0 <= r.after <= r.capacity
+                for r in self.loads
+            )
+        ):
+            raise ValueError("INVALID_JOINT_LOAD")
+        return self
 
 
 class SplitPlan(_Frozen):
@@ -159,6 +207,7 @@ class SplitPlan(_Frozen):
 
 
 class SplitComparison(_Frozen):
+    bundle: SplitBundle | None = Field(default=None, exclude_if=lambda v: v is None)
     week: int
     option: SplitOption | None = None
     blocker: str | None = None
@@ -168,7 +217,7 @@ class SplitComparison(_Frozen):
     @model_validator(mode="after")
     def consistent(self) -> "SplitComparison":
         if (
-            bool(self.option) == bool(self.blocker)
+            sum(map(bool, (self.option, self.blocker, self.bundle))) != 1
             or (self.review and self.review.option != self.option)
             or (self.option and self.option.week != self.week)
         ):
