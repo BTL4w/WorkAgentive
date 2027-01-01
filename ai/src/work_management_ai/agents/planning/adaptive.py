@@ -30,6 +30,8 @@ from work_management_ai.agents.planning.contracts import (
     PlanningProjectRequest,
     SimulationIntent,
     SimulationResearchIntent,
+    WeekReviewIntent,
+    WeekReviewResearchIntent,
     planning_target_kind,
 )
 from work_management_ai.agents.planning.exploration import choice_messages, exploration_summary
@@ -88,7 +90,12 @@ from work_management_ai.tools.planning.exploration import (
     ExplorationResult,
     Trial,
 )
-from work_management_ai.tools.planning.simulation import SIMULATE, SimulationPort
+from work_management_ai.tools.planning.simulation import (
+    SIMULATE,
+    SimulationInput,
+    SimulationMove,
+    SimulationPort,
+)
 from work_management_ai.workflows.planning.adaptive_materialization import shareable_plan_outline
 from work_management_ai.workflows.planning.adaptive_patch import validate_chat_edit_scope
 
@@ -99,6 +106,24 @@ _CAPABILITIES: dict[AdaptivePlanningOperation, str] = {
     PlanningOperation.REVISE: "planning.revise",
     PlanningOperation.EXPLAIN: "planning.explain",
 }
+
+
+def _review_note(requested: bool, available: bool, vi: bool) -> str:
+    if not requested:
+        return ""
+    if available:
+        return (
+            "\nChờ người dùng duyệt trên thẻ chuyển tuần. Chưa đổi lịch hay hạn giao."
+            if vi
+            else "\nPending human approval on the week move card. Schedule and deadline unchanged."
+        )
+    return (
+        "\nChưa tạo thẻ duyệt. Cần một việc xác định, đủ tải trống, không xung đột phụ thuộc "
+        "và hạn giao nếu có phải nằm trong tuần đích."
+        if vi
+        else "\nNo approval card. Requires one verified task, capacity, resolved dependencies "
+        "and any existing deadline inside the destination week."
+    )
 
 
 class AdaptivePlanningHarness:
@@ -206,6 +231,9 @@ class AdaptivePlanningHarness:
                             iterations += 1
                             if research is not None:
                                 research = await self._available_research(handoff, spent=1)
+                    review_requested = (
+                        isinstance(intent, WeekReviewIntent) and intent.request_week_move_review
+                    )
                     if (
                         isinstance(intent, ExplorationIntent)
                         and intent.explore_week_moves is not None
@@ -314,14 +342,68 @@ class AdaptivePlanningHarness:
                                 t.moved_hours,
                             )
                         )
+                        plan = None
+                        if (
+                            review_requested
+                            and trials
+                            and trials[0].eligible
+                            and len(trials[0].indices) == 1
+                            and simulation is not None
+                            and calls
+                            < min(
+                                handoff.budget.max_tool_calls, self._manifest.runtime.max_tool_calls
+                            )
+                        ):
+                            candidate = next(
+                                c for c in baseline.candidates if c.index == trials[0].indices[0]
+                            )
+                            single = SimulationInput(
+                                project_ref=ref.reference_id,
+                                baseline_version=scope.baseline_version,
+                                moves=(
+                                    SimulationMove(
+                                        task_title=candidate.title, target_week=baseline.target_week
+                                    ),
+                                ),
+                            )
+                            await self._authorize(
+                                handoff,
+                                "planning.explain",
+                                RiskLevel.READ_ONLY,
+                                requested_tool_ids=(SIMULATE,),
+                            )
+                            async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                                calls += 1
+                                verified = await simulation.simulate(ref, single)
+                            if verified and verified.review:
+                                proposal = verified.review
+                                load = next(
+                                    load_item
+                                    for load_item in baseline.loads
+                                    if load_item.member == candidate.member
+                                )
+                                if (
+                                    proposal.source_week == baseline.source_week
+                                    and proposal.hours == candidate.hours
+                                    and proposal.due == candidate.due
+                                    and proposal.source_before == load.source
+                                    and proposal.target_before == load.target
+                                    and proposal.target_capacity == load.target_capacity
+                                    and proposal.source_capacity == load.source_capacity
+                                ):
+                                    plan = proposal
                         return GoalDirectedAgentResult(
                             agent_id=AgentId.PLANNING,
                             agent_version=self._manifest.agent.version,
                             status=AgentRunStatus.COMPLETED,
                             interaction_outcome=InteractionOutcome.RESULT_READY,
                             typed_output={
-                                "public_summary": exploration_summary(
-                                    baseline, trials, vi, limited
+                                "public_summary": exploration_summary(baseline, trials, vi, limited)
+                                + _review_note(review_requested, plan is not None, vi),
+                                **(
+                                    {"week_move_review": plan.model_dump(mode="json")}
+                                    if plan
+                                    else {}
                                 ),
                                 "exploration": baseline.model_copy(
                                     update={"trials": tuple(trials)}
@@ -375,7 +457,17 @@ class AdaptivePlanningHarness:
                             status=AgentRunStatus.COMPLETED,
                             interaction_outcome=InteractionOutcome.RESULT_READY,
                             typed_output={
-                                "public_summary": comparison.summary(handoff.locale == "vi"),
+                                "public_summary": comparison.summary(handoff.locale == "vi")
+                                + _review_note(
+                                    review_requested,
+                                    comparison.review is not None,
+                                    handoff.locale == "vi",
+                                ),
+                                **(
+                                    {"week_move_review": comparison.review.model_dump(mode="json")}
+                                    if review_requested and comparison.review
+                                    else {}
+                                ),
                                 "simulation": comparison.model_dump(mode="json"),
                                 "request": request.model_dump(mode="json"),
                             },
@@ -689,6 +781,17 @@ class AdaptivePlanningHarness:
                     "work_management_ai.tools.planning", "explore.yaml", ToolManifest
                 )
                 project_hint += " " + (exploration.description or "")
+                if handoff.target_agent_version in ("2.8.0", "2.8.1"):
+                    output_schema = (
+                        WeekReviewResearchIntent if research_available else WeekReviewIntent
+                    )
+                    project_hint += (
+                        " Set request_week_move_review=true only when the original user requests "
+                        "preparing or applying a week change. Use simulate_week_moves for one "
+                        "identified task, explore_week_moves for choose-and-apply. Keep operation "
+                        "null. For hypothetical comparisons or recommendations alone use false. "
+                        "Review never changes the task. Only a human can approve."
+                    )
             available_projects = [
                 {"project_reference_id": str(ref.reference_id), "baseline_version": ref.version}
                 for ref in handoff.context_references

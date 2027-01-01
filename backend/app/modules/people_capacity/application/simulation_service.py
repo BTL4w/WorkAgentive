@@ -8,6 +8,7 @@ from uuid import UUID
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.people_capacity.application.week_move_policy import review_plan
 from app.modules.people_capacity.domain.workload_simulation import (
     ScheduleCheck,
     WeekMove,
@@ -184,6 +185,7 @@ class SimulationService:
         result = simulate_week_moves(baseline, moves)
         tasks = {t.id: t for t in baseline.tasks}
         return SimulationResult(
+            review=review_plan(baseline, moves[0]) if len(moves) == 1 else None,
             observed_at=observed_at,
             baseline_fingerprint=result.baseline_fingerprint,
             checks=_checks(result.checks),

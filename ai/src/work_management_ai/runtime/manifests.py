@@ -200,7 +200,10 @@ class _AgentManifestFields(_ManifestModel):
                     self.allowed_tools == ("retrieve_evidence@1", "planning.simulate_week_moves@1")
                     and self.permissions.risk_ceiling is RiskLevel.PROPOSAL_ONLY
                 )
-            if identity == (AgentId.PLANNING, "2.7.0", "planning-agent.adaptive.v2"):
+            if identity in (
+                (AgentId.PLANNING, "2.7.0", "planning-agent.adaptive.v2"),
+                (AgentId.PLANNING, "2.8.0", "planning-agent.adaptive.v2"),
+            ):
                 bounded_research = (
                     self.allowed_tools
                     == (

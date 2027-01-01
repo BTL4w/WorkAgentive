@@ -140,10 +140,11 @@ class PlanningStepPlan(_StrictFrozenModel):
 ADAPTIVE_PLANNING_AGENT_VERSION = "2.0.0"
 LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.1.0"
 ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.2.0"
-LOCAL_SIMULATION_VERSION = "2.7.1"
+LOCAL_SIMULATION_VERSION = "2.8.1"
 ADAPTIVE_PLANNING_MANIFESTS = {
     "2.6.1": "agent.adaptive-skills.v6-local.yaml",
-    LOCAL_SIMULATION_VERSION: "agent.adaptive-skills.v7-local.yaml",
+    "2.7.1": "agent.adaptive-skills.v7-local.yaml",
+    LOCAL_SIMULATION_VERSION: "agent.adaptive-skills.v8-local.yaml",
     ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
@@ -292,6 +293,22 @@ class ExplorationIntent(SimulationIntent):
 
 
 class ExplorationResearchIntent(ExplorationIntent, AdaptivePlanningResearchIntent):
+    pass
+
+
+class WeekReviewIntent(ExplorationIntent):
+    request_week_move_review: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def requires_comparison(self) -> "WeekReviewIntent":
+        if self.request_week_move_review and not (
+            self.simulate_week_moves or self.explore_week_moves
+        ):
+            raise ValueError("WEEK_MOVE_REQUIRES_SIMULATION")
+        return self
+
+
+class WeekReviewResearchIntent(WeekReviewIntent, AdaptivePlanningResearchIntent):
     pass
 
 

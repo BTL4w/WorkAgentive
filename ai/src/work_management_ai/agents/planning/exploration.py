@@ -50,9 +50,9 @@ def exploration_summary(
 ) -> str:
     a, b = baseline.source_week, baseline.target_week
     lines = [
-        f"Mô phỏng tuần {a} → {b}. Chưa đổi lịch. Trợ lý chưa hỗ trợ chuyển tuần trực tiếp."
+        f"Mô phỏng tuần {a} → {b}. Chưa đổi lịch. Không tự áp dụng."
         if vi
-        else f"Simulation week {a} → {b}. Schedule unchanged. I cannot apply week moves."
+        else f"Simulation week {a} → {b}. I cannot apply week moves automatically."
     ]
     week = "tuần" if vi else "week"
     for load in baseline.loads:

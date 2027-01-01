@@ -1319,7 +1319,7 @@ async def run_candidate_turn(
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
         planning_version = (
-            ("2.7.1" if skills else "2.0.0")
+            ("2.8.1" if skills else "2.0.0")
             if adaptive
             else next(
                 item.version for item in artifacts.specialist_pins if item.reference == "planning"
@@ -1514,7 +1514,7 @@ async def run_candidate_turn(
                         ),
                         {"org": organization_id},
                     )
-                assert started_version == "2.7.1"
+                assert started_version == "2.8.1"
             # As with make_job_due, exercise an immediately claimable start job.
             async with engine.begin() as connection:
                 await connection.execute(

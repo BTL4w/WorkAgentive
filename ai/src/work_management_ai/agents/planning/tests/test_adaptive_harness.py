@@ -1187,3 +1187,65 @@ async def test_exploration_repairs_invalid_intake_within_budget(
         assert result.interaction_outcome == InteractionOutcome.NEEDS_INPUT
         assert len(gateway.requests) == budget - 1
         assert not app.queries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", [True, False])
+async def test_week_change_requires_review_intent_and_verified_preview(review: bool) -> None:
+    from work_management_ai.tools.planning.week_move import WeekMovePlan
+
+    actor = _actor()
+    project = _planning_ref(actor, "project", 3)
+    handoff = _adaptive_handoff(actor, (project,), version="2.8.0")
+    preview = WeekMovePlan(
+        project_id=project.resource_id,
+        project_version=3,
+        project_name="Launch",
+        task_id=uuid4(),
+        task_version=1,
+        task_title="Review",
+        source_id=uuid4(),
+        target_id=uuid4(),
+        source_week=1,
+        target_week=2,
+        start=date(2027, 1, 4),
+        end=date(2027, 1, 10),
+        due=None,
+        hours=6,
+        source_before=36,
+        target_before=10,
+        source_capacity=32,
+        target_capacity=32,
+        baseline_fingerprint="a" * 64,
+    )
+
+    class ReviewApp(_ExplorationApp):
+        async def simulate(
+            self, ref: ContextReference, request: SimulationInput
+        ) -> SimulationResult | None:
+            result = await super().simulate(ref, request)
+            assert result
+            return result.model_copy(update={"review": preview})
+
+    app = ReviewApp("review")
+    app.source_text = "Move Review to week 2." if review else "What if Review moves to week 2?"
+    gateway = _PlanningResearchModel(
+        {
+            "planning_agent.en.adaptive_goal_intake": {
+                "operation": None,
+                "request_week_move_review": review,
+                "simulate_week_moves": {
+                    "project_ref": str(project.reference_id),
+                    "baseline_version": 3,
+                    "moves": [{"task_title": "Review", "target_week": 2}],
+                },
+            }
+        }
+    )
+    result = await _research_harness(actor, app, _PlanningResearch(actor), gateway).run(handoff)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert not app.effects and not result.proposed_actions
+    assert result.typed_output.get("week_move_review") == (
+        preview.model_dump(mode="json") if review else None
+    )
+    assert "review" not in str(result.typed_output["simulation"])

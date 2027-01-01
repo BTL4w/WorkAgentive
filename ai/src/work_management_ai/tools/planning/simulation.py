@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StrictInt
 
 from work_management_ai.runtime.contracts import ContextReference
+from work_management_ai.tools.planning.week_move import WeekMovePlan
 
 SIMULATE = "planning.simulate_week_moves@1"
 
@@ -84,6 +85,7 @@ class MoveCheck(_Contract):
 
 
 class SimulationResult(_Contract):
+    review: WeekMovePlan | None = Field(default=None, exclude=True)
     checks: tuple[MoveCheck, ...] = ()
     observed_at: AwareDatetime
     baseline_fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
