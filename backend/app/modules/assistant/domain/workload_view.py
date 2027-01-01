@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt
 
+from app.modules.assistant.domain.schedule_preview import SchedulePreview
 from app.modules.assistant.domain.week_moves import TeamTable
 from work_management_ai.agents.assignment.reassignment import (
     CombinedBlock,
@@ -49,7 +50,7 @@ class WorkloadView(BaseModel):
     options: tuple[WorkloadOption, ...] = Field(min_length=1, max_length=3)
 
 
-type Preview = WorkloadView | DeadlineView | TeamTable | SplitOption
+type Preview = SchedulePreview | WorkloadView | DeadlineView | TeamTable | SplitOption
 
 
 def _loads(week: int, rows: tuple[SplitLoad, ...]) -> tuple[TeamLoad, ...]:

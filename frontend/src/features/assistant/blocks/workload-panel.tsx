@@ -256,3 +256,46 @@ function Changes({ changes, open }: Pick<Plan, "changes"> & { open?: boolean }) 
     </details>;
   })}</>;
 }
+
+const deadlineLabels = {
+  UNKNOWN: "deadlineUnknown", WITHIN_WEEK: "deadlineWithin", CLEAR: "deadlineClear",
+  LATE: "deadlineLate", AFTER_WEEK: "deadlineAfter",
+} as const;
+
+export function SchedulePanel({ preview, onDraft }: {
+  preview: NonNullable<AssistantMessage["schedule_preview"]>;
+  onDraft?: (text: string) => void;
+}) {
+  const t = useTranslations("assistant.teamComparison");
+  const locale = useLocale();
+  const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
+  return <section className={styles.panel} aria-label={t("moveTitle")}>
+    <header className={styles.heading}><AssistantIcon name="evaluation" /><strong>{t("moveTitle")}</strong></header>
+    <div className={styles.body}>
+      {preview.trials.map(({ loads, tasks, review_week: week }, index) => {
+        const excess = (key: "before" | "after") =>
+          loads.reduce((sum, l) => sum + Math.max(0, l[key] - l.capacity), 0);
+        const source = loads.find(l => l.before > l.after)?.week;
+        return <details key={index} open={index === 0}>
+          <summary>{tasks.map(task => task.title).join(" + ")} · {t("overload")} {excess("before")} → {excess("after")} h</summary>
+          <LoadBars loads={loads} />
+          {tasks.map(({ title, check }, i) => {
+            const risk = check.blocks || check.blocked_by || check.uncertain_links;
+            return <p key={i} className={styles.facts} data-tone={risk || check.deadline !== "CLEAR" ? "warn" : "good"}>
+              {tasks.length > 1 && <strong>{title} · </strong>}
+              {check.due && <time dateTime={check.due}>{format.format(new Date(check.due))} · </time>}
+              {t(deadlineLabels[check.deadline])} · {t(risk ? "linksRisk" : "linksClear")}
+            </p>;
+          })}
+          {onDraft && week && source && tasks.length === 1 && <footer className={styles.actions}>
+            <button type="button" className={styles.primary}
+              onClick={() => onDraft(t("moveRequest", { task: tasks[0].title, source, week }))}>
+              {t("moveDraft")}
+            </button>
+          </footer>}
+        </details>;
+      })}
+    </div>
+    {preview.limited && <p className={styles.note}>{t("limited")}</p>}
+  </section>;
+}

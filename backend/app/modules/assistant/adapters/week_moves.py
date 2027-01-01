@@ -19,6 +19,7 @@ from app.modules.assistant.adapters.database_models import (
     ReassignmentReceiptModel,
     WeekMoveReceiptModel,
 )
+from app.modules.assistant.domain.schedule_preview import schedule_preview
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     SplitCard,
@@ -127,6 +128,9 @@ async def reviews(
     preview = data_column["transfer"] if transfer else data_column["week_move_review"]
     if transfer and tables is None:
         preview = preview["review"]
+    include_schedule = not transfer and tables is not None
+    if include_schedule:
+        preview = data_column
     rows = (
         await db.execute(
             select(turn.id, agent.id, agent.created_at, preview)
@@ -147,7 +151,9 @@ async def reviews(
                 live_payload(agent, "agent_runs"),
                 live_payload(run, "orchestration_runs"),
                 live_payload(turn, "assistant_turns"),
-                preview.is_not(None),
+                data_column.has_any(text("ARRAY['week_move_review','exploration','simulation']"))
+                if include_schedule
+                else preview.is_not(None),
             )
             .order_by(agent.created_at.desc(), agent.id.desc())
         )
@@ -155,6 +161,18 @@ async def reviews(
     now = datetime.now(UTC)
     pending: dict[UUID, PendingMove] = {}
     for turn_id, agent_id, created, data in rows:
+        if include_schedule and tables is not None and isinstance(data, dict):
+            output = cast(dict[str, object], data)
+            data = output.get("week_move_review")
+            if data is None:
+                if turn_id not in tables:
+                    try:
+                        schedule = schedule_preview(output)
+                    except ValidationError:
+                        continue
+                    if schedule:
+                        tables[turn_id] = schedule
+                continue
         if transfer and tables is not None and isinstance(data, dict):
             if turn_id not in tables:
                 try:

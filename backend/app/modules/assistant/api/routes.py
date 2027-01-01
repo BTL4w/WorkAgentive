@@ -56,6 +56,7 @@ from app.modules.assistant.application.service import (
     IdempotencyConflictError,
     ResourceNotFoundError,
 )
+from app.modules.assistant.domain.schedule_preview import SchedulePreview
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     SplitCard,
@@ -271,7 +272,9 @@ async def get_conversation(
                 if transfer:
                     message.workload_review = selections.pop(original.turn_id, None)
                 table = tables.pop(original.turn_id, None)
-                if isinstance(table, SplitOption):
+                if isinstance(table, SchedulePreview):
+                    message.schedule_preview = table
+                elif isinstance(table, SplitOption):
                     message.split_preview = table
                 elif isinstance(table, (WorkloadView, DeadlineView)):
                     message.workload_view = table

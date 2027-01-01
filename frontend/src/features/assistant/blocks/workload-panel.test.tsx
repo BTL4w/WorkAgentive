@@ -2,7 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
 import { assistantMessageSchema, workloadReviewSchema, workloadViewSchema, type WorkloadOption } from "../contracts";
-import { WorkloadPanel } from "./workload-panel";
+import { SchedulePanel, WorkloadPanel } from "./workload-panel";
 
 const split = {
   task: "Reports", source: "Minh", due: "2030-01-13", total: 8, remaining: 8,
@@ -154,4 +154,28 @@ it("flags the daily schedule check for a dated week move even when weekly hours 
   renderWithAppProviders(<WorkloadPanel message={{ workload_review: card }} />);
   expect(screen.getByText(/Tải theo tuần chưa cho biết ngày hoàn thành/)).toBeVisible();
   expect(screen.getByText(/Giữ hạn giao 17/)).toBeVisible();
+});
+
+it("keeps each move separate and drafts only a recheck for the eligible task", () => {
+  const onDraft = vi.fn();
+  const loads = [
+    { member: "Quân", week: 4, before: 64, after: 56, capacity: 40 },
+    { member: "Quân", week: 5, before: 28, after: 36, capacity: 40 },
+  ];
+  const check = {
+    start: "2027-01-25", end: "2027-01-31", due: "2027-01-31",
+    blocked_by: 0, blocks: 0, uncertain_links: 0, checked_links: 0,
+  };
+  renderWithAppProviders(<SchedulePanel onDraft={onDraft} preview={{ limited: true, trials: [
+    { loads, review_week: 5, tasks: [{ title: "Sync", check: { ...check, deadline: "CLEAR" } }] },
+    { loads, review_week: null, tasks: [{ title: "Pack", check: {
+      ...check, due: "2027-01-27", deadline: "WITHIN_WEEK", uncertain_links: 1,
+    } }] },
+  ] }} />);
+  expect(screen.getByText("Vượt 16 h", { selector: "details[open] small" })).toBeVisible();
+  expect(screen.getByText("Còn 4 h", { selector: "details[open] small" })).toBeVisible();
+  fireEvent.click(screen.getByText(/Pack/));
+  expect(screen.getByText(/cần kiểm tra ngày hoàn thành.*phụ thuộc/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Soạn yêu cầu duyệt" }));
+  expect(onDraft).toHaveBeenCalledWith(expect.stringContaining("“Sync” từ tuần 4 sang tuần 5"));
 });

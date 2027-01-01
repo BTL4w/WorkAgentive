@@ -22,7 +22,7 @@ import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
 import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
-import { WorkloadPanel } from "./blocks/workload-panel";
+import { SchedulePanel, WorkloadPanel } from "./blocks/workload-panel";
 import { WeekMoveCard } from "./blocks/week-move-card";
 import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
 import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
@@ -182,6 +182,8 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
             <WorkloadPanel message={entry.message} actions={entry.message.reassignment ? undefined : reviewActions} />}
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
+          {entry.message.role === "ASSISTANT" && canManage && entry.message.schedule_preview && !entry.message.week_move &&
+            <SchedulePanel preview={entry.message.schedule_preview} onDraft={onSelectPrompt} />}
           {!isUser && canManage && entry.message.week_move && onDecideWeekMove &&
             <WeekMoveCard key={entry.message.week_move.id} card={entry.message.week_move} decide={onDecideWeekMove} />}
         </div>

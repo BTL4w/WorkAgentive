@@ -534,6 +534,16 @@
       "edit": "Revise the split for “{task}” in week {week} of “{project}” as follows "
     },
     "teamComparison": {
+      "moveTitle": "Week move simulation",
+      "deadlineLate": "Due before the target week",
+      "deadlineAfter": "Due after the target week",
+      "deadlineUnknown": "Deadline unverified",
+      "deadlineWithin": "Due within the week, verify completion day",
+      "deadlineClear": "Due at the end of the target week",
+      "linksRisk": "Conflicting or unresolved dependencies",
+      "linksClear": "No dependency conflicts detected",
+      "moveDraft": "Draft review request",
+      "moveRequest": "Recheck and prepare a review card to move “{task}” from week {source} to week {week} in the project just simulated. Keep the assignee and due date.",
       "verifyDay": "Weekly capacity does not establish a finish date. Check the daily schedule against the due date.",
       "mixed": "Reassign and reschedule",
       "prepare": "Preview option {number}",

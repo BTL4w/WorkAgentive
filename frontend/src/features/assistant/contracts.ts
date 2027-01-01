@@ -300,6 +300,22 @@ const workloadOptionSchema = strict({
   }
 });
 
+export const schedulePreviewSchema = strict({
+  limited: z.boolean(),
+  trials: z.array(strict({
+    loads: teamBalanceSchema.shape.loads.max(10),
+    review_week: positive.nullable(),
+    tasks: z.array(strict({
+      title: z.string(),
+      check: strict({
+        start: z.iso.date().nullable(), end: z.iso.date().nullable(), due: z.iso.date().nullable(),
+        deadline: z.enum(["LATE", "WITHIN_WEEK", "AFTER_WEEK", "CLEAR", "UNKNOWN"]),
+        blocked_by: hours, blocks: hours, uncertain_links: hours, checked_links: hours,
+      }),
+    })).min(1).max(5),
+  })).min(1).max(6),
+});
+
 export const workloadViewSchema = z.discriminatedUnion("kind", [
   strict({
     kind: z.literal("deadline"), week: positive, target_week: positive,
@@ -333,6 +349,7 @@ export const assistantMessageSchema = strict({
   split_preview: splitPreviewSchema.optional(),
   team_comparison: teamComparisonSchema.optional(),
   reassignment: reassignmentSchema.optional(),
+  schedule_preview: schedulePreviewSchema.optional().catch(undefined),
   week_move: weekMoveSchema.optional(),
   id: uuid,
   sequence: z.number().int().positive(),

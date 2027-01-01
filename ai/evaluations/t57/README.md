@@ -347,7 +347,7 @@ API của bản sao. Không dùng dữ liệu thật cho bước duyệt.
    tệp cần 4 giờ để bàn giao bảng tuyến sạch. Chạy
    `node ../ai/evaluations/t57/live.cjs move combined`.
 4. Với `move`, kiểm tra các dòng `trials` bằng [metrics.sql](metrics.sql).
-   Planning có thể chỉ trả lời bằng chữ. Từng việc phải vượt qua kiểm tra
+   Kiểm tra bảng dời tuần của Planning. Từng việc phải vượt qua kiểm tra
    hạn và phụ thuộc, giảm quá tải và không tạo quá tải mới ở tuần đích.
    Thử thêm hạn 31/01, ngày cuối tuần 5, để phân biệt `CLEAR` với
    `WITHIN_WEEK`. Với `combined`, kiểm tra từng phần việc, giờ ở hai
@@ -388,3 +388,13 @@ thì không khẳng định chắc chắn đúng hạn. Không báo đã ghi khi
 hoặc đang chờ duyệt. Kiểm tra hướng dẫn cho từng nguồn bằng
 `uv run --locked pytest -q src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py -k workload_evidence_limits`
 từ thư mục `ai`.
+
+## T57.10.3 · Bảng mô phỏng dời tuần
+
+Bật `include_week_moves` để đọc `schedule_preview` trong hội thoại của
+người quản lý. Mỗi phương án có tải của các tuần bị ảnh hưởng, hạn giao
+và kiểm tra phụ thuộc riêng. Với mô phỏng đích danh thiếu công suất hoặc
+ước lượng, giữ câu trả lời bằng chữ. Chạy ca `move` ở bước 3 và 4, mở từng
+phương án rồi tải lại ở chiều rộng 375 px. Kiểm tra 64 → 56 và 28 → 36 giờ.
+Khi một việc đạt điều kiện, **Soạn yêu cầu duyệt** điền tin nhắn để người
+dùng xem trước. Chỉ khi gửi thì hệ thống mới kiểm tra lại để lập thẻ.

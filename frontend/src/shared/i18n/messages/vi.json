@@ -534,6 +534,16 @@
       "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
     },
     "teamComparison": {
+      "moveTitle": "Mô phỏng dời tuần",
+      "deadlineLate": "Hạn trước tuần đích",
+      "deadlineAfter": "Hạn sau tuần đích",
+      "deadlineUnknown": "Chưa xác minh hạn",
+      "deadlineWithin": "Hạn trong tuần, cần kiểm tra ngày hoàn thành",
+      "deadlineClear": "Hạn cuối tuần đích",
+      "linksRisk": "Có phụ thuộc xung đột hoặc chưa xác minh",
+      "linksClear": "Chưa thấy xung đột phụ thuộc",
+      "moveDraft": "Soạn yêu cầu duyệt",
+      "moveRequest": "Kiểm tra lại và tạo thẻ để tôi duyệt việc dời “{task}” từ tuần {source} sang tuần {week} trong dự án vừa mô phỏng. Giữ nguyên người phụ trách và hạn giao.",
       "verifyDay": "Tải theo tuần chưa cho biết ngày hoàn thành. Hãy kiểm tra lịch từng ngày để giữ hạn giao.",
       "mixed": "Đổi người và dời tuần",
       "prepare": "Xem trước phương án {number}",

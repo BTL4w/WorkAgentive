@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.modules.assistant.domain.models import AssistantConversation, AssistantMessage
+from app.modules.assistant.domain.schedule_preview import SchedulePreview
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     SplitCard,
@@ -326,6 +327,9 @@ class MessageResponse(BaseModel):
     split_preview: SplitOption | None = Field(default=None, exclude_if=lambda v: v is None)
     team_comparison: TeamTable | None = Field(default=None, exclude_if=lambda value: value is None)
     reassignment: ReassignmentCard | TeamCard | SplitCard | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    schedule_preview: SchedulePreview | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     week_move: WeekMoveCard | None = Field(default=None, exclude_if=lambda value: value is None)

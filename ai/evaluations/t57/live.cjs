@@ -14,7 +14,7 @@ function verify(name, last, review, rendered) {
   assert(last.content_blocks.some(b => b.kind === 'text' && b.text?.trim()));
   assert(!last.week_move && !last.reassignment);
   if (name !== 'select') assert(!review);
-  if (name !== 'move') assert(rendered, 'Missing workload panel');
+  assert(rendered, 'Missing workload panel');
   const view = last.workload_view;
   switch (name) {
     case 'team': {
@@ -64,8 +64,19 @@ function verify(name, last, review, rendered) {
       assert(plan.loads.every(l => l.after <= l.capacity));
       break;
     }
-    // Schedule-only Planning returns text. Inspect the recorded trials separately.
-    case 'move': break;
+    case 'move': {
+      const { trials } = last.schedule_preview;
+      const trial = trials.find(t => t.tasks.length === 1 && t.tasks[0].title === 'Đồng bộ tồn kho');
+      assert(trial, 'Expected a standalone inventory sync trial');
+      const { check } = trial.tasks[0];
+      assert.deepEqual(trial.loads.map(l => [l.week, l.before, l.after, l.capacity]).sort(),
+        [[4, 64, 56, 40], [5, 28, 36, 40]]);
+      assert(['2027-01-27', '2027-01-31'].includes(check.due));
+      const clear = check.due === '2027-01-31';
+      assert.equal(check.deadline, clear ? 'CLEAR' : 'WITHIN_WEEK');
+      assert.equal(trial.review_week, clear ? 5 : null);
+      break;
+    }
   }
 }
 
@@ -92,7 +103,7 @@ async function send(page, name, parent) {
     const review = messages.find(m => m.workload_review)?.workload_review;
 
     const panel = page.locator('section[aria-label^="Mô phỏng"],section[aria-label^="Duyệt phương án"],section[aria-label^="Không thể giữ"]').last();
-    if (name !== 'move') await panel.waitFor({ timeout: 10000 });
+    await panel.waitFor({ timeout: 10000 });
     const rendered = await panel.isVisible();
     console.log(JSON.stringify({ name, id, start, ms, rendered,
       view: last.workload_view?.kind, options: last.team_comparison?.options.length,
