@@ -2625,7 +2625,7 @@ class WorkInvestigation:
             tasks = self._project_risk_tasks()
             incomplete = not tasks or not await self._complete_project_risks(tasks)
         records, omitted = self._compact_records(reason)
-        if incomplete:
+        if incomplete and "WORK_RISK_INCOMPLETE" not in self.evidence_gap:
             self.evidence_gap += ("WORK_RISK_INCOMPLETE",)
         await self._verify_risks(records)
         return self._record_result(records, omitted)
@@ -2634,9 +2634,18 @@ class WorkInvestigation:
         self.evidence_gap = (reason,)
         recent = tuple(reversed(tuple(self.evidence.values())))
         records = self._bounded_records(recent)
+        if self.handoff.dependency_paths and self.attempted_risks:
+            retained = {
+                str(row.resource_id) for row in records if row.resource_type == "RISK_CONTEXT"
+            }
+            if self.attempted_risks - retained and reason != "WORK_RISK_INCOMPLETE":
+                self.evidence_gap += ("WORK_RISK_INCOMPLETE",)
+                # Include the gap in the byte limit before any verification is charged.
+                if not self._records_fit(records, len(recent) - len(records)):
+                    records = self._bounded_records(recent)
         return records, len(recent) - len(records)
 
-    def _recoverable_reads(self) -> bool:
+    def _recoverable_reads(self, *, graph: bool = False) -> bool:
         """Only use settled, scoped reads. Incomplete pages retain their coverage gaps."""
         if (
             not self.goal_reads
@@ -2645,16 +2654,28 @@ class WorkInvestigation:
             or self.project_scores_requested
             or self.pending_refs
             or self.next_task_ids
-            or any(row.resource_type == "RISK_CONTEXT" for row in self.evidence.values())
         ):
             return False
+        # Only graph recovery reserves time for rechecking observed task risks.
+        # Never start a new assessment or rely on an unbound snapshot here.
+        risks = [row for row in self.evidence.values() if row.resource_type == "RISK_CONTEXT"]
+        if risks:
+            if not graph or not self.handoff.dependency_paths:
+                return False
+            tasks = {
+                (row.resource_id, row.resource_version)
+                for row in self.evidence.values()
+                if row.resource_type == "TASK" and row.resource_version is not None
+            }
+            if any((row.resource_id, row.resource_version) not in tasks for row in risks):
+                return False
         pages = [p for p, _ in self.pages]
         return bool(self.evidence) and all(
             p.coverage_gap(pages) in _PARTIAL_PAGE_GAPS for p in pages
         )
 
     def _has_graph_records(self) -> bool:
-        return self._recoverable_reads() and any(
+        return self._recoverable_reads(graph=True) and any(
             p.tool == "work.read_dependency_graph" and p.read for p, _ in self.pages
         )
 
@@ -2871,7 +2892,12 @@ class WorkInvestigation:
                     if self._records_fit(rows, 0):
                         return rows
         while limit:
-            rows = select_fallback_records(recent, self.project_scope, limit=limit)
+            rows = select_fallback_records(
+                recent,
+                self.project_scope,
+                limit=limit,
+                keep_graph_risks=self.handoff.dependency_paths,
+            )
             if not rows:
                 break
             if self._records_fit(rows, len(recent) - len(rows)):
@@ -2884,7 +2910,7 @@ class WorkInvestigation:
     ) -> GoalDirectedAgentResult:
         omissions = ()
         batch_limited = "TOOL_BATCH" in self.evidence_gap
-        size_limited = self.evidence_gap == ("TOOL_OUTPUT_LIMIT",)
+        size_limited = "TOOL_OUTPUT_LIMIT" in self.evidence_gap
         if size_limited:
             omissions = (
                 "Đã thu gọn bằng chứng theo giới hạn dung lượng. Chỉ dùng các trường được trả về."
@@ -2893,6 +2919,7 @@ class WorkInvestigation:
             )
         if "WORK_RISK_INCOMPLETE" in self.evidence_gap and not batch_limited:
             omissions = (
+                *omissions,
                 "Chưa kiểm tra đủ đánh giá rủi ro cho từng công việc. Không suy ra rằng "
                 "công việc chưa kiểm tra không có điểm."
                 if self.handoff.locale == "vi"
@@ -2918,7 +2945,7 @@ class WorkInvestigation:
 
         def compact(item: EvidenceItem) -> EvidenceItem:
             risk = item.resource_type == "RISK_CONTEXT"
-            if size_limited and risk:
+            if risk and (size_limited or self.handoff.dependency_paths):
                 keys = {"score", "state", "scope", "limitations"}
                 fields = {key: value for key, value in item.fields.items() if key in keys}
             else:

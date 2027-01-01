@@ -563,3 +563,146 @@ def test_review_only_removes_a_complete_replayed_markdown_table_body(case: str) 
         )
         assert review.apply(check).blocks[0].text == expected.replace("Export", "History")
     assert draft.blocks[0].text == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["fixed", "unchanged", "twice", "generic", "unbound"])
+async def test_invalid_final_arguments_repair_only_the_review(case: str) -> None:
+    failure = ModelInvalidOutputError(
+        "private-argument",
+        reason=None if case == "generic" else "final_arguments",
+        schema_issues=(("corrections[0].issue", "literal_error"),),
+        usage=ModelUsage(35, 7),
+    )
+    decisions: list[object] = [failure]
+    if case != "generic":
+        edits = [_check("PATH", "Draft", "Checked", "other" if case == "unbound" else WORK)]
+        decisions.append(
+            failure
+            if case == "twice"
+            else {
+                "final": {
+                    "score_section": None,
+                    "corrections": [] if case == "unchanged" else edits,
+                }
+            }
+        )
+    orch, value, scope, lease, gateway, store, *_ = _harness(
+        "work", "Draft", *decisions, version="orchestrator-tool-loop.v24"
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    reviews = [r for r in gateway.step_requests if r.model_policy == "work_answer_review"]
+    assert len(reviews) == len(decisions)
+    if len(reviews) == 2:
+        first, retry = reviews
+        assert not retry.tools and retry.items[:-1] == first.items
+        assert retry.response_schema is first.response_schema
+        assert "corrections[0].issue" in str(retry.items[-1].content)
+        assert "private" not in str(retry.items)
+        assert isinstance(orch.budget, InMemoryBudget)
+        charges = [r for r in orch.budget.reservations if r.kind == "MODEL"]
+        assert charges[-1].repair_of == charges[-2].operation_id
+    if case == "fixed":
+        assert result.output.blocks == (TextResponseBlock(text="Checked"),)
+    else:
+        assert result.output.blocks[0].kind == "safe_error"
+        assert not any(r.kind == "turn.completed" for r in store.records)
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["duplicate", "conflict", "unbound"])
+async def test_repeated_review_correction_must_agree_and_bind(case: str) -> None:
+    decisions = [
+        _check("STATUS", "Draft", "Checked"),
+        _check(
+            "PATH",
+            "Draft",
+            "Other" if case == "conflict" else "Checked",
+            "unknown" if case == "unbound" else WORK,
+        ),
+    ]
+    orch, value, scope, lease, gateway, *_ = _harness(
+        "work",
+        "Draft",
+        {"final": {"score_section": None, "corrections": decisions}},
+        version="orchestrator-tool-loop.v24",
+    )
+    orch.limits = orch.limits.model_copy(update={"repair_per_response": 0})
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    if case == "duplicate":
+        assert result.output.blocks == (TextResponseBlock(text="Checked"),)
+    else:
+        assert result.output.stop_reason == "MODEL_INVALID_OUTPUT"
+    gateway.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["invalid_json", "schema", "quote"])
+async def test_luna_native_review_repairs_json_without_reopening_tools(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import httpx
+    from pydantic import BaseModel
+
+    from work_management_ai.model_gateway.codex_proxy import LUNA
+    from work_management_ai.model_gateway.tool_contracts import ToolModelRequest, ToolModelResponse
+
+    orch, value, scope, lease, gateway, *_ = _harness(
+        "work", "Draft", version="orchestrator-tool-loop.v24"
+    )
+    native = ChatCompletionsToolGateway(
+        model_name=LUNA,
+        provider="codex_proxy",
+        api_key=SecretStr("test"),
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def respond(
+        transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        edit = _check("PATH", "Draft", "Checked")
+        if len(calls) == 1:
+            edit["quote" if failure == "quote" else "issue"] = "private-invalid"
+        content = json.dumps({"score_section": None, "corrections": [edit]})
+        if failure == "invalid_json" and len(calls) == 1:
+            content = '{"private-invalid":'
+        return httpx.Response(
+            200,
+            json={
+                "id": "local",
+                "object": "chat.completion",
+                "model": LUNA,
+                "created": 1,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": content},
+                    }
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    generate = gateway.generate_step
+
+    async def step[T: BaseModel](request: ToolModelRequest[T]) -> ToolModelResponse[T]:
+        if request.model_policy == "work_answer_review":
+            return await native.generate_step(request)
+        return await generate(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setattr(gateway, "generate_step", step)
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.blocks == (TextResponseBlock(text="Checked"),)
+    first, retry = calls
+    assert first["response_format"] == retry["response_format"]
+    assert first["messages"] == retry["messages"][:-1]
+    assert "private-invalid" not in str(retry) and not retry.get("tools")
+    assert "final function" not in retry["messages"][-1]["content"]
+    gateway.assert_complete()

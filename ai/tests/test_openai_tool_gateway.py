@@ -969,6 +969,7 @@ async def test_openrouter_final_tool_schema_error_can_be_repaired(final_only: bo
     with pytest.raises(ModelInvalidToolCallsError) as caught:
         await adapter.generate_step(req)
     error = caught.value
+    assert error.reason == "final_arguments"
     assert error.code == "TOOL_ARGUMENTS_INVALID"
     assert error.usage == ModelUsage(20, 5)
     assert set(error.schema_issues) == {("text", "string_type"), ("?", "extra_forbidden")}

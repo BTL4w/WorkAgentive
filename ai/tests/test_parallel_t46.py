@@ -2,35 +2,39 @@
 
 import json
 from decimal import Decimal
-from itertools import product
 from pathlib import Path
+
+import pytest
 
 from work_management_ai.model_gateway.codex_proxy import LUNA, TERRA
 
-DATA = Path(__file__).parents[1] / "evaluations/skills/parallel-agent-t46.jsonl"
+DATA = Path(__file__).parents[1] / "evaluations/skills"
 
 
-def test_worker_trials_and_diagnostic_receipts() -> None:
-    rows = [json.loads(line) for line in DATA.read_text().splitlines()]
+@pytest.mark.parametrize("task", ["t46", "t47"])
+def test_worker_trials_and_diagnostic_receipts(task: str) -> None:
+    path = DATA / f"parallel-agent-{task}.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    trials = (
+        (1, "12345"),
+        (2, "21"),
+        (3, "13425"),
+        (4, "2"),
+        (5, "34"),
+        (6, "12345"),
+        (7, "12345"),
+    )
+    if task == "t47":
+        trials = ((1, "12345"), (2, "12345"))
     expected = {
         (trial, model, case)
-        for trial, cases in (
-            (1, "12345"),
-            (2, "21"),
-            (3, "13425"),
-            (4, "2"),
-            (5, "34"),
-            (6, "12345"),
-            (7, "12345"),
-        )
+        for trial, cases in trials
         for model in ((LUNA,) if trial == 5 else (LUNA, TERRA))
         for case in map(int, cases)
     }
     assert len(rows) == len({r["run"] for r in rows}) == len(expected)
     assert {(r["trial"], r["model"], r["case"]) for r in rows} == expected
-    for trial, model in product((1, 3, 5, 6, 7), (LUNA, TERRA)):
-        if trial == 5 and model == TERRA:
-            continue
+    for trial, model in {(t, m) for t, m, case in expected if case == 4}:
         cases = {r["case"]: r for r in rows if r["trial"] == trial and r["model"] == model}
         assert cases[3]["conversation"] == cases[4]["conversation"]
         assert len({r["conversation"] for r in cases.values()}) == len(cases) - 1
@@ -40,10 +44,12 @@ def test_worker_trials_and_diagnostic_receipts() -> None:
         assert row["grade"] in {"pass", "partial", "clarify", "fail"}
         assert row["job"] == "COMPLETED" and row["open_reservations"] == 0
         assert row["usd"] is None and row["wall_s"] > 0
-        if row["trial"] >= 6:
+        if task == "t47" or row["trial"] >= 6:
             assert row["proxy_wait_s"] >= 0
-        if row["grade"] != "fail":
+        if task == "t47" or row["grade"] != "fail":
             assert row["published"] and row["stop"] == "ANSWERED"
+        if task == "t47":
+            assert row["http"] == {"200": row["total_model_requests"]}
         assert sum(row["http"].values()) == row["total_model_requests"]
         calls = row["calls"]
         assert len(calls) == row["http"].get("200", 0)

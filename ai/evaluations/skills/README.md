@@ -1,5 +1,7 @@
 # So sánh hướng dẫn điều tra Work
 
+Xem [T47 · Giao việc, bằng chứng Risk và rà soát câu trả lời](parallel-agent-t47.md) để đối chiếu 20 lượt Luna và Terra với T46 và chạy lại các ca lỗi bằng dữ liệu giả lập.
+
 Xem [T46 · So sánh tiến độ và truy vết phụ thuộc](parallel-agent-t46.md) để đối chiếu hai vòng đo Luna và Terra.
 
 Xem [T45 · Chạy Codex Proxy cùng make dev](parallel-agent-t45.md) để cài đặt, kiểm tra TLS và xem kết quả Luna và Terra.

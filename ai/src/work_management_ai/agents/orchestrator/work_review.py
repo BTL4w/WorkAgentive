@@ -36,7 +36,7 @@ class ReviewEditError(ValueError):
             return None
         return (
             f"{problem} No edits were applied. Resubmit the full corrected decision "
-            "against the original draft via the final function. Use distinct, verbatim "
+            "against the original draft using the supplied schema. Use distinct, verbatim "
             "quotes, change the identified errors and cite only supplied observation IDs."
         )
 
@@ -643,7 +643,14 @@ omissions and distinguish possible impact from a proven delay of a specific leng
         if not edits and not review.corrections:
             return self.draft
         sections = tuple(edits)
+        seen: set[tuple[str, str, str]] = set()
         for edit in review.corrections:
+            # Two issue categories may describe the same source-bound change.
+            # Different sources or replacements still go through overlap checks.
+            key = edit.call_id, edit.quote, edit.replacement
+            if key in seen:
+                continue
+            seen.add(key)
             start = text.find(edit.quote)
             if (
                 not edit.quote.strip()

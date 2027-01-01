@@ -288,3 +288,113 @@ async def test_checkout_overlapping_graph_scopes(case: str) -> None:
                 break
         bad = cast(dict[str, Any], projection("bad", payload, output.evidence))
         assert "downstream_by_task" not in bad["work_coverage"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "changed", "rejected", "malformed", "compact"])
+async def test_checkout_graph_recovery_keeps_only_revalidated_risk(case: str) -> None:
+    from typing import cast
+    from unittest.mock import patch
+
+    from work_management_ai.agents.orchestrator.work_projection import WorkEvidenceProjection
+    from work_management_ai.agents.work_intelligence.contracts import WorkIntelligenceOutput
+    from work_management_ai.model_gateway.errors import ModelTimeoutError
+    from work_management_ai.runtime.contracts import ToolExecutionRequest, ToolExecutionResult
+    from work_management_ai.runtime.delegation import work_delegation_output, work_records_fit
+
+    loop, reads = checkout(t34.CASES["coverage"][0], "agent.v1_7.yaml")
+    loop.handoff = loop.handoff.model_copy(update={"dependency_paths": True})
+    task = next(t for t in reads.records.tasks if t.fields["title"] == t34.ROOT)
+    root = str(task.resource_id)
+    project = str(reads.project_ref.resource_id)
+    expected = "0" * 64 if case == "rejected" else None
+    steps: list[object] = [
+        {"tool_call": read("work__search_tasks", 1, project_id=project, title=t34.ROOT)},
+    ]
+    for page_number in (1, 2, 3):
+        step = page_number + 1
+        calls = [
+            read(
+                "work__read_dependency_graph",
+                step,
+                task_id=root,
+                direction="BOTH",
+                max_depth=6,
+                page=page_number,
+                limit=5,
+            )
+        ]
+        if page_number == 1:
+            calls.extend(
+                [
+                    read("work__read_blockers", step, task_id=root),
+                    read("risk__read", step, task_reference=root, expected_fingerprint=expected),
+                ]
+            )
+        steps.append({"tool_calls": calls})
+    if case == "malformed":
+        steps.extend(
+            ModelInvalidOutputError("invalid", reason="malformed_tool_call") for _ in range(2)
+        )
+    else:
+        steps.append(ModelTimeoutError("timeout"))
+    model = MockModelGateway(
+        fixtures={f"work_intelligence.vi.step:{i}": v for i, v in enumerate(steps, 1)}
+    )
+    execute = reads.execute
+
+    async def stale_read(request: ToolExecutionRequest) -> ToolExecutionResult:
+        response = await execute(request)
+        if request.tool_id == "risk.read" and response.status == "SUCCEEDED":
+            response.typed_output.update(state="STALE", score="71", limitations=["CONTEXT_CHANGED"])
+            if case == "changed" and request.typed_input.get("expected_fingerprint"):
+                response.typed_output["fingerprint"] = "1" * 64
+        return response
+
+    with (
+        patch.object(reads, "execute", side_effect=stale_read),
+        patch(
+            "work_management_ai.agents.work_intelligence.tool_loop.WORK_EVIDENCE_LIMIT",
+            22 if case == "compact" else 64,
+        ),
+    ):
+        result = await loop.run(model)
+    risks = [r.typed_input for r in reads.requests if r.tool_id == "risk.read"]
+    if case == "changed":
+        assert result.stop_reason == "WORK_CONTEXT_CHANGED" and not result.evidence
+        return
+    assert result.stop_reason == "WORK_VERIFIED_EVIDENCE_ONLY"
+    output = WorkIntelligenceOutput.model_validate(result.typed_output)
+    assert work_records_fit(loop.run_id, result)
+    handoff = work_delegation_output(loop.run_id, result)
+    projection = WorkEvidenceProjection.for_prompt("orchestrator-tool-loop.v24")
+    view = cast(
+        dict[str, Any], projection("work", handoff.model_dump(mode="json"), handoff.evidence)
+    )
+    if case == "compact":
+        assert "downstream_by_task" not in view["work_coverage"]
+        assert len(output.evidence) <= 22
+        assert any(page.omitted for page in output.read_coverage)
+        assert any(
+            item.resource_type == "TASK" and item.resource_id == task.resource_id
+            for item in output.evidence
+        )
+    else:
+        assert sum(item.resource_type == "DEPENDENCY" for item in output.evidence) == 11
+        assert view["work_coverage"]["downstream_by_task"]["counts"] == {
+            "direct": 1,
+            "indirect_only": 5,
+        }
+    rows = [
+        row for row in view["typed_output"]["evidence"] if row["resource_type"] == "RISK_CONTEXT"
+    ]
+    if case == "rejected":
+        assert len(risks) == 1 and not rows
+        assert "WORK_RISK_INCOMPLETE" in result.verifier_results[0].safe_codes
+        return
+    (row,) = rows
+    assert (
+        len(risks) == 2 and risks[-1]["expected_fingerprint"] == row["evidence_id"].split(":")[-1]
+    )
+    assert row["resource_id"] == root and row["fields"]["state"] == "STALE"
+    assert row["fields"]["score"] is None and row["fields"]["limitations"] == ["CONTEXT_CHANGED"]

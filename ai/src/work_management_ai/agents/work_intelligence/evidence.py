@@ -65,6 +65,7 @@ def select_fallback_records(
     projects: set[str] | None = None,
     *,
     limit: int = WORK_EVIDENCE_LIMIT,
+    keep_graph_risks: bool = False,
 ) -> tuple[EvidenceItem, ...]:
     """Keep a relationship with its observed tasks or omit the whole relationship."""
     if not 1 <= limit <= WORK_EVIDENCE_LIMIT:
@@ -93,6 +94,20 @@ def select_fallback_records(
             if target not in distance:
                 distance[target] = distance[source] + 1
                 queue.append(target)
+
+    if keep_graph_risks:
+        # Bundle a checked assessment with its graph endpoint, after blockers.
+        # An assessment alone does not establish a new source of downstream impact.
+        owners = {
+            (task.resource_id, task.resource_version): task
+            for task in recent
+            if task.evidence_id in graph_tasks and task.resource_version is not None
+        }
+        for row in recent:
+            if row.resource_type == "RISK_CONTEXT" and row.resource_version is not None:
+                owner = owners.get((row.resource_id, row.resource_version))
+                if owner is not None:
+                    groups[row.evidence_id] = (owner,)
 
     def priority(key: str) -> tuple[int, int]:
         tasks = groups[key]

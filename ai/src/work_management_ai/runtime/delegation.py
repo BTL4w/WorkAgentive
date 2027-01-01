@@ -1622,10 +1622,23 @@ class DelegationAdapterV2:
                 or _is_adaptive_planning(args.agent_id, manifest.agent.version)
             ):
                 refs = self._references.recorded(context.scope, args.context_ref_ids)
-            elif args.agent_id in {AgentId.WORK_INTELLIGENCE, AgentId.RISK} and all(
-                key in self._prior_reads for key in args.context_ref_ids
+            elif (
+                args.agent_id is AgentId.WORK_INTELLIGENCE
+                and any(key in self._prior_reads for key in args.context_ref_ids)
+            ) or (
+                args.agent_id is AgentId.RISK
+                and all(key in self._prior_reads for key in args.context_ref_ids)
             ):
-                refs = tuple(self._prior_reads[key] for key in args.context_ref_ids)
+                # A Work follow-up can combine retained targets and fresh exploration.
+                # Check the entire selection together, in the requested order.
+                fresh = tuple(key for key in args.context_ref_ids if key not in self._prior_reads)
+                selected_refs = self._prior_reads
+                if fresh:
+                    current = self._references.recorded(context.scope, fresh)
+                    if tuple(ref.reference_id for ref in current) != fresh:
+                        raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
+                    selected_refs = selected_refs | dict(zip(fresh, current, strict=True))
+                refs = tuple(selected_refs[key] for key in args.context_ref_ids)
                 if args.agent_id is AgentId.RISK and any(
                     ref.resource_type.upper() != "TASK" for ref in refs
                 ):

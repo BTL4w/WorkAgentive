@@ -861,9 +861,11 @@ class ChatCompletionsToolGateway:
                         )
                     except ValidationError as error:
                         issues = output_schema_issues(error, request.response_schema)
-                        raise ModelInvalidToolCallsError.from_rejections(
+                        invalid_final = ModelInvalidToolCallsError.from_rejections(
                             calls, {call.call_id: ("TOOL_ARGUMENTS_INVALID", issues)}, usage=usage
-                        ) from None
+                        )
+                        invalid_final.reason = "final_arguments"
+                        raise invalid_final from None
                     return ToolModelResponse[OutputT](
                         final=final, model_ref=model_ref, usage=usage, model_changed=model_changed
                     )
@@ -933,6 +935,8 @@ class ChatCompletionsToolGateway:
             )
             if reason in (
                 "missing_final_call",
+                "final_schema",
+                "invalid_json",
                 "malformed_tool_call",
                 "output_limit",
                 "content_filter",

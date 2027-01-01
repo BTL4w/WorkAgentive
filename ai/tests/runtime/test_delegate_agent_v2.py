@@ -964,17 +964,21 @@ async def test_oversized_read_is_settled_once(failure: str | None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_verified_followup_hands_off_without_another_project_search() -> None:
+@pytest.mark.parametrize("order", ["prior", "prior_first", "current_first"])
+async def test_verified_followup_hands_off_without_another_project_search(order: str) -> None:
     registry = _agent_registry()
     registry.register_resource("work_management_ai.agents.work_intelligence", "agent.v2.yaml")
     registry.register_resource("work_management_ai.agents.risk", "agent.v2.yaml")
     registry.register_resource("work_management_ai.agents.planning", "agent.v2.yaml")
-    key = uuid4()
+    key, current_key = uuid4(), uuid4()
+    ids = (key,) if order == "prior" else (key, current_key)
+    if order == "current_first":
+        ids = ids[::-1]
     args = DelegateAgentInputV2(
         agent_id=AgentId.WORK_INTELLIGENCE,
         objective="Check project status",
         expected_result="Latest status",
-        context_ref_ids=(key,),
+        context_ref_ids=ids,
     )
     orch, value, scope, lease, gateway, store, *_ = make_harness(
         responses=(
@@ -1000,6 +1004,10 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
         version=2,
         observed_at=FIXTURE_TIME,
     )
+    current = ref.model_copy(
+        update={"reference_id": current_key, "resource_type": "TASK", "resource_id": uuid4()}
+    )
+    expected = tuple(ref if item == key else current for item in ids)
     earlier = scope.model_copy(update={"turn_id": uuid4(), "orchestration_run_id": uuid4()})
     question = await store.put_payload(
         earlier,
@@ -1025,13 +1033,17 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
     checks: list[tuple[ContextReference, ...]] = []
     seen: list[AgentHandoffV2] = []
 
+    revoked = False
+
     async def recheck(bound: RunScope, refs: tuple[ContextReference, ...]) -> None:
         assert bound == scope
+        if revoked:
+            raise DelegationError("DELEGATION_CONTEXT_DENIED")
         checks.append(refs)
 
     class Runner:
         async def run(self, handoff: AgentHandoffV2):
-            assert checks and checks[-1] == (ref,)
+            assert checks and checks[-1] == expected
             seen.append(handoff)
             return uuid4(), GoalDirectedAgentResult(
                 agent_id=handoff.target_agent_id,
@@ -1059,7 +1071,7 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
         },
         references=VerifiedDelegationReferences(
             scope=scope,
-            exploration=(),
+            exploration=(current,),
             active_context=(),
             completed_specialists=(),
             recheck=recheck,
@@ -1077,7 +1089,7 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
     assert isinstance(result, PublishedResponse)
     first = str(gateway.step_requests[0].items)
     assert str(key) in first and str(ref.resource_id) not in first
-    assert [item.context_references for item in seen] == [(ref,)]
+    assert [item.context_references for item in seen] == [expected]
     assert result.output.status is OrchestratorStatus.COMPLETED
     gateway.assert_complete()
 
@@ -1092,6 +1104,10 @@ async def test_verified_followup_hands_off_without_another_project_search() -> N
     await denied(args.model_copy(update={"agent_id": AgentId.RISK}))
     await denied(args.model_copy(update={"context_ref_ids": (key, uuid4())}))
     await denied(args.model_copy(update={"context_ref_ids": (ref.resource_id,)}))
+    revoked = True
+    await denied(args)
+    assert len(seen) == 1
+    revoked = False
     with pytest.raises(DelegationError):
         adapter.replace_prior_reads(earlier, (ref,))
     adapter.replace_prior_reads(scope, ())

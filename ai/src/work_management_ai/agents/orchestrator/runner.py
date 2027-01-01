@@ -1700,7 +1700,7 @@ class _GraphHandlers:
                 hint = "Return the answer as a single Markdown text string."
             if isinstance(error, MarkdownLimitError):
                 hint = error.repair_hint
-            if isinstance(error, ModelInvalidToolCallsError):
+            if isinstance(error, ModelInvalidToolCallsError) and self._run.review is None:
                 code = error.code
                 hint = (
                     "The previous tool calls were rejected before execution. Use the feedback "
@@ -1716,8 +1716,17 @@ class _GraphHandlers:
                 cause = "answer_size_limit"
             repair = await self._can_repair(state, cause)
             review_hint = None
+            schema_failure = error.reason in ("final_arguments", "final_schema", "invalid_json")
             if error.reason == "missing_final_call":
                 review_hint = "Submit the review decision via the final function only."
+            elif schema_failure and error.schema_issues:
+                # The gateway provides schema paths and rules only. Never replay
+                # rejected arguments, call IDs or tool feedback into a review.
+                review_hint = (
+                    "Correct the review against the original draft and observations. "
+                    "Return a single valid decision matching the supplied schema. "
+                    "Invalid fields and rules follow. " + json.dumps(error.schema_issues)
+                )
             elif (
                 isinstance(error, _RejectedReviewEdit)
                 and self._orch.prompt_version in SCORE_PROMPT_VERSIONS
@@ -1741,7 +1750,9 @@ class _GraphHandlers:
                         "route": "fallback",
                     }
                 self._run.review_repair_of = operation_id
-                self._run.review_edit_repair = isinstance(error, _RejectedReviewEdit)
+                self._run.review_edit_repair = (
+                    isinstance(error, _RejectedReviewEdit) or schema_failure
+                )
                 self._run.step_items += (
                     ToolItem(
                         kind="message",

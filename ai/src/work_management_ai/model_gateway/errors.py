@@ -45,6 +45,9 @@ class ModelRateLimitError(ModelGatewayError):
 
 type NativeFailureReason = Literal[
     "missing_final_call",
+    "final_arguments",
+    "final_schema",
+    "invalid_json",
     "malformed_tool_call",
     "output_limit",
     "content_filter",
