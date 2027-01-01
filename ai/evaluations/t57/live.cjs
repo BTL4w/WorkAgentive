@@ -101,15 +101,33 @@ async function send(page, name, parent) {
         !last.content_blocks.some(b => b.kind !== 'activity')) continue;
     const ms = Date.now() - start;
     const review = messages.find(m => m.workload_review)?.workload_review;
+    const projection = {
+      team: last.team_comparison,
+      select: review,
+      split: last.split_preview,
+      deadline: last.workload_view,
+      combined: last.workload_view,
+      move: last.schedule_preview,
+    }[name];
+    assert(projection, `${name} ${id}: missing snapshot data, check run status in metrics.sql`);
 
     const panel = page.locator('section[aria-label^="Mô phỏng"],section[aria-label^="Duyệt phương án"],section[aria-label^="Không thể giữ"]').last();
-    await panel.waitFor({ timeout: 10000 });
+    await panel.waitFor({ timeout: 10000 }).catch(() => {
+      throw new Error(`${name} ${id}: snapshot data present but panel not visible within 10s`);
+    });
     const rendered = await panel.isVisible();
     console.log(JSON.stringify({ name, id, start, ms, rendered,
       view: last.workload_view?.kind, options: last.team_comparison?.options.length,
       parts: last.split_preview?.parts.map(p => p.hours), selected: review?.option, status: review?.status,
       legacy: !!(last.week_move || last.reassignment) }));
     verify(name, last, review, rendered);
+    if (name === 'combined') {
+      const { verifyDay } = require(process.cwd() + '/src/shared/i18n/messages/vi.json').assistant.teamComparison;
+      const warning = panel.getByText(verifyDay, { exact: true });
+      const group = panel.locator('details').filter({ has: page.getByText(verifyDay, { exact: true }) });
+      if (!await warning.isVisible()) await group.locator('summary').click({ timeout: 5000 });
+      assert(await warning.isVisible(), 'Missing daily schedule warning');
+    }
     if (name === 'select') {
       assert.deepEqual(review.plan.changes, messages.find(m => m.team_comparison).team_comparison.options[1].changes);
       await page.getByRole('button', { name: 'Duyệt toàn bộ', exact: true }).waitFor();

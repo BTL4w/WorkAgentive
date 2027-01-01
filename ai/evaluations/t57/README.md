@@ -412,3 +412,13 @@ tiếp theo trong giới hạn hiện hành.
 Đối chiếu số lượt gọi và số token bằng `metrics.sql`. Khi nội dung
 `public_summary` trùng hoàn toàn với `summary`, lịch sử gửi cho model
 chỉ cần một bản. Bản ghi gốc và kết quả từng phương án vẫn được giữ.
+
+## T57.10.5 · Kiểm thử hồi quy
+
+Xem [kết quả và các ca chưa đạt](regression-2027-01-02.md). Chạy lại
+các bước T57.9 với cùng model ở hai phía khi đo hiệu năng. Ghi riêng
+ca `team` và lượt `select` trong cùng hội thoại. Khi thiếu dữ liệu
+trong phản hồi API, dùng mã hội thoại trong thông báo lỗi để kiểm tra
+trạng thái lượt, chuyên viên đã chạy và thẻ đã tạo bằng `metrics.sql`.
+Nếu API đủ dữ liệu, kiểm tra bảng trong trình duyệt. Với `combined`,
+script mở chi tiết dời tuần và kiểm tra cảnh báo lịch ngày.
