@@ -55,3 +55,25 @@ returned options with identical relief. Check that facts-only requests stay
 factual, a blocked mixed request has no recommendation, and no alternate plan
 is described as pending. Repeat using compact observations. Counts of open
 links alone do not establish a risk level. Dates are relative to the snapshot.
+
+## Mixed-plan latency check (T54.1.5)
+
+On the local demo, run the same read-only week 1 request in fresh conversations.
+Require both a transfer and a move to week 2 with unchanged due dates. Record
+elapsed UI time, completed specialists and the resulting facts. The original
+41.62 s run used Assignment and Planning. An intermediate Planning-only run
+took 37.00 s and only examined overloaded assignees. The joint comparison
+checks all scoped open tasks. For this case all three deadlines precede
+January 4. The service can skip all three week-move simulations. Current load
+is 48/40 hours for Vũ Bảo Quân. There is no valid combined option or card.
+No conclusion about transfer-only relief follows from this result.
+
+The regression test in backend/tests/test_team_balance.py counts calls to
+review_plan and keeps undated tasks eligible for the full check. UI times
+include generation and provider variability. Record multiple trials and
+inspect advice separately from the presence of an approval card.
+
+Two final trials on January 1, 2027 took 15.32 s and 14.55 s. Both delegated
+only to Assignment and correctly gave the date range and blocked outcome.
+The first still offered to analyze transfers separately. Neither ran that
+extra simulation or created a card.

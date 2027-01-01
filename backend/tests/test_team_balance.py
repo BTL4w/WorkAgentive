@@ -120,6 +120,11 @@ def test_explicit_mixed_strategy_cannot_fall_back_to_two_transfers() -> None:
     assert transfers.options[0].overload_after == 0
     declined = compare_team(data, scope)
     assert not declined.options and not declined.review
+    conflict = declined.deadline_conflict
+    assert conflict and conflict.latest_due < conflict.target_start
+    assert conflict.tasks_due_before_start == 2 and conflict.affected[0].member == "Minh"
+    assert conflict.affected[0].hours == 58
+    assert declined.observation()["transfer_only_impact_evaluated"] is False
     assert declined.eligible_transfer_pairs == 2 and declined.eligible_week_moves == 0
     assert set(declined.blockers) == {"NO_ELIGIBLE_WEEK_MOVE", "MIXED_PLAN_REQUIRED"}
 
@@ -259,3 +264,26 @@ def test_recommendation_reflects_priority_and_equal_relief_alternative() -> None
     assert "same_relief_fewer_started_option" not in continuity.observation()
     blocked = compare_team(replace(data, team=data.team[:1]), scope)
     assert "recommended_option" not in blocked.observation()
+
+
+def test_early_deadlines_skip_simulation_without_excluding_undated_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    from app.modules.people_capacity.application import team_balance
+
+    data = pair(move=True)
+    review = Mock(wraps=team_balance.review_plan)
+    monkeypatch.setattr(team_balance, "review_plan", review)
+    scope = ReassignmentScope(week=1, team_balance=TeamBalance(target_week=2, require_both=True))
+    result = compare_team(data, scope)
+    assert result.options and result.deadline_conflict is None
+    assert review.call_count == 1
+    w = data.workload
+    dated = replace(w, tasks=(w.tasks[0], replace(w.tasks[1], due=data.today)))
+    blocked = compare_team(replace(data, workload=dated), scope)
+    assert blocked.deadline_conflict and not blocked.options
+    assert blocked.deadline_conflict.earliest_due == data.today
+    assert blocked.deadline_conflict.latest_due == w.tasks[0].due
+    assert review.call_count == 1

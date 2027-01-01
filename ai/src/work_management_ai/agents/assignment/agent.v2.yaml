@@ -1,7 +1,7 @@
 schema_version: "4.0"
 delegation_summary: >-
-  Analyze verified PROJECT workload. Balance a team from a
-  known week using transfers or later-week moves. Compare up to 3 plans of
+  Analyze verified PROJECT workload. Evaluate transfers, week moves
+  or BOTH together in one team plan from a known week. Compare 3 plans of
   5 tasks by default. Preserve requested limits (up to 10 plans, 40 changes
   each), deadlines and exclusions. Report skills and handoff risks.
   Read-only advice or one requested plan for approval.

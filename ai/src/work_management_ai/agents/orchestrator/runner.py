@@ -300,6 +300,7 @@ class _SegmentRun:
     draft_available: bool = False
     proposal_pending: bool = False
     week_move_without_review: bool = False
+    team_deadline_blocked: bool = False
     applied_write: bool = False
     verified_blocks: list[ResponseBlock] = field(default_factory=_empty_block_list)
     last_progress_signature: tuple[str, str, str, str] | None = None
@@ -370,6 +371,11 @@ async def _collect_delegation_evidence(
         and ("simulation" in result.typed_output or "exploration" in result.typed_output)
     ):
         run.week_move_without_review = not result.typed_output.get("week_move_review")
+    if result.agent_id is AgentId.ASSIGNMENT and result.status is AgentRunStatus.COMPLETED:
+        transfer = result.typed_output.get("transfer")
+        run.team_deadline_blocked = isinstance(transfer, dict) and bool(
+            transfer.get("deadline_conflict")
+        )
     review = result.typed_output.get("planning_review")
     if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
         suggestion = ReviewSignalResult.model_validate(review).suggestion
@@ -1159,6 +1165,7 @@ class _GraphHandlers:
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
+            team_deadline_blocked=self._run.team_deadline_blocked,
             has_workload=any(
                 ref.resource_type == "WORKLOAD" for ref in self._run.observed_evidence
             ),

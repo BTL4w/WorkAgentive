@@ -11,6 +11,8 @@ from app.modules.people_capacity.domain.reassignment import TransferSnapshot, tr
 from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
+    CurrentLoad,
+    DeadlineConflict,
     ReassignmentScope,
     TeamChange,
     TeamComparison,
@@ -90,12 +92,32 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         if not choices:
             reasons.update(blockers if not candidates else ("KEEP_STARTED",))
     transfers = sum(len(group) for group in choices.values())
+    conflict = None
     if limits.target_week:
         dest = next((s for s in w.weeks if s.number == limits.target_week), None)
         if not dest or not dest.start or dest.start <= data.today:
             return blocked("DESTINATION_WEEK_UNAVAILABLE")
+        # A due date before the first target day rules out every such move.
+        # Avoid running a full workload simulation and fingerprint per task.
+        early = [t for t in w.tasks if t.due is not None and t.due < dest.start]
+        if len(early) == len(w.tasks):
+            slots = sorted({(t.member, t.week) for t in early}, key=lambda k: names[k[0]])
+            conflict = DeadlineConflict(
+                target_week=dest.number,
+                target_start=dest.start,
+                tasks_due_before_start=len(early),
+                earliest_due=min(t.due for t in early if t.due is not None),
+                latest_due=max(t.due for t in early if t.due is not None),
+                affected_count=len(slots),
+                affected=tuple(
+                    CurrentLoad(member=names[k[0]], hours=initial[k], capacity=capacity[k])
+                    for k in slots[:5]
+                ),
+            )
         titles = Counter(t.title for t in w.tasks)
         for t in w.tasks:
+            if t.due is not None and t.due < dest.start:
+                continue
             req = reqs[t.id]
             if (limits.keep_started and req.in_progress) or titles[t.title] != 1:
                 continue
@@ -139,6 +161,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         return TeamComparison(
             week=scope.week,
             options=(),
+            deadline_conflict=conflict,
             blockers=tuple(sorted(reasons | {"NO_ELIGIBLE_WEEK_MOVE", "MIXED_PLAN_REQUIRED"})),
             search_limited=False,
             eligible_transfer_pairs=standalone_transfers,
@@ -249,6 +272,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             ).hexdigest(),
         )
     return TeamComparison(
+        deadline_conflict=conflict if not options and not limits.allow_transfers else None,
         priority=scope.priority,
         as_of=data.today,
         week=scope.week,

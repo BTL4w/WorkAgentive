@@ -239,6 +239,7 @@ def build_conversation_prompt(
     repair_hint: str | None = None,
     has_dependencies: bool = False,
     week_move_without_review: bool = False,
+    team_deadline_blocked: bool = False,
     has_workload: bool = False,
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
@@ -396,10 +397,14 @@ simulation, repeat a completed check, or infer permission for another write.
 Distinguish a request to act on behalf of the user from explicit selection of
 the user as the new assignee. When ambiguous, keep the recipient unspecified.
 Do not look up the requester as a candidate or ask them to take a task."""
-    if (
-        any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents)
-        or week_move_without_review
-    ):
+    has_assignment = any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents)
+    if has_assignment:
+        rules += """
+
+Assignment evaluates a joint transfer and week move against one team snapshot.
+Delegate that combined question intact. Planning explores schedule-only changes
+and its overloaded subset cannot establish feasibility for the whole team."""
+    if has_assignment or week_move_without_review:
         rules += """
 
 Carry exact limits, mandatory conditions, prohibitions and preferences through
@@ -460,6 +465,14 @@ For that move, offer only to recheck eligibility. Never promise a future card, i
 the closing question. Staffing analysis cannot produce a week-move card.
 A simulated finish after a deadline does not establish
 that the deadline has already passed today."""
+    if team_deadline_blocked:
+        system += """
+
+The required week move was ruled out for every scoped task before simulating
+load changes. Give a brief conclusion with the deadline range, target start
+and current workload. Preserve the required combination. Transfer-only impact
+was not evaluated. End after reporting the conflict and unchanged status.
+Do not offer alternatives, ask follow-up questions or repeat this check."""
     if has_workload:
         system += """
 

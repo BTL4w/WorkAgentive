@@ -241,7 +241,25 @@ class TeamPlan(_Frozen):
         return self
 
 
+class CurrentLoad(_Frozen):
+    member: str
+    hours: int = Field(ge=0)
+    capacity: int = Field(ge=0)
+
+
+class DeadlineConflict(_Frozen):
+    target_week: PositiveInt
+    target_start: date
+    tasks_due_before_start: PositiveInt
+    earliest_due: date
+    latest_due: date
+    # A bounded sample of affected assignees, never internal membership IDs.
+    affected: tuple[CurrentLoad, ...] = Field(max_length=5)
+    affected_count: PositiveInt
+
+
 class TeamComparison(_Frozen):
+    deadline_conflict: DeadlineConflict | None = Field(default=None, exclude_if=lambda v: v is None)
     priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
     as_of: date | None = Field(default=None, exclude_if=lambda v: v is None)
     week: PositiveInt
@@ -267,6 +285,9 @@ class TeamComparison(_Frozen):
             "team_balance": True,
             **self.model_dump(mode="json", exclude={"review", "options"}),
         }
+
+        if self.deadline_conflict:
+            view["transfer_only_impact_evaluated"] = False
 
         if self.options:
             # Stable, one-based references for both the full and compact views.

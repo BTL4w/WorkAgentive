@@ -4523,3 +4523,11 @@ def test_workload_scope_survives_final_step_without_tools(week_move: bool) -> No
     )
     assert "organization pool" in str(prompt.content)
     assert "check same-week workload" not in str(prompt.content)
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_team_deadline_evidence_survives_final_step_without_tools(blocked: bool) -> None:
+    prompt = build_conversation_prompt(
+        skills=(), specialist_agents=(), tools_available=False, team_deadline_blocked=blocked
+    )
+    assert ("Transfer-only impact" in str(prompt.content)) is blocked
