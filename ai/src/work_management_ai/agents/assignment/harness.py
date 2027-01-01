@@ -181,6 +181,7 @@ class AssignmentAgentHarness:
                 ref.organization_id != actor.organization_id for ref in handoff.context_references
             ):
                 raise ValueError("ASSIGNMENT_CONTEXT_TENANT_MISMATCH")
+            original: str | None = None
             command = None
             ref_types = {ref.resource_type.upper() for ref in handoff.context_references}
             budget = handoff.budget
@@ -205,7 +206,9 @@ class AssignmentAgentHarness:
                 and attempts < budget.max_iterations
             ):
                 attempts += 1
-                choice = await self._choose_goal_action(handoff)
+                if self._source_turns and self._transfers:
+                    original = await self._source_turns.read(handoff)
+                choice = await self._choose_goal_action(handoff, original)
             else:
                 return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
             logging.getLogger(__name__).info(
@@ -284,7 +287,6 @@ class AssignmentAgentHarness:
                             return self._goal_boundary_result(
                                 handoff, needs_input=False, attempts=attempts
                             )
-                        original = await self._source_turns.read(handoff)
                         if not original:
                             raise ValueError("MISSING_SOURCE")
                         attempts += 1
@@ -377,12 +379,9 @@ class AssignmentAgentHarness:
             }
         )
 
-    async def _choose_goal_action(self, handoff: AgentHandoffV2) -> AssignmentGoalChoice:
-        original = (
-            await self._source_turns.read(handoff)
-            if self._source_turns and self._transfers
-            else None
-        )
+    async def _choose_goal_action(
+        self, handoff: AgentHandoffV2, original: str | None
+    ) -> AssignmentGoalChoice:
         result = await self._model_gateway.generate_structured(
             StructuredModelRequest(
                 invocation_key=f"assignment_agent.{handoff.locale}.goal_intake",

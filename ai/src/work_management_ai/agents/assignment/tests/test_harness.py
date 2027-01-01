@@ -1018,7 +1018,10 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
     ref = _ref(actor, "PROJECT", uuid4(), 3)
 
     class App:
+        reads = 0
+
         async def read(self, handoff: AgentHandoffV2) -> str:
+            self.reads += 1
             return "Split import"
 
         async def compare(self, project: ContextReference, scope: ReassignmentScope) -> None:
@@ -1089,6 +1092,7 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
         _goal(actor, "Split", ref).model_copy(update={"reassignment_review_requested": review})
     )
     assert result.status == AgentRunStatus.COMPLETED
+    assert app.reads == 1
     assert result.model_attempts_used == result.tool_calls_used == 2 and not result.proposed_actions
 
 

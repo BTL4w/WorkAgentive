@@ -171,6 +171,9 @@ async def source_for_split(
             reverse=True,
         )
     )
+    # At most one owner per part. Even ideal packing cannot exceed this bound.
+    if sum(free[: request.count or 6]) < remaining:
+        return "INSUFFICIENT_CAPACITY"
     facts = SplitFacts(
         task=task.title,
         description=row.description or "",
