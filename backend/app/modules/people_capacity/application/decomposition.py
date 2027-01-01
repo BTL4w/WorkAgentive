@@ -65,7 +65,7 @@ async def source_for_split(
         if title
         else [t for t in w.tasks if rows[t.member].overload_hours and t.effort and t.effort >= 2]
     )
-    if not title and request.mode == "IF_NEEDED":
+    if not title and request.mode != "EXPLICIT":
         requirements = {r.id: {s.lower() for s in r.skills} for r in data.requirements}
         candidates = [
             t
@@ -216,7 +216,7 @@ def simulate_split(
         m.id: m
         for m in data.team
         if set(facts.skills) <= set(m.skills)
-        and (request.redistribute or request.mode == "IF_NEEDED" or m.id == task.member)
+        and (request.redistribute or request.mode != "EXPLICIT" or m.id == task.member)
     }
     if not members:
         return blocked("NO_VERIFIED_ASSIGNEE")

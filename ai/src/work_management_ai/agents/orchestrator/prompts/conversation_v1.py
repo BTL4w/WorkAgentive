@@ -404,6 +404,8 @@ Do not look up the requester as a candidate or ask them to take a task."""
 
 Delegate task decomposition to Assignment with a verified project and week.
 Keep the original task, requested count, allocation constraints and review intent.
+Delegate a comparison of splitting, reassignment and optional rescheduling as
+one Assignment request with the permitted destination week.
 Consider a split for open-ended relief when whole moves cannot fit and the
 user allows decomposition. Never silently split when asked only to transfer.
 For decomposition results present each part, owner, effort, deliverable,

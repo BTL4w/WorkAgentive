@@ -68,3 +68,29 @@ def test_team_benchmark(
     assert bool(result.review) is (review and feasible)
     if feasible:
         assert result.options[0].overload_after == max(0, source - 40)
+
+
+def test_comparison_preserves_whole_alternatives_when_split_blocked() -> None:
+    from pydantic import ValidationError
+
+    from app.modules.people_capacity.application.reassignment import compare_strategies
+    from tests.test_team_balance import pair
+    from work_management_ai.agents.assignment.reassignment import parse_comparison
+    from work_management_ai.agents.planning.decomposition import SplitComparison, SplitRequest
+
+    request = SplitRequest(mode="COMPARE", target_week=2)
+    scope = ReassignmentScope(week=1, split=request)
+    for change in ({"request_review": True}, {"week": 2}, {"task_title": "Load"}):
+        with pytest.raises(ValidationError):
+            ReassignmentScope.model_validate({**scope.model_dump(), **change})
+    data = pair(move=True)
+    result = compare_strategies(
+        data, scope, SplitComparison(week=1, blocker="SPECIFY_ONE_OPEN_TASK"), False
+    )
+    assert result.schedule and result.schedule.options and result.transfers.options
+    assert all(c.source == c.target for c in result.schedule.options[0].changes)
+    assert all(c.source != c.target for c in result.transfers.options[0].changes)
+    assert result.overload_before == 18
+    assert parse_comparison(result.model_dump(mode="json"), scope) == result
+    assert str(data.workload.project_id) not in str(result.observation())
+    assert not result.review and not result.transfers.review and not result.schedule.review

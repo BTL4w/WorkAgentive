@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import inf
 
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -11,9 +11,11 @@ from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
+from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
     ReassignmentPlan,
     ReassignmentScope,
+    StrategyComparison,
     TeamBalance,
     TeamComparison,
     TransferComparison,
@@ -76,6 +78,38 @@ def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> Transfe
     )
 
 
+def compare_strategies(
+    data: TransferSnapshot, scope: ReassignmentScope, split: SplitComparison, started: bool
+) -> StrategyComparison:
+    request = scope.split
+    if not request or request.mode != "COMPARE" or scope.request_review:
+        raise ValueError("EXPECTED_COMPARISON")
+
+    def whole(target: int | None) -> TeamComparison:
+        return compare_team(
+            data,
+            ReassignmentScope(
+                week=scope.week,
+                priority=scope.priority,
+                team_balance=TeamBalance(
+                    allow_transfers=target is None, target_week=target, max_options=1
+                ),
+            ),
+        )
+
+    return StrategyComparison(
+        **split.model_dump(),
+        transfers=whole(None),
+        schedule=whole(request.target_week) if request.target_week else None,
+        overload_before=sum(
+            row.overload_hours or 0
+            for row in allocations(data.workload, ())
+            if row.number == scope.week
+        ),
+        split_started=started,
+    )
+
+
 @dataclass(frozen=True)
 class ReassignmentService:
     actor: AuthenticatedActor
@@ -105,6 +139,7 @@ class ReassignmentService:
                 project.resource_id,
                 project.version,
                 scope.week,
+                req.target_week,
             )
             if data is None:
                 return None
@@ -117,22 +152,41 @@ class ReassignmentService:
                 )
                 if whole.options and whole.options[0].overload_after == 0:
                     return whole
+            # A split can only consume capacity in the source week. Preserve the
+            # full authorized snapshot separately for evaluating week moves.
+            current = data
+            if req.target_week:
+                w = data.workload
+                current = replace(
+                    data,
+                    workload=replace(
+                        w, weeks=tuple(slot for slot in w.weeks if slot.number == scope.week)
+                    ),
+                )
             source = await source_for_split(
-                db, self.actor.organization_id, data, scope.task_title, req
+                db, self.actor.organization_id, current, scope.task_title, req
             )
             if isinstance(source, str):
-                return SplitComparison(week=scope.week, blocker=source)
-            if not attempt:
+                result = SplitComparison(week=scope.week, blocker=source)
+            elif not attempt:
                 return source.prepare()
-            if attempt.fingerprint != source.fingerprint:
+            elif attempt.fingerprint != source.fingerprint:
                 return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
-            if not attempt.choice.breakdown:
-                return SplitComparison(
+            elif not attempt.choice.breakdown:
+                result = SplitComparison(
                     week=scope.week,
                     blocker="NEEDS_CLARIFICATION",
                     clarification=attempt.choice.clarification,
                 )
-            return simulate_split(data, source, req, attempt.choice.breakdown, scope.request_review)
+            else:
+                result = simulate_split(
+                    current, source, req, attempt.choice.breakdown, scope.request_review
+                )
+            if req.mode == "COMPARE":
+                return compare_strategies(
+                    data, scope, result, not isinstance(source, str) and source.facts.started
+                )
+            return result
 
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope

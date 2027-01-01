@@ -49,6 +49,7 @@ from app.modules.work.application.task_service import TaskService
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
     ReassignmentPlan,
+    StrategyComparison,
     TeamComparison,
     TeamPlan,
 )
@@ -161,7 +162,9 @@ async def reviews(
         if transfer and tables is not None and isinstance(data, dict):
             if turn_id not in tables and "option" in data and "blocker" in data:
                 try:
-                    split = SplitComparison.model_validate(data)
+                    split = (
+                        StrategyComparison if "transfers" in data else SplitComparison
+                    ).model_validate(data)
                 except ValidationError:
                     continue
                 if split.option and not split.review:

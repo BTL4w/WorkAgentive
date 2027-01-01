@@ -18,9 +18,18 @@ class _Frozen(BaseModel):
 
 
 class SplitRequest(_Frozen):
-    mode: Literal["EXPLICIT", "IF_NEEDED"]
+    mode: Literal["EXPLICIT", "IF_NEEDED", "COMPARE"]
+    target_week: StrictInt | None = Field(
+        default=None, ge=1, le=2147483647, exclude_if=lambda v: v is None
+    )
     redistribute: bool = Field(default=False, strict=True)
     count: Count | None = None
+
+    @model_validator(mode="after")
+    def comparison_only(self) -> "SplitRequest":
+        if self.target_week is not None and self.mode != "COMPARE":
+            raise ValueError("UNEXPECTED_DESTINATION")
+        return self
 
 
 class Part(_Frozen):
@@ -119,7 +128,8 @@ class SplitPlan(_Frozen):
         o = self.option
         Breakdown(parts=o.parts)
         if (
-            not (len(o.parts) == len(o.owners) == len(self.owner_ids))
+            self.request.mode == "COMPARE"
+            or not (len(o.parts) == len(o.owners) == len(self.owner_ids))
             or sum(p.hours for p in o.parts) != o.remaining
             or o.remaining > o.total
             or (self.request.count and len(o.parts) != self.request.count)

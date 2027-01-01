@@ -84,7 +84,8 @@ class ReassignmentScope(_Frozen):
         if self.split and (
             self.team_balance
             or self.recipient
-            or (self.split.mode == "IF_NEEDED" and (self.task_title or self.request_review))
+            or (self.split.mode != "EXPLICIT" and (self.task_title or self.request_review))
+            or (self.split.target_week is not None and self.split.target_week <= self.week)
         ):
             raise ValueError("INVALID_SPLIT_SCOPE")
         team = self.team_balance
@@ -372,11 +373,44 @@ class TeamComparison(_Frozen):
         return view
 
 
+class StrategyComparison(SplitComparison):
+    """Read-only best whole plan per strategy alongside the split or its blocker."""
+
+    transfers: TeamComparison
+    schedule: TeamComparison | None
+    overload_before: int = Field(ge=0)
+    split_started: bool
+
+    @model_validator(mode="after")
+    def advice_only(self) -> "StrategyComparison":
+        if self.review or any(
+            plan and (plan.review or plan.week != self.week or len(plan.options) > 1)
+            for plan in (self.transfers, self.schedule)
+        ):
+            raise ValueError("INVALID_STRATEGY_COMPARISON")
+        return self
+
+    def observation(self) -> dict[str, JsonValue]:
+        view = self.model_dump(mode="json", exclude={"review", "transfers", "schedule"})
+        view["decomposition"] = True
+        for name, plan in (("transfers", self.transfers), ("schedule", self.schedule)):
+            if plan:
+                detail = plan.observation()
+                detail.pop("recommended_option", None)
+                view[name] = detail
+        return view
+
+
 def parse_comparison(
     value: object, scope: ReassignmentScope
 ) -> TransferComparison | TeamComparison | SplitComparison:
     if scope.split:
-        split = SplitComparison.model_validate(value)
+        if scope.split.mode == "COMPARE":
+            split = StrategyComparison.model_validate(value)
+            if bool(split.schedule) != bool(scope.split.target_week):
+                raise ValueError("COMPARISON_SCOPE_MISMATCH")
+        else:
+            split = SplitComparison.model_validate(value)
         if split.week != scope.week or (
             split.review and (not scope.request_review or split.review.request != scope.split)
         ):
