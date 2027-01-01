@@ -604,8 +604,8 @@ class DelegateAgentInputV2(_StrictContract):
         strict=True,
         exclude_if=lambda value: not value,
         description=(
-            "For Assignment only. True when the user explicitly wants a transfer prepared "
-            "for approval or carried out, including when they ask you to choose and apply it. "
+            "Assignment only. True for explicit requests to prepare a transfer or team plan "
+            "for approval or carry it out, including requests to choose and apply a solution. "
             "False for analysis, comparisons, recommendations or unclear intent. "
             "This records intent and cannot authorize execution."
         ),

@@ -2145,9 +2145,13 @@ class DelegationAdapterV2:
         if workload_read and "transfer" in value.typed_output:
             # Internal IDs stay on the verified child receipt. The model sees only
             # comparison facts and whether the server supplied an approval preview.
-            from work_management_ai.agents.assignment.reassignment import TransferComparison
+            from work_management_ai.agents.assignment.reassignment import (
+                ReassignmentScope,
+                parse_comparison,
+            )
 
-            comparison = TransferComparison.model_validate(value.typed_output["transfer"])
+            scope = ReassignmentScope.model_validate(value.typed_output.get("transfer_scope"))
+            comparison = parse_comparison(value.typed_output["transfer"], scope)
             value = value.model_copy(
                 update={
                     "typed_output": {

@@ -59,7 +59,7 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRequirementsPendingSnapshot,
     explicit_goal_assignment_key,
 )
-from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TransferComparison
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope, parse_comparison
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
@@ -502,7 +502,7 @@ class PostgreSQLAssignmentReceiptReader:
                     scope = ReassignmentScope.model_validate(
                         saved.typed_output.get("transfer_scope")
                     )
-                    comparison = TransferComparison.model_validate(saved.typed_output["transfer"])
+                    comparison = parse_comparison(saved.typed_output["transfer"], scope)
                     if (
                         not project
                         or saved.evidence != (project,)
@@ -545,7 +545,7 @@ class PostgreSQLAssignmentReceiptReader:
                     ):
                         await self._verify_existing_requirements(handoff, draft)
                         return saved
-            except (ValidationError, TeamRequirementError) as error:
+            except (ValueError, TeamRequirementError) as error:
                 raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID") from error
             raise ToolPolicyError("ASSIGNMENT_RECEIPT_MISSING")
         if saved.interaction_outcome in {InteractionOutcome.FAILED, InteractionOutcome.NEEDS_INPUT}:

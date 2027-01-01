@@ -8,16 +8,20 @@ from math import inf
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from work_management_ai.agents.assignment.reassignment import (
     ReassignmentPlan,
     ReassignmentScope,
+    TeamComparison,
     TransferComparison,
 )
 from work_management_ai.runtime.contracts import ContextReference
 
 
 def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> TransferComparison:
+    if scope.team_balance:
+        raise ValueError("TEAM_SCOPE_REQUIRES_COMBINED_COMPARISON")
     choices, reasons = simulate(data, scope)
 
     def rank(c: Candidate) -> tuple[int, float, float, int, str, str]:
@@ -72,7 +76,7 @@ class ReassignmentService:
 
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
-    ) -> TransferComparison | None:
+    ) -> TransferComparison | TeamComparison | None:
         if (
             project.organization_id != self.actor.organization_id
             or project.resource_type.upper() != "PROJECT"
@@ -89,5 +93,10 @@ class ReassignmentService:
                 project.resource_id,
                 project.version,
                 scope.week,
+                scope.team_balance.target_week if scope.team_balance else None,
             )
-            return compare_options(snapshot, scope) if snapshot else None
+            if snapshot is None:
+                return None
+            if scope.team_balance:
+                return compare_team(snapshot, scope)
+            return compare_options(snapshot, scope)

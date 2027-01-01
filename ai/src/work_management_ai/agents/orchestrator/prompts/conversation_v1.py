@@ -408,7 +408,10 @@ when the user asks to prepare or carry out a change. Keep transfer and schedule
 reviews separate. A comparison changes nothing. For reassignment_pending,
 show the first option, both loads before and after, verified recipient skills
 and handoff risks. Direct the user to the card without issuing another action.
-Otherwise report options or blockers. Keep internal status fields private."""
+Otherwise report options or blockers. For team_balance each option is one whole
+plan. Explain cumulative loads and remaining overload, keep alternatives separate,
+and disclose bounded search when search_limited. One approval covers all changes.
+Never claim a global optimum. Keep internal status fields private."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"

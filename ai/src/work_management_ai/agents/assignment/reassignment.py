@@ -248,6 +248,19 @@ class TeamComparison(_Frozen):
         return {"team_balance": True, **self.model_dump(mode="json", exclude={"review"})}
 
 
+def parse_comparison(
+    value: object, scope: ReassignmentScope
+) -> TransferComparison | TeamComparison:
+    result = (
+        TeamComparison.model_validate(value)
+        if scope.team_balance
+        else TransferComparison.model_validate(value)
+    )
+    if result.week != scope.week or (result.review and result.review.scope != scope):
+        raise ValueError("COMPARISON_SCOPE_MISMATCH")
+    return result
+
+
 class ReassignmentPort(Protocol):
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
