@@ -1,5 +1,6 @@
 """Check the candidate Assignment read without invoking a proposal or write."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -40,7 +41,7 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
         id=uuid4(),
         organization_id=actor.organization_id,
         project_id=project,
-        week_number=1,
+        week_number=7,
         start_date=date(2026, 1, 5),
         end_date=date(2026, 1, 11),
         objective="Review",
@@ -55,8 +56,9 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
     people = tuple(MemberSummary(uuid4(), "A", MembershipRole.EMPLOYEE, True) for _ in range(101))
     first = MemberPage(people[:100], 1, 100, 10001 if case == "limit" else 101)
     last = MemberPage(() if case == "members" else people[100:], 2, 100, 101)
-    members.list_members.side_effect = [first, last] * 3
+    members.list_members.side_effect = [first, last] * 4
     rows = [WeeklyWorkload(m.membership_id, week.id, 40, 0, 40, None) for m in people]
+    rows[-1] = WeeklyWorkload(rows[-1].membership_id, week.id, 40, 40, 0, None)
     if case == "duplicate":
         rows.append(rows[0])
     if case == "missing":
@@ -78,6 +80,9 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
     )
     if case == "full":
         assert result.status == "SUCCEEDED"
+        assert result.typed_output["weeks"] == {
+            str(week.id): {"week_number": 7, "active_members_with_spare_hours": 100}
+        }
         workloads = result.typed_output["workloads"]
         assert isinstance(workloads, list) and len(workloads) == 101
         capacity.list_weekly_workload.assert_awaited_once_with(
@@ -86,6 +91,11 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
         (ref,) = result.evidence
         assert ref.resource_id == project and ref.fingerprint
         assert await app.verify_workload_reference(manager, ref, AsyncMock())
+        planning.list_project_weeks.return_value = PlanningPage(
+            (replace(week, week_number=8),), 1, 100, 1
+        )
+        assert not await app.verify_workload_reference(manager, ref, AsyncMock())
+        planning.list_project_weeks.return_value = PlanningPage((week,), 1, 100, 1)
         rows[0] = WeeklyWorkload(rows[0].membership_id, week.id, 40, 2, 38, None)
         capacity.list_weekly_workload.return_value = rows
         assert not await app.verify_workload_reference(manager, ref, AsyncMock())

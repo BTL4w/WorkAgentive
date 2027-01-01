@@ -388,11 +388,38 @@ def _skill_observation(output: LoadedSkill) -> dict[str, JsonValue]:
     }
 
 
+def _workload_table(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Share column names across rows only in the model's copy of the snapshot."""
+    snapshot = data.get("deterministic_result")
+    if not isinstance(snapshot, dict):
+        return data
+    workloads = snapshot.get("workloads")
+    if not isinstance(workloads, list) or len(workloads) < 2 or not isinstance(workloads[0], dict):
+        return data
+    columns = tuple(workloads[0])
+    rows: list[JsonValue] = []
+    for row in workloads:
+        if not isinstance(row, dict) or row.keys() != workloads[0].keys():
+            return data
+        rows.append([row[key] for key in columns])
+    return {
+        **data,
+        "deterministic_result": {**snapshot, "workloads": {"columns": [*columns], "rows": rows}},
+    }
+
+
 def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
     if tool_reference == "load_skill@1":
         return _skill_observation(LoadedSkill.model_validate(output))
     if tool_reference == "delegate_agent@2" and isinstance(output, dict):
         typed_output = output.get("typed_output")
+        if (
+            output.get("agent_id") == "assignment"
+            and output.get("resolved_action") == "assignment.analyze_workload"
+            and isinstance(typed_output, dict)
+        ):
+            typed_output = _workload_table(typed_output)
+            output = {**output, "typed_output": typed_output}
         if isinstance(typed_output, dict) and "planning_review" in typed_output:
             evidence = output.get("evidence")
             output = {

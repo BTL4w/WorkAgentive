@@ -205,6 +205,7 @@ class AdaptivePlanningHarness:
                         and isinstance(app, ExplorationPort)
                         and round_limit >= 2
                     )
+                    repairing_week_target = False
                     while True:
                         try:
                             intent = await self._choose_intent(
@@ -216,6 +217,31 @@ class AdaptivePlanningHarness:
                                 exploration_available,
                                 repair=attempts > 1,
                             )
+                            move = (
+                                intent.explore_week_moves
+                                if isinstance(intent, ExplorationIntent)
+                                and intent.explore_week_moves
+                                else intent.simulate_week_moves
+                                if isinstance(intent, SimulationIntent)
+                                else None
+                            )
+                            if repairing_week_target and move is None:
+                                raise ModelInvalidOutputError("Expected a week move")
+                            verified_project: ContextReference | None = None
+                            if move is not None:
+                                matches = [
+                                    r
+                                    for r in handoff.context_references
+                                    if r.reference_id == move.project_ref
+                                    and r.resource_type.upper() == "PROJECT"
+                                    and r.version == move.baseline_version
+                                ]
+                                if len(matches) != 1:
+                                    if not exploration_available:
+                                        raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
+                                    repairing_week_target = True
+                                    raise ModelInvalidOutputError("Unverified week move target")
+                                verified_project = matches[0]
                             break
                         except ModelInvalidOutputError:
                             if not exploration_available:
@@ -241,20 +267,13 @@ class AdaptivePlanningHarness:
                         and intent.explore_week_moves is not None
                     ):
                         scope = intent.explore_week_moves
-                        matches = [
-                            r
-                            for r in handoff.context_references
-                            if r.reference_id == scope.project_ref
-                            and r.resource_type.upper() == "PROJECT"
-                            and r.version == scope.baseline_version
-                        ]
                         if (
                             not exploration_available
                             or not isinstance(app, ExplorationPort)
-                            or len(matches) != 1
+                            or verified_project is None
                         ):
                             raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
-                        ref = matches[0]
+                        ref = verified_project
                         query = ExplorationInput(scope=scope, options=())
                         baseline: ExplorationResult | None = None
                         trials: list[Trial] = []
@@ -427,14 +446,7 @@ class AdaptivePlanningHarness:
                         and intent.simulate_week_moves is not None
                     ):
                         request = intent.simulate_week_moves
-                        refs = [
-                            r
-                            for r in handoff.context_references
-                            if r.reference_id == request.project_ref
-                            and r.resource_type.upper() == "PROJECT"
-                            and r.version == request.baseline_version
-                        ]
-                        if simulation is None or len(refs) != 1:
+                        if simulation is None or verified_project is None:
                             raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
                         await self._authorize(
                             handoff,
@@ -444,7 +456,7 @@ class AdaptivePlanningHarness:
                         )
                         async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
                             calls += 1
-                            comparison = await simulation.simulate(refs[0], request)
+                            comparison = await simulation.simulate(verified_project, request)
                         if comparison is None:
                             return self._needs_input(
                                 "Bạn xác nhận tên việc đã giao, dự án và tuần đích nhé?"
@@ -473,7 +485,7 @@ class AdaptivePlanningHarness:
                                 "simulation": comparison.model_dump(mode="json"),
                                 "request": request.model_dump(mode="json"),
                             },
-                            evidence=(refs[0],),
+                            evidence=(verified_project,),
                             resolved_action="planning.explain",
                             model_attempts_used=attempts,
                             iterations_used=iterations,
@@ -802,7 +814,8 @@ class AdaptivePlanningHarness:
         intake = "adaptive_goal_intake_repair" if repair else "adaptive_goal_intake"
         if repair:
             project_hint += (
-                " The previous decision failed schema validation. Reconsider the original "
+                " The previous decision failed validation. For a week move copy project_ref "
+                "from project_reference_id with its baseline_version. Reconsider the original "
                 "request. Return one valid decision with operation present. For a simulation "
                 "set operation=null, assess=false and omit unrelated optional fields."
             )

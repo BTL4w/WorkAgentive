@@ -1486,3 +1486,33 @@ async def test_work_set_reference_is_derived_from_the_settled_invocation(eligibl
         )
         assert "evidence_set_summary" not in raw
         assert "agent_version" not in result and "evidence_set_ref" not in raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_workload_table_preserves_rows_and_canonical_snapshot(mixed: bool) -> None:
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="delegate")
+    f.checkpoint = f.checkpoint.model_copy(update={"tool_versions": (pin,)})
+    _, ref = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    rows = [
+        {"membership_id": "A", "workload_ratio": None},
+        {"workload_ratio": "1.2", "membership_id": "B"},
+    ]
+    if mixed:
+        rows[1]["extra"] = "preserve"
+    output = {
+        "agent_id": "assignment",
+        "resolved_action": "assignment.analyze_workload",
+        "typed_output": {"deterministic_result": {"workloads": rows}},
+    }
+    f.payloads.values[ref.payload_id] = {"kind": "TOOL_RESULT", "output": output}
+    original = json.dumps(output)
+    history = await f.project()
+    assert history.status == "READY"
+    assert json.dumps(output) == original
+    expected = {"columns": ["membership_id", "workload_ratio"], "rows": [["A", None], ["B", "1.2"]]}
+    assert history.items[-1].content == {
+        **output,
+        "typed_output": {"deterministic_result": {"workloads": rows if mixed else expected}},
+    }

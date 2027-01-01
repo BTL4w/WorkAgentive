@@ -205,10 +205,16 @@ class WorkloadSnapshot(_StrictFrozenModel):
     workload_ratio: Decimal | None = Field(default=None, ge=0)
 
 
+class WeekCapacitySummary(_StrictFrozenModel):
+    week_number: int = Field(ge=1)
+    active_members_with_spare_hours: int = Field(ge=0)
+
+
 class ProjectWorkloadSnapshot(_StrictFrozenModel):
     organization_id: UUID
     project_id: UUID
     workloads: tuple[WorkloadSnapshot, ...]
+    weeks: dict[UUID, WeekCapacitySummary] = Field(default_factory=dict[UUID, WeekCapacitySummary])
     observed_at: datetime
 
 
@@ -299,6 +305,7 @@ __all__ = [
     "ScoreBreakdown",
     "SelectedMemberSnapshot",
     "TeamRecommendationSnapshot",
+    "WeekCapacitySummary",
     "WorkloadExplanation",
     "WorkloadSnapshot",
 ]

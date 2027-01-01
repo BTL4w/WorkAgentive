@@ -1148,9 +1148,10 @@ def test_exploration_excludes_other_intents(field: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_target", [False, True])
 @pytest.mark.parametrize("budget,valid_repair", [(3, True), (3, False), (2, True)])
 async def test_exploration_repairs_invalid_intake_within_budget(
-    budget: int, valid_repair: bool
+    budget: int, valid_repair: bool, invalid_target: bool
 ) -> None:
     actor = _actor()
     project = _planning_ref(actor, "project", 3)
@@ -1169,6 +1170,15 @@ async def test_exploration_repairs_invalid_intake_within_budget(
         },
     }
     conflict = {**intent, "assess": True}
+    if invalid_target:
+        conflict = {
+            "operation": None,
+            "explore_week_moves": {
+                "project_ref": str(project.reference_id),
+                "baseline_version": 4,
+                "source_week": 1,
+            },
+        }
     gateway = _PlanningResearchModel(
         {
             "planning_agent.en.adaptive_goal_intake": conflict,

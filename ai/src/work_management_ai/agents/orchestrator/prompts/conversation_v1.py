@@ -239,6 +239,7 @@ def build_conversation_prompt(
     repair_hint: str | None = None,
     has_dependencies: bool = False,
     week_move_without_review: bool = False,
+    has_workload: bool = False,
     has_compacted_observations: bool = False,
     has_omitted_prior_turns: bool = False,
     prompt_version: str = PROMPT_VERSION,
@@ -384,6 +385,17 @@ work to a cause documented for that task.
 Cross-check headline, tables and conclusions against counts, branches, direct
 edges and completed pages. Express facts, assumptions, inferences and proposals
 in business language without internal field names, codes or IDs."""
+    if tools_available and specialist_agents:
+        rules += """
+
+When a method is blocked, reassess the original goal. If the user delegated
+the choice of method, use a relevant available read to evaluate a materially
+different option before asking them to choose. Keep all constraints. Stop
+when evidence suffices or no useful check remains. Do not broaden a specific
+simulation, repeat a completed check, or infer permission for another write.
+Distinguish a request to act on behalf of the user from explicit selection of
+the user as the new assignee. When ambiguous, keep the recipient unspecified.
+Do not look up the requester as a candidate or ask them to take a task."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"
@@ -414,10 +426,33 @@ The latest week-move simulation produced no approval card and changed no schedul
 Do not offer a card for a blocked move or ask the user to accept a violation.
 Choosing a task cannot waive a deadline or dependency. Explain what must change
 before a new simulation. Every blocking condition must be resolved together.
-Offer only to recheck eligibility. Never promise a future card, including in
+For that move, offer only to recheck eligibility. Never promise a future card, including in
 the closing question. Staffing analysis cannot produce a week-move card.
 A simulated finish after a deadline does not establish
 that the deadline has already passed today."""
+        if tools_available and any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents):
+            system += """
+
+If asked to choose how to relieve overload, the goal is still open after a
+blocked schedule change. Before answering, check same-week workload if unknown
+and in scope. Delegate a read-only capacity analysis with the verified PROJECT
+reference_id. No task or recipient is needed for that read. Do not ask whether
+to investigate a viable alternative. Skip this for a specific simulation,
+excluded staffing changes or insufficient budget."""
+    if has_workload:
+        system += """
+
+For workload evidence on the same project, use the verified week number and
+count of active members with spare hours. This is an organization pool.
+Keep membership IDs private. Zero effective hours alone do not explain why.
+Project membership, skills and task fit require separate evidence. When asked to
+choose, recommend a candidate to evaluate against the overload and constraints.
+A staffing option is hypothetical. Staying in the same week does not prove
+deadline or dependency feasibility. Distinguish individual from team totals.
+Only offer checks supported by available tools.
+Do not hand the choice back. Acting on someone's behalf does not designate
+them as assignee. Unless explicitly named as recipient, do not ask which
+task they want to receive. Never promise a transfer or deadline waiver."""
     if has_compacted_observations:
         system += (
             "\n\nCOMPACTED_TOOL_OBSERVATIONS contains earlier reads from this run. "

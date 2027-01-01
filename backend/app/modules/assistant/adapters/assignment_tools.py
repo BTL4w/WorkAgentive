@@ -1,5 +1,6 @@
 """Application-service-only dispatch for Phase 3 Assignment Tools."""
 
+from collections import Counter
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -54,6 +55,7 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRecommendationSnapshot,
     TeamRequirementsPendingSnapshot,
     VerifiedAssignmentCommand,
+    WeekCapacitySummary,
     WorkloadSnapshot,
 )
 from work_management_ai.agents.orchestrator.contracts import (
@@ -428,7 +430,14 @@ class AssignmentApplicationService:
                     raise IncompleteWorkload
         if (await self._actor(actor)).role != current.role:
             raise MemberForbiddenError
+        spare = Counter(row.project_week_id for row in workloads if row.residual_capacity_hours > 0)
         return ProjectWorkloadSnapshot(
+            weeks={
+                week.id: WeekCapacitySummary(
+                    week_number=week.week_number, active_members_with_spare_hours=spare[week.id]
+                )
+                for week in by_id.values()
+            },
             organization_id=current.organization_id,
             project_id=value.project_id,
             workloads=tuple(workloads),

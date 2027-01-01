@@ -4487,3 +4487,35 @@ async def test_week_move_without_review_informs_next_answer(
     before, after = gateway.step_requests
     assert "produced no approval card" not in str(before.items[0].content)
     assert ("produced no approval card" in str(after.items[0].content)) is warn
+    assert ("check same-week workload" in str(after.items[0].content)) is warn
+
+
+@pytest.mark.parametrize("tools_available", [False, True])
+@pytest.mark.parametrize("assignment_available", [False, True])
+def test_alternative_reads_respect_current_catalog(
+    tools_available: bool, assignment_available: bool
+) -> None:
+    specialists = (
+        ((AgentId.ASSIGNMENT, "Analyze capacity."),)
+        if assignment_available
+        else ((AgentId.PLANNING, "Simulate moves."),)
+    )
+    prompt = build_conversation_prompt(
+        skills=(),
+        specialist_agents=specialists,
+        tools_available=tools_available,
+        week_move_without_review=True,
+    )
+    content = str(prompt.content)
+    assert ("reassess the original goal" in content) is tools_available
+    assert ("check same-week workload" in content) is (tools_available and assignment_available)
+    assert "produced no approval card" in content
+
+
+@pytest.mark.parametrize("week_move", [True, False])
+def test_workload_scope_survives_final_step_without_tools(week_move: bool) -> None:
+    prompt = build_conversation_prompt(
+        skills=(), tools_available=False, week_move_without_review=week_move, has_workload=True
+    )
+    assert "organization pool" in str(prompt.content)
+    assert "check same-week workload" not in str(prompt.content)

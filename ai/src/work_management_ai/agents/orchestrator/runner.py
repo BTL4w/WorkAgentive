@@ -1159,6 +1159,9 @@ class _GraphHandlers:
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
+            has_workload=any(
+                ref.resource_type == "WORKLOAD" for ref in self._run.observed_evidence
+            ),
             has_dependencies=any(
                 ref.resource_type == "DEPENDENCY" for ref in self._run.investigation_refs
             ),
