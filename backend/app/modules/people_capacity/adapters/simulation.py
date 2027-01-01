@@ -36,7 +36,7 @@ class SimulationRepository:
     sessions: async_sessionmaker[AsyncSession]
 
     @asynccontextmanager
-    async def _authorized(
+    async def authorized_read(
         self, actor: AuthenticatedActor, ref: ContextReference, version: int
     ) -> AsyncGenerator[AsyncSession | None]:
         org = actor.organization_id
@@ -77,7 +77,7 @@ class SimulationRepository:
         self, actor: AuthenticatedActor, ref: ContextReference, scope: ExplorationScope
     ) -> tuple[WorkloadSnapshot, dict[UUID, str]] | None:
         org, project = actor.organization_id, ref.resource_id
-        async with self._authorized(actor, ref, scope.baseline_version) as db:
+        async with self.authorized_read(actor, ref, scope.baseline_version) as db:
             if db is None:
                 return None
             week = ProjectWeekModel
@@ -136,7 +136,7 @@ class SimulationRepository:
                 if t.assignee_membership_id is not None
             ]
             slots = {(t.member, w.id) for t in selected for w in weeks}
-            snapshot = await self._snapshot(
+            snapshot = await self.load_snapshot(
                 db, org, project, scope.baseline_version, selected, slots, {w.id: w for w in weeks}
             )
             return (snapshot, {t.id: t.title for t in rows}) if snapshot else None
@@ -145,7 +145,7 @@ class SimulationRepository:
         self, actor: AuthenticatedActor, ref: ContextReference, request: SimulationInput
     ) -> tuple[WorkloadSnapshot, tuple[WeekMove, ...]] | None:
         org, project = actor.organization_id, ref.resource_id
-        async with self._authorized(actor, ref, request.baseline_version) as db:
+        async with self.authorized_read(actor, ref, request.baseline_version) as db:
             if db is None:
                 return None
             return await self.load_in_scope(db, org, project, request)
@@ -228,12 +228,12 @@ class SimulationRepository:
             )
             moves.append(WeekMove(t.id, dest.id))
             slots.update(((mid, src.id), (mid, dest.id)))
-        snapshot = await self._snapshot(
+        snapshot = await self.load_snapshot(
             db, org, project, request.baseline_version, selected, slots, by_id
         )
         return (snapshot, tuple(moves)) if snapshot else None
 
-    async def _snapshot(
+    async def load_snapshot(
         self,
         db: AsyncSession,
         org: UUID,
