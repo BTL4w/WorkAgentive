@@ -11,7 +11,13 @@ const cases = {
 };
 
 function verify(name, last, review, rendered) {
-  assert(last.content_blocks.some(b => b.kind === 'text' && b.text?.trim()));
+  const answer = last.content_blocks.filter(b => b.kind === 'text').map(b => b.text).join('\n');
+  assert(answer.trim());
+  // Assert the deterministic Vietnamese publication fields separately from the panel.
+  function verifyDeadline(due) {
+    assert(answer.includes(due.split('-').reverse().join('/')));
+    assert(answer.includes('kiểm tra lịch từng ngày'));
+  }
   assert(!last.week_move && !last.reassignment);
   if (name !== 'select') assert(!review);
   assert(rendered, 'Missing workload panel');
@@ -44,6 +50,9 @@ function verify(name, last, review, rendered) {
       assert.equal(split.due, '2027-01-29');
       assert.equal(split.loads.length, 2);
       assert(split.loads.every(l => l.after === l.capacity));
+      for (const row of split.loads) {
+        assert(answer.includes(`${row.member} (tuần ${split.week}, ${row.after}/${row.capacity} h)`));
+      }
       break;
     }
     case 'deadline':
@@ -62,6 +71,14 @@ function verify(name, last, review, rendered) {
       assert.equal(plan.splits[0].task, 'Gộp tuyến trùng');
       assert.deepEqual(plan.splits[0].parts.map(p => p.hours), [4, 4]);
       assert(plan.loads.every(l => l.after <= l.capacity));
+      const transfers = plan.changes.filter(c => c.source_week === c.target_week);
+      assert.equal(transfers.reduce((total, c) => total + c.hours, 0), 23);
+      assert(answer.includes('23 h — '));
+      for (const change of transfers) assert(answer.includes(`${change.task} (${change.hours} h)`));
+      for (const change of plan.changes.filter(c => c.source_week !== c.target_week)) {
+        assert.equal(change.target_end, '2027-01-31');
+        if (change.due && change.due < change.target_end) verifyDeadline(change.due);
+      }
       break;
     }
     case 'move': {
@@ -75,6 +92,7 @@ function verify(name, last, review, rendered) {
       const clear = check.due === '2027-01-31';
       assert.equal(check.deadline, clear ? 'CLEAR' : 'WITHIN_WEEK');
       assert.equal(trial.review_week, clear ? 5 : null);
+      if (!clear) verifyDeadline(check.due);
       break;
     }
   }

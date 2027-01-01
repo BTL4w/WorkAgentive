@@ -422,3 +422,27 @@ trong phản hồi API, dùng mã hội thoại trong thông báo lỗi để ki
 trạng thái lượt, chuyên viên đã chạy và thẻ đã tạo bằng `metrics.sql`.
 Nếu API đủ dữ liệu, kiểm tra bảng trong trình duyệt. Với `combined`,
 script mở chi tiết dời tuần và kiểm tra cảnh báo lịch ngày.
+
+## T57.10.6 · Đối chiếu phần chữ và số lần gọi model
+
+Chạy lại quy trình T57.9 trên bản sao riêng. Với ca chia ba miền,
+`live.cjs` đối chiếu tên, tuần và số giờ của cả hai người hết dự phòng
+trong khối văn bản đã lưu. Với ca kết hợp và dời tuần, kiểm tra thêm
+cảnh báo lịch từng ngày cùng hạn 27/01 trong phần chữ. Chạy đối chứng
+hạn 31/01 cho ca dời tuần. Đọc cả phần giải thích tự do để phát hiện
+mâu thuẫn với các số liệu đã kiểm tra.
+
+Trong `metrics.sql`, cột `input_by_request` ghi token vào theo thời điểm
+bắt đầu từng lần gọi. Đối chiếu với log worker khi xác định vai trò từng
+lần gọi. Không cộng lượt đặt tiêu đề ngoài orchestration. Kiểm tra
+`model_requests = settled_requests` và không có phần tử trống trước khi
+so sánh. Xem [kết quả T57.10.6](regression-2027-01-02-t57-10-6.md).
+
+Từ thư mục `ai`, chạy lại các ca quyết định bằng dữ liệu cố định.
+
+```sh
+uv run --locked pytest -q src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py tests/runtime/test_tool_loop_history.py -k 'workload or balance_history or planning_summary'
+```
+
+Từ thư mục `backend`, chạy thêm `uv run --locked pytest -q tests/test_assistant_assignment_tools.py tests/test_combined_balance.py`.
+Kiểm tra cả yêu cầu gán trực tiếp và yêu cầu chuẩn bị thẻ từ bảng trước.

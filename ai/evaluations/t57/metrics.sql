@@ -4,6 +4,8 @@ SELECT t.id AS turn_id, r.status, r.stop_reason,
        round(extract(epoch FROM r.completed_at - r.created_at), 2) AS seconds,
        count(u.operation_id) AS model_requests,
        count(u.settled) AS settled_requests,
+       array_agg((u.settled->>'input_tokens')::bigint ORDER BY u.started_at, u.operation_id)
+           FILTER (WHERE u.operation_id IS NOT NULL) AS input_by_request,
        sum((u.settled->>'input_tokens')::bigint) AS input_tokens,
        sum((u.settled->>'output_tokens')::bigint) AS output_tokens
 FROM assistant_turns t
