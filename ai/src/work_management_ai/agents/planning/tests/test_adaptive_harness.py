@@ -10,7 +10,10 @@ from pydantic import BaseModel
 
 from work_management_ai.agents.planning import contracts
 from work_management_ai.agents.planning.contracts import PlanningAgentOutput, PlanningOperation
-from work_management_ai.agents.planning.exploration import exploration_summary
+from work_management_ai.agents.planning.exploration import (
+    exploration_summary,
+    remaining_moves_miss_deadline,
+)
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
 from work_management_ai.agents.retrieve.contracts import GroundedSummary
 from work_management_ai.agents.retrieve.tests.fixtures import source
@@ -990,6 +993,12 @@ def test_mixed_deadlines_distinguish_unverified_finish_from_late_move(vi: bool) 
         for i, c in enumerate(checks, 1)
     ]
     assert not any(t.eligible for t in trials)
+    assert remaining_moves_miss_deadline(baseline, trials[1:])
+    assert not remaining_moves_miss_deadline(baseline, trials[:1])
+    for due in (None, date(2027, 1, 25)):
+        other = baseline.candidates[0].model_copy(update={"due": due})
+        changed = baseline.model_copy(update={"candidates": (other, baseline.candidates[1])})
+        assert not remaining_moves_miss_deadline(changed, trials[1:])
     summary = exploration_summary(baseline, trials, vi, limited=False)
     assert ("trễ hạn" if vi else "past deadline") in summary
     assert ("2027-01-27 nằm trong tuần" if vi else "2027-01-27 falls within") in summary

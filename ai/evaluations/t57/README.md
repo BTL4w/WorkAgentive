@@ -398,3 +398,17 @@ và kiểm tra phụ thuộc riêng. Với mô phỏng đích danh thiếu công
 phương án rồi tải lại ở chiều rộng 375 px. Kiểm tra 64 → 56 và 28 → 36 giờ.
 Khi một việc đạt điều kiện, **Soạn yêu cầu duyệt** điền tin nhắn để người
 dùng xem trước. Chỉ khi gửi thì hệ thống mới kiểm tra lại để lập thẻ.
+
+## T57.10.4 · Đo số vòng mô phỏng
+
+Chạy lại ca `move` với hạn 27/01 và cùng model trước và sau thay đổi.
+Nếu dữ liệu đầy đủ, tất cả lần kiểm tra cùng ngày bắt đầu tuần đích và
+chỉ còn một việc chưa bị loại theo ngày bắt đầu, Planning có thể dừng
+khi đã mô phỏng riêng việc đó. Mọi tổ hợp khác đều chứa ít nhất một
+việc có hạn trước tuần đích. Không đánh dấu các tổ hợp đó là đã thử.
+Khi có nhiều việc có thể dời hoặc chưa rõ ngày bắt đầu, vẫn xét vòng
+tiếp theo trong giới hạn hiện hành.
+
+Đối chiếu số lượt gọi và số token bằng `metrics.sql`. Khi nội dung
+`public_summary` trùng hoàn toàn với `summary`, lịch sử gửi cho model
+chỉ cần một bản. Bản ghi gốc và kết quả từng phương án vẫn được giữ.

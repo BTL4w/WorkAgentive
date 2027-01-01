@@ -34,7 +34,11 @@ from work_management_ai.agents.planning.contracts import (
     WeekReviewResearchIntent,
     planning_target_kind,
 )
-from work_management_ai.agents.planning.exploration import choice_messages, exploration_summary
+from work_management_ai.agents.planning.exploration import (
+    choice_messages,
+    exploration_summary,
+    remaining_moves_miss_deadline,
+)
 from work_management_ai.agents.planning.skills import EVALUATE_PLAN, load_adaptive_skill
 from work_management_ai.agents.retrieve.contracts import (
     GroundedSummary,
@@ -316,6 +320,8 @@ class AdaptivePlanningHarness:
                             trials.extend(observation.trials)
                             available = {c.index for c in baseline.candidates}
                             if not available or (len(available) == 1 and trials):
+                                break
+                            if remaining_moves_miss_deadline(baseline, trials):
                                 break
                             if attempts >= round_limit:
                                 limited = True

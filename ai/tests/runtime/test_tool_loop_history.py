@@ -1516,3 +1516,25 @@ async def test_workload_table_preserves_rows_and_canonical_snapshot(mixed: bool)
         **output,
         "typed_output": {"deterministic_result": {"workloads": rows if mixed else expected}},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("summary", ["impact", "imp"])
+async def test_planning_summary_deduplicated_only_when_complete(summary: str) -> None:
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="delegate")
+    f.checkpoint = f.checkpoint.model_copy(update={"tool_versions": (pin,)})
+    _, ref = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    data = {"public_summary": "impact", "exploration": {"trials": [1]}}
+    output = {
+        "agent_id": "planning",
+        "resolved_action": "planning.explain",
+        "summary": summary,
+        "typed_output": data,
+    }
+    f.payloads.values[ref.payload_id] = {"kind": "TOOL_RESULT", "output": output}
+    history = await f.project()
+    assert history.status == "READY"
+    expected = {"exploration": {"trials": [1]}} if summary == "impact" else data
+    assert history.items[-1].content == {**output, "typed_output": expected}
+    assert data["public_summary"] == "impact"

@@ -420,6 +420,17 @@ def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
         ):
             typed_output = _workload_table(typed_output)
             output = {**output, "typed_output": typed_output}
+        if (
+            output.get("agent_id") == "planning"
+            and output.get("resolved_action") == "planning.explain"
+            and isinstance(typed_output, dict)
+            and ("exploration" in typed_output or "simulation" in typed_output)
+            and isinstance(typed_output.get("public_summary"), str)
+            and output.get("summary") == typed_output["public_summary"]
+        ):
+            # Replay retains the complete receipt. Send identical prose only once.
+            typed_output = {k: v for k, v in typed_output.items() if k != "public_summary"}
+            output = {**output, "typed_output": typed_output}
         if isinstance(typed_output, dict) and "planning_review" in typed_output:
             evidence = output.get("evidence")
             output = {
