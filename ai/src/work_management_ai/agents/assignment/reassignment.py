@@ -1,4 +1,4 @@
-"""A read-only comparison can supply one immutable, human-reviewable transfer."""
+"""Read-only comparisons and immutable plans for human review."""
 
 from datetime import date
 from typing import Literal, Protocol
@@ -19,6 +19,7 @@ class TeamBalance(_Frozen):
     allow_transfers: bool = Field(default=True, strict=True)
     target_week: PositiveInt | None = Field(default=None, strict=True, le=2147483647)
     keep_started: bool = Field(default=False, strict=True)
+    require_both: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     min_changes: PositiveInt = Field(default=1, strict=True, le=5)
     max_changes: PositiveInt = Field(default=5, strict=True, le=5)
 
@@ -50,6 +51,10 @@ class ReassignmentScope(_Frozen):
             self.task_title
             or self.recipient
             or team.min_changes > team.max_changes
+            or (
+                team.require_both
+                and (not team.allow_transfers or not team.target_week or team.max_changes < 2)
+            )
             or (team.target_week is None and not team.allow_transfers)
             or (team.target_week is not None and team.target_week <= self.week)
         ):
@@ -210,6 +215,7 @@ class TeamPlan(_Frozen):
             not team
             or not self.scope.request_review
             or not team.min_changes <= len(self.edits) <= team.max_changes
+            or (team.require_both and len({e.move_week for e in self.edits}) != 2)
             or len(self.edits) != len(self.option.changes)
             or len({e.task_id for e in self.edits}) != len(self.edits)
         ):
@@ -232,6 +238,8 @@ class TeamComparison(_Frozen):
     options: tuple[TeamOption, ...] = Field(max_length=3)
     blockers: tuple[str, ...]
     search_limited: bool
+    eligible_transfer_pairs: int = Field(default=0, ge=0)
+    eligible_week_moves: int = Field(default=0, ge=0)
     review: TeamPlan | None = None
 
     @model_validator(mode="after")

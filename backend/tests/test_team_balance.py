@@ -105,3 +105,33 @@ def test_keep_started_is_a_hard_limit() -> None:
         data, ReassignmentScope(week=1, team_balance=TeamBalance(keep_started=True))
     )
     assert [c.task for c in result.options[0].changes] == ["Review"]
+
+
+def test_explicit_mixed_strategy_cannot_fall_back_to_two_transfers() -> None:
+    data = pair(move=True)
+    limits = TeamBalance(target_week=2, require_both=True)
+    scope = ReassignmentScope(week=1, team_balance=limits, request_review=True)
+    plan = compare_team(data, scope).review
+    assert plan and {e.move_week for e in plan.edits} == {True, False}
+    w = data.workload
+    dated = replace(w, tasks=(w.tasks[0], replace(w.tasks[1], due=w.tasks[0].due)))
+    declined = compare_team(replace(data, workload=dated), scope)
+    assert not declined.options and not declined.review
+    assert declined.eligible_transfer_pairs == 2 and declined.eligible_week_moves == 0
+    assert set(declined.blockers) == {"NO_ELIGIBLE_WEEK_MOVE", "NO_IMPROVING_COMBINATION_IN_SCOPE"}
+
+
+def test_bounded_search_reports_pruning_and_excludes_duplicate_tasks() -> None:
+    data = pair()
+    w = data.workload
+    tasks = tuple(replace(w.tasks[0], id=uuid4(), title=f"Import {i}", effort=2) for i in range(18))
+    data = replace(
+        data,
+        workload=replace(w, tasks=tasks),
+        requirements=tuple(replace(data.requirements[0], id=t.id) for t in tasks),
+    )
+    scope = ReassignmentScope(week=1, team_balance=TeamBalance(min_changes=5), request_review=True)
+    result = compare_team(data, scope)
+    assert result.search_limited and result.review and len(result.options) == 3
+    assert len({e.task_id for e in result.review.edits}) == 5
+    assert result == compare_team(data, scope)

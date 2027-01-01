@@ -42,7 +42,18 @@ pytestmark = [
     + [("left_team", True), ("lost_skill", True)]
     + [
         ("team_" + case, True)
-        for case in ("approve", "race", "stale", "lost_skill", "reject", "rollback")
+        for case in (
+            "approve",
+            "race",
+            "stale",
+            "lost_skill",
+            "reject",
+            "rollback",
+            "both_transfers",
+            "expired",
+            "revise",
+            "revoked",
+        )
     ],
 )
 async def test_chat_task_decision(
@@ -152,6 +163,12 @@ async def test_chat_task_decision(
                 VALUES (:second,:org,:p,:a,'Later',:m,3,'TO_DO',:m,:m)"""),
                     params,
                 )
+                if case == "both_transfers":
+                    await db.execute(
+                        text("""UPDATE tasks SET due_date='2030-01-13',
+                    required_skill_labels='["fixture-skill"]' WHERE id=:second"""),
+                        params,
+                    )
         service = SimulationService(SimulationRepository(create_session_factory(engine)))
         ref = ContextReference(
             reference_id=uuid4(),
@@ -169,7 +186,13 @@ async def test_chat_task_decision(
                 ReassignmentScope(
                     week=1,
                     request_review=True,
-                    team_balance=TeamBalance(target_week=2, min_changes=2) if team else None,
+                    team_balance=TeamBalance(
+                        target_week=None if case == "both_transfers" else 2,
+                        min_changes=2,
+                        max_changes=2,
+                    )
+                    if team
+                    else None,
                 ),
             )
             assert comparison and comparison.review
@@ -291,7 +314,7 @@ async def test_chat_task_decision(
                     params,
                 )
             ).one()
-            changed = case in ("approve", "race")
+            changed = case in ("approve", "race", "both_transfers")
             if transfer:
                 assert tuple(row) == (
                     src,
@@ -303,6 +326,21 @@ async def test_chat_task_decision(
                     text("SELECT count(*) FROM reassignment_receipts WHERE organization_id=:org"),
                     params,
                 )
+                if case == "both_transfers":
+                    assert receipts == 2
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT count(*) FROM tasks WHERE project_id=:p "
+                                "AND project_week_id=:a AND assignee_membership_id=:recipient "
+                                "AND version=2"
+                            ),
+                            params,
+                        )
+                        == 2
+                    )
+                    assert response.json()["applied_versions"] == [2, 2]
+                    return
                 assert receipts == int(case not in ("revoked", "expired", "rollback"))
                 if team:
                     assert (

@@ -158,6 +158,7 @@ def test_continuity_prefers_not_started_when_both_remove_overload() -> None:
 
 def test_team_plan_requires_distinct_tasks_and_valid_scope() -> None:
     from pydantic import ValidationError
+
     from work_management_ai.agents.assignment.reassignment import TeamBalance
 
     for limits in (

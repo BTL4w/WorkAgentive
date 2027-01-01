@@ -50,7 +50,8 @@ capabilities:
     when_to_use:
       - Checking which members have capacity in a Project's workload projection.
       - Understanding why a member is projected to be overloaded.
-      - Comparing same-week transfers and preparing a single reassignment for review.
+      - Comparing cumulative loads for transfers and later-week moves across up to five tasks.
+      - Preparing one requested plan for human review without changing tasks.
     when_not_to_use:
       - Listing the requester's own Tasks.
       - Applying an unapproved transfer.

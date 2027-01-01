@@ -68,11 +68,9 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
     reasons: set[str] = set()
     if limits.allow_transfers:
         candidates, blockers = simulate(data, scope)
-        reasons.update(blockers)
         for c in candidates:
             t, o = c.task, c.option
             if limits.keep_started and o.in_progress:
-                reasons.add("KEEP_STARTED")
                 continue
             choices[t.id].append(
                 _Action(
@@ -99,6 +97,9 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                     (c.recipient, t.week),
                 )
             )
+        if not choices:
+            reasons.update(blockers if not candidates else ("KEEP_STARTED",))
+    transfers = sum(len(group) for group in choices.values())
     if limits.target_week:
         dest = next((s for s in w.weeks if s.number == limits.target_week), None)
         if not dest or not dest.start or dest.start <= data.today:
@@ -107,11 +108,9 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         for t in w.tasks:
             req = reqs[t.id]
             if (limits.keep_started and req.in_progress) or titles[t.title] != 1:
-                reasons.add("STARTED_OR_AMBIGUOUS_TASK")
                 continue
             plan = review_plan(w, WeekMove(t.id, dest.week))
             if not plan:
-                reasons.add("WEEK_MOVE_INELIGIBLE")
                 continue
             choices[t.id].append(
                 _Action(
@@ -138,6 +137,10 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                     (t.member, dest.week),
                 )
             )
+
+    moves = sum(len(group) for group in choices.values()) - transfers
+    if limits.target_week and not moves:
+        reasons.add("NO_ELIGIBLE_WEEK_MOVE")
 
     # Weighted squared utilization penalizes concentrating work on smaller slots.
     # Compare deltas only. Other projects' hours remain in each baseline.
@@ -184,7 +187,8 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             s
             for level in levels[limits.min_changes :]
             for s in level
-            if s.overload < total or (s.overload == total and s.pressure < 0)
+            if (s.overload < total or (s.overload == total and s.pressure < 0))
+            and (not limits.require_both or len({a.edit.move_week for a in s.actions}) == 2)
         ),
         key=rank,
     )[:3]
@@ -225,5 +229,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         options=options,
         review=review,
         search_limited=limited,
-        blockers=() if options else tuple(sorted(reasons | {"NO_IMPROVING_PLAN_FOUND"})),
+        eligible_transfer_pairs=transfers,
+        eligible_week_moves=moves,
+        blockers=() if options else tuple(sorted(reasons | {"NO_IMPROVING_COMBINATION_IN_SCOPE"})),
     )
