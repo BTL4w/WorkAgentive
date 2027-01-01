@@ -131,3 +131,32 @@ def test_direct_edges_follow_joint_moves_and_preserve_unknown_order() -> None:
     )
     batch = simulate_week_moves(s, (move, WeekMove(b.id, dst.week))).checks[0]
     assert (batch.blocks, batch.blocked_by, batch.uncertain_links) == (0, 1, 2)
+
+
+@pytest.mark.parametrize("case", ["undated", "due", "dependency", "capacity", "unknown"])
+def test_review_only_offers_valid_week_only_moves(case: str) -> None:
+    from app.modules.people_capacity.application.week_move_policy import review_plan
+
+    s = snapshot()
+    src, dst = s.weeks
+    dst = replace(
+        dst,
+        start=date(2027, 1, 11),
+        end=date(2027, 1, 17),
+        capacity=32 if case == "capacity" else 40,
+        other_efforts=(None,) if case == "unknown" else (30,),
+    )
+    task = replace(s.tasks[0], title="Import", due=date(2027, 1, 10) if case == "due" else None)
+    link = RelatedTask(task.id, uuid4(), False, None, None, None)
+    s = replace(
+        s,
+        tasks=(task,),
+        weeks=(src, dst),
+        project_name="Launch",
+        links=(link,) if case == "dependency" else (),
+    )
+    plan = review_plan(s, WeekMove(task.id, dst.week))
+    if case == "undated":
+        assert plan and plan.task_id == task.id and plan.due is None and plan.target_id == dst.week
+    else:
+        assert plan is None

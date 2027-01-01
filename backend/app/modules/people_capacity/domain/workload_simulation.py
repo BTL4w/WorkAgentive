@@ -26,6 +26,7 @@ class SimulationTask:
     effort: int | None
     is_open: bool
     due: date | None = None
+    title: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +78,7 @@ class WorkloadSnapshot:
     tasks: tuple[SimulationTask, ...]
     weeks: tuple[WeekLoad, ...]
     links: tuple[RelatedTask, ...] = ()
+    project_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)

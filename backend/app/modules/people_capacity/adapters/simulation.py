@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
@@ -53,6 +54,7 @@ class SimulationRepository:
             authorized = await db.scalar(
                 select(MembershipModel.id).where(
                     MembershipModel.organization_id == org,
+                    active_actor_scope(actor, manager=True),
                     MembershipModel.user_id == actor.user_id,
                     MembershipModel.id == actor.membership_id,
                     MembershipModel.is_active.is_(True),
@@ -128,6 +130,7 @@ class SimulationRepository:
                     t.estimated_effort_hours,
                     True,
                     t.due_date,
+                    t.title,
                 )
                 for t in rows
                 if t.assignee_membership_id is not None
@@ -214,6 +217,7 @@ class SimulationRepository:
                         t.estimated_effort_hours,
                         True,
                         t.due_date,
+                        t.title,
                     )
                 )
                 moves.append(WeekMove(t.id, dest.id))
@@ -358,4 +362,10 @@ class SimulationRepository:
             tuple(sorted(selected, key=lambda t: t.id)),
             tuple(loads),
             tuple(links),
+            await db.scalar(
+                select(ProjectModel.name).where(
+                    ProjectModel.id == project, ProjectModel.organization_id == org
+                )
+            )
+            or "",
         )
