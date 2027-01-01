@@ -29,6 +29,11 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.simulation import (
+    SimulationInput,
+    SimulationResult,
+    WeeklyChange,
+)
 from work_management_ai.workflows.planning.adaptive_materialization import SharedPlanOutline
 
 from .test_harness import (
@@ -594,10 +599,14 @@ class _PlanningResearchModel(MockModelGateway):
         super().__init__(fixtures=fixtures)
         self.requests: list[tuple[str, bool, str]] = []
         self.policies: list[str | None] = []
+        self.simulation_offered = False
 
     async def generate_structured[T: BaseModel](
         self, request: StructuredModelRequest[T]
     ) -> StructuredModelResponse[T]:
+        self.simulation_offered = (
+            "simulate_week_moves" in request.output_schema.model_json_schema()["properties"]
+        )
         self.policies.append(request.model_policy)
         self.requests.append(
             (
@@ -809,3 +818,125 @@ async def test_adaptive_research_clarifies_when_sources_cannot_support_a_note(
     assert result.tool_calls_used == calls
     assert result.model_attempts_used == len(gateway.requests) == attempts
     assert not app.effects and not research.publications and not result.evidence
+
+
+class _SimulationApp(_AdaptiveApplication):
+    def __init__(self) -> None:
+        super().__init__(_queued_output(PlanningOperation.CREATE))
+        self.project_context_available = True
+        self.simulations: list[SimulationInput] = []
+        self.unavailable = False
+
+    def can_simulate(self) -> bool:
+        return True
+
+    async def simulate(
+        self, ref: ContextReference, request: SimulationInput
+    ) -> SimulationResult | None:
+        assert ref.reference_id == request.project_ref
+        self.simulations.append(request)
+        if self.unavailable:
+            return None
+        member = uuid4()
+        return SimulationResult(
+            observed_at=datetime.now(UTC),
+            baseline_fingerprint="a" * 64,
+            changes=tuple(
+                WeeklyChange(
+                    membership_id=member,
+                    week_id=uuid4(),
+                    week_number=i,
+                    move_indices=(0,),
+                    capacity=32,
+                    before=a,
+                    after=b,
+                    unknown_before=0,
+                    unknown_after=0,
+                    overload_before=max(0, a - 32),
+                    overload_after=max(0, b - 32),
+                )
+                for i, a, b in ((1, 36, 30), (2, 30, 36))
+            ),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "compare",
+        "local",
+        "skip",
+        "legacy",
+        "no_ref",
+        "foreign",
+        "stale",
+        "unavailable",
+        "denied",
+        "budget",
+    ],
+)
+async def test_planning_can_compare_without_drafting(case: str) -> None:
+    actor = _actor()
+    app = _SimulationApp()
+    app.unavailable = case == "unavailable"
+    app.denied = case == "denied"
+    app.source_text = "What happens to workload if Review moves to week 2?"
+    project = _planning_ref(actor, "project", 3)
+    version = {"legacy": "2.5.0", "local": "2.6.1"}.get(case, "2.6.0")
+    handoff = _adaptive_handoff(actor, () if case == "no_ref" else (project,), version=version)
+    if case == "budget":
+        handoff = handoff.model_copy(
+            update={"budget": handoff.budget.model_copy(update={"max_tool_calls": 0})}
+        )
+    fixture: dict[str, object] = {"operation": None}
+    if case not in ("skip", "legacy", "no_ref"):
+        fixture["simulate_week_moves"] = {
+            "project_ref": str(uuid4() if case == "foreign" else project.reference_id),
+            "baseline_version": 2 if case == "stale" else 3,
+            "moves": [{"task_title": "Review", "target_week": 2}],
+        }
+    gateway = _PlanningResearchModel({"planning_agent.en.adaptive_goal_intake": fixture})
+    research = _PlanningResearch(actor)
+    result = await _research_harness(actor, app, research, gateway).run(handoff)
+    assert not app.effects and not app.reads and not research.reads and not result.proposed_actions
+    assert gateway.simulation_offered == (case not in ("legacy", "no_ref", "denied", "budget"))
+    assert (
+        len(app.simulations)
+        == result.tool_calls_used
+        == int(case in ("compare", "local", "unavailable"))
+    )
+    if case in ("compare", "local"):
+        assert result.status == AgentRunStatus.COMPLETED
+        assert result.evidence == (project,)
+        assert isinstance(result, GoalDirectedAgentResult)
+        assert result.resolved_action == "planning.explain"
+        assert "36/32 → 30/32" in str(result.typed_output["public_summary"])
+        assert "4 → 4" in str(result.typed_output["public_summary"])
+        assert result.model_attempts_used == 1
+    elif case in ("foreign", "stale", "denied", "budget"):
+        assert result.status == AgentRunStatus.FAILED
+    else:
+        assert result.interaction_outcome == InteractionOutcome.NEEDS_INPUT
+
+
+@pytest.mark.parametrize("conflict", ["draft", "research", "extra", "week", "empty"])
+def test_simulation_contract_rejects_unsafe_or_incomplete_requests(conflict: str) -> None:
+    from pydantic import ValidationError
+
+    move = {"task_title": "Review", "target_week": True if conflict == "week" else 2}
+    with pytest.raises(ValidationError):
+        contracts.SimulationResearchIntent.model_validate(
+            {
+                "operation": "CREATE" if conflict == "draft" else None,
+                "simulate_week_moves": {
+                    "project_ref": uuid4(),
+                    "baseline_version": 1,
+                    "moves": [] if conflict == "empty" else [move],
+                    **({"membership_id": uuid4()} if conflict == "extra" else {}),
+                },
+                "retrieve_evidence": {"public_topic": "example"}
+                if conflict == "research"
+                else None,
+            }
+        )

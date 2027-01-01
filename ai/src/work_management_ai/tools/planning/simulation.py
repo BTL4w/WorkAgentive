@@ -1,0 +1,92 @@
+"""Scoped read contract for Adaptive Planning."""
+
+from typing import Annotated, Literal, Protocol, runtime_checkable
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StrictInt
+
+from work_management_ai.runtime.contracts import ContextReference
+
+SIMULATE = "planning.simulate_week_moves@1"
+
+
+class _Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SimulationMove(_Contract):
+    task_title: str = Field(min_length=1, max_length=200)
+    target_week: Annotated[StrictInt, Field(ge=1, le=2147483647)] | Literal["NEXT"]
+
+
+class SimulationInput(_Contract):
+    project_ref: UUID
+    baseline_version: StrictInt = Field(ge=1, le=2147483647)
+    moves: tuple[SimulationMove, ...] = Field(min_length=1, max_length=5)
+
+
+class WeeklyChange(_Contract):
+    membership_id: UUID
+    week_id: UUID
+    week_number: PositiveInt
+    move_indices: tuple[int, ...] = Field(min_length=1, max_length=5)
+    capacity: int | None = Field(ge=0)
+    before: int = Field(ge=0)
+    after: int = Field(ge=0)
+    unknown_before: int = Field(ge=0)
+    unknown_after: int = Field(ge=0)
+    overload_before: int | None = Field(ge=0)
+    overload_after: int | None = Field(ge=0)
+
+
+class SimulationResult(_Contract):
+    observed_at: AwareDatetime
+    baseline_fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+    changes: tuple[WeeklyChange, ...] = Field(min_length=2, max_length=10)
+
+    def summary(self, vi: bool) -> str:
+        lines = [
+            (
+                "Mô phỏng, chưa đổi lịch. Giờ đã biết / khả dụng, vượt tải (giờ)."
+                if vi
+                else "Simulation only. Known / available hours, overload (hours)."
+            )
+        ]
+        members = list(dict.fromkeys(c.membership_id for c in self.changes))
+        for c in self.changes:
+            who = members.index(c.membership_id) + 1
+            label = (
+                f"Người {who}, tuần {c.week_number}"
+                if vi
+                else f"Member {who}, week {c.week_number}"
+            )
+            capacity = c.capacity if c.capacity is not None else "?"
+            before = c.overload_before if c.overload_before is not None else "?"
+            after = c.overload_after if c.overload_after is not None else "?"
+            lines.append(
+                f"{label}: {c.before}/{capacity} → {c.after}/{capacity}, {before} → {after}"
+            )
+        if any(c.capacity is None or c.unknown_before or c.unknown_after for c in self.changes):
+            lines.append(
+                "Thiếu giờ khả dụng hoặc ước lượng công việc. Dấu ? nghĩa là chưa rõ."
+                if vi
+                else "Missing capacity or effort. ? means unknown."
+            )
+        else:
+            total_before = sum(c.overload_before or 0 for c in self.changes)
+            total_after = sum(c.overload_after or 0 for c in self.changes)
+            label = (
+                "Tổng số giờ vượt tải ở các tuần liên quan"
+                if vi
+                else "Total excess hours across affected weeks"
+            )
+            lines.append(f"{label} {total_before} → {total_after}")
+        return "\n".join(lines)
+
+
+@runtime_checkable
+class SimulationPort(Protocol):
+    def can_simulate(self) -> bool: ...
+    async def simulate(
+        self, ref: ContextReference, request: SimulationInput
+    ) -> SimulationResult | None: ...

@@ -33,7 +33,7 @@ VERSIONS = {
     WORK: "1.7.0",
     RISK: "1.2.0",
     AgentId.RETRIEVE: "1.3.0",
-    AgentId.PLANNING: "2.5.0",
+    AgentId.PLANNING: "2.6.0",
     AgentId.ASSIGNMENT: "1.1.0",
     AgentId.REPORTING: "1.1.0",
     AgentId.DAILY_UPDATE: "1.1.0",

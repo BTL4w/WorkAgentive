@@ -41,6 +41,8 @@ from app.modules.assistant.adapters.specialist_retrieval import PlanningSpeciali
 from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.simulation_service import SimulationService
 from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.run_service import PlanningRunService
 from work_management_ai.agents.assignment.harness import AssignmentAgentHarness
@@ -320,6 +322,7 @@ class CandidateSpecialists:
                 self.planning_references,
                 self.adaptive_planning_runs,
                 self.planning_project_context,
+                SimulationService(SimulationRepository(self.sessions)),
             )
 
         assignment_command = AssistantAssignmentExplicitCommandAdapter(

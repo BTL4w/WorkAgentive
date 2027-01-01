@@ -1,0 +1,26 @@
+schema_version: "1.0"
+name: planning.simulate_week_moves
+version: "1.0.0"
+owner: planning-agent
+tenant_scope: actor_membership
+roles: [ADMIN, MANAGER]
+risk_level: READ_ONLY
+input_contract: work_management_ai.tools.planning.simulation.SimulationInput
+output_contract: work_management_ai.tools.planning.simulation.SimulationResult
+timeout_seconds: 10
+max_attempts: 1
+retry_policy: NONE
+idempotency: NOT_APPLICABLE
+audit: SAFE_METADATA
+evidence_output: true
+freshness_output: true
+trace_metadata: [tool_id, duration_ms, result_status]
+description: >-
+  Compare weekly hours and overload before and after moving assigned open tasks
+  within one verified project. Set simulate_week_moves only for a requested
+  what-if comparison. Copy the project reference and baseline version, exact
+  task titles and destination project week numbers. NEXT means the week following
+  the task's scheduled week. Ask for clarification if ambiguous. Keep operation
+  null. This read never drafts, reschedules, reassigns, or predicts delivery.
+  Missing capacity or effort leaves overload unknown. Refresh stale references
+  and clarify missing or ambiguous targets before retrying.

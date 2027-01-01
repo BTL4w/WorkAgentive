@@ -26,6 +26,8 @@ from work_management_ai.agents.planning.contracts import (
     AdaptivePlanningResearchIntent,
     PlanningOperation,
     PlanningProjectRequest,
+    SimulationIntent,
+    SimulationResearchIntent,
     planning_target_kind,
 )
 from work_management_ai.agents.planning.skills import EVALUATE_PLAN, load_adaptive_skill
@@ -57,7 +59,11 @@ from work_management_ai.runtime.contracts import (
     RiskLevel,
     SourceTurnTextPort,
 )
-from work_management_ai.runtime.manifests import GoalDirectedAgentManifest, load_yaml_resource
+from work_management_ai.runtime.manifests import (
+    GoalDirectedAgentManifest,
+    ToolManifest,
+    load_yaml_resource,
+)
 from work_management_ai.runtime.policy_guard import AgentPolicyError, PolicyGuard
 from work_management_ai.runtime.run_budget import BudgetError, specialist_tool_budget
 from work_management_ai.runtime.specialist_retrieval import (
@@ -71,6 +77,7 @@ from work_management_ai.runtime.specialist_retrieval import (
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.simulation import SIMULATE, SimulationPort
 from work_management_ai.workflows.planning.adaptive_materialization import shareable_plan_outline
 from work_management_ai.workflows.planning.adaptive_patch import validate_chat_edit_scope
 
@@ -133,12 +140,75 @@ class AdaptivePlanningHarness:
                         isinstance(app, AdaptivePlanningProjectPort)
                         and app.can_read_project_context()
                     )
+                    simulation = (
+                        app
+                        if project_context_available
+                        and SIMULATE in self._manifest.allowed_tools
+                        and isinstance(app, SimulationPort)
+                        and app.can_simulate()
+                        and handoff.budget.max_input_tokens
+                        and handoff.budget.max_output_tokens
+                        and any(
+                            r.resource_type.upper() == "PROJECT" and r.version is not None
+                            for r in handoff.context_references
+                        )
+                        else None
+                    )
                     intent = await self._choose_intent(
                         handoff,
                         source,
                         research is not None,
                         project_context_available,
+                        simulation is not None,
                     )
+                    if (
+                        isinstance(intent, SimulationIntent)
+                        and intent.simulate_week_moves is not None
+                    ):
+                        request = intent.simulate_week_moves
+                        refs = [
+                            r
+                            for r in handoff.context_references
+                            if r.reference_id == request.project_ref
+                            and r.resource_type.upper() == "PROJECT"
+                            and r.version == request.baseline_version
+                        ]
+                        if simulation is None or len(refs) != 1:
+                            raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
+                        await self._authorize(
+                            handoff,
+                            "planning.explain",
+                            RiskLevel.READ_ONLY,
+                            requested_tool_ids=(SIMULATE,),
+                        )
+                        async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                            calls += 1
+                            comparison = await simulation.simulate(refs[0], request)
+                        if comparison is None:
+                            return self._needs_input(
+                                "Bạn xác nhận tên việc đã giao, dự án và tuần đích nhé?"
+                                if handoff.locale == "vi"
+                                else "Confirm the project, exact task title and target week.",
+                                attempts,
+                                calls=calls,
+                            )
+                        return GoalDirectedAgentResult(
+                            agent_id=AgentId.PLANNING,
+                            agent_version=self._manifest.agent.version,
+                            status=AgentRunStatus.COMPLETED,
+                            interaction_outcome=InteractionOutcome.RESULT_READY,
+                            typed_output={
+                                "public_summary": comparison.summary(handoff.locale == "vi"),
+                                "simulation": comparison.model_dump(mode="json"),
+                                "request": request.model_dump(mode="json"),
+                            },
+                            evidence=(refs[0],),
+                            resolved_action="planning.explain",
+                            model_attempts_used=attempts,
+                            iterations_used=iterations,
+                            tool_calls_used=calls,
+                            stop_reason="COMPLETED",
+                        )
                     goal = self._bind(
                         handoff,
                         intent,
@@ -375,6 +445,7 @@ class AdaptivePlanningHarness:
         source: str,
         research_available: bool,
         project_context_available: bool,
+        simulation_available: bool,
     ) -> AdaptivePlanningIntent:
         evaluate = EVALUATE_PLAN in self._manifest.allowed_skills
         assessment_hint = (
@@ -400,7 +471,7 @@ class AdaptivePlanningHarness:
                 "sources for use this turn, or indicate that permission or evidence is missing."
             )
         project_hint = ""
-        available_projects: list[dict[str, str]] = []
+        available_projects: list[dict[str, str | int | None]] = []
         if project_context_available:
             output_schema = (
                 AdaptivePlanningContextResearchIntent
@@ -421,6 +492,17 @@ class AdaptivePlanningHarness:
                 {"project_reference_id": str(ref.reference_id)}
                 for ref in handoff.context_references
                 if ref.resource_type.upper() == "PROJECT"
+            ]
+        if simulation_available:
+            output_schema = SimulationResearchIntent if research_available else SimulationIntent
+            tool = load_yaml_resource(
+                "work_management_ai.tools.planning", "simulate.yaml", ToolManifest
+            )
+            project_hint += " " + (tool.description or "")
+            available_projects = [
+                {"project_reference_id": str(ref.reference_id), "baseline_version": ref.version}
+                for ref in handoff.context_references
+                if ref.resource_type.upper() == "PROJECT" and ref.version is not None
             ]
         result = await self._model.generate_structured(
             StructuredModelRequest(

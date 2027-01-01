@@ -1319,7 +1319,7 @@ async def run_candidate_turn(
         registry, _ = build_agent_registry()
         register_candidate_specialists(registry, retrieval_enabled=False)
         planning_version = (
-            ("2.2.0" if skills else "2.0.0")
+            ("2.6.1" if skills else "2.0.0")
             if adaptive
             else next(
                 item.version for item in artifacts.specialist_pins if item.reference == "planning"
@@ -1513,7 +1513,7 @@ async def run_candidate_turn(
                         ),
                         {"org": organization_id},
                     )
-                assert started_version == "2.2.0"
+                assert started_version == "2.6.1"
             assert await planning_worker.run_once("planning-test", organization_id)
             assert await projection.project_once(organization_id=organization_id)
             wake_worker = AssistantJobService(

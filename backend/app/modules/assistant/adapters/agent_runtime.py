@@ -141,6 +141,7 @@ _TOOL_RESOURCES = (
     ("work_management_ai.tools.specialist_retrieval", "tool.yaml"),
     ("work_management_ai.tools.work.read_resource", "tool.yaml"),
     ("work_management_ai.tools.planning.manage_run", "tool.yaml"),
+    ("work_management_ai.tools.planning", "simulate.yaml"),
     ("work_management_ai.tools.assignment.manage_team", "tool.yaml"),
     ("work_management_ai.tools.assignment.read_workload", "tool.yaml"),
     ("work_management_ai.tools.assignment.assign_task", "tool.yaml"),

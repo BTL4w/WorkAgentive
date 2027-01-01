@@ -103,7 +103,7 @@ from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import WOR
 from work_management_ai.agents.planning.contracts import (
     ADAPTIVE_PLANNING_AGENT_VERSION,
     ADAPTIVE_PLANNING_MANIFESTS,
-    ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION,
+    LOCAL_SIMULATION_VERSION,
 )
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.agents.retrieve.versions import (
@@ -622,7 +622,7 @@ class DriverAdmission:
         planning_version = None
         if settings.adaptive_planning_enabled:
             planning_version = (
-                ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION
+                LOCAL_SIMULATION_VERSION
                 if settings.adaptive_planning_skills_enabled
                 else ADAPTIVE_PLANNING_AGENT_VERSION
             )

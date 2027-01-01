@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -329,6 +329,45 @@ def _leave_hours_in_range(model: LeaveEntryModel, start: date, end: date) -> int
     if remainder and overlap_start <= remainder_end:
         remainder_days = (min(overlap_end, remainder_end) - overlap_start).days + 1
     return hours_per_day * overlap_days + remainder_days
+
+
+def weekly_availability(
+    member: UUID,
+    week: ProjectWeekModel,
+    capacities: Sequence[CapacityEntryModel],
+    leaves: Sequence[LeaveEntryModel],
+) -> tuple[int | None, int | None, int]:
+    """Keep missing defaults distinct from an explicit zero-hour capacity."""
+    default = next(
+        (
+            c.hours
+            for c in capacities
+            if c.membership_id == member
+            and c.kind == CapacityKind.DEFAULT
+            and c.effective_from <= week.end_date
+            and c.effective_to >= week.start_date
+        ),
+        None,
+    )
+    override = next(
+        (
+            c.hours
+            for c in capacities
+            if c.membership_id == member
+            and c.kind == CapacityKind.OVERRIDE
+            and c.week_start == week.start_date
+        ),
+        None,
+    )
+    leave = min(
+        168,
+        sum(
+            _leave_hours_in_range(lv, week.start_date, week.end_date)
+            for lv in leaves
+            if lv.membership_id == member
+        ),
+    )
+    return default, override, leave
 
 
 def _leave_to_domain(model: LeaveEntryModel) -> LeaveEntry:
@@ -1860,44 +1899,8 @@ class SqlAlchemyPeopleCapacityRepository:
         inputs: list[WorkloadInput] = []
         for pw in project_weeks:
             for mid in target_ids:
-                default_entry = next(
-                    (
-                        c
-                        for c in capacity_models
-                        if c.membership_id == mid
-                        and c.kind == CapacityKind.DEFAULT
-                        and c.effective_from <= pw.end_date
-                        and c.effective_to >= pw.start_date
-                    ),
-                    None,
-                )
-                default_hours = default_entry.hours if default_entry is not None else 0
-
-                override_entry = next(
-                    (
-                        c
-                        for c in capacity_models
-                        if c.membership_id == mid
-                        and c.kind == CapacityKind.OVERRIDE
-                        and c.week_start == pw.start_date
-                    ),
-                    None,
-                )
-                override_hours = override_entry.hours if override_entry is not None else None
-
-                member_leaves = [
-                    leave
-                    for leave in leave_models
-                    if leave.membership_id == mid
-                    and leave.start_date <= pw.end_date
-                    and leave.end_date >= pw.start_date
-                ]
-                leave_hours = min(
-                    sum(
-                        _leave_hours_in_range(leave, pw.start_date, pw.end_date)
-                        for leave in member_leaves
-                    ),
-                    168,
+                default_hours, override_hours, leave_hours = weekly_availability(
+                    mid, pw, capacity_models, leave_models
                 )
 
                 member_tasks = [t for t in task_models if t.assignee_membership_id == mid]
@@ -1912,7 +1915,7 @@ class SqlAlchemyPeopleCapacityRepository:
                     WorkloadInput(
                         membership_id=mid,
                         project_week_id=pw.id,
-                        default_capacity_hours=default_hours,
+                        default_capacity_hours=default_hours if default_hours is not None else 0,
                         override_capacity_hours=override_hours,
                         leave_hours=leave_hours,
                         open_task_effort_hours=efforts,

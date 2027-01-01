@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from app.modules.assistant.application.ports import AssistantTransactionFactory
 from app.modules.assistant.domain.models import AssistantTurn, MessageRole
 from app.modules.identity.domain.auth import AuthenticatedActor
+from app.modules.people_capacity.application.simulation_service import SimulationService
 from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.draft_service import PlanningDraftService
 from app.modules.planning_runs.application.proposal_service import ProposalService
@@ -38,6 +39,7 @@ from work_management_ai.agents.planning.contracts import (
 from work_management_ai.runtime.contracts import AgentHandoffV2, ContextReference
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.simulation import SimulationInput, SimulationResult
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
     SharedPlanOutline,
@@ -198,6 +200,18 @@ class AssistantAdaptivePlanning:
     references: PlanningReferences
     adaptive_runs: PlanningRunService
     project_context: PlanningProjectContextReader | None = None
+
+    simulations: SimulationService | None = None
+
+    def can_simulate(self) -> bool:
+        return self.simulations is not None
+
+    async def simulate(
+        self, ref: ContextReference, request: SimulationInput
+    ) -> SimulationResult | None:
+        if self.simulations is None:
+            return None
+        return await self.simulations.compare(actor=self.actor, ref=ref, request=request)
 
     def can_read_project_context(self) -> bool:
         return self.project_context is not None

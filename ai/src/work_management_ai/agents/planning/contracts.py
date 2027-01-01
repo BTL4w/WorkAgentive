@@ -23,6 +23,7 @@ from work_management_ai.runtime.specialist_retrieval import (
 )
 from work_management_ai.schemas.adaptive_planning import PlanningDraftV2
 from work_management_ai.schemas.progressive_planning import DraftBinding
+from work_management_ai.tools.planning.simulation import SimulationInput
 from work_management_ai.workflows.planning.adaptive_materialization import (
     PlanningReviewV1,
     SharedPlanOutline,
@@ -138,7 +139,9 @@ class PlanningStepPlan(_StrictFrozenModel):
 ADAPTIVE_PLANNING_AGENT_VERSION = "2.0.0"
 LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.1.0"
 ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION = "2.2.0"
+LOCAL_SIMULATION_VERSION = "2.6.1"
 ADAPTIVE_PLANNING_MANIFESTS = {
+    LOCAL_SIMULATION_VERSION: "agent.adaptive-skills.v6-local.yaml",
     ADAPTIVE_PLANNING_AGENT_VERSION: "agent.adaptive.yaml",
     LEGACY_ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.yaml",
     ADAPTIVE_SKILLED_PLANNING_AGENT_VERSION: "agent.adaptive-skills.v2.yaml",
@@ -246,6 +249,26 @@ class AdaptivePlanningContextAssessmentIntent(
 class AdaptivePlanningContextResearchIntent(
     AdaptivePlanningContextIntent, AdaptivePlanningResearchIntent
 ):
+    pass
+
+
+class SimulationIntent(AdaptivePlanningContextAssessmentIntent):
+    simulate_week_moves: SimulationInput | None = None
+
+    @model_validator(mode="after")
+    def standalone_read(self) -> "SimulationIntent":
+        if self.simulate_week_moves is not None and (
+            self.operation is not None
+            or self.assess
+            or self.target_version is not None
+            or self.read_project_context is not None
+            or getattr(self, "retrieve_evidence", None) is not None
+        ):
+            raise ValueError("SIMULATION_MUST_BE_STANDALONE")
+        return self
+
+
+class SimulationResearchIntent(SimulationIntent, AdaptivePlanningResearchIntent):
     pass
 
 
