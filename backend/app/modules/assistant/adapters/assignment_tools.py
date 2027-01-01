@@ -395,20 +395,21 @@ class AssignmentApplicationService:
             by_id[week.id] = week
 
         workloads: list[WorkloadSnapshot] = []
+        active: dict[UUID, str] = {}
         if by_id:
             members = await self._members.list_members(
                 actor=current, query=None, role=None, is_active=True, page=1, page_size=100
             )
             if members.total * len(by_id) > 10_000:
                 raise IncompleteWorkload
-            active = {member.membership_id for member in members.items if member.is_active}
+            active = {m.membership_id: m.display_name for m in members.items if m.is_active}
             for page in range(2, (members.total + 99) // 100 + 1):
                 more = await self._members.list_members(
                     actor=current, query=None, role=None, is_active=True, page=page, page_size=100
                 )
                 if more.total != members.total or more.page != page:
                     raise IncompleteWorkload
-                active.update(member.membership_id for member in more.items if member.is_active)
+                active.update({m.membership_id: m.display_name for m in more.items if m.is_active})
             if not active or len(active) != members.total:
                 raise IncompleteWorkload
             # The capacity service resolves all active members for a manager in
@@ -426,7 +427,7 @@ class AssignmentApplicationService:
                         raise IncompleteWorkload
                     ids.add(item.membership_id)
                     workloads.append(WorkloadSnapshot.model_validate(item, from_attributes=True))
-                if any(ids != active for ids in seen.values()):
+                if any(ids != active.keys() for ids in seen.values()):
                     raise IncompleteWorkload
         if (await self._actor(actor)).role != current.role:
             raise MemberForbiddenError
@@ -441,6 +442,11 @@ class AssignmentApplicationService:
             organization_id=current.organization_id,
             project_id=value.project_id,
             workloads=tuple(workloads),
+            overloaded_member_names={
+                row.membership_id: active[row.membership_id]
+                for row in workloads
+                if row.allocated_effort_hours > row.effective_capacity_hours
+            },
             observed_at=datetime.now(UTC),
         )
 

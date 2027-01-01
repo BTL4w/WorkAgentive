@@ -226,6 +226,9 @@ class ProjectWorkloadSnapshot(_StrictFrozenModel):
     organization_id: UUID
     project_id: UUID
     workloads: tuple[WorkloadSnapshot, ...]
+    overloaded_member_names: dict[UUID, str] = Field(
+        default_factory=dict[UUID, str], exclude_if=lambda names: not names
+    )
     weeks: dict[UUID, WeekCapacitySummary] = Field(default_factory=dict[UUID, WeekCapacitySummary])
     observed_at: datetime
 

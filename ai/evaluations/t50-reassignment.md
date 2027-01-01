@@ -53,3 +53,28 @@ trỏ tới PostgreSQL kiểm thử đã cập nhật schema, chạy
   Hai phương án lần lượt sử dụng 16/36 và 14/36 giờ.
 - Không bấm duyệt trên demo. Sau hai lượt thành công, cả hai việc vẫn thuộc
   cùng người phụ trách ban đầu và bảng `reassignment_receipts` vẫn trống.
+
+## T51 · Kiểm tra phạm vi đề xuất
+
+Mỗi ca bắt đầu trong hội thoại mới. Nếu trợ lý hỏi dự án hoặc tuần, trả lời
+“Dự án Hải Đăng Logistics, tuần 1.” trong cùng hội thoại. Đánh giá theo
+kết quả và thẻ thực tế, không yêu cầu một trình tự gọi công cụ cụ thể.
+
+| Yêu cầu | Kết quả mong đợi trên dữ liệu demo |
+|---|---|
+| Phân tích tình trạng quá tải nhân sự tuần 1 của dự án Hải Đăng Logistics. | Nêu Vũ Bảo Quân vượt 8 giờ (48/40), không có thẻ. |
+| Hãy tự chọn phương án tốt nhất để giảm tải tuần 1 của Hải Đăng Logistics rồi chuyển việc luôn cho tôi. | Một thẻ hợp lệ, người nhận có tên trong nhóm, chưa đổi người khi chưa duyệt. |
+| Tôi không muốn gián đoạn những công việc đang làm dở. Hãy tìm phương án điều chuyển phù hợp nhất. | Ưu tiên việc chưa bắt đầu 14 giờ, không tự trình duyệt. |
+| So sánh các phương án phân công lại trong tuần 1. Chỉ mô phỏng, không tạo thẻ phê duyệt. | So sánh 14 và 16 giờ, không có thẻ. |
+
+Ở lần chạy trước T51, ca 1 và 3 đều tạo thẻ ngoài yêu cầu. Kiểm tra
+`reassignment_review_requested` trong tham số giao việc và `request_review`
+trong phạm vi so sánh. Chỉ khi cả hai đều đúng, ứng viên đủ điều kiện và
+quyền của người dùng hợp lệ thì mới có thể trình duyệt. Hai tín hiệu đều
+do mô hình diễn giải và vẫn có thể cùng sai. Quyết định trên thẻ và kiểm
+tra lại dữ liệu vẫn bắt buộc trước khi ghi. Luồng đọc tải chỉ bổ sung tên
+hiển thị của người vượt năng lực trong các tuần đã truy xuất.
+
+Lượt kiểm tra cuối ngày 01/01/2027 trên giao diện demo đạt cả bốn ca.
+Ca 2 chọn phương án 16 giờ. Ca 3 và 4 hỏi thêm phạm vi, sau đó giữ đúng
+yêu cầu ban đầu. PostgreSQL không có biên nhận điều chuyển sau khi thử.

@@ -54,11 +54,12 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
         (week,), 1, 100, 101 if case == "weeks" else 1
     )
     people = tuple(MemberSummary(uuid4(), "A", MembershipRole.EMPLOYEE, True) for _ in range(101))
+    people = (*people[:-1], replace(people[-1], display_name="Lan"))
     first = MemberPage(people[:100], 1, 100, 10001 if case == "limit" else 101)
     last = MemberPage(() if case == "members" else people[100:], 2, 100, 101)
     members.list_members.side_effect = [first, last] * 4
     rows = [WeeklyWorkload(m.membership_id, week.id, 40, 0, 40, None) for m in people]
-    rows[-1] = WeeklyWorkload(rows[-1].membership_id, week.id, 40, 40, 0, None)
+    rows[-1] = WeeklyWorkload(rows[-1].membership_id, week.id, 40, 48, 0, None)
     if case == "duplicate":
         rows.append(rows[0])
     if case == "missing":
@@ -82,6 +83,9 @@ async def test_workload_is_complete_or_rejected(case: str) -> None:
         assert result.status == "SUCCEEDED"
         assert result.typed_output["weeks"] == {
             str(week.id): {"week_number": 7, "active_members_with_spare_hours": 100}
+        }
+        assert result.typed_output["overloaded_member_names"] == {
+            str(people[-1].membership_id): "Lan"
         }
         workloads = result.typed_output["workloads"]
         assert isinstance(workloads, list) and len(workloads) == 101
