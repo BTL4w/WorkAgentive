@@ -819,7 +819,10 @@ async def test_cross_tenant_and_ambiguous_context_refs_are_blocked_with_zero_chi
 
 
 @pytest.mark.asyncio
-async def test_child_provider_calls_charge_parent_conserved_budget_allocation() -> None:
+@pytest.mark.parametrize("include_brief", [True, False])
+async def test_child_provider_calls_charge_parent_conserved_budget_allocation(
+    include_brief: bool,
+) -> None:
     scope = _scope()
     lease = _lease(scope)
     registry = _agent_registry()
@@ -845,7 +848,8 @@ async def test_child_provider_calls_charge_parent_conserved_budget_allocation() 
             return await super().generate_structured(request)
 
     gateway = BudgetedToolLoopGateway(
-        _Model(fixtures={"child-model-call": {"answer": "Verified answer"}})
+        _Model(fixtures={"child-model-call": {"answer": "Verified answer"}}),
+        include_delegation_brief=include_brief,
     )
 
     class _BudgetedChildRunner:
@@ -907,11 +911,14 @@ async def test_child_provider_calls_charge_parent_conserved_budget_allocation() 
     ):
         backend_result = await adapter.execute_backend(ctx, args)
     assert isinstance(backend_result.output, DelegateAgentOutput)
-    assert json.loads(seen[-1])["delegated_objective"] == {
-        "objective": "Answer project status",
-        "expected_result": "Grounded status",
-        "constraints": ["Include only incomplete tasks"],
-    }
+    if include_brief:
+        assert json.loads(seen[-1])["delegated_objective"] == {
+            "objective": "Answer project status",
+            "expected_result": "Grounded status",
+            "constraints": ["Include only incomplete tasks"],
+        }
+    else:
+        assert not seen
     for change, code in (
         ({"fingerprint": "0" * 64}, "DELEGATION_TARGET_PIN_MISMATCH"),
         ({"version": "9.0.0"}, "DELEGATION_TARGET_UNAVAILABLE"),

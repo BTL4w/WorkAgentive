@@ -382,7 +382,9 @@ class CandidateSpecialists:
                 else None,
             ),
             AgentId.ASSIGNMENT: AssignmentAgentHarness(
-                model_gateway=gateway,
+                # Intake already includes the brief. Re-appending it to Planning's
+                # task-only request would turn a split into a second team analysis.
+                model_gateway=BudgetedToolLoopGateway(self.gateway, include_delegation_brief=False),
                 tool_executor=BudgetedSpecialistTools(self.assignment),
                 actor_resolver=actors,
                 goal_access=refs,
