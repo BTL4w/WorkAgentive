@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from work_management_ai.agents.planning import contracts
 from work_management_ai.agents.planning.contracts import PlanningAgentOutput, PlanningOperation
+from work_management_ai.agents.planning.exploration import exploration_summary
 from work_management_ai.agents.planning.harness import PlanningAgentHarness
 from work_management_ai.agents.retrieve.contracts import GroundedSummary
 from work_management_ai.agents.retrieve.tests.fixtures import source
@@ -948,6 +949,53 @@ def test_simulation_contract_rejects_unsafe_or_incomplete_requests(conflict: str
                 else None,
             }
         )
+
+
+@pytest.mark.parametrize("vi", [True, False])
+def test_mixed_deadlines_distinguish_unverified_finish_from_late_move(vi: bool) -> None:
+    within = MoveCheck(
+        due=date(2027, 1, 27),
+        start=date(2027, 1, 25),
+        end=date(2027, 1, 31),
+        deadline="WITHIN_WEEK",
+        blocked_by=0,
+        blocks=0,
+        uncertain_links=0,
+        checked_links=0,
+    )
+    late = within.model_copy(update={"due": date(2027, 1, 24), "deadline": "LATE"})
+    checks = (late, within)
+    baseline = ExplorationResult(
+        observed_at=datetime.now(UTC),
+        baseline_fingerprint="a" * 64,
+        source_week=4,
+        target_week=5,
+        incomplete=False,
+        loads=(MemberLoad(member=1, source=64, source_capacity=40, target=28, target_capacity=40),),
+        candidates=tuple(
+            Candidate(index=i, title=f"Task {i}", member=1, hours=8, due=c.due)
+            for i, c in enumerate(checks, 1)
+        ),
+        trials=(),
+    )
+    trials = [
+        Trial(
+            indices=(i,),
+            checks=(c,),
+            overload_before=24,
+            overload_after=16,
+            moved_hours=8,
+            new_target_overload=0,
+        )
+        for i, c in enumerate(checks, 1)
+    ]
+    assert not any(t.eligible for t in trials)
+    summary = exploration_summary(baseline, trials, vi, limited=False)
+    assert ("trễ hạn" if vi else "past deadline") in summary
+    assert ("2027-01-27 nằm trong tuần" if vi else "2027-01-27 falls within") in summary
+    assert ("kiểm tra ngày hoàn thành" if vi else "verify completion day") in summary
+    assert ("chưa đủ dữ liệu" if vi else "unconfirmed") in summary.splitlines()[1]
+    assert ("nằm trong tuần" if vi else "falls within") not in late.summary(vi)
 
 
 class _ExplorationApp(_SimulationApp):

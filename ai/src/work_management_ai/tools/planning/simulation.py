@@ -62,14 +62,23 @@ class MoveCheck(_Contract):
         reasons = {
             "LATE": ("trễ hạn", "past deadline"),
             "UNKNOWN": ("chưa rõ hạn", "deadline unknown"),
-            "WITHIN_WEEK": ("cần kiểm tra ngày hoàn thành", "verify completion day"),
             "AFTER_WEEK": ("hạn giao sau tuần đích", "due date after target week"),
             "CLEAR": ("trong hạn", "within deadline"),
         }
-        parts = [
-            f"{self.start} - {self.end}, "
-            f"{reasons[self.deadline][0 if vi else 1]} ({self.due or '?'})"
-        ]
+        if self.deadline == "WITHIN_WEEK":
+            timing = (
+                f"Hạn {self.due} nằm trong tuần {self.start} - {self.end}, "
+                "cần kiểm tra ngày hoàn thành"
+                if vi
+                else f"Due date {self.due} falls within {self.start} - {self.end}, "
+                "verify completion day"
+            )
+        else:
+            timing = (
+                f"{self.start} - {self.end}, "
+                f"{reasons[self.deadline][0 if vi else 1]} ({self.due or '?'})"
+            )
+        parts = [timing]
         for count, label_vi, label_en in (
             (self.blocked_by, "việc tiên quyết ở tuần sau", "later prerequisites"),
             (self.blocks, "việc phụ thuộc bị ảnh hưởng", "successors at risk"),

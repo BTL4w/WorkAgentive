@@ -127,6 +127,15 @@ def exploration_summary(
                 else f"Prefer {names} ({best.moved_hours} h) among tested options. "
                 "Less overload, no added destination overload or detected schedule conflict.",
             )
+        elif any(c.deadline == "WITHIN_WEEK" for t in trials for c in t.checks):
+            lines.insert(
+                1,
+                "Chưa thể khuyến nghị phương án đã thử. Có hạn nằm trong tuần đích, "
+                "chưa đủ dữ liệu để kết luận việc đó sẽ trễ hạn."
+                if vi
+                else "No tested move can be recommended yet. At least one deadline falls "
+                "within the target week. A late finish for that task is unconfirmed.",
+            )
         else:
             lines.insert(
                 1,

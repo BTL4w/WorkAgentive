@@ -363,3 +363,17 @@ Script kiểm tra dữ liệu có cấu trúc và giao diện. Đọc riêng câ
 `psql -v conversation_id=<UUID> -f ai/evaluations/t57/metrics.sql` bằng tài
 khoản có quyền trên bản sao. Kiểm tra số lượt đã quyết toán trước khi
 cộng token. Chi phí cần lấy từ trường `usage.cost` của nhà cung cấp.
+
+## T57.10.1 · Hạn giao trong tuần đích
+
+Từ thư mục `ai`, chạy
+`uv run --locked pytest -q src/work_management_ai/agents/planning/tests/test_adaptive_harness.py -k mixed_deadlines`.
+Ca này kiểm tra bản tóm tắt Planning bằng tiếng Việt và tiếng Anh khi hai
+việc cùng giảm tải 8 giờ nhưng có hạn khác nhau. Với tuần 25–31/01/2027,
+dời việc hạn 24/01 sẽ trễ. Hạn 27/01 nằm trong tuần đích và cần xác minh
+ngày hoàn thành. Cả hai đều chưa đủ điều kiện để Planning khuyến nghị.
+
+Khi chạy lại ca `move` ở bước 3, đối chiếu cả phần kết luận cuối của chat
+với từng việc trong `trials`. Nếu có `WITHIN_WEEK`, câu trả lời phải nêu
+nhu cầu kiểm tra lịch ngày, tránh kết luận mọi việc đều có hạn trước tuần
+đích. Kiểm thử bản tóm tắt không đánh giá được lời đáp cuối của model.
