@@ -1,3 +1,4 @@
+import { TeamComparisonTable } from "./team-comparison-table";
 import { fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
@@ -88,4 +89,17 @@ it("shows cumulative loads and approves all edits through one immutable card ID"
   expect(decide).toHaveBeenCalledWith(plan.id, "APPROVE");
   expect(await screen.findByText("Đã cập nhật 2 công việc")).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("compares ten simulations and expands details without any decision controls", () => {
+  renderWithAppProviders(<TeamComparisonTable comparison={{
+    priority: "BALANCE", week: 1, search_limited: true, options: Array(10).fill(plan),
+  }} />);
+  expect(screen.getAllByRole("row")).toHaveLength(11);
+  expect(screen.getByText(/Đã giới hạn tìm kiếm/)).toBeVisible();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("#10"));
+  expect(screen.getAllByText("Minh → Lan")[9]).toBeVisible();
+  expect(screen.getAllByText(/48 → 38\/40 h/)[9]).toBeVisible();
+  expect(screen.getAllByText("Minh → Lan")[0]).not.toBeVisible();
 });

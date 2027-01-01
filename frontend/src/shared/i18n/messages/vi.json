@@ -521,6 +521,19 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "teamComparison": {
+      "title": "Mô phỏng tuần {week}",
+      "BALANCE": "Cân bằng tải",
+      "CONTINUITY": "Hạn chế gián đoạn",
+      "option": "Phương án",
+      "overload": "Quá tải",
+      "started": "Đang làm",
+      "links": "Liên kết mở",
+      "loads": "Tải theo tuần",
+      "limited": "Đã giới hạn tìm kiếm. Có thể còn phương án khác.",
+      "tasks": "{count} việc",
+      "preferred": "Ưu tiên"
+    },
     "teamBalance": {
       "expand": "Chi tiết {count} công việc",
       "title": "Duyệt phương án cân bằng tải",

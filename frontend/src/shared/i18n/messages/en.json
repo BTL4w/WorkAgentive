@@ -521,6 +521,19 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "teamComparison": {
+      "title": "Week {week} simulation",
+      "BALANCE": "Balance workload",
+      "CONTINUITY": "Minimize disruption",
+      "option": "Option",
+      "overload": "Overload",
+      "started": "Started",
+      "links": "Open links",
+      "loads": "Weekly loads",
+      "limited": "Search was bounded. Other options may exist.",
+      "tasks": "{count} tasks",
+      "preferred": "Preferred"
+    },
     "teamBalance": {
       "expand": "Details for {count} tasks",
       "title": "Review team workload plan",

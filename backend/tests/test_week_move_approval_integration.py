@@ -51,6 +51,7 @@ pytestmark = [
             "rollback",
             "both_transfers",
             "swap",
+            "simulate",
             "expired",
             "revise",
             "revoked",
@@ -196,7 +197,7 @@ async def test_chat_task_decision(
                 ref,
                 ReassignmentScope(
                     week=1,
-                    request_review=True,
+                    request_review=case != "simulate",
                     team_balance=TeamBalance(
                         target_week=None if case in ("both_transfers", "swap") else 2,
                         min_changes=2,
@@ -206,7 +207,7 @@ async def test_chat_task_decision(
                     else None,
                 ),
             )
-            assert comparison and comparison.review
+            assert comparison and bool(comparison.review) == (case != "simulate")
             output = {"transfer": comparison.model_dump(mode="json")}
         else:
             result = await service.compare(
@@ -248,6 +249,17 @@ async def test_chat_task_decision(
                 assert response.status_code == 200, response.text
                 return response.json()["messages"][-1][field]
 
+            if case == "simulate":
+                assert "team_comparison" not in (await client.get(url)).json()["messages"][-1]
+                reply = (await client.get(url + "?include_reassignments=true")).json()["messages"][
+                    -1
+                ]
+                table = reply["team_comparison"]
+                assert "reassignment" not in reply and len(table["options"][0]["changes"]) == 2
+                assert str(task) not in json.dumps(table) and "review" not in table
+                app.dependency_overrides[get_authenticated_actor] = lambda: foreign
+                assert (await client.get(url + "?include_reassignments=true")).status_code == 404
+                return
             card = await read_card()
             assert card["status"] == ("EXPIRED" if case == "expired" else "PENDING")
             if team:

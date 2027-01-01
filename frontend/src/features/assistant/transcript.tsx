@@ -22,6 +22,7 @@ import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
 import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
+import { TeamComparisonTable } from "./blocks/team-comparison-table";
 import { WeekMoveCard } from "./blocks/week-move-card";
 import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
 import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
@@ -176,6 +177,8 @@ export function Transcript({ onDecideReassignment, onDecideWeekMove, positions, 
               onDraftAction={onDraftAction}
             />}
           />
+          {!isUser && canManage && entry.message.team_comparison &&
+            <TeamComparisonTable comparison={entry.message.team_comparison} />}
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
           {!isUser && canManage && entry.message.week_move && onDecideWeekMove &&

@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID, uuid5
 
 from pydantic import ValidationError
@@ -21,6 +22,7 @@ from app.modules.assistant.adapters.database_models import (
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     TeamCard,
+    TeamTable,
     WeekMoveCard,
     WeekMoveDecision,
     pending_card,
@@ -44,6 +46,7 @@ from app.modules.work.application.task_service import TaskService
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
     ReassignmentPlan,
+    TeamComparison,
     TeamPlan,
 )
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
@@ -83,6 +86,7 @@ async def reviews(
     *,
     transfer: bool = False,
     lock: bool = False,
+    tables: dict[UUID, TeamTable] | None = None,
 ) -> list[PendingMove]:
     if actor.role not in (MembershipRole.MANAGER, MembershipRole.ADMIN):
         return []
@@ -100,7 +104,9 @@ async def reviews(
         return []
     agent, run, turn = AgentRunModel, OrchestrationRunModel, AssistantTurnModel
     data_column = agent.typed_output["typed_output"]
-    preview = data_column["transfer"]["review"] if transfer else data_column["week_move_review"]
+    preview = data_column["transfer"] if transfer else data_column["week_move_review"]
+    if transfer and tables is None:
+        preview = preview["review"]
     rows = (
         await db.execute(
             select(turn.id, agent.id, agent.created_at, preview)
@@ -129,6 +135,21 @@ async def reviews(
     now = datetime.now(UTC)
     pending: dict[UUID, PendingMove] = {}
     for turn_id, agent_id, created, data in rows:
+        if transfer and tables is not None and isinstance(data, dict):
+            if turn_id not in tables and "search_limited" in data:
+                try:
+                    comparison = TeamComparison.model_validate(data)
+                except ValidationError:
+                    continue
+                tables[turn_id] = TeamTable(
+                    week=comparison.week,
+                    priority=comparison.priority,
+                    search_limited=comparison.search_limited,
+                    options=comparison.options,
+                )
+            data = cast(dict[str, object], data).get("review")
+            if data is None:
+                continue
         if turn_id in pending:
             continue
         try:
@@ -192,12 +213,11 @@ class TaskReviewService:
 
     async def cards(
         self, actor: AuthenticatedActor, conversation_id: UUID
-    ) -> dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard]:
+    ) -> tuple[dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard], dict[UUID, TeamTable]]:
+        tables: dict[UUID, TeamTable] = {}
         async with self.sessions.begin() as db:
-            return {
-                item.turn: item.card
-                for item in await reviews(db, actor, conversation_id, transfer=self.transfer)
-            }
+            items = await reviews(db, actor, conversation_id, transfer=self.transfer, tables=tables)
+            return {item.turn: item.card for item in items}, tables
 
     async def decide(
         self,

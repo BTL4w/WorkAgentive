@@ -243,14 +243,19 @@ async def get_conversation(
         moves = TaskReviewService(
             create_session_factory(request.app.state.database_engine), transfer=transfer
         )
-        cards = await moves.cards(actor, conversation_id)
+        cards, tables = await moves.cards(actor, conversation_id)
         for original, message in reversed(list(zip(snapshot.messages, messages, strict=True))):
             if (
                 original.turn_id
                 and message.role == "ASSISTANT"
                 and any(b.kind != "activity" for b in message.content_blocks)
-                and (card := cards.pop(original.turn_id, None))
             ):
+                table = tables.pop(original.turn_id, None)
+                if table and table.options:
+                    message.team_comparison = table
+                card = cards.pop(original.turn_id, None)
+                if not card:
+                    continue
                 if isinstance(card, (ReassignmentCard, TeamCard)):
                     message.reassignment = card
                 else:

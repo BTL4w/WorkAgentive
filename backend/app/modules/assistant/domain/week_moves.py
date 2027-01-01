@@ -91,6 +91,15 @@ def transfer_card(
     )
 
 
+class TeamTable(BaseModel):
+    """Public historical simulation with no approval arguments."""
+
+    week: PositiveInt
+    priority: Literal["BALANCE", "CONTINUITY"]
+    search_limited: bool
+    options: tuple[TeamOption, ...]
+
+
 class TeamCard(TeamOption):
     id: UUID
     project: str

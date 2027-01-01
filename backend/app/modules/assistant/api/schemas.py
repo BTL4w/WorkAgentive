@@ -9,7 +9,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.modules.assistant.domain.models import AssistantConversation, AssistantMessage
-from app.modules.assistant.domain.week_moves import ReassignmentCard, TeamCard, WeekMoveCard
+from app.modules.assistant.domain.week_moves import (
+    ReassignmentCard,
+    TeamCard,
+    TeamTable,
+    WeekMoveCard,
+)
 from work_management_ai.agents.risk.contracts import RiskCardContent
 from work_management_ai.runtime.contracts import (
     PlanningDraftResponseBlock,
@@ -311,6 +316,7 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    team_comparison: TeamTable | None = Field(default=None, exclude_if=lambda value: value is None)
     reassignment: ReassignmentCard | TeamCard | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

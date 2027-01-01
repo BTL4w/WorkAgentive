@@ -249,11 +249,21 @@ export const teamBalanceSchema = weekMoveSchema.pick({
   })).min(2).max(2 * maxTeamChanges),
   applied_versions: z.array(positive).max(maxTeamChanges),
 });
+export const teamComparisonSchema = strict({
+  week: positive,
+  priority: z.enum(["BALANCE", "CONTINUITY"]),
+  search_limited: z.boolean(),
+  options: z.array(teamBalanceSchema.pick({
+    changes: true, loads: true, overload_before: true, overload_after: true,
+  })).min(1).max(10),
+});
+export type TeamComparison = z.infer<typeof teamComparisonSchema>;
 export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSchema]);
 export type Reassignment = z.infer<typeof reassignmentSchema>;
 export type DecideReassignment = (...args: Parameters<DecideWeekMove>) => Promise<Reassignment>;
 
 export const assistantMessageSchema = strict({
+  team_comparison: teamComparisonSchema.optional(),
   reassignment: reassignmentSchema.optional(),
   week_move: weekMoveSchema.optional(),
   id: uuid,
