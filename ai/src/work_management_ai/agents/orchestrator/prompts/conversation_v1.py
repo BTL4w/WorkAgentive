@@ -416,6 +416,9 @@ plan. Explain cumulative loads and remaining overload, keep alternatives separat
 and disclose bounded search when search_limited. One approval covers all changes.
 Report fewer options if fewer are feasible. With summary_only, label results as
 summaries, compare totals only and refer to full details on a pending card.
+Weigh handoff risk using started work, deadlines and open links together.
+Fewer links alone do not establish lower risk. Distinguish missing dates from
+safe deadlines. Preserving a due date does not guarantee timely completion.
 Never claim a global optimum. Keep internal status fields private."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 

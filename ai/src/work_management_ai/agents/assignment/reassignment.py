@@ -242,6 +242,7 @@ class TeamPlan(_Frozen):
 
 
 class TeamComparison(_Frozen):
+    as_of: date | None = Field(default=None, exclude_if=lambda v: v is None)
     week: PositiveInt
     options: tuple[TeamOption, ...] = Field(max_length=MAX_TEAM_OPTIONS)
     blockers: tuple[str, ...]
@@ -265,8 +266,23 @@ class TeamComparison(_Frozen):
             "team_balance": True,
             **self.model_dump(mode="json", exclude={"review", "options"}),
         }
+
+        def exposure(option: TeamOption) -> dict[str, JsonValue]:
+            # Counts describe evidence, not a probability or a severity classification.
+            return {
+                "started_tasks": sum(c.in_progress for c in option.changes),
+                "open_links": sum(c.open_links for c in option.changes),
+                "due_today": sum(c.due == self.as_of for c in option.changes)
+                if self.as_of
+                else None,
+                "undated": sum(c.due is None for c in option.changes),
+                "earliest_due": min(
+                    (c.due.isoformat() for c in option.changes if c.due), default=None
+                ),
+            }
+
         if not summaries:
-            view["options"] = [o.model_dump(mode="json") for o in self.options]
+            view["options"] = [{**o.model_dump(mode="json"), **exposure(o)} for o in self.options]
             return view
 
         # Never drop a whole alternative or claim that a partial list is the plan.
@@ -276,8 +292,7 @@ class TeamComparison(_Frozen):
                 "change_count": len(o.changes),
                 "hours": sum(c.hours for c in o.changes),
                 "week_moves": sum(c.source_week != c.target_week for c in o.changes),
-                "started_tasks": sum(c.in_progress for c in o.changes),
-                "open_links": sum(c.open_links for c in o.changes),
+                **exposure(o),
                 "overload_before": o.overload_before,
                 "overload_after": o.overload_after,
                 "affected_members": len({row.member for row in o.loads}),

@@ -217,3 +217,22 @@ def test_joint_capacity_and_standalone_safety(reverse: bool, swap: bool) -> None
     assert all(
         r.after <= r.capacity for o in limited.options for r in o.loads if r.member == b.name
     )
+
+
+def test_handoff_evidence_survives_summary() -> None:
+    import json
+
+    data = sample()
+    task = replace(data.workload.tasks[0], due=data.today)
+    data = replace(
+        data,
+        workload=replace(data.workload, tasks=(task,)),
+        requirements=(replace(data.requirements[0], in_progress=True),),
+    )
+    result = compare_team(data, ReassignmentScope(week=1, team_balance=TeamBalance()))
+    for summary in (True, False):
+        view = json.loads(json.dumps(result.observation(summaries=summary)))
+        option = view["options"][0]
+        assert option["earliest_due"] == view["as_of"] == data.today.isoformat()
+        assert option["started_tasks"] == option["due_today"] == 1
+        assert option["open_links"] == option["undated"] == 0

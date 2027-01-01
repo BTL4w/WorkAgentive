@@ -249,6 +249,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             ).hexdigest(),
         )
     return TeamComparison(
+        as_of=data.today,
         week=scope.week,
         options=options,
         review=review,
