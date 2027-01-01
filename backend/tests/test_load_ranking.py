@@ -89,3 +89,51 @@ def test_priority_and_relief_precede_optional_headroom() -> None:
     assert spare.rank(0, 1, "BALANCE") < full.rank(0, 0, "BALANCE")
     assert full.rank(0, 0, "CONTINUITY") < spare.rank(0, 1, "CONTINUITY")
     assert spare.rank(0, 0, "BALANCE") < LoadImpact(0, 0.95, -10).rank(0, 0, "BALANCE")
+
+
+def test_single_and_batch_assignments_preserve_headroom_after_leave() -> None:
+    from app.modules.people_capacity.application.decomposition import Source, simulate_split
+    from app.modules.people_capacity.application.multi_split import allocate
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    data = workload(0, 29, 32)
+    w = data.workload
+    task = replace(w.tasks[0], effort=10)
+    assert task.due
+    data = replace(data, workload=replace(w, tasks=(task,)))
+    facts = SplitFacts(
+        task=task.title,
+        total=10,
+        remaining=10,
+        description="Reports",
+        criteria=(),
+        skills=("sql",),
+        due=task.due,
+        started=False,
+        free_hours=(11, 8, 0),
+    )
+    source = Source(task, facts, "a" * 64)
+    draft = Breakdown(
+        parts=tuple(
+            Part(
+                title=f"Report {h}",
+                deliverable="Report",
+                hours=h,
+                skills=facts.skills,
+                depends_on=(),
+            )
+            for h in (8, 2)
+        )
+    )
+    single = simulate_split(
+        data, source, SplitRequest(mode="EXPLICIT", redistribute=True), draft, True
+    )
+    batch, _ = allocate(data, ((source, draft),), SplitRequest(mode="IF_NEEDED", max_tasks=2))
+    assert single.review and batch
+    assert single.review.option.owners == batch.tasks[0].owners == ("Minh", "Trang")
+    assert sorted((r.after, r.capacity) for r in batch.loads) == [(2, 8), (37, 40), (40, 40)]

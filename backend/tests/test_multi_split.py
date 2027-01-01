@@ -159,7 +159,16 @@ def test_rank_subsets_and_reject_out_of_scope_or_invalid_drafts() -> None:
         data, workload=replace(w, tasks=(*w.tasks[:2], replace(w.tasks[2], effort=22)))
     )
     best = simulate_batch(smaller, selection, req, choice)
-    assert best.bundle and len(best.bundle.tasks) == 1 and best.bundle.overload_after == 0
+    # One parent would fill a recipient. Two leave headroom for everyone.
+    assert best.bundle and len(best.bundle.tasks) == 2 and best.bundle.overload_after == 0
+    assert all(row.after < row.capacity for row in best.bundle.loads)
+    started = replace(sources[0], facts=sources[0].facts.model_copy(update={"started": True}))
+    active = Selection((started, sources[1]), False)
+    continuity = simulate_batch(smaller, active, req, choice, priority="CONTINUITY")
+    assert continuity.bundle and [t.task for t in continuity.bundle.tasks] == ["Test"]
+    assert continuity.bundle.overload_after == 0
+    balanced = simulate_batch(smaller, active, req, choice)
+    assert balanced.bundle and balanced.bundle.tasks == best.bundle.tasks
     for changes, reason in [
         ({"hours": 1}, "EFFORT_MISMATCH"),
         ({"skills": ("other",)}, "SKILL_REQUIREMENTS_CHANGED"),

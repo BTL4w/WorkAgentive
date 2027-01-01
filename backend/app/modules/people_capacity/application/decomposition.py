@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.people_capacity.domain.load_ranking import LoadProfile, assign_parts
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
 from app.modules.people_capacity.domain.workload_simulation import (
     DependencyGraph,
@@ -223,34 +224,18 @@ def simulate_split(
         return blocked("NO_VERIFIED_ASSIGNEE")
     capacity = {mid: r.effective_hours or 0 for mid, r in rows.items()}
     base = {mid: r.allocated_hours for mid, r in rows.items()}
-    # The parent leaves the open workload. Only remaining executable hours return.
-    base[task.member] -= facts.total
-    if base[task.member] > capacity[task.member]:
+    released = base[task.member] - facts.total
+    if released > capacity[task.member]:
         return blocked("SOURCE_STILL_OVER_CAPACITY")
-    # Every part inherits all requirements. For a fixed owner the incremental
-    # squared load is monotone, so keep a bounded set of best partial allocations.
-    states: list[tuple[float, tuple[UUID, ...], dict[UUID, int]]] = [(0.0, (), {})]
-    limited = False
-    for part in draft.parts:
-        pool: list[tuple[float, tuple[UUID, ...], dict[UUID, int]]] = []
-        for cost, owners, loads in states:
-            for mid in members:
-                before = loads.get(mid, base[mid])
-                after = before + part.hours
-                if after <= capacity[mid]:
-                    pool.append(
-                        (
-                            cost + (after**2 - before**2) / capacity[mid],
-                            (*owners, mid),
-                            {**loads, mid: after},
-                        )
-                    )
-        if not pool:
-            return blocked("SEARCH_LIMITED" if limited else "INSUFFICIENT_CAPACITY")
-        limited |= len(pool) > 32
-        states = sorted(pool, key=lambda s: (s[0], len(set(s[1])), s[1]))[:32]
-    _, ids, loads = states[0]
-    loads.setdefault(task.member, base[task.member])
+    eligible = tuple(members)
+    placement, limited = assign_parts(
+        LoadProfile(base, capacity),
+        {task.member: released},
+        ((part.hours, eligible) for part in draft.parts),
+    )
+    if not placement:
+        return blocked("SEARCH_LIMITED" if limited else "INSUFFICIENT_CAPACITY")
+    ids, loads = placement
     names = {m.id: m.name for m in data.team}
     option = SplitOption(
         task=task.title,

@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from app.modules.people_capacity.application.week_move_policy import review_plan
-from app.modules.people_capacity.domain.load_ranking import LoadImpact, LoadProfile
+from app.modules.people_capacity.domain.load_ranking import LoadImpact, LoadProfile, LoadRank
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot, transfer_pairs
 from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -172,7 +172,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
 
     profile = LoadProfile(initial, capacity)
 
-    def rank(s: _State) -> tuple[tuple[int, int, int, float, float, int], int, int]:
+    def rank(s: _State) -> tuple[LoadRank, int, int]:
         return s.impact.rank(s.overload, s.started, scope.priority), len(s.actions), s.links
 
     empty = _State((), {}, total, profile.measure({}), 0, 0)

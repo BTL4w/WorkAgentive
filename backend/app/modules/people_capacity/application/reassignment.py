@@ -11,7 +11,7 @@ from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.multi_split import select_sources, simulate_batch
 from app.modules.people_capacity.application.team_balance import compare_team
-from app.modules.people_capacity.domain.load_ranking import LoadProfile
+from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRank
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -47,7 +47,7 @@ def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> Transfe
         {r.member: r.effective_hours or 0 for r in rows},
     )
 
-    def rank(c: Candidate) -> tuple[tuple[int, int, int, float, float, int], int, UUID, UUID]:
+    def rank(c: Candidate) -> tuple[LoadRank, int, UUID, UUID]:
         opt = c.option
         relief = min(opt.source_before - opt.source_capacity, opt.hours)
         impact = profile.measure(
@@ -191,7 +191,9 @@ class ReassignmentService:
                         return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
                     if not isinstance(attempt.choice, BatchChoice):
                         return SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
-                    return simulate_batch(current, selection, req, attempt.choice)
+                    return simulate_batch(
+                        current, selection, req, attempt.choice, priority=scope.priority
+                    )
                 source = selection.sources[0]
             else:
                 source = await source_for_split(

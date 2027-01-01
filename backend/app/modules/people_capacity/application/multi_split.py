@@ -13,6 +13,7 @@ from app.modules.people_capacity.application.decomposition import (
     source_for_split,
     validate_parts,
 )
+from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRank, assign_parts
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
 from app.modules.people_capacity.domain.workload_simulation import SimulationTask, allocations
 from work_management_ai.agents.planning.decomposition import (
@@ -127,7 +128,6 @@ async def select_sources(
 
 
 type Draft = tuple[Source, Breakdown]
-type State = tuple[float, tuple[UUID, ...], dict[UUID, int]]
 
 
 def allocate(
@@ -138,7 +138,7 @@ def allocate(
     capacity = {i: r.effective_hours or 0 for i, r in rows.items()}
     base = {i: r.allocated_hours for i, r in rows.items()}
     names = {m.id: m.name for m in data.team}
-    touched: set[UUID] = set()
+    released: dict[UUID, int] = {}
     titles = {t.title.casefold() for t in data.workload.tasks}
     jobs: list[tuple[int, int, int, tuple[UUID, ...]]] = []
     for n, (source, draft) in enumerate(drafts):
@@ -146,8 +146,7 @@ def allocate(
         if validate_parts(facts, request, draft):
             return None, False
         owner = source.task.member
-        base[owner] -= facts.total
-        touched.add(owner)
+        released[owner] = released.get(owner, base[owner]) - facts.total
         eligible = tuple(
             m.id for m in data.team if m.id in rows and set(facts.skills) <= set(m.skills)
         )
@@ -156,30 +155,15 @@ def allocate(
                 return None, False
             titles.add(p.title.casefold())
             jobs.append((n, k, p.hours, eligible))
-    if any(base[i] > capacity[i] for i in touched):
+    if any(hours > capacity[i] for i, hours in released.items()):
         return None, False
     jobs.sort(key=lambda j: (len(j[3]), -j[2], j[0], j[1]))
-    states: list[State] = [(0.0, (), {})]
-    limited = False
-    for _, _, hours, eligible in jobs:
-        pool: list[State] = []
-        for cost, owners, loads in states:
-            for i in eligible:
-                before = loads.get(i, base[i])
-                after = before + hours
-                if after <= capacity[i]:
-                    pool.append(
-                        (
-                            cost + (after**2 - before**2) / capacity[i],
-                            (*owners, i),
-                            {**loads, i: after},
-                        )
-                    )
-        if not pool:
-            return None, limited
-        limited |= len(pool) > 32
-        states = sorted(pool, key=lambda s: (s[0], len(set(s[1])), s[1]))[:32]
-    _, ids, loads = states[0]
+    placement, limited = assign_parts(
+        LoadProfile(base, capacity), released, ((hours, eligible) for _, _, hours, eligible in jobs)
+    )
+    if not placement:
+        return None, limited
+    ids, loads = placement
     assigned = {(job[0], job[1]): names[i] for job, i in zip(jobs, ids, strict=True)}
     before = sum(r.overload_hours or 0 for r in rows.values())
     return SplitBundle(
@@ -200,19 +184,24 @@ def allocate(
             SplitLoad(
                 member=names[i],
                 before=rows[i].allocated_hours,
-                after=loads.get(i, base[i]),
+                after=loads[i],
                 capacity=capacity[i],
             )
-            for i in sorted(touched.union(ids))
+            for i in sorted(loads)
         ),
         overload_before=before,
-        overload_after=before - sum(rows[i].overload_hours or 0 for i in touched),
+        overload_after=before - sum(rows[i].overload_hours or 0 for i in released),
         search_limited=limited,
     ), limited
 
 
 def simulate_batch(
-    data: TransferSnapshot, selection: Selection, request: SplitRequest, choice: BatchChoice
+    data: TransferSnapshot,
+    selection: Selection,
+    request: SplitRequest,
+    choice: BatchChoice,
+    *,
+    priority: str = "BALANCE",
 ) -> SplitComparison:
     week = data.workload.weeks[0].number
     if (
@@ -238,7 +227,13 @@ def simulate_batch(
             continue
         drafts.append((source, c.breakdown))
     limited = selection.limited
-    ranked: list[tuple[tuple[int, int, int, int, int, float], SplitBundle]] = []
+    names = {m.id: m.name for m in data.team}
+    rows = allocations(data.workload, ())
+    profile = LoadProfile(
+        {names[r.member]: r.allocated_hours for r in rows},
+        {names[r.member]: r.effective_hours or 0 for r in rows},
+    )
+    ranked: list[tuple[tuple[LoadRank, int, int, int], SplitBundle]] = []
     for size in range(1, len(drafts) + 1):
         for group in combinations(drafts, size):
             titles = [p.title.casefold() for _, draft in group for p in draft.parts]
@@ -249,13 +244,14 @@ def simulate_batch(
             limited |= pruned
             if not bundle:
                 continue
+            impact = profile.measure({r.member: r.after for r in bundle.loads})
             score = (
-                bundle.overload_after,
-                sum(s.facts.started for s, _ in group),
+                impact.rank(
+                    bundle.overload_after, sum(s.facts.started for s, _ in group), priority
+                ),
                 size,
+                sum(len(t.parts) for t in bundle.tasks),
                 sum(t.external_links for t in bundle.tasks),
-                sum(r.after == r.capacity and r.before < r.capacity for r in bundle.loads),
-                sum((r.after**2 - r.before**2) / max(1, r.capacity) for r in bundle.loads),
             )
             ranked.append((score, bundle))
     question = "\n".join(questions) or None
