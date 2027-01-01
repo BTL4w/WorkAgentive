@@ -3390,3 +3390,12 @@ summary:focus-visible {
   .team-comparison :is(th, td) { font-size: .77rem; padding-inline: .15rem; }
   .team-comparison :is(th, td):first-child { width: 38%; padding-left: .5rem; }
 }
+.team-comparison-detail {
+  width: calc(100cqi - 2rem);
+  margin-top: .85rem;
+  padding: .75rem;
+  border-radius: .6rem;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  text-align: left;
+  font-size: .86rem;
+}

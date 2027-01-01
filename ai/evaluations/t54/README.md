@@ -77,3 +77,30 @@ Two final trials on January 1, 2027 took 15.32 s and 14.55 s. Both delegated
 only to Assignment and correctly gave the date range and blocked outcome.
 The first still offered to analyze transfers separately. Neither ran that
 extra simulation or created a card.
+
+## Local demo with five and ten options (T54.1.6)
+
+The dated January 2027 demo has a separate planned week 4, January 18–24.
+To reproduce it on a fresh copy of that demo, run the following from the
+repository root. The seed checks the database name, project, active assignee
+and week 3 before inserting. It refuses an occupied week and leaves an existing
+seed untouched. Run only against the local demo. These are persistent inserts.
+
+```sh
+docker exec -i ai-native-work-management-postgres-1 sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d work_management_demo_20270101' \
+  < ai/evaluations/t54/seed_demo_week4.sql
+```
+
+In separate manager conversations, use this request with 5 and then 10 options.
+
+> Hãy so sánh tối đa 5 phương án cân bằng tải trong tuần 4 cho cả đội Hải Đăng
+> Logistics, tối đa 5 việc mỗi phương án. Chỉ đổi người trong tuần, giữ nguyên
+> hạn giao. Chỉ mô phỏng, không tạo thẻ. Khuyến nghị ngắn gọn phương án tốt nhất.
+
+Eight tasks total 64 hours for Vũ Bảo Quân (40 available). Đặng Mai Trang
+has 36 available. Expect 24 hours of overload before and zero after the first
+option. The preferred transfer totals 30 hours across three tasks. Tied task
+sets can vary by ID. Verify 5 and 10 rows respectively, no approval card,
+and the last row expands on desktop and mobile. A bounded search can omit
+other alternatives. Phase out the dated fixture once the deadlines pass.

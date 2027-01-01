@@ -98,6 +98,7 @@ it("compares ten simulations and expands details without any decision controls",
   expect(screen.getAllByRole("row")).toHaveLength(11);
   expect(screen.getByText(/Đã giới hạn tìm kiếm/)).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(screen.getByText("#10").closest("summary")).toHaveTextContent("2 việc · 10 h");
   fireEvent.click(screen.getByText("#10"));
   expect(screen.getAllByText("Minh → Lan")[9]).toBeVisible();
   expect(screen.getAllByText(/48 → 38\/40 h/)[9]).toBeVisible();
