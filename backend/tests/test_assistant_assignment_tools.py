@@ -817,3 +817,60 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
     else:
         assert prepared is handoff
         assert command is None
+
+
+@pytest.mark.asyncio
+async def test_saved_review_cannot_expand_a_read_only_assignment_handoff(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from app.modules.assistant.adapters.assignment_receipts import PostgreSQLAssignmentReceiptReader
+    from work_management_ai.runtime.contracts import (
+        AgentRunStatus,
+        ContextReference,
+        GoalDirectedAgentResult,
+        InteractionOutcome,
+    )
+    from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+
+    actor = ActorReference(organization_id=uuid4(), membership_id=uuid4())
+    project = ContextReference(
+        reference_id=uuid4(),
+        organization_id=actor.organization_id,
+        resource_type="PROJECT",
+        resource_id=uuid4(),
+        observed_at=datetime.now(UTC),
+    )
+    handoff = AgentHandoffV2(
+        orchestration_run_id=uuid4(),
+        parent_agent_run_id=uuid4(),
+        target_agent_id=AgentId.ASSIGNMENT,
+        target_agent_version="1.1.0",
+        brief=DelegationBrief(objective="Compare transfers", expected_result="Options"),
+        context_references=(project,),
+        actor=actor,
+        source_turn_ref=uuid4(),
+        locale="en",
+        timezone="UTC",
+        budget=AgentBudget(max_iterations=4, max_tool_calls=2, timeout_seconds=30),
+        step_id="assignment",
+        idempotency_key="goal-delegate:read",
+    )
+    saved = GoalDirectedAgentResult(
+        agent_id=AgentId.ASSIGNMENT,
+        agent_version=handoff.target_agent_version,
+        resolved_action="assignment.analyze_workload",
+        status=AgentRunStatus.COMPLETED,
+        interaction_outcome=InteractionOutcome.RESULT_READY,
+        stop_reason="COMPLETED",
+        evidence=(project,),
+        typed_output={
+            "transfer_scope": {"week": 1, "request_review": True},
+            "transfer": {"week": 1, "eligible_count": 0, "options": [], "blockers": []},
+        },
+    )
+    reader = PostgreSQLAssignmentReceiptReader(
+        session_factory=Mock(), actor=Mock(organization_id=actor.organization_id)
+    )
+    monkeypatch.setattr(reader, "recover_goal", AsyncMock(return_value=None))
+    with pytest.raises(ToolPolicyError, match="ASSIGNMENT_RECEIPT_BINDING_INVALID"):
+        await reader.verify_goal(handoff, saved)

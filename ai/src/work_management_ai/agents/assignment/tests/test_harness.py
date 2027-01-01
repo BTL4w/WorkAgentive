@@ -941,8 +941,11 @@ async def test_goal_rejects_a_tool_snapshot_for_another_project() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [True, False])
 @pytest.mark.parametrize("review", [True, False])
-async def test_same_week_analysis_never_dispatches_explicit_assignment(review: bool) -> None:
+async def test_same_week_analysis_never_dispatches_explicit_assignment(
+    requested: bool, review: bool
+) -> None:
     from work_management_ai.agents.assignment.reassignment import (
         ReassignmentScope,
         TransferComparison,
@@ -954,12 +957,12 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(review: b
 
     class App:
         async def read(self, handoff: AgentHandoffV2) -> str:
-            return "Compare options"
+            return "Prepare a transfer for approval" if review else "Compare options"
 
         async def compare(
             self, project: ContextReference, scope: ReassignmentScope
         ) -> TransferComparison:
-            assert project == ref and scope.request_review is review
+            assert project == ref and scope.request_review is (requested and review)
             return TransferComparison(
                 week=scope.week, eligible_count=0, options=(), blockers=("NO_MATCHING_PAIR",)
             )
@@ -980,7 +983,12 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(review: b
         transfers=app,
         source_turns=app,
     )
-    result = await harness.run(_goal(actor, "Relieve overload", ref))
+    handoff = _goal(actor, "Prepare a proposal for approval", ref)
+    if requested:
+        handoff = handoff.model_copy(update={"reassignment_review_requested": True})
+    result = await harness.run(handoff)
+    scope = result.typed_output["transfer_scope"]
+    assert isinstance(scope, dict) and scope["request_review"] is (requested and review)
     assert result.status == AgentRunStatus.COMPLETED
     assert result.tool_calls_used == 1 and result.evidence == (ref,)
     assert not executor.requests and not result.proposed_actions

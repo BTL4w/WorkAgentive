@@ -208,9 +208,21 @@ class AssignmentAgentHarness:
             tool_id, _ = self._trusted_tool_input(value)
             skill_ids: tuple[str, ...] = ()
             risk = RiskLevel.EXPLICIT_WRITE
+            transfer = choice.reassignment
             if value.operation is AssignmentOperation.ANALYZE_WORKLOAD:
                 skill_ids = ("analyze_workload@1",)
-                risk = RiskLevel.READ_ONLY
+                # Neither model can elevate an investigation to a proposal on its own.
+                if (
+                    transfer
+                    and transfer.request_review
+                    and not handoff.reassignment_review_requested
+                ):
+                    transfer = transfer.model_copy(update={"request_review": False})
+                risk = (
+                    RiskLevel.PROPOSAL_ONLY
+                    if transfer and transfer.request_review
+                    else RiskLevel.READ_ONLY
+                )
             elif value.operation is not AssignmentOperation.ASSIGN_TASK_EXPLICITLY:
                 skill_ids = ("recommend_project_team@1",)
                 risk = RiskLevel.PROPOSAL_ONLY
@@ -224,7 +236,7 @@ class AssignmentAgentHarness:
                 requested_skill_ids=skill_ids,
             )
             await self._goal_access.verify(handoff)
-            if choice.reassignment is not None:
+            if transfer is not None:
                 if (
                     not self._transfers
                     or not self._source_turns
@@ -236,7 +248,7 @@ class AssignmentAgentHarness:
                     r for r in handoff.context_references if r.resource_type.upper() == "PROJECT"
                 )
                 async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
-                    comparison = await self._transfers.compare(project, choice.reassignment)
+                    comparison = await self._transfers.compare(project, transfer)
                 if comparison is None:
                     return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
                 return GoalDirectedAgentResult(
@@ -246,7 +258,7 @@ class AssignmentAgentHarness:
                     status=AgentRunStatus.COMPLETED,
                     interaction_outcome=InteractionOutcome.RESULT_READY,
                     typed_output={
-                        "transfer_scope": choice.reassignment.model_dump(mode="json"),
+                        "transfer_scope": transfer.model_dump(mode="json"),
                         "transfer": comparison.model_dump(mode="json"),
                     },
                     evidence=(project,),

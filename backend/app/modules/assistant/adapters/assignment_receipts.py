@@ -507,6 +507,7 @@ class PostgreSQLAssignmentReceiptReader:
                         not project
                         or saved.evidence != (project,)
                         or saved.requested_handoff
+                        or (scope.request_review and not handoff.reassignment_review_requested)
                         or saved.resolved_action != "assignment.analyze_workload"
                         or saved.interaction_outcome is not InteractionOutcome.RESULT_READY
                         or await ReassignmentService(
