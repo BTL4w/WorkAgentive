@@ -59,6 +59,7 @@ def team_scope(policy: str, **params: object) -> ReassignmentScope:
     + [
         ("split_" + case, True)
         for case in (
+            "combined",
             "batch",
             "started",
             "approve",
@@ -284,6 +285,94 @@ async def test_chat_task_decision(
                 await db.execute(
                     text("UPDATE tasks SET description='Extract and validate' WHERE id=:t"), params
                 )
+            if case == "combined":
+                from work_management_ai.agents.assignment.reassignment import (
+                    CombinedPlan,
+                    parse_comparison,
+                )
+
+                async with engine.begin() as db:
+                    for sql in (
+                        "UPDATE capacity_entries SET hours=6 WHERE membership_id=:recipient",
+                        """INSERT INTO person_skills(id,organization_id,membership_id,
+                        skill_id,level,verified_by_membership_id,verified_at)
+                        SELECT gen_random_uuid(),:org,:m,id,3,:m,now() FROM skills
+                        WHERE organization_id=:org""",
+                        """INSERT INTO tasks(id,organization_id,project_id,project_week_id,
+                        title,assignee_membership_id,estimated_effort_hours,status,
+                        created_by_membership_id,updated_by_membership_id,due_date,
+                        required_skill_labels) VALUES
+                        (:second,:org,:p,:a,'Audit',:m,4,'TO_DO',:m,:m,'2030-01-13',
+                        '["fixture-skill"]'),
+                        (gen_random_uuid(),:org,:p,:a,'Later',:m,3,'TO_DO',:m,:m,
+                        '2030-01-18','[]')""",
+                    ):
+                        await db.execute(text(sql), params)
+                scope = ReassignmentScope(
+                    week=1,
+                    split=SplitRequest(mode="COMBINE", target_week=2, count=2, redistribute=True),
+                )
+                prepared_mixed = await svc.split(ref, scope)
+                assert isinstance(prepared_mixed, PreparedSplit) and prepared_mixed.facts
+                assert prepared_mixed.facts.task == "Review"
+                assert prepared_mixed.facts.free_hours == (4, 2)
+                draft = SplitAttempt(
+                    fingerprint=prepared_mixed.fingerprint,
+                    choice=SplitChoice(
+                        clarification=None,
+                        breakdown=Breakdown(
+                            parts=tuple(
+                                Part(
+                                    title=f"Part {h}",
+                                    deliverable="Report",
+                                    hours=h,
+                                    skills=prepared_mixed.facts.skills,
+                                    depends_on=(),
+                                )
+                                for h in (4, 2)
+                            )
+                        ),
+                    ),
+                )
+                mixed = await svc.split(ref, scope, draft)
+                assert isinstance(mixed, CombinedPlan) and mixed.review is None
+                assert {c.task for c in mixed.changes} == {"Audit", "Later"}
+                assert mixed.split.owners[1] == "Lan"
+                assert sorted((r.week, r.before, r.after) for r in mixed.loads) == [
+                    (1, 0, 6),
+                    (1, 13, 4),
+                    (2, 0, 3),
+                ]
+                assert (mixed.overload_before, mixed.overload_after) == (9, 0)
+                assert parse_comparison(mixed.model_dump(mode="json"), scope) == mixed
+                assert await svc.split(ref, scope, draft) == mixed
+                assert (
+                    await ReassignmentService(
+                        foreign, SimulationRepository(create_session_factory(engine))
+                    ).split(ref, scope, draft)
+                    is None
+                )
+                async with engine.begin() as db:
+                    assert (
+                        await db.scalar(
+                            text("""SELECT count(*) FROM tasks
+                        WHERE project_id=:p AND project_week_id=:a
+                        AND assignee_membership_id=:m"""),
+                            params,
+                        )
+                        == 3
+                    )
+                    await db.execute(
+                        text("""INSERT INTO tasks(
+                        id,organization_id,project_id,project_week_id,title,assignee_membership_id,
+                        estimated_effort_hours,status,created_by_membership_id,updated_by_membership_id)
+                        VALUES (gen_random_uuid(),:org,:p,:b,'Busy',:m,2,'TO_DO',:m,:m)"""),
+                        params,
+                    )
+                stale_mixed = await svc.split(ref, scope, draft)
+                assert isinstance(stale_mixed, SplitComparison)
+                assert stale_mixed.blocker == "STALE_TASK_CONTEXT"
+                return
             if case == "batch":
                 from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice
 

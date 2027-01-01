@@ -3,7 +3,6 @@
 from collections.abc import Iterable, Mapping
 from math import inf
 from typing import NamedTuple
-from uuid import UUID
 
 
 def _utilization(hours: int, capacity: int) -> float:
@@ -61,19 +60,19 @@ class LoadProfile[K]:
         return LoadImpact(newly_full, peak, round(pressure, 9))
 
 
-type Assignment = tuple[tuple[UUID, ...], dict[UUID, int]]
+type Assignment[K] = tuple[tuple[K, ...], dict[K, int]]
 
 
-def assign_parts(
-    profile: LoadProfile[UUID],
-    released: dict[UUID, int],
-    jobs: Iterable[tuple[int, tuple[UUID, ...]]],
-) -> tuple[Assignment | None, bool]:
+def assign_parts[K](
+    profile: LoadProfile[K],
+    released: dict[K, int],
+    jobs: Iterable[tuple[int, tuple[K, ...]]],
+) -> tuple[Assignment[K] | None, bool]:
     """Pack a fixed set of parts after releasing the parents. Keep at most 32 states."""
-    states: list[Assignment] = [((), released)]
+    states: list[Assignment[K]] = [((), released)]
     limited = False
     for hours, eligible in jobs:
-        pool: list[Assignment] = []
+        pool: list[Assignment[K]] = []
         for owners, loads in states:
             for mid in eligible:
                 after = loads.get(mid, profile.initial[mid]) + hours

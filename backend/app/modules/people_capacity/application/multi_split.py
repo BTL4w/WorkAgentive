@@ -96,7 +96,10 @@ async def select_sources(
             m.id != t.member
             and m.id in rows
             and skills <= set(m.skills)
-            and rows[m.id].allocated_hours < (rows[m.id].effective_hours or 0)
+            and (
+                request.mode == "COMBINE"
+                or rows[m.id].allocated_hours < (rows[m.id].effective_hours or 0)
+            )
             for m in data.team
         ):
             candidates.append(t)

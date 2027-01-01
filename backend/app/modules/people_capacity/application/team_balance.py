@@ -46,7 +46,12 @@ class _State:
     links: int
 
 
-def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamComparison:
+def compare_team(
+    data: TransferSnapshot, scope: ReassignmentScope, *, pending_split: bool = False
+) -> TeamComparison:
+    # A partial plan may improve only after packing the reserved parent's parts.
+    if pending_split and scope.request_review:
+        raise ValueError("PARTIAL_PLAN_NOT_REVIEWABLE")
     limits = scope.team_balance
     if limits is None:
         raise ValueError("MISSING_TEAM_SCOPE")
@@ -229,7 +234,11 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             s
             for level in levels[limits.min_changes :]
             for s in level
-            if (s.overload < total or (s.overload == total and s.impact < empty.impact))
+            if (
+                pending_split
+                or s.overload < total
+                or (s.overload == total and s.impact < empty.impact)
+            )
             and all(s.loads[a.target] <= capacity[a.target] for a in s.actions)
             and (not limits.require_both or len({a.edit.move_week for a in s.actions}) == 2)
         ),
