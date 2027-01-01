@@ -377,3 +377,14 @@ Khi chạy lại ca `move` ở bước 3, đối chiếu cả phần kết luậ
 với từng việc trong `trials`. Nếu có `WITHIN_WEEK`, câu trả lời phải nêu
 nhu cầu kiểm tra lịch ngày, tránh kết luận mọi việc đều có hạn trước tuần
 đích. Kiểm thử bản tóm tắt không đánh giá được lời đáp cuối của model.
+
+## T57.10.2 · Phân biệt tải, tiến độ và trạng thái duyệt
+
+Chạy hai lần ca `split` trên bộ dữ liệu ở bước 1. Đối chiếu trạng thái
+việc “Kiểm thử API định tuyến” trong PostgreSQL với phần giải thích.
+28 giờ được giao cho Trang không cho biết đã bắt đầu. Sau mô phỏng,
+40/40 và 36/36 là hết dự phòng, không quá tải. Chưa có dữ liệu lịch ngày
+thì không khẳng định chắc chắn đúng hạn. Không báo đã ghi khi mới mô phỏng
+hoặc đang chờ duyệt. Kiểm tra hướng dẫn cho từng nguồn bằng
+`uv run --locked pytest -q src/work_management_ai/agents/orchestrator/tests/test_tool_loop.py -k workload_evidence_limits`
+từ thư mục `ai`.

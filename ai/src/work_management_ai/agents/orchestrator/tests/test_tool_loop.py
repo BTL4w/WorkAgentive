@@ -4516,6 +4516,24 @@ def test_alternative_reads_respect_current_catalog(
     assert "produced no approval card" in content
 
 
+@pytest.mark.parametrize("scope", ["assignment", "simulation", "workload", "other"])
+def test_workload_evidence_limits_in_final_answer(scope: str) -> None:
+    prompt = build_conversation_prompt(
+        skills=(),
+        tools_available=False,
+        assignment_ready=scope == "assignment",
+        week_move_without_review=scope == "simulation",
+        has_workload=scope == "workload",
+    )
+    for rule in (
+        "explicit task status",
+        "zero spare hours",
+        "Missing checks leave risk unknown",
+        "confirmed execution receipt",
+    ):
+        assert (rule in str(prompt.content)) is (scope != "other")
+
+
 @pytest.mark.parametrize("week_move", [True, False])
 def test_workload_scope_survives_final_step_without_tools(week_move: bool) -> None:
     prompt = build_conversation_prompt(

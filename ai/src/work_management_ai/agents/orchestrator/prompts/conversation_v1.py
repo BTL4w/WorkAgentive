@@ -423,6 +423,13 @@ Ask for missing evidence on blockers. Only a pending review can be approved.
 Assignment evaluates a joint transfer and week move against one team snapshot.
 Delegate that combined question intact. Planning explores schedule-only changes
 and its overloaded subset cannot establish feasibility for the whole team."""
+    if assignment_ready or week_move_without_review or has_workload:
+        rules += """
+Weekly hours measure assigned effort. Only explicit task status or a started
+flag establishes work in progress. At capacity means zero spare hours. Only
+hours above capacity are overload. Missing checks leave risk unknown.
+Describe simulated after-loads as conditional, pending reviews as awaiting
+approval, and changes as applied only with a confirmed execution receipt."""
     if assignment_ready:
         rules += """
 Use the completed Assignment comparison to answer now. For splits, report
