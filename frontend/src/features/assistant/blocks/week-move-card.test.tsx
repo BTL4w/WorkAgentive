@@ -49,3 +49,31 @@ it("presents the verified people and risks and submits only the reassignment dec
   expect(await screen.findByText("Đã đổi người phụ trách · phiên bản 2")).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+it("shows cumulative loads and approves all edits through one immutable card ID", async () => {
+  const plan = {
+    id: card.id, project: card.project, week: 1, expires_at: card.expires_at,
+    status: "PENDING" as const, applied_versions: [], overload_before: 8, overload_after: 0,
+    changes: [
+      { task: "Load", source: "Minh", target: "Lan", source_week: 1, target_week: 1,
+        hours: 6, due: "2030-01-13", skills: ["SQL"], open_links: 1, in_progress: true },
+      { task: "Export", source: "Minh", target: "Minh", source_week: 1, target_week: 2,
+        hours: 4, due: null, skills: [], open_links: 0, in_progress: false },
+    ],
+    loads: [
+      { member: "Minh", week: 1, before: 48, after: 38, capacity: 40 },
+      { member: "Lan", week: 1, before: 0, after: 6, capacity: 40 },
+      { member: "Minh", week: 2, before: 8, after: 12, capacity: 40 },
+    ],
+  };
+  const decide = vi.fn().mockResolvedValue({ ...plan, status: "APPLIED", applied_versions: [2, 3] });
+  renderWithAppProviders(<WeekMoveCard card={plan} decide={decide} />);
+  expect(screen.getByText("8 → 0 h")).toBeVisible();
+  expect(screen.getByText("Minh → Lan")).toBeVisible();
+  expect(screen.getByText("Minh · Tuần 1 → Tuần 2")).toBeVisible();
+  expect(screen.getByText("38")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Duyệt toàn bộ" }));
+  expect(decide).toHaveBeenCalledWith(plan.id, "APPROVE");
+  expect(await screen.findByText("Đã cập nhật 2 công việc")).toBeVisible();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});

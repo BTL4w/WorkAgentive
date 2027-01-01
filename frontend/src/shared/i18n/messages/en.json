@@ -521,6 +521,15 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "teamBalance": {
+      "title": "Review team workload plan",
+      "overload": "Total weekly overload",
+      "started": "Work in progress. Check progress before approval.",
+      "approve": "Approve all",
+      "expires": "All changes apply together. Review expires at {time}.",
+      "applied": "{count, plural, one {# task updated} other {# tasks updated}}",
+      "edit": "Revise the workload plan for week {week} of “{project}” with this constraint "
+    },
     "reassignment": {
       "title": "Review reassignment",
       "skills": "Verified skills · {skills}",

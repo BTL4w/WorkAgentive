@@ -3342,3 +3342,18 @@ summary:focus-visible {
 .week-move-card button { padding: .5rem .8rem; border: 1px solid currentColor; border-radius: .6rem; cursor: pointer; }
 .week-move-card button:first-child { color: white; background: #146550; border-color: #146550; }
 .week-move-card button:disabled { cursor: wait; opacity: .6; }
+
+.team-balance-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .5rem;
+  background: color-mix(in srgb, #16896e 10%, transparent);
+  padding: .75rem;
+  margin-block: .8rem;
+  border-radius: .55rem;
+  font-variant-numeric: tabular-nums;
+}
+.team-balance-changes { list-style: decimal; padding-inline-start: 1.4rem; }
+.team-balance-changes li { margin-block: .8rem; }
+.team-balance-changes li::marker { font-weight: 600; }

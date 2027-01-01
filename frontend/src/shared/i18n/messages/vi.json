@@ -521,6 +521,15 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "teamBalance": {
+      "title": "Duyệt phương án cân bằng tải",
+      "overload": "Tổng giờ quá tải trong tuần",
+      "started": "Việc đang làm dở. Kiểm tra tiến độ trước khi duyệt.",
+      "approve": "Duyệt toàn bộ",
+      "expires": "Tất cả thay đổi sẽ được áp dụng cùng lúc. Hết hạn duyệt lúc {time}.",
+      "applied": "Đã cập nhật {count} công việc",
+      "edit": "Hãy lập lại phương án cân bằng tải tuần {week} của “{project}” với yêu cầu "
+    },
     "reassignment": {
       "title": "Duyệt đổi người phụ trách",
       "skills": "Kỹ năng đã xác minh · {skills}",

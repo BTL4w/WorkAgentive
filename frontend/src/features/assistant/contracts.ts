@@ -223,7 +223,7 @@ export const weekMoveSchema = strict({
 export type WeekMove = z.infer<typeof weekMoveSchema>;
 export type DecideWeekMove = (id: string, action: "APPROVE" | "REJECT" | "REVISE") => Promise<WeekMove>;
 
-export const reassignmentSchema = weekMoveSchema.omit({
+const singleTransferSchema = weekMoveSchema.omit({
   task: true, source_week: true, target_week: true,
 }).extend({
   week: z.number().int().positive(), task_title: z.string(),
@@ -231,6 +231,24 @@ export const reassignmentSchema = weekMoveSchema.omit({
   skills: z.array(z.string()).min(1), due: z.iso.date(),
   open_links: z.number().int().nonnegative(), in_progress: z.boolean(),
 });
+const positive = z.number().int().positive();
+const hours = z.number().int().nonnegative();
+export const teamBalanceSchema = weekMoveSchema.pick({
+  id: true, project: true, expires_at: true, status: true,
+}).extend({
+  week: positive, overload_before: hours, overload_after: hours,
+  changes: z.array(strict({
+    task: z.string(), source: z.string(), target: z.string(),
+    source_week: positive, target_week: positive, hours: positive,
+    due: z.iso.date().nullable(), skills: z.array(z.string()),
+    in_progress: z.boolean(), open_links: hours,
+  })).min(1).max(5),
+  loads: z.array(strict({
+    member: z.string(), week: positive, before: hours, after: hours, capacity: hours,
+  })).min(2).max(10),
+  applied_versions: z.array(positive).max(5),
+});
+export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSchema]);
 export type Reassignment = z.infer<typeof reassignmentSchema>;
 export type DecideReassignment = (...args: Parameters<DecideWeekMove>) => Promise<Reassignment>;
 

@@ -7,10 +7,12 @@ import type { DecideReassignment, DecideWeekMove, Reassignment, WeekMove } from 
 type CardProps = { card: WeekMove; decide: DecideWeekMove } | { card: Reassignment; decide: DecideReassignment };
 
 export function WeekMoveCard({ card, decide }: CardProps) {
+  const team = "changes" in card;
+  const balance = useTranslations("assistant.teamBalance");
   const transfer = "task_title" in card;
   const r = useTranslations("assistant.reassignment");
   const t = useTranslations("assistant.weekMove");
-  const title = transfer ? r("title") : t("title");
+  const title = team ? balance("title") : transfer ? r("title") : t("title");
   const locale = useLocale();
   const [receipt, setReceipt] = useState<WeekMove | Reassignment>();
   const [busy, setBusy] = useState(false);
@@ -34,29 +36,65 @@ export function WeekMoveCard({ card, decide }: CardProps) {
     }
   }
 
+  const statusLabel = status === "APPLIED" && "changes" in result
+    ? balance("applied", { count: result.changes.length })
+    : transfer && status === "APPLIED" && "task_title" in result
+      ? r("applied", { version: result.applied_version ?? 0 })
+      : t(status, { version: "applied_version" in result ? result.applied_version ?? 0 : 0 });
+  const time = new Date(card.expires_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
+
   return <section className="week-move-card" aria-label={title} aria-busy={busy}>
-    <header><strong>{title}</strong><span role="status">{transfer && status === "APPLIED" ? r("applied", { version: result.applied_version ?? 0 }) : t(status, { version: result.applied_version ?? 0 })}</span></header>
-    <h4>{transfer ? card.task_title : card.task}</h4>
-    <p>{card.project}{transfer && ` · ${t("week", { week: card.week })} · ${card.hours} h`}</p>
-    {transfer && <p>{card.source} → {card.target}</p>}
-    <table>
-      <caption>{t("hours")}</caption>
-      <tbody>{(["source", "target"] as const).map(side =>
-        <tr key={side}><th scope="row">{transfer ? card[side] : t("week", { week: card[`${side}_week`] })}</th>
-          <td>{card[`${side}_before`]} → <strong>{card[`${side}_after`]}</strong> / {card[`${side}_capacity`]} h</td>
+    <header><strong>{title}</strong><span role="status">{statusLabel}</span></header>
+    {team ? <>
+      <p>{card.project} · {t("week", { week: card.week })}</p>
+      <div className="team-balance-summary">
+        <strong>{balance("overload")}</strong>
+        <span>{card.overload_before} → {card.overload_after} h</span>
+      </div>
+      <ol className="team-balance-changes">
+        {card.changes.map(change => <li key={change.task}>
+          <strong>{change.task} · {change.hours} h</strong>
+          <div>{change.source_week === change.target_week
+            ? `${change.source} → ${change.target}`
+            : `${change.source} · ${t("week", { week: change.source_week })} → ${t("week", { week: change.target_week })}`}</div>
+          <p>{change.due ? t("due", { date: change.due }) : t("unknown")}</p>
+          {change.skills.length > 0 && <p>{r("skills", { skills: change.skills.join(", ") })}</p>}
+          {change.open_links > 0 && <p>{r("links", { count: change.open_links })}</p>}
+          {change.in_progress && <p>{balance("started")}</p>}
+        </li>)}
+      </ol>
+      <table>
+        <caption>{t("hours")}</caption>
+        <tbody>{card.loads.map(load => <tr key={JSON.stringify([load.member, load.week])}>
+          <th scope="row">{load.member} · {t("week", { week: load.week })}</th>
+          <td>{load.before} → <strong>{load.after}</strong> / {load.capacity} h</td>
         </tr>)}</tbody>
-    </table>
+      </table>
+    </> : <>
+      <h4>{transfer ? card.task_title : card.task}</h4>
+      <p>{card.project}{transfer && ` · ${t("week", { week: card.week })} · ${card.hours} h`}</p>
+      {transfer && <p>{card.source} → {card.target}</p>}
+      <table>
+        <caption>{t("hours")}</caption>
+        <tbody>{(["source", "target"] as const).map(side =>
+          <tr key={side}><th scope="row">{transfer ? card[side] : t("week", { week: card[`${side}_week`] })}</th>
+            <td>{card[`${side}_before`]} → <strong>{card[`${side}_after`]}</strong> / {card[`${side}_capacity`]} h</td>
+          </tr>)}</tbody>
+      </table>
+    </>}
     {status === "PENDING" && <>
-      <p>{card.due ? t("due", { date: card.due }) : t("unknown")}</p>
-      {transfer && <>
-        <p>{r("skills", { skills: card.skills.join(", ") })}</p>
-        <p>{r("links", { count: card.open_links })}</p>
-        {card.in_progress && <p>{r("handoff")}</p>}
+      {team ? <p>{balance("expires", { time })}</p> : <>
+        <p>{card.due ? t("due", { date: card.due }) : t("unknown")}</p>
+        {transfer && <>
+          <p>{r("skills", { skills: card.skills.join(", ") })}</p>
+          <p>{r("links", { count: card.open_links })}</p>
+          {card.in_progress && <p>{r("handoff")}</p>}
+        </>}
+        <p>{(transfer ? r : t)("expires", { time })}</p>
       </>}
-      <p>{(transfer ? r : t)("expires", { time: new Date(card.expires_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }) })}</p>
       {failed ? <p role="alert">{t("error")}</p> :
         <footer>
-          <button type="button" disabled={busy} onClick={() => void submit("APPROVE")}>{t("approve")}</button>
+          <button type="button" disabled={busy} onClick={() => void submit("APPROVE")}>{team ? balance("approve") : t("approve")}</button>
           <button type="button" disabled={busy} onClick={() => void submit("REJECT")}>{t("reject")}</button>
           <button type="button" disabled={busy} onClick={() => void submit("REVISE")}>{t("revise")}</button>
         </footer>}

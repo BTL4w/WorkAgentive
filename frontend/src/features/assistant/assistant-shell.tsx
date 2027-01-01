@@ -490,7 +490,9 @@ export function AssistantShell({
               if (action === "REVISE" && result.status === "REVISE") {
                 setDrafts((previous) => ({
                   ...previous,
-                  [conversationScope]: { text: previous[conversationScope]?.text || t("reassignment.edit", { task: result.task_title, project: result.project, week: result.week }) },
+                  [conversationScope]: { text: previous[conversationScope]?.text || ("changes" in result
+                    ? t("teamBalance.edit", { project: result.project, week: result.week })
+                    : t("reassignment.edit", { task: result.task_title, project: result.project, week: result.week })) },
                 }));
                 setFocusSignal((n) => n + 1);
               }
