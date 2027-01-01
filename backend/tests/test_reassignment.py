@@ -79,3 +79,27 @@ def test_ineligible(case: str) -> None:
         data = replace(data, team=data.team[:1])
     choices, reasons = simulate(replace(data, workload=work), ReassignmentScope(week=1))
     assert not choices and reasons
+
+
+def test_comparison_limits_display_and_binds_review_to_verified_winner() -> None:
+    from app.modules.people_capacity.application.reassignment import compare_options
+
+    data = sample()
+    others = tuple(TeamMember(uuid4(), name, ("sql",)) for name in ("A", "B", "C"))
+    extra = tuple(replace(data.workload.weeks[1], member=m.id, other_efforts=(20,)) for m in others)
+    data = replace(
+        data,
+        team=(*data.team, *others),
+        workload=replace(data.workload, weeks=(*data.workload.weeks, *extra)),
+    )
+    result = compare_options(data, ReassignmentScope(week=1))
+    assert result.eligible_count == 4 and len(result.options) == 3
+    assert result.options[0].target == "Lan" and not result.review
+    scope = ReassignmentScope(week=1, request_review=True)
+    plan = compare_options(data, scope).review
+    assert plan and plan.option == result.options[0] and plan.task_id == data.workload.tasks[0].id
+    assert compare_options(data, scope).review == plan
+    assert compare_options(replace(data, today=date(2030, 1, 8)), scope).review != plan
+    assert not compare_options(
+        data, ReassignmentScope(week=1, task_title="Other", request_review=True)
+    ).review
