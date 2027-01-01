@@ -938,3 +938,56 @@ async def test_goal_rejects_a_tool_snapshot_for_another_project() -> None:
     result = await harness.run(_goal(actor, "Phân tích tải.", _ref(actor, "PROJECT", uuid4())))
     assert result.interaction_outcome is InteractionOutcome.FAILED
     assert result.typed_output == {"fallback": "manual_assignment"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", [True, False])
+async def test_same_week_analysis_never_dispatches_explicit_assignment(review: bool) -> None:
+    from work_management_ai.agents.assignment.reassignment import (
+        ReassignmentScope,
+        TransferComparison,
+    )
+
+    actor = _actor()
+    ref = _ref(actor, "PROJECT", uuid4(), 3)
+    executor = RecordingToolExecutor({})
+
+    class App:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            return "Compare options"
+
+        async def compare(
+            self, project: ContextReference, scope: ReassignmentScope
+        ) -> TransferComparison:
+            assert project == ref and scope.request_review is review
+            return TransferComparison(
+                week=scope.week, eligible_count=0, options=(), blockers=("NO_MATCHING_PAIR",)
+            )
+
+    app = App()
+    harness = AssignmentAgentHarness(
+        model_gateway=MockModelGateway(
+            fixtures={
+                "assignment_agent.vi.goal_intake": {
+                    "operation": "ANALYZE_WORKLOAD",
+                    "reassignment": {"week": 1, "request_review": review},
+                }
+            }
+        ),
+        tool_executor=executor,
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+        transfers=app,
+        source_turns=app,
+    )
+    result = await harness.run(_goal(actor, "Relieve overload", ref))
+    assert result.status == AgentRunStatus.COMPLETED
+    assert result.tool_calls_used == 1 and result.evidence == (ref,)
+    assert not executor.requests and not result.proposed_actions
+    assert result.typed_output["transfer"] == {
+        "week": 1,
+        "eligible_count": 0,
+        "options": [],
+        "blockers": ["NO_MATCHING_PAIR"],
+        "review": None,
+    }

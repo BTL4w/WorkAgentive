@@ -1,9 +1,9 @@
 schema_version: "4.0"
 delegation_summary: >-
-  Analyze workload using a verified Project reference. Spare hours alone do
-  not establish task fit. Suggest staffing options as advice only. There is
-  no reassignment approval card. Project Team proposals are separate. Assign
-  a task only on an explicit request identifying the task and person.
+  Analyze workload for a verified PROJECT reference. For overload relief or
+  redistribution include the week and request a same-week task and teammate
+  comparison. Can prepare one reassignment for human review. Only approval
+  changes the assignee. Team proposals and explicit named assignment are separate.
 agent:
   id: assignment
   name: Assignment Agent

@@ -1,5 +1,6 @@
 """Guarded Assignment Specialist Harness around deterministic application tools."""
 
+import asyncio
 import json
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -29,6 +30,7 @@ from work_management_ai.agents.assignment.evaluators.explanation import (
     verify_assignment_explanation,
     verify_workload_explanation,
 )
+from work_management_ai.agents.assignment.reassignment import ReassignmentPort
 from work_management_ai.agents.assignment.workflows.graph import (
     AssignmentAgentGraph,
     AssignmentAgentState,
@@ -55,6 +57,7 @@ from work_management_ai.runtime.contracts import (
     JsonValue,
     ProposedAction,
     RiskLevel,
+    SourceTurnTextPort,
     ToolExecutionRequest,
     ToolExecutorPort,
     VerifierResult,
@@ -66,6 +69,7 @@ from work_management_ai.runtime.manifests import (
     load_yaml_resource,
 )
 from work_management_ai.runtime.policy_guard import PolicyGuard
+from work_management_ai.runtime.run_budget import specialist_tool_budget
 from work_management_ai.runtime.skill_bundle import (
     load_packaged_skill_manifest,
     read_skill_instructions,
@@ -104,6 +108,8 @@ class AssignmentAgentHarness:
         actor_resolver: ActorContextResolverPort,
         goal_access: GoalActionAccessPort | None = None,
         explicit_command: AssignmentExplicitCommandPort | None = None,
+        transfers: ReassignmentPort | None = None,
+        source_turns: SourceTurnTextPort | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._tool_executor = tool_executor
@@ -114,6 +120,8 @@ class AssignmentAgentHarness:
         )
         self._goal_access = goal_access
         self._explicit_command = explicit_command
+        self._transfers = transfers
+        self._source_turns = source_turns
         self._graph = AssignmentAgentGraph(self)
 
     async def run(self, handoff: AgentHandoff | AgentHandoffV2) -> AgentResult:
@@ -216,6 +224,37 @@ class AssignmentAgentHarness:
                 requested_skill_ids=skill_ids,
             )
             await self._goal_access.verify(handoff)
+            if choice.reassignment is not None:
+                if (
+                    not self._transfers
+                    or not self._source_turns
+                    or not budget.max_tool_calls
+                    or attempts >= budget.max_iterations
+                ):
+                    return self._goal_boundary_result(handoff, needs_input=False, attempts=attempts)
+                project = next(
+                    r for r in handoff.context_references if r.resource_type.upper() == "PROJECT"
+                )
+                async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                    comparison = await self._transfers.compare(project, choice.reassignment)
+                if comparison is None:
+                    return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
+                return GoalDirectedAgentResult(
+                    agent_id=AgentId.ASSIGNMENT,
+                    agent_version=self._goal_manifest.agent.version,
+                    resolved_action=action,
+                    status=AgentRunStatus.COMPLETED,
+                    interaction_outcome=InteractionOutcome.RESULT_READY,
+                    typed_output={
+                        "transfer_scope": choice.reassignment.model_dump(mode="json"),
+                        "transfer": comparison.model_dump(mode="json"),
+                    },
+                    evidence=(project,),
+                    stop_reason="COMPLETED",
+                    model_attempts_used=attempts,
+                    iterations_used=attempts + 1,
+                    tool_calls_used=1,
+                )
         except (ModelGatewayError, ValidationError):
             return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
         except ValueError:
@@ -263,6 +302,11 @@ class AssignmentAgentHarness:
         )
 
     async def _choose_goal_action(self, handoff: AgentHandoffV2) -> AssignmentGoalChoice:
+        original = (
+            await self._source_turns.read(handoff)
+            if self._source_turns and self._transfers
+            else None
+        )
         result = await self._model_gateway.generate_structured(
             StructuredModelRequest(
                 invocation_key=f"assignment_agent.{handoff.locale}.goal_intake",
@@ -283,7 +327,15 @@ class AssignmentAgentHarness:
                             "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "
                             "person. Return null if unclear. For a team revision, identify the "
                             "previous name, next name and reason in replacement. "
-                            "Use null when any is missing. Do not invent a replacement."
+                            "Use null when any is missing. Do not invent a replacement. "
+                            "For same-week overload relief or transfers with a known week "
+                            "use ANALYZE_WORKLOAD with reassignment.week. Use original_request "
+                            "to preserve limits. Set task_title or recipient only when explicitly "
+                            "specified, never infer the requester as recipient. Use CONTINUITY to "
+                            "prefer unstarted tasks, otherwise BALANCE. Set request_review "
+                            "only for requests to prepare or apply a transfer or choose and apply "
+                            "overload relief. Never for advice, hypothetical scenarios or excluded "
+                            "staffing changes. For ordinary workload reads omit reassignment."
                         ),
                     ),
                     ModelMessage(
@@ -291,6 +343,7 @@ class AssignmentAgentHarness:
                         content=json.dumps(
                             {
                                 "brief": handoff.brief.model_dump(mode="json"),
+                                "original_request": original,
                                 "resource_types": [
                                     ref.resource_type for ref in handoff.context_references
                                 ],

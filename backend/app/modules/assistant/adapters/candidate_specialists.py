@@ -42,6 +42,7 @@ from app.modules.assistant.adapters.tool_loop_runtime import CandidateBackends
 from app.modules.assistant.domain.models import AssistantJob
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.reassignment import ReassignmentService
 from app.modules.people_capacity.application.simulation_service import SimulationService
 from app.modules.planning_runs.adapters.project_context import PlanningProjectContextReader
 from app.modules.planning_runs.application.run_service import PlanningRunService
@@ -386,6 +387,8 @@ class CandidateSpecialists:
                 actor_resolver=actors,
                 goal_access=refs,
                 explicit_command=assignment_command,
+                source_turns=source,
+                transfers=ReassignmentService(actor, SimulationRepository(self.sessions)),
             ),
             AgentId.DAILY_UPDATE: DailyUpdateHarness(
                 model_gateway=gateway,

@@ -16,6 +16,8 @@ from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.adapters.database_models import MembershipModel
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.reassignment import ReassignmentService
 from app.modules.work.adapters.database_models import (
     IdempotencyRecordModel,
     IdempotencyState,
@@ -57,6 +59,7 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRequirementsPendingSnapshot,
     explicit_goal_assignment_key,
 )
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TransferComparison
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
@@ -490,12 +493,30 @@ class PostgreSQLAssignmentReceiptReader:
                 return saved
             # Existing requirements may already need review without writing anything.
             try:
-                data = AssignmentAgentOutput.model_validate(saved.typed_output)
                 project = self._pin(handoff, "PROJECT")
                 if saved.proposed_actions or any(
                     ref.organization_id != self._actor.organization_id for ref in saved.evidence
                 ):
                     raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                if "transfer" in saved.typed_output:
+                    scope = ReassignmentScope.model_validate(
+                        saved.typed_output.get("transfer_scope")
+                    )
+                    comparison = TransferComparison.model_validate(saved.typed_output["transfer"])
+                    if (
+                        not project
+                        or saved.evidence != (project,)
+                        or saved.requested_handoff
+                        or saved.resolved_action != "assignment.analyze_workload"
+                        or saved.interaction_outcome is not InteractionOutcome.RESULT_READY
+                        or await ReassignmentService(
+                            self._actor, SimulationRepository(self._sessions)
+                        ).compare(project, scope)
+                        != comparison
+                    ):
+                        raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                    return saved
+                data = AssignmentAgentOutput.model_validate(saved.typed_output)
                 if (
                     saved.resolved_action == "assignment.analyze_workload"
                     and data.operation is AssignmentOperation.ANALYZE_WORKLOAD

@@ -2136,6 +2136,23 @@ class DelegationAdapterV2:
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )
+        if workload_read and "transfer" in value.typed_output:
+            # Internal IDs stay on the verified child receipt. The model sees only
+            # comparison facts and whether the server supplied an approval preview.
+            from work_management_ai.agents.assignment.reassignment import TransferComparison
+
+            comparison = TransferComparison.model_validate(value.typed_output["transfer"])
+            value = value.model_copy(
+                update={
+                    "typed_output": {
+                        "transfer": comparison.model_dump(mode="json", exclude={"review"}),
+                        "reassignment_pending": comparison.review is not None,
+                        "applied": False,
+                    }
+                }
+            )
+            if tool_output_size_bytes(value) > tool_output_limit(value):
+                raise DelegationError("TOOL_OUTPUT_LIMIT", terminal=True)
         if (
             workload_read
             and value.status is AgentRunStatus.COMPLETED

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     GoalDirectedAgentResult,
@@ -60,10 +61,21 @@ class TeamRevisionChoice(_StrictFrozenModel):
 
 
 class AssignmentGoalChoice(_StrictFrozenModel):
+    reassignment: ReassignmentScope | None = None
     operation: AssignmentOperation | None
     replacement: TeamReplacement | None = None
 
     revision_instruction: str | None = Field(default=None, max_length=4_000)
+
+    @model_validator(mode="after")
+    def transfer_is_read_only(self) -> "AssignmentGoalChoice":
+        if self.reassignment and (
+            self.operation is not AssignmentOperation.ANALYZE_WORKLOAD
+            or self.replacement
+            or self.revision_instruction
+        ):
+            raise ValueError("TRANSFER_REQUIRES_WORKLOAD_READ")
+        return self
 
 
 class VerifiedAssignmentCommand(_StrictFrozenModel):

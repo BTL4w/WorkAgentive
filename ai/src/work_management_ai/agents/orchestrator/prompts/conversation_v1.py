@@ -396,6 +396,18 @@ simulation, repeat a completed check, or infer permission for another write.
 Distinguish a request to act on behalf of the user from explicit selection of
 the user as the new assignee. When ambiguous, keep the recipient unspecified.
 Do not look up the requester as a candidate or ask them to take a task."""
+    if (
+        any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents)
+        or week_move_without_review
+    ):
+        rules += """
+
+For overload relief, distinguish a schedule move from changing assignees.
+A transfer comparison changes nothing. When reassignment_pending is true,
+present the first option, before/after hours for both people, verified skill
+match and handoff risks. Direct the user to the approval card. Do not request
+another transfer or execute an explicit assignment. Otherwise report the
+eligible options or blockers without promising a card. Keep review types separate."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"
@@ -435,8 +447,9 @@ that the deadline has already passed today."""
 
 If asked to choose how to relieve overload, the goal is still open after a
 blocked schedule change. Before answering, check same-week workload if unknown
-and in scope. Delegate a read-only capacity analysis with the verified PROJECT
-reference_id. No task or recipient is needed for that read. Do not ask whether
+and in scope. Delegate a same-week reassignment comparison with the week and verified
+PROJECT reference_id. Preserve the user's review intent.
+No task or recipient is needed for that read. Do not ask whether
 to investigate a viable alternative. Skip this for a specific simulation,
 excluded staffing changes or insufficient budget."""
     if has_workload:

@@ -50,9 +50,10 @@ capabilities:
     when_to_use:
       - Checking which members have capacity in a Project's workload projection.
       - Understanding why a member is projected to be overloaded.
+      - Comparing same-week transfers and preparing a single reassignment for review.
     when_not_to_use:
       - Listing the requester's own Tasks.
-      - Reassigning work to resolve an overload.
+      - Applying an unapproved transfer.
     examples:
       - "Who is projected to be overloaded on the Mobile Checkout project?"
       - "Trong dự án CRM, ai còn công suất để nhận thêm việc?"
