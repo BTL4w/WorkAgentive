@@ -521,6 +521,25 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "weekMove": {
+      "title": "Duyệt chuyển tuần",
+      "week": "Tuần {week}",
+      "hours": "Trước → Sau / Giờ khả dụng",
+      "unknown": "Chưa đặt hạn giao. Hãy kiểm tra tiến độ trước khi duyệt.",
+      "due": "Giữ hạn giao {date}",
+      "expires": "Giữ nguyên người phụ trách. Hết hạn duyệt lúc {time}.",
+      "approve": "Phê duyệt",
+      "reject": "Từ chối",
+      "revise": "Điều chỉnh",
+      "PENDING": "Chờ duyệt",
+      "APPLIED": "Đã chuyển việc · phiên bản {version}",
+      "REJECTED": "Đã từ chối",
+      "REVISE": "Đã đóng để điều chỉnh",
+      "EXPIRED": "Đã hết hạn. Hãy yêu cầu mô phỏng lại.",
+      "STALE": "Dữ liệu đã thay đổi. Hãy mô phỏng lại.",
+      "error": "Chưa xác minh được kết quả. Hãy tải lại cuộc trò chuyện.",
+      "edit": "Hãy đề xuất chuyển việc “{task}” của dự án “{project}” sang tuần "
+    },
     "markdown": { "copyCode": "Sao chép mã", "copied": "Đã sao chép", "responseReady": "Trợ lý đã trả lời", "jumpToLatest": "Về cuối cuộc trò chuyện", "verifyingDraft": "Bản nháp · Đang xác minh" },
     "retrieval": {
       "title": "Nghiên cứu web",

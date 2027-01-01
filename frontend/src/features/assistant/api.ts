@@ -2,6 +2,7 @@ import { requestJson, requestJsonWithMetadata, type ApiResult } from "@/shared/a
 
 import {
   assistantTurnAcceptedSchema,
+  weekMoveSchema,
   conversationListSchema,
   conversationSchema,
   conversationSnapshotSchema,
@@ -45,11 +46,12 @@ export function listConversations(): Promise<AssistantConversation[]> {
 
 export function getConversation(
   conversationId: string,
-  { includeResponseRefs = false, includeContextUsage = false } = {},
+  { includeResponseRefs = false, includeContextUsage = false, includeWeekMoves = false } = {},
 ): Promise<ApiResult<ConversationSnapshot>> {
   const params = new URLSearchParams();
   if (includeResponseRefs) params.set("include_response_refs", "true");
   if (includeContextUsage) params.set("include_context_usage", "true");
+  if (includeWeekMoves) params.set("include_week_moves", "true");
   const query = params.size ? `?${params}` : "";
   return requestJsonWithMetadata(`/api/v1/ai/conversations/${conversationId}${query}`, {
     schema: conversationSnapshotSchema,
@@ -87,5 +89,12 @@ export function manageConversation(conversation: AssistantConversation, change: 
       headers: { ...jsonHeaders, "Idempotency-Key": key, "If-Match": `"${conversation.version}"` },
       ...(change === "delete" ? {} : { body: JSON.stringify(change) }),
     },
+  });
+}
+
+export function decideWeekMove(conversation: string, id: string, decision: "APPROVE" | "REJECT" | "REVISE") {
+  return requestJson(`/api/v1/ai/conversations/${conversation}/week-moves/${id}/decision`, {
+    schema: weekMoveSchema,
+    init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ decision }) },
   });
 }

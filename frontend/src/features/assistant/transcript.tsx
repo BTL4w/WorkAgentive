@@ -22,9 +22,10 @@ import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
 import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
+import { WeekMoveCard } from "./blocks/week-move-card";
 import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
 import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
-import type { AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
+import type { DecideWeekMove, AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
 import {
   computeDurationMs,
   formatFullTimestamp,
@@ -46,7 +47,8 @@ type TranscriptEntry =
     endedAt: string;
   };
 
-export function Transcript({ positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+export function Transcript({ onDecideWeekMove, positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+  onDecideWeekMove?: DecideWeekMove;
   positions?: Map<string, ReadingPosition>;
   scope?: string;
   messages: AssistantMessage[];
@@ -173,6 +175,8 @@ export function Transcript({ positions, scope, messages, latestCanonicalMessageI
               onDraftAction={onDraftAction}
             />}
           />
+          {!isUser && canManage && entry.message.week_move && onDecideWeekMove &&
+            <WeekMoveCard key={entry.message.week_move.id} card={entry.message.week_move} decide={onDecideWeekMove} />}
         </div>
       </article>;
     }),

@@ -3314,3 +3314,31 @@ summary:focus-visible {
 .assistant-markdown h1 { font-size: 1.5em; }
 .assistant-markdown h2 { font-size: 1.25em; }
 .assistant-markdown h3 { font-size: 1.125em; }
+
+.week-move-card {
+  margin-block: 1rem;
+  max-width: 34rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 1rem;
+  overflow-wrap: anywhere;
+  font-size: .9rem;
+}
+.week-move-card header, .week-move-card footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.week-move-card header { justify-content: space-between; }
+.week-move-card header span, .week-move-card p, .week-move-card caption {
+  color: var(--chat-muted);
+  font-size: .82rem;
+}
+.week-move-card h4, .week-move-card footer { margin-top: 1rem; }
+.week-move-card table { width: 100%; margin-block: .85rem; font-variant-numeric: tabular-nums; }
+.week-move-card caption, .week-move-card th { text-align: left; }
+.week-move-card td { text-align: right; padding-block: .35rem; }
+.week-move-card button { padding: .5rem .8rem; border: 1px solid currentColor; border-radius: .6rem; cursor: pointer; }
+.week-move-card button:first-child { color: white; background: #146550; border-color: #146550; }
+.week-move-card button:disabled { cursor: wait; opacity: .6; }

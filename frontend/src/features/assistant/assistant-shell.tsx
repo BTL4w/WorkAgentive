@@ -13,7 +13,7 @@ import { admissionErrorMessage, ApiError, isDefinitiveMutationRejection } from "
 import { navigateWorkspace } from "@/shared/navigation/workspace-location";
 import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
-import { assistantKeys, createConversation, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
+import { assistantKeys, createConversation, decideWeekMove, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { LocalAgyContext } from "./local-agy-context";
 import { Composer } from "./composer";
 import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
@@ -178,6 +178,7 @@ export function AssistantShell({
     queryFn: () => getConversation(activeConversationId as string, {
       includeResponseRefs: true,
       includeContextUsage: true,
+      includeWeekMoves: true,
     }).then((result) => result.data),
     enabled: assistantActive && activeConversationId !== null,
     staleTime: 0,
@@ -461,6 +462,24 @@ export function AssistantShell({
           clearPreview={clearPreview}
           fresh={snapshot.isSuccess && snapshot.isFetchedAfterMount && snapshot.fetchStatus === "idle"}
           canManage={canManage}
+          onDecideWeekMove={activeConversationId && snapshotKey ? async (id, action) => {
+            try {
+              const result = await decideWeekMove(activeConversationId, id, action);
+              if (result.status === "APPLIED") {
+                void queryClient.invalidateQueries({ queryKey: ["work", organizationId, membershipId] });
+              }
+              if (action === "REVISE" && result.status === "REVISE") {
+                setDrafts((previous) => ({
+                  ...previous,
+                  [conversationScope]: { text: previous[conversationScope]?.text || t("weekMove.edit", { task: result.task, project: result.project }) },
+                }));
+                setFocusSignal((n) => n + 1);
+              }
+              return result;
+            } finally {
+              void queryClient.invalidateQueries({ queryKey: snapshotKey });
+            }
+          } : undefined}
           onDraftAction={actOnDraft}
           onEdit={saveEdit}
           onRevise={revise}

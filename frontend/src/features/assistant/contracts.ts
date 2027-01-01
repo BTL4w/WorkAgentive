@@ -211,7 +211,20 @@ export const conversationSchema = strict({
   created_at: z.iso.datetime(),
   updated_at: z.iso.datetime(),
 });
+export const weekMoveSchema = strict({
+  id: uuid, project: z.string(), task: z.string(),
+  source_week: z.number().int().positive(), target_week: z.number().int().positive(),
+  source_before: z.number(), source_after: z.number(), source_capacity: z.number(),
+  target_before: z.number(), target_after: z.number(), target_capacity: z.number(),
+  due: z.iso.date().nullable(), expires_at: z.iso.datetime({ offset: true }),
+  status: z.enum(["PENDING", "REJECTED", "REVISE", "EXPIRED", "STALE", "APPLIED"]),
+  applied_version: z.number().int().positive().nullable(),
+});
+export type WeekMove = z.infer<typeof weekMoveSchema>;
+export type DecideWeekMove = (id: string, action: "APPROVE" | "REJECT" | "REVISE") => Promise<WeekMove>;
+
 export const assistantMessageSchema = strict({
+  week_move: weekMoveSchema.optional(),
   id: uuid,
   sequence: z.number().int().positive(),
   role: z.enum(["USER", "ASSISTANT", "SYSTEM"]),

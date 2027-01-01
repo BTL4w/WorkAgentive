@@ -521,6 +521,25 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "weekMove": {
+      "title": "Review week change",
+      "week": "Week {week}",
+      "hours": "Before → After / Available hours",
+      "unknown": "No deadline set. Check delivery timing before approval.",
+      "due": "Keep deadline {date}",
+      "expires": "Assignee unchanged. Review expires at {time}.",
+      "approve": "Approve",
+      "reject": "Reject",
+      "revise": "Adjust",
+      "PENDING": "Pending approval",
+      "APPLIED": "Task moved · version {version}",
+      "REJECTED": "Rejected",
+      "REVISE": "Closed for revision",
+      "EXPIRED": "Expired. Request a new simulation.",
+      "STALE": "Data changed. Request a new simulation.",
+      "error": "Result unconfirmed. Reload this conversation.",
+      "edit": "Propose moving “{task}” in “{project}” to week "
+    },
     "markdown": { "copyCode": "Copy code", "copied": "Copied", "responseReady": "Assistant reply ready", "jumpToLatest": "Jump to latest message", "verifyingDraft": "Draft · Verifying" },
     "retrieval": {
       "title": "Web research",
