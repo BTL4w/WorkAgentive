@@ -1285,3 +1285,54 @@ async def test_multiple_tasks_share_one_planning_call() -> None:
     result = await harness.run(_goal(actor, "Balance", ref))
     assert result.status == AgentRunStatus.COMPLETED
     assert result.model_attempts_used == result.tool_calls_used == 2 and not result.proposed_actions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [False, True])
+async def test_numbered_review_requires_both_intents_and_never_recomputes(requested: bool) -> None:
+    actor = _actor()
+    ref = _ref(actor, "PROJECT", uuid4(), 3)
+    review_id = uuid4()
+    calls: list[int] = []
+
+    class Reviews:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            return "Chọn phương án 2, thực hiện đi."
+
+        async def prepare_previous(
+            self, handoff: AgentHandoffV2, project: ContextReference, number: int
+        ) -> UUID:
+            assert project == ref
+            calls.append(number)
+            return review_id
+
+        async def compare(self, project: ContextReference, scope: object) -> None:
+            raise AssertionError("Do not run a fresh comparison")
+
+    reviews = Reviews()
+    harness = AssignmentAgentHarness(
+        model_gateway=MockModelGateway(
+            fixtures={
+                "assignment_agent.vi.goal_intake": {
+                    "operation": "ANALYZE_WORKLOAD",
+                    "previous_option": 2,
+                }
+            }
+        ),
+        tool_executor=RecordingToolExecutor({}),
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+        previous_reviews=reviews,
+        transfers=reviews,
+        source_turns=reviews,
+    )
+    handoff = _goal(actor, "Choose option two", ref).model_copy(
+        update={"reassignment_review_requested": requested}
+    )
+    result = await harness.run(handoff)
+    assert calls == ([2] if requested else [])
+    if requested:
+        assert result.typed_output == {"previous_option": 2, "review_id": str(review_id)}
+        assert result.tool_calls_used == 1
+    else:
+        assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT

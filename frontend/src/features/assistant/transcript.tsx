@@ -26,7 +26,7 @@ import { WorkloadPanel } from "./blocks/workload-panel";
 import { WeekMoveCard } from "./blocks/week-move-card";
 import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
 import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
-import type { DecideReassignment, DecideWeekMove, AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
+import type { ReviewActions, DecideReassignment, DecideWeekMove, AssistantBlock, AssistantMessage, PlanningDraftActionHandler } from "./contracts";
 import {
   computeDurationMs,
   formatFullTimestamp,
@@ -48,7 +48,8 @@ type TranscriptEntry =
     endedAt: string;
   };
 
-export function Transcript({ onDecideReassignment, onDecideWeekMove, positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMove, positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
+  reviewActions?: ReviewActions;
   onDecideReassignment?: DecideReassignment;
   onDecideWeekMove?: DecideWeekMove;
   positions?: Map<string, ReadingPosition>;
@@ -178,7 +179,7 @@ export function Transcript({ onDecideReassignment, onDecideWeekMove, positions, 
             />}
           />
           {entry.message.role === "ASSISTANT" && canManage &&
-            <WorkloadPanel message={entry.message} />}
+            <WorkloadPanel message={entry.message} actions={entry.message.reassignment ? undefined : reviewActions} />}
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
           {!isUser && canManage && entry.message.week_move && onDecideWeekMove &&

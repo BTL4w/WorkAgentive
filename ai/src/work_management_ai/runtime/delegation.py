@@ -2142,6 +2142,16 @@ class DelegationAdapterV2:
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )
+        if workload_read and "previous_option" in value.typed_output:
+            value = value.model_copy(
+                update={
+                    "typed_output": {
+                        "previous_option": value.typed_output["previous_option"],
+                        "reassignment_pending": True,
+                        "applied": False,
+                    }
+                }
+            )
         if workload_read and "transfer" in value.typed_output:
             # Internal IDs stay on the verified child receipt. The model sees only
             # comparison facts and whether the server supplied an approval preview.

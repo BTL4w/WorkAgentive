@@ -16,6 +16,7 @@ from work_management_ai.agents.assignment.contracts import (
     AssignmentGoalChoice,
     AssignmentOperation,
     ExplicitAssignmentSnapshot,
+    PreviousReviewPort,
     ProjectWorkloadSnapshot,
     TeamRecommendationSnapshot,
     TeamRequirementsPendingSnapshot,
@@ -117,6 +118,7 @@ class AssignmentAgentHarness:
         actor_resolver: ActorContextResolverPort,
         goal_access: GoalActionAccessPort | None = None,
         explicit_command: AssignmentExplicitCommandPort | None = None,
+        previous_reviews: PreviousReviewPort | None = None,
         transfers: ReassignmentPort | None = None,
         source_turns: SourceTurnTextPort | None = None,
     ) -> None:
@@ -129,6 +131,7 @@ class AssignmentAgentHarness:
         )
         self._goal_access = goal_access
         self._explicit_command = explicit_command
+        self._previous_reviews = previous_reviews
         self._transfers = transfers
         self._source_turns = source_turns
         self._graph = AssignmentAgentGraph(self)
@@ -225,6 +228,9 @@ class AssignmentAgentHarness:
             tool_id, _ = self._trusted_tool_input(value)
             skill_ids: tuple[str, ...] = ()
             risk = RiskLevel.EXPLICIT_WRITE
+            number = choice.previous_option
+            if number is not None and (not handoff.reassignment_review_requested or not original):
+                return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
             transfer = choice.reassignment
             if value.operation is AssignmentOperation.ANALYZE_WORKLOAD:
                 skill_ids = ("analyze_workload@1",)
@@ -237,7 +243,7 @@ class AssignmentAgentHarness:
                     transfer = transfer.model_copy(update={"request_review": False})
                 risk = (
                     RiskLevel.PROPOSAL_ONLY
-                    if transfer and transfer.request_review
+                    if number is not None or (transfer and transfer.request_review)
                     else RiskLevel.READ_ONLY
                 )
             elif value.operation is not AssignmentOperation.ASSIGN_TASK_EXPLICITLY:
@@ -253,6 +259,33 @@ class AssignmentAgentHarness:
                 requested_skill_ids=skill_ids,
             )
             await self._goal_access.verify(handoff)
+            if number is not None:
+                if (
+                    not self._previous_reviews
+                    or not budget.max_tool_calls
+                    or attempts >= budget.max_iterations
+                ):
+                    return self._goal_boundary_result(handoff, needs_input=False, attempts=attempts)
+                project = next(
+                    r for r in handoff.context_references if r.resource_type.upper() == "PROJECT"
+                )
+                async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                    review = await self._previous_reviews.prepare_previous(handoff, project, number)
+                if review is None:
+                    return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
+                return GoalDirectedAgentResult(
+                    agent_id=AgentId.ASSIGNMENT,
+                    agent_version=self._goal_manifest.agent.version,
+                    resolved_action=action,
+                    status=AgentRunStatus.COMPLETED,
+                    interaction_outcome=InteractionOutcome.RESULT_READY,
+                    typed_output={"previous_option": number, "review_id": str(review)},
+                    evidence=(project,),
+                    stop_reason="COMPLETED",
+                    model_attempts_used=attempts,
+                    iterations_used=attempts + 1,
+                    tool_calls_used=1,
+                )
             if transfer is not None:
                 if (
                     not self._transfers
@@ -407,6 +440,11 @@ class AssignmentAgentHarness:
                         role="system",
                         content=agent_system_prompt(
                             "Choose the Assignment operation that fits the objective. "
+                            "For an explicit request in original_request to prepare or apply a "
+                            "numbered option from the preceding workload simulation, choose "
+                            "ANALYZE_WORKLOAD with previous_option set to that one-based number "
+                            "and reassignment null. Never recompute a selected option. For an "
+                            "unclear selection return null operation. Else omit previous_option. "
                             "Use ANALYZE_WORKLOAD to inspect workload, RECOMMEND_TEAM for a new "
                             "team proposal, REVISE_TEAM to change an existing proposal, and "
                             "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "

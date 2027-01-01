@@ -13,7 +13,7 @@ import { admissionErrorMessage, ApiError, isDefinitiveMutationRejection } from "
 import { navigateWorkspace } from "@/shared/navigation/workspace-location";
 import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
-import { assistantKeys, createConversation, decideReassignment, decideWeekMove, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
+import { assistantKeys, prepareWorkloadReview, decideWorkloadReview, createConversation, decideReassignment, decideWeekMove, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { LocalAgyContext } from "./local-agy-context";
 import { Composer } from "./composer";
 import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
@@ -480,6 +480,32 @@ export function AssistantShell({
             } finally {
               void queryClient.invalidateQueries({ queryKey: snapshotKey });
             }
+          } : undefined}
+          reviewActions={activeConversationId && snapshotKey ? {
+            async prepare(message, option) {
+              try {
+                return await prepareWorkloadReview(activeConversationId, message, option);
+              } finally {
+                void queryClient.invalidateQueries({ queryKey: snapshotKey });
+              }
+            },
+            async decide(id, action) {
+              try {
+                const result = await decideWorkloadReview(activeConversationId, id, action);
+                if (action === "REVISE" && result.status === "REVISE") {
+                  setDrafts(previous => ({
+                    ...previous,
+                    [conversationScope]: { text: previous[conversationScope]?.text ||
+                      t("teamBalance.edit", { project: result.project, week: result.week }) },
+                  }));
+                  setFocusSignal(n => n + 1);
+                }
+                return result;
+              } finally {
+                void queryClient.invalidateQueries({ queryKey: snapshotKey });
+                if (action === "APPROVE") void queryClient.invalidateQueries({ queryKey: ["work", organizationId, membershipId] });
+              }
+            },
           } : undefined}
           onDecideReassignment={activeConversationId && snapshotKey ? async (id, action) => {
             try {

@@ -402,6 +402,10 @@ Do not look up the requester as a candidate or ask them to take a task."""
     if has_assignment:
         rules += """
 
+When asked to prepare or apply a numbered option from the immediately preceding
+workload simulation, delegate to Assignment with the verified project,
+reassignment_review_requested true and the exact number. Never request a new
+simulation for this selection. Ask if the source or option is unclear.
 Delegate task decomposition to Assignment with a verified project and week.
 Keep the original task, requested count, allocation constraints and review intent.
 Delegate a comparison of splitting, reassignment and optional rescheduling as
@@ -437,7 +441,7 @@ one simulation. Use the final shared loads once per person and week. No
 component is independently pending or approved. Never substitute separate
 alternatives for a required combination.
 For a bundle, group parts by parent and report shared loads once, remaining
-overload and skipped work. Bundles are simulations only and cannot be approved.
+overload and skipped work. Bundles require a separate review before application.
 Report the limits of the search. Do not claim a global optimum."""
     if has_assignment or assignment_ready or week_move_without_review:
         rules += """
@@ -448,7 +452,9 @@ When none meet all requirements, report the conflict and stop. Never suggest
 relaxing a requirement, accepting a violation or substituting a partial solution.
 Analysis, comparison and advice never imply approval. Only request a card
 when the user asks to prepare or carry out a change. Keep transfer and schedule
-reviews separate. A comparison changes nothing. For reassignment_pending,
+reviews separate. A comparison changes nothing. For previous_option with reassignment_pending,
+direct the user to that numbered review on the preceding simulation. Nothing
+has been applied. Do not delegate again. For other reassignment_pending results,
 show the first option, both loads before and after, verified recipient skills
 and handoff risks. Direct the user to the card without issuing another action.
 Otherwise report options or blockers. For team_balance each option is one whole

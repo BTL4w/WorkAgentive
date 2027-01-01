@@ -282,7 +282,7 @@ const splitAllocationSchema = splitPreviewSchema.omit({ week: true, loads: true 
     s.parts.reduce((sum, p) => sum + p.hours, 0) === s.remaining && s.remaining <= s.total);
 
 const workloadOptionSchema = strict({
-  method: z.enum(["transfers", "schedule", "split", "combined"]),
+  method: z.enum(["transfers", "schedule", "split", "combined", "mixed"]),
   overload_before: hours, overload_after: hours,
   changes: z.array(teamBalanceSchema.shape.changes.element).max(maxTeamChanges),
   loads: z.array(teamBalanceSchema.shape.loads.element).min(1).max(2 * maxTeamChanges),
@@ -292,6 +292,7 @@ const workloadOptionSchema = strict({
   const moves = option.changes.filter(c => c.source_week !== c.target_week).length;
   const transfers = option.changes.length - moves;
   switch (option.method) {
+    case "mixed": return moves > 0 && transfers > 0 && !option.splits.length;
     case "combined": return moves > 0 && transfers > 0 && option.splits.length === 1;
     case "split": return !option.changes.length && option.splits.length > 0;
     case "transfers": return !moves && transfers > 0 && !option.splits.length;
@@ -310,13 +311,24 @@ export const workloadViewSchema = z.discriminatedUnion("kind", [
   }),
 ]).refine(view => {
   if (view.kind === "deadline") return view.target_week > view.week && view.latest_due < view.target_start;
-  if (view.kind === "strategies") return view.options.every(o => o.method !== "combined");
+  if (view.kind === "strategies") return view.options.every(o => o.method !== "combined" && o.method !== "mixed");
   return view.options.length === 1 && view.options[0].method === (view.kind === "batch" ? "split" : "combined");
 });
 export type WorkloadView = z.infer<typeof workloadViewSchema>;
 export type WorkloadOption = z.infer<typeof workloadOptionSchema>;
 
+export const workloadReviewSchema = strict({
+  ...weekMoveSchema.pick({ id: true, project: true, expires_at: true, status: true }).shape,
+  week: positive, option: positive.max(10), plan: z.union([workloadOptionSchema, splitPreviewSchema]),
+});
+export type WorkloadReview = z.infer<typeof workloadReviewSchema>;
+export type ReviewActions = {
+  prepare: (message: string, option: number) => Promise<WorkloadReview>;
+  decide: (...args: Parameters<DecideWeekMove>) => Promise<WorkloadReview>;
+};
+
 export const assistantMessageSchema = strict({
+  workload_review: workloadReviewSchema.optional().catch(undefined),
   workload_view: workloadViewSchema.optional().catch(undefined),
   split_preview: splitPreviewSchema.optional(),
   team_comparison: teamComparisonSchema.optional(),

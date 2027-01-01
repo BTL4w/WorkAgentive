@@ -351,6 +351,7 @@ class CandidateSpecialists:
                 PostgreSQLSkillDecisions(self.sessions, actor, budget, run_id, release),
             )
 
+        receipts = PostgreSQLAssignmentReceiptReader(session_factory=self.sessions, actor=actor)
         harnesses: dict[AgentId, GoalSpecialistHarness] = {
             AgentId.WORK_INTELLIGENCE: WorkIntelligenceHarness(
                 risk_checks=self.risk_checks,
@@ -390,6 +391,7 @@ class CandidateSpecialists:
                 goal_access=refs,
                 explicit_command=assignment_command,
                 source_turns=source,
+                previous_reviews=receipts,
                 transfers=ReassignmentService(actor, SimulationRepository(self.sessions)),
             ),
             AgentId.DAILY_UPDATE: DailyUpdateHarness(
@@ -431,12 +433,7 @@ class CandidateSpecialists:
                 pin=pin,
                 risk_tools=self.risk if agent_id is AgentId.RISK else None,
                 assignment_command=assignment_command if agent_id is AgentId.ASSIGNMENT else None,
-                assignment_receipts=PostgreSQLAssignmentReceiptReader(
-                    session_factory=self.sessions,
-                    actor=actor,
-                )
-                if agent_id is AgentId.ASSIGNMENT
-                else None,
+                assignment_receipts=receipts if agent_id is AgentId.ASSIGNMENT else None,
             )
             for pin in pins
             if (agent_id := AgentId(pin.reference)) in harnesses

@@ -228,42 +228,131 @@ class WorkloadReviews:
             if agent is None:
                 return None
             chosen = selection(actor, agent, number)
-            previous = (
-                await db.scalars(
-                    select(Review)
+            return await self._prepare(db, actor, agent, chosen, number)
+
+    async def previous(
+        self,
+        actor: AuthenticatedActor,
+        turn: UUID,
+        run: UUID,
+        project: ContextReference,
+        number: int,
+        *,
+        verify_id: UUID | None = None,
+    ) -> UUID | None:
+        """Resolve only the adjacent assistant message. Verification never creates a card."""
+        if actor.role not in (MembershipRole.MANAGER, MembershipRole.ADMIN):
+            return None
+        async with self.sessions.begin() as db:
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
+            await activate_actor(db, actor)
+            current = (
+                await db.execute(
+                    select(Turn.conversation_id, Message.sequence)
+                    .join(Message, Message.id == Turn.user_message_id)
+                    .join(Run, Run.turn_id == Turn.id)
                     .where(
-                        Review.agent_run_id == agent.id,
-                        Review.organization_id == actor.organization_id,
-                        Review.actor_membership_id == actor.membership_id,
+                        Turn.id == turn,
+                        Run.id == run,
+                        Turn.organization_id == actor.organization_id,
+                        Run.organization_id == actor.organization_id,
+                        Turn.actor_membership_id == actor.membership_id,
+                        Run.actor_membership_id == actor.membership_id,
+                        Message.organization_id == actor.organization_id,
+                        Message.conversation_id == Turn.conversation_id,
+                        Message.created_by_membership_id == actor.membership_id,
+                        Message.role == "USER",
+                        *(
+                            [Turn.status == "RUNNING", Run.status == "RUNNING"]
+                            if verify_id is None
+                            else []
+                        ),
                     )
-                    .with_for_update()
                 )
-            ).all()
-            now = datetime.now(UTC)
-            for prior in previous:
-                if prior.option == number:
-                    return chosen.card(prior, await self._name(db, chosen))
-                if prior.status == "PENDING" and now >= prior.created_at + REVIEW_TTL:
-                    prior.status, prior.decided_at = "EXPIRED", now
-                    await db.flush()
-                if prior.status in ("PENDING", "APPLIED"):
-                    raise SelectionConflict
-            bound = await self._verify(db, actor, chosen)
-            if bound is None:
-                raise SelectionConflict
-            snapshot, fingerprint = bound
-            row = Review(
-                id=uuid4(),
-                agent_run_id=agent.id,
-                organization_id=actor.organization_id,
-                actor_membership_id=actor.membership_id,
-                option=number,
-                fingerprint=fingerprint,
-                status="PENDING",
-                created_at=now,
+            ).one_or_none()
+            if not current:
+                return None
+            conversation, sequence = current
+            agent = await db.scalar(
+                _sources(actor, conversation)
+                .join(Message, Message.turn_id == Turn.id)
+                .where(
+                    Message.sequence == sequence - 1,
+                    Message.role == "ASSISTANT",
+                    Message.conversation_id == conversation,
+                    Message.organization_id == actor.organization_id,
+                )
+                .limit(1)
+                .with_for_update(of=Conversation)
             )
-            db.add(row)
-            return chosen.card(row, snapshot.workload.project_name)
+            if agent is None:
+                return None
+            chosen = selection(actor, agent, number)
+            if (
+                chosen.project.resource_id != project.resource_id
+                or chosen.project.version != project.version
+                or project.organization_id != actor.organization_id
+            ):
+                return None
+            if verify_id is not None:
+                return await db.scalar(
+                    select(Review.id).where(
+                        Review.id == verify_id,
+                        Review.agent_run_id == agent.id,
+                        Review.actor_membership_id == actor.membership_id,
+                        Review.organization_id == actor.organization_id,
+                        Review.option == number,
+                        Review.status == "PENDING",
+                        Review.created_at > datetime.now(UTC) - REVIEW_TTL,
+                    )
+                )
+            card = await self._prepare(db, actor, agent, chosen, number)
+            return card.id if card.status == "PENDING" else None
+
+    async def _prepare(
+        self,
+        db: AsyncSession,
+        actor: AuthenticatedActor,
+        agent: Agent,
+        chosen: Selection,
+        number: int,
+    ) -> WorkloadReview:
+        previous = (
+            await db.scalars(
+                select(Review)
+                .where(
+                    Review.agent_run_id == agent.id,
+                    Review.organization_id == actor.organization_id,
+                    Review.actor_membership_id == actor.membership_id,
+                )
+                .with_for_update()
+            )
+        ).all()
+        now = datetime.now(UTC)
+        for prior in previous:
+            if prior.option == number:
+                return chosen.card(prior, await self._name(db, chosen))
+            if prior.status == "PENDING" and now >= prior.created_at + REVIEW_TTL:
+                prior.status, prior.decided_at = "EXPIRED", now
+                await db.flush()
+            if prior.status in ("PENDING", "APPLIED"):
+                raise SelectionConflict
+        bound = await self._verify(db, actor, chosen)
+        if bound is None:
+            raise SelectionConflict
+        snapshot, fingerprint = bound
+        row = Review(
+            id=uuid4(),
+            agent_run_id=agent.id,
+            organization_id=actor.organization_id,
+            actor_membership_id=actor.membership_id,
+            option=number,
+            fingerprint=fingerprint,
+            status="PENDING",
+            created_at=now,
+        )
+        db.add(row)
+        return chosen.card(row, snapshot.workload.project_name)
 
     async def _name(self, db: AsyncSession, chosen: Selection) -> str:
         return (

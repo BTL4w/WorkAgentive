@@ -71,3 +71,14 @@
   .dates time { font-size: .875rem; }
   .loads li { column-gap: .5rem; }
 }
+.prepare {
+  margin: .75rem 1rem;
+  border: 1px solid var(--border-strong);
+  padding: .55rem .85rem;
+  border-radius: .6rem;
+  font-weight: 600;
+  color: var(--surface);
+  background: var(--foreground);
+  cursor: pointer;
+}
+.prepare:disabled { opacity: .6; cursor: wait; }

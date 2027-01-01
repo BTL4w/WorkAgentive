@@ -289,3 +289,31 @@ và ca PostgreSQL `split_combined` ở trên. Để kiểm tra giao diện thủ
 mở lại các hội thoại tuần 4 và 5 ở màn hình rộng và hẹp. Đổi phương án
 bằng bàn phím, mở chi tiết và kiểm tra số giờ dư bằng công suất trừ tải
 sau mô phỏng. Không cộng số việc giữa các phương án.
+
+## T57.8 · Chọn và duyệt một phương án trong chat
+
+Chạy migration `0069_workload_reviews` trước khi mở giao diện. Chọn một
+dòng để xem chi tiết, sau đó bấm **Xem trước và duyệt phương án** để mở thẻ.
+Hoặc ngay sau bảng mô phỏng, nhắn “Chọn phương án 2 trong bảng cân bằng tải
+tuần 4 của Hải Đăng Logistics, chuẩn bị để tôi duyệt”. Với lời nhắn, cả
+Orchestrator và Assignment phải nhận diện yêu cầu duyệt. Backend đối chiếu
+dự án, phiên bản và tin nhắn liền trước. Nếu đã chuyển chủ đề, hãy quay
+lại bảng gốc để chọn trực tiếp.
+
+Thẻ nằm ở tin nhắn chứa bảng gốc. Kiểm tra số phương án, từng việc, người
+nhận, tuần, hạn giao, các phần việc và tải trước – sau. Chỉ **Duyệt toàn bộ**
+mới ghi thay đổi. **Từ chối** đóng thẻ. **Điều chỉnh** mở nội dung nháp
+để người quản lý bổ sung yêu cầu. Mỗi lượt mô phỏng chỉ có một thẻ đang
+chờ hoặc đã áp dụng. Với thẻ hết hạn hoặc dữ liệu đã thay đổi, mô phỏng lại.
+
+Kiểm thử trên cơ sở dữ liệu PostgreSQL riêng đã cập nhật schema.
+
+- Trong `backend`, chạy `RUN_POSTGRES_INTEGRATION=1 uv run pytest -q tests/test_week_move_approval_integration.py tests/test_load_ranking.py`.
+  Ca `team_second` kiểm tra lời nhắn và nút bấm trả về cùng thẻ, từ chối
+  sai dự án, sai người, sai số phương án và chỉ ghi các việc của phương án 2.
+  Các ca `split_combined` kiểm tra dữ liệu cũ, duyệt đồng thời và hoàn tác
+  khi tạo việc con thất bại.
+- Trong `ai`, chạy `uv run pytest -q src/work_management_ai/agents/assignment/tests src/work_management_ai/agents/orchestrator/tests`.
+- Trong `frontend`, chạy `pnpm test src/features/assistant --maxWorkers=1`
+  và `pnpm typecheck`. Tải lại hội thoại trước khi duyệt để kiểm tra thẻ
+  đã lưu. Khi mô phỏng lỗi mạng, giao diện phải yêu cầu kiểm tra lại kết quả.

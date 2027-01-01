@@ -298,7 +298,42 @@ async def test_chat_task_decision(
                 assert (
                     await client.post(prepare, json={"option": 2, "task": str(task)})
                 ).status_code in (400, 422)
+                from app.modules.assistant.adapters.workload_reviews import WorkloadReviews
+
+                followup, followup_run = uuid4(), uuid4()
+                async with engine.begin() as db:
+                    follow = {**params, "newmsg": uuid4(), "follow": followup, "next": followup_run}
+                    for sql in (
+                        """INSERT INTO assistant_messages(id,organization_id,conversation_id,
+                        sequence,role,content_blocks,created_by_membership_id)
+                        VALUES (:newmsg,:org,:chat,3,'USER',
+                        '[{"kind":"text","text":"Option 2"}]',:m)""",
+                        """INSERT INTO assistant_turns(id,organization_id,conversation_id,
+                        user_message_id, actor_membership_id,objective,locale,status)
+                        VALUES (:follow,:org,:chat,:newmsg,:m,'Option 2','en','RUNNING')""",
+                        """INSERT INTO orchestration_runs(id,organization_id,turn_id,
+                        actor_membership_id,orchestrator_version,orchestrator_fingerprint,
+                        execution_plan,budget,usage,status)
+                        VALUES (:next,:org,:follow,:m,'1.0.0','test','{}','{}','{}','RUNNING')""",
+                    ):
+                        await db.execute(text(sql), follow)
+                reviews = WorkloadReviews(create_session_factory(engine))
+                assert not await reviews.previous(foreign, followup, followup_run, ref, 2)
+                other = ref.model_copy(update={"resource_id": uuid4()})
+                assert not await reviews.previous(actor, followup, followup_run, other, 2)
+                selected = await reviews.previous(actor, followup, followup_run, ref, 2)
+                assert selected
+                assert not await reviews.previous(
+                    actor, followup, followup_run, ref, 1, verify_id=selected
+                )
+                assert (
+                    await reviews.previous(
+                        actor, followup, followup_run, ref, 2, verify_id=selected
+                    )
+                    == selected
+                )
                 prepared = await client.post(prepare, json={"option": 2})
+                assert prepared.json()["id"] == str(selected)
                 assert prepared.status_code == 200, prepared.text
                 proposed = prepared.json()
                 assert (

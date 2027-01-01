@@ -1,8 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { AssistantIcon } from "../assistant-icon";
-import type { AssistantMessage, TeamComparison, WorkloadOption, WorkloadView } from "../contracts";
-import { SplitParts } from "./split-details";
+import type { AssistantMessage, ReviewActions, WorkloadReview, TeamComparison, WorkloadOption, WorkloadView } from "../contracts";
+import { SplitDetails, SplitParts } from "./split-details";
 import styles from "./workload-panel.module.css";
 
 type Plan = Pick<WorkloadOption, "changes" | "loads" | "splits" | "split_started"> &
@@ -12,20 +12,99 @@ type Panel = {
   mode: TeamComparison["priority"] | "strategies" | "combined" | "batch" | "split";
   limited: boolean;
   options: Plan[];
+  prepare?: (number: number) => void;
+  busy: boolean;
+  closed?: number;
 };
 
-export function WorkloadPanel({ message }: {
+export function WorkloadPanel({ message, actions }: {
+  message: Pick<AssistantMessage, "workload_view" | "team_comparison" | "split_preview" | "workload_review"> & { id?: string };
+  actions?: ReviewActions;
+}) {
+  const t = useTranslations("assistant.teamComparison");
+  const [receipt, setReceipt] = useState<WorkloadReview>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const saved = message.workload_review;
+  const card = saved && saved.id === receipt?.id && saved.status !== "PENDING" ? saved : receipt ?? saved;
+  async function run(request: Promise<WorkloadReview>) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      setReceipt(await request);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const id = message.id;
+  const prepare = actions && id ? (number: number) => void run(actions.prepare(id, number)) : undefined;
+  return <>
+    {card && <Review key={card.id} card={card} busy={busy}
+      decide={actions ? action => void run(actions.decide(card.id, action)) : undefined} />}
+    {card?.status !== "PENDING" && card?.status !== "APPLIED" &&
+      <Simulation message={message} controls={{ prepare, busy, closed: card?.option }} />}
+    {failed && <p role="alert">{t("unavailableReview")}</p>}
+  </>;
+}
+
+function Review({ card, busy, decide }: {
+  card: WorkloadReview;
+  busy: boolean;
+  decide?: (action: Parameters<ReviewActions["decide"]>[1]) => void;
+}) {
+  const t = useTranslations("assistant.teamComparison");
+  const w = useTranslations("assistant.weekMove");
+  const b = useTranslations("assistant.teamBalance");
+  const locale = useLocale();
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (card.status !== "PENDING") return;
+    const timer = setTimeout(() => setExpired(true), Math.max(0, Date.parse(card.expires_at) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [card.status, card.expires_at]);
+  const status = expired && card.status === "PENDING" ? "EXPIRED" : card.status;
+  const { plan, week } = card;
+  const title = t("review", { number: card.option });
+  return <section className="week-move-card" aria-label={title} aria-busy={busy}>
+    <header><strong>{title}</strong><span role="status">{status === "APPLIED" ? t("applied") : w(status)}</span></header>
+    <p>{card.project} · {w("week", { week })}</p>
+    <div className={styles.panel}>
+      {"method" in plan ? <>
+        <strong>{t("overload")} · {plan.overload_before} → {plan.overload_after} h</strong>
+        <LoadBars loads={plan.loads} />
+        <Changes changes={plan.changes} open />
+        {plan.splits.map(split => <div key={split.task} className={styles.split}>
+          {plan.split_started && <p>{t("started")}</p>}
+          <SplitParts plan={{ ...split, week }} review />
+        </div>)}
+      </> : <SplitDetails plan={plan} />}
+    </div>
+    {status === "PENDING" && decide && <>
+      <p>{b("expires", { time: new Date(card.expires_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }) })}</p>
+      <footer>
+        <button type="button" disabled={busy} onClick={() => decide("APPROVE")}>{b("approve")}</button>
+        <button type="button" disabled={busy} onClick={() => decide("REJECT")}>{w("reject")}</button>
+        <button type="button" disabled={busy} onClick={() => decide("REVISE")}>{w("revise")}</button>
+      </footer>
+    </>}
+  </section>;
+}
+
+function Simulation({ message, controls }: {
   message: Pick<AssistantMessage, "workload_view" | "team_comparison" | "split_preview">;
+  controls: Pick<Panel, "prepare" | "busy" | "closed">;
 }) {
   const { workload_view: view, team_comparison: team, split_preview: split } = message;
   if (view?.kind === "deadline") return <DeadlineNotice view={view} />;
-  if (view) return <PlanExplorer mode={view.kind} week={view.week}
+  if (view) return <PlanExplorer {...controls} mode={view.kind} week={view.week}
     limited={view.search_limited} options={view.options} />;
-  if (team) return <PlanExplorer mode={team.priority} week={team.week}
+  if (team) return <PlanExplorer {...controls} mode={team.priority} week={team.week}
     limited={team.search_limited} options={team.options.map(option => ({
       ...option, splits: [], split_started: null,
     }))} />;
-  if (split) return <PlanExplorer mode="split" week={split.week} limited={false} options={[{
+  if (split) return <PlanExplorer {...controls} mode="split" week={split.week} limited={false} options={[{
     splits: [split], changes: [], split_started: null,
     loads: split.loads.map(row => ({ ...row, week: split.week })),
   }]} />;
@@ -48,7 +127,7 @@ function DeadlineNotice({ view }: { view: Extract<WorkloadView, { kind: "deadlin
   </section>;
 }
 
-function PlanExplorer({ mode, week, limited, options }: Panel) {
+function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: Panel) {
   const t = useTranslations("assistant.teamComparison");
   const group = useId();
   const [selection, select] = useState(0);
@@ -108,6 +187,8 @@ function PlanExplorer({ mode, week, limited, options }: Panel) {
         </div>
       </details>)}
     </div>
+    {prepare && closed !== index + 1 && <button className={styles.prepare} type="button"
+      disabled={busy} onClick={() => prepare(index + 1)}>{t("prepare", { number: index + 1 })}</button>}
     {limited && <p className={styles.note}>{t("limited")}</p>}
   </section>;
 }
@@ -132,14 +213,14 @@ function LoadBars({ loads }: Pick<Plan, "loads">) {
   </ul>;
 }
 
-function Changes({ changes }: Pick<Plan, "changes">) {
+function Changes({ changes, open }: Pick<Plan, "changes"> & { open?: boolean }) {
   const t = useTranslations("assistant.teamComparison");
   const w = useTranslations("assistant.weekMove");
   return <>{(["transfers", "schedule"] as const).map(method => {
     const sameWeek = method === "transfers";
     const tasks = changes.filter(c => (c.source_week === c.target_week) === sameWeek);
     if (!tasks.length) return null;
-    return <details key={method}>
+    return <details key={method} open={open}>
       <summary>{t(method)} · {t("tasks", { count: tasks.length })} · {tasks.reduce((sum, c) => sum + c.hours, 0)} h</summary>
       <ol className={styles.changes}>{tasks.map(c => <li key={c.task}>
         <strong>{c.task} · {c.hours} h</strong>

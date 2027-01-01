@@ -20,6 +20,7 @@ from work_management_ai.agents.assignment.reassignment import ReassignmentScope,
 from work_management_ai.agents.planning.decomposition import Count, SplitRequest, TaskLimit
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
+    ContextReference,
     GoalDirectedAgentResult,
     JsonValue,
 )
@@ -182,7 +183,14 @@ class LoadSelection(
 
 
 # Only the intake model sees these choices. Receipts retain the verified scope.
+class PreviousReviewPort(Protocol):
+    async def prepare_previous(
+        self, handoff: AgentHandoffV2, project: ContextReference, number: int
+    ) -> UUID | None: ...
+
+
 class AssignmentGoalChoice(_StrictFrozenModel):
+    previous_option: int | None = Field(default=None, strict=True, ge=1, le=10)
     reassignment: (
         Annotated[ReassignmentScope, ValidateAs(LoadSelection, LoadSelection.scope)] | None
     ) = None
@@ -193,7 +201,9 @@ class AssignmentGoalChoice(_StrictFrozenModel):
 
     @model_validator(mode="after")
     def transfer_is_read_only(self) -> "AssignmentGoalChoice":
-        if self.reassignment and (
+        if self.previous_option is not None and self.reassignment is not None:
+            raise ValueError("CANNOT_RECOMPUTE_SELECTED_OPTION")
+        if (self.reassignment or self.previous_option is not None) and (
             self.operation is not AssignmentOperation.ANALYZE_WORKLOAD
             or self.replacement
             or self.revision_instruction

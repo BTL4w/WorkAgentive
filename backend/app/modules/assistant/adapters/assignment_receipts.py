@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.adapters.assignment_tools import AssignmentApplicationService
 from app.modules.assistant.adapters.database_models import AgentHandoffModel
+from app.modules.assistant.adapters.workload_reviews import SelectionConflict, WorkloadReviews
 from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.database_models import UserModel
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -482,6 +483,24 @@ class PostgreSQLAssignmentReceiptReader:
         if draft.reason_codes != reasons:
             raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
 
+    async def prepare_previous(
+        self, handoff: AgentHandoffV2, project: ContextReference, number: int
+    ) -> UUID | None:
+        if (
+            not handoff.reassignment_review_requested
+            or handoff.target_agent_id is not AgentId.ASSIGNMENT
+            or handoff.actor.organization_id != self._actor.organization_id
+            or handoff.actor.membership_id != self._actor.membership_id
+            or project != self._pin(handoff, "PROJECT")
+        ):
+            return None
+        try:
+            return await WorkloadReviews(self._sessions).previous(
+                self._actor, handoff.source_turn_ref, handoff.orchestration_run_id, project, number
+            )
+        except (SelectionConflict, ValidationError):
+            return None
+
     async def verify_goal(
         self, handoff: AgentHandoffV2, saved: GoalDirectedAgentResult
     ) -> GoalDirectedAgentResult:
@@ -499,6 +518,29 @@ class PostgreSQLAssignmentReceiptReader:
                     ref.organization_id != self._actor.organization_id for ref in saved.evidence
                 ):
                     raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                if "previous_option" in saved.typed_output:
+                    number = saved.typed_output["previous_option"]
+                    if (
+                        not project
+                        or saved.evidence != (project,)
+                        or saved.requested_handoff
+                        or not handoff.reassignment_review_requested
+                        or saved.resolved_action != "assignment.analyze_workload"
+                        or saved.interaction_outcome is not InteractionOutcome.RESULT_READY
+                        or type(number) is not int
+                        or not 1 <= number <= 10
+                        or set(saved.typed_output) != {"previous_option", "review_id"}
+                        or not await WorkloadReviews(self._sessions).previous(
+                            self._actor,
+                            handoff.source_turn_ref,
+                            handoff.orchestration_run_id,
+                            project,
+                            number,
+                            verify_id=UUID(str(saved.typed_output["review_id"])),
+                        )
+                    ):
+                        raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                    return saved
                 if "transfer" in saved.typed_output:
                     scope = ReassignmentScope.model_validate(
                         saved.typed_output.get("transfer_scope")
@@ -555,7 +597,7 @@ class PostgreSQLAssignmentReceiptReader:
                     ):
                         await self._verify_existing_requirements(handoff, draft)
                         return saved
-            except (ValueError, TeamRequirementError) as error:
+            except (ValueError, TeamRequirementError, SelectionConflict) as error:
                 raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID") from error
             raise ToolPolicyError("ASSIGNMENT_RECEIPT_MISSING")
         if saved.interaction_outcome in {InteractionOutcome.FAILED, InteractionOutcome.NEEDS_INPUT}:

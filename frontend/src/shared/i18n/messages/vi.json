@@ -534,6 +534,11 @@
       "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
     },
     "teamComparison": {
+      "mixed": "Đổi người và dời tuần",
+      "prepare": "Xem trước và duyệt phương án {number}",
+      "review": "Duyệt phương án {number}",
+      "applied": "Đã áp dụng toàn bộ phương án",
+      "unavailableReview": "Không thể mở phương án này. Hãy tải lại cuộc trò chuyện hoặc mô phỏng lại.",
       "compare": "So sánh phương án",
       "number": "Phương án {number}",
       "spare": "Còn {hours} h",

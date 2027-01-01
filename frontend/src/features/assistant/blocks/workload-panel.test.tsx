@@ -1,7 +1,7 @@
 import { fireEvent, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
-import { assistantMessageSchema, workloadViewSchema, type WorkloadOption } from "../contracts";
+import { assistantMessageSchema, workloadReviewSchema, workloadViewSchema, type WorkloadOption } from "../contracts";
 import { WorkloadPanel } from "./workload-panel";
 
 const split = {
@@ -100,4 +100,48 @@ it("groups multiple parents while displaying shared capacity only once", () => {
   expect(screen.getByText("Verify invoices · 2 h")).toBeVisible();
   expect(screen.getByText("Verify · 2 h")).not.toBeVisible();
   expect(screen.queryByRole("radio")).toBeNull();
+});
+
+const review = workloadReviewSchema.parse({
+  id: "11111111-1111-4111-8111-111111111111", option: 2, project: "Launch",
+  week: 1, status: "PENDING", expires_at: new Date(Date.now() + 600000).toISOString(),
+  plan: { ...plan, method: "mixed", splits: [], split_started: null },
+});
+
+it("binds the second row to the message and waits for a separate approval", async () => {
+  const prepare = vi.fn().mockResolvedValue(review);
+  const decide = vi.fn().mockResolvedValue({ ...review, status: "APPLIED" });
+  const message = {
+    id: "source",
+    team_comparison: {
+      week: 1, priority: "BALANCE" as const, search_limited: false,
+      options: [plan.changes.slice(0, 1), plan.changes].map(changes => ({
+        changes, loads: plan.loads, overload_before: 26, overload_after: 0,
+      })),
+    },
+  };
+  renderWithAppProviders(<WorkloadPanel message={message} actions={{ prepare, decide }} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Phương án 2" }));
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Xem trước và duyệt phương án 2" }));
+  expect(prepare).toHaveBeenCalledWith("source", 2);
+  const approve = await screen.findByRole("button", { name: "Duyệt toàn bộ" });
+  expect(screen.getByText("Load · 14 h")).toBeVisible();
+  expect(screen.getByText("Review · 10 h")).toBeVisible();
+  expect(decide).not.toHaveBeenCalled();
+  fireEvent.click(approve);
+  expect(decide).toHaveBeenCalledWith(review.id, "APPROVE");
+  expect(await screen.findByText("Đã áp dụng toàn bộ phương án")).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("restores a pending review and never reports success after a failed decision", async () => {
+  const decide = vi.fn().mockRejectedValue(new Error("offline"));
+  renderWithAppProviders(<WorkloadPanel message={{ workload_review: review }}
+    actions={{ prepare: vi.fn(), decide }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Từ chối" }));
+  expect(decide).toHaveBeenCalledWith(review.id, "REJECT");
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByText("Chờ duyệt")).toBeVisible();
+  expect(screen.queryByText("Đã áp dụng toàn bộ phương án")).toBeNull();
 });

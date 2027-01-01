@@ -343,6 +343,8 @@ class RetrievalAnswerProjection(Protocol):
 
 def workload_ready(output: dict[str, JsonValue]) -> bool:
     """Only consume the validated, public projection of a completed comparison."""
+    if "previous_option" in output:
+        return output.get("reassignment_pending") is True and output.get("applied") is False
     view = output.get("transfer")
     if not isinstance(view, dict) or output.get("applied") is not False:
         return False

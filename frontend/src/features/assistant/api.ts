@@ -3,7 +3,7 @@ import { requestJson, requestJsonWithMetadata, type ApiResult } from "@/shared/a
 import {
   assistantTurnAcceptedSchema,
   weekMoveSchema,
-  reassignmentSchema,
+  reassignmentSchema, workloadReviewSchema,
   conversationListSchema,
   conversationSchema,
   conversationSnapshotSchema,
@@ -104,6 +104,20 @@ export function decideWeekMove(conversation: string, id: string, decision: "APPR
 export function decideReassignment(conversation: string, id: string, decision: "APPROVE" | "REJECT" | "REVISE") {
   return requestJson(`/api/v1/ai/conversations/${conversation}/reassignments/${id}/decision`, {
     schema: reassignmentSchema,
+    init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ decision }) },
+  });
+}
+
+export function prepareWorkloadReview(conversation: string, message: string, option: number) {
+  return requestJson(`/api/v1/ai/conversations/${conversation}/messages/${message}/workload-review`, {
+    schema: workloadReviewSchema,
+    init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ option }) },
+  });
+}
+
+export function decideWorkloadReview(conversation: string, id: string, decision: "APPROVE" | "REJECT" | "REVISE") {
+  return requestJson(`/api/v1/ai/conversations/${conversation}/workload-reviews/${id}/decision`, {
+    schema: workloadReviewSchema,
     init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ decision }) },
   });
 }
