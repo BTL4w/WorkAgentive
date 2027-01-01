@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -207,6 +208,11 @@ class AssignmentAgentHarness:
                 choice = await self._choose_goal_action(handoff)
             else:
                 return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
+            logging.getLogger(__name__).info(
+                "Assignment route operation=%s split=%s",
+                choice.operation,
+                bool(choice.reassignment and choice.reassignment.split),
+            )
             value = self._intake_v2(handoff, choice, command)
             if value is None:
                 return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
@@ -319,7 +325,13 @@ class AssignmentAgentHarness:
                     iterations_used=attempts + calls,
                     tool_calls_used=calls,
                 )
-        except (ModelGatewayError, ValidationError):
+        except (ModelGatewayError, ValidationError) as exc:
+            logging.getLogger(__name__).warning(
+                "Assignment validation failed step=%s error=%s issues=%s",
+                attempts,
+                type(exc).__name__,
+                getattr(exc, "schema_issues", ()),
+            )
             return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
         except ValueError:
             return self._goal_boundary_result(handoff, needs_input=False, attempts=attempts)
@@ -393,13 +405,21 @@ class AssignmentAgentHarness:
                             "previous name, next name and reason in replacement. "
                             "Use null when any is missing. Do not invent a replacement. "
                             "For load balancing with a known week use ANALYZE_WORKLOAD with "
-                            "reassignment.week. For splitting one task use reassignment.split "
+                            "reassignment.week. Splitting a task is ANALYZE_WORKLOAD even "
+                            "when the user also wants its parts allocated to the team. "
+                            "For EXPLICIT splits Planning receives the original request "
+                            "including semantic partition instructions. Populate "
+                            "reassignment.task_title and reassignment.split "
                             "with mode EXPLICIT, task_title as supplied, count if exact (2-6), "
                             "redistribute only if the user wants balancing or allocation. "
                             "Use IF_NEEDED for open read-only balancing when the user permits "
-                            "splitting as fallback, with no title or review. Set team_balance "
-                            "and recipient null for either split mode. Otherwise split is null. "
-                            "For team-wide balancing or combined changes set "
+                            "splitting as fallback without custom partition instructions. "
+                            "IF_NEEDED already checks whole-task moves "
+                            "first, even for a team-wide request. Set split.redistribute true, "
+                            "team_balance, task_title and recipient null, request_review false. "
+                            "For either split mode never include a non-null team_balance "
+                            "or recipient. Otherwise split is null. "
+                            "Only for plans exclusively involving WHOLE tasks set "
                             "reassignment.team_balance. Leave it null for one transfer. "
                             "In team_balance, target_week is null for same-week only, otherwise "
                             "the permitted later week number. Disable transfers for schedule-only "

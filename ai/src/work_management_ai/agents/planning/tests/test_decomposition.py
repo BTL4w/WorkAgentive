@@ -26,8 +26,11 @@ def test_ordered_parts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_planning_can_decline_ambiguous_breakdown() -> None:
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_planning_can_decline_ambiguous_breakdown(fallback: bool) -> None:
+    import json
     from datetime import date
+    from unittest.mock import AsyncMock
 
     from work_management_ai.agents.planning.breakdown import propose_parts
     from work_management_ai.agents.planning.decomposition import SplitFacts, SplitRequest
@@ -50,12 +53,31 @@ async def test_planning_can_decline_ambiguous_breakdown() -> None:
         started=True,
         free_hours=(4,),
     )
+    capture = AsyncMock(wraps=gateway)
     result = await propose_parts(
-        gateway,
+        capture,
         AgentBudget(max_iterations=4, max_tool_calls=2, timeout_seconds=30),
         "en",
         "Split",
-        SplitRequest(mode="EXPLICIT"),
+        SplitRequest(mode="IF_NEEDED" if fallback else "EXPLICIT"),
         facts,
     )
     assert result.breakdown is None and result.clarification
+    payload = json.loads(capture.generate_structured.await_args.args[0].messages[-1].content)
+    assert payload["original_request"] == (None if fallback else "Split")
+    assert payload["task_data"]["task"] == facts.task
+
+
+def test_fallback_only_normalizes_the_identical_whole_task_search() -> None:
+    from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
+    from work_management_ai.agents.planning.decomposition import SplitRequest
+
+    fallback = SplitRequest(mode="IF_NEEDED", redistribute=True)
+    scope = ReassignmentScope(week=5, split=fallback, team_balance=TeamBalance())
+    assert scope == ReassignmentScope(week=5, split=fallback)
+    with pytest.raises(ValidationError):
+        ReassignmentScope(week=5, split=fallback, team_balance=TeamBalance(keep_started=True))
+    with pytest.raises(ValidationError):
+        ReassignmentScope(week=5, split=SplitRequest(mode="EXPLICIT"), team_balance=TeamBalance())
+    with pytest.raises(ValidationError):
+        ReassignmentScope(week=5, split=fallback, request_review=True)

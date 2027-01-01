@@ -4,7 +4,15 @@ from datetime import date
 from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from work_management_ai.agents.planning.decomposition import (
     PreparedSplit,
@@ -43,7 +51,7 @@ class ReassignmentScope(_Frozen):
     team_balance: TeamBalance | None = Field(
         default=None,
         exclude_if=lambda v: v is None,
-        description="Use for a team-wide or combined plan. Null for a single transfer.",
+        description="Only for whole-task plans. Must be null for any split, including IF_NEEDED.",
     )
     week: PositiveInt = Field(le=2147483647, strict=True)
     task_title: str | None = Field(default=None, min_length=1, max_length=300)
@@ -58,6 +66,18 @@ class ReassignmentScope(_Frozen):
     )
     priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
     request_review: bool = Field(default=False, strict=True)
+
+    @field_validator("team_balance")
+    @classmethod
+    def normalize_fallback_defaults(
+        cls, team: TeamBalance | None, info: ValidationInfo
+    ) -> TeamBalance | None:
+        # IF_NEEDED runs exactly this whole-task comparison first. Never discard
+        # custom constraints or mix an explicit split with a team plan.
+        split = info.data.get("split")
+        if split and split.mode == "IF_NEEDED" and team == TeamBalance():
+            return None
+        return team
 
     @model_validator(mode="after")
     def valid_team_scope(self) -> "ReassignmentScope":

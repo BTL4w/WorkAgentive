@@ -3,6 +3,8 @@
 from dataclasses import replace
 from uuid import uuid4
 
+import pytest
+
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import TeamMember, TransferSnapshot
 from tests.test_reassignment import sample
@@ -119,3 +121,38 @@ def test_split_relieves_overload_with_no_single_recipient() -> None:
     )
     unskilled = replace(data, team=tuple(replace(m, skills=()) for m in data.team))
     assert simulate_split(unskilled, source, request, draft, True).blocker == "NO_VERIFIED_ASSIGNEE"
+
+
+@pytest.mark.asyncio
+async def test_split_requires_known_load_deadline_and_dependencies() -> None:
+    from datetime import timedelta
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.modules.people_capacity.application.decomposition import source_for_split
+    from app.modules.people_capacity.domain.workload_simulation import RelatedTask
+    from work_management_ai.agents.planning.decomposition import SplitRequest
+
+    data = constrained()
+    w = data.workload
+    task = w.tasks[0]
+    assert task.due
+    request = SplitRequest(mode="EXPLICIT")
+    link = RelatedTask(task.id, uuid4(), True, None, None, None)
+    unknown = replace(w.weeks[-1], capacity=None)
+    async with AsyncSession() as db:
+
+        async def blocked(snapshot: TransferSnapshot, reason: str) -> None:
+            assert await source_for_split(db, uuid4(), snapshot, task.title, request) == reason
+
+        await blocked(
+            replace(data, today=task.due + timedelta(days=1)), "DEADLINE_UNVERIFIED_OR_PAST"
+        )
+        await blocked(
+            replace(data, workload=replace(w, weeks=(*w.weeks[:-1], unknown))),
+            "INCOMPLETE_TEAM_LOAD",
+        )
+        for edge in (link, replace(link, is_predecessor=False)):
+            await blocked(
+                replace(data, workload=replace(w, links=(edge,))), "DEPENDENCY_CONFLICT_OR_UNKNOWN"
+            )

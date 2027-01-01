@@ -70,6 +70,8 @@ class SplitFacts(_Frozen):
     due: date
     total: Hours
     remaining: Hours
+    done_text: str = ""
+    next_steps: str = ""
     started: bool
     free_hours: tuple[int, ...]
 

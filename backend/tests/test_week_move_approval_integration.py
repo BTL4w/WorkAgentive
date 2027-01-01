@@ -42,6 +42,7 @@ pytestmark = [
     + [
         ("split_" + case, True)
         for case in (
+            "started",
             "approve",
             "reject",
             "revise",
@@ -225,6 +226,23 @@ async def test_chat_task_decision(
                 split=SplitRequest(mode="EXPLICIT", count=2, redistribute=True),
                 request_review=case != "simulate",
             )
+            if case == "approve":
+                from work_management_ai.agents.assignment.reassignment import TeamComparison
+
+                fallback = await svc.split(
+                    ref, ReassignmentScope(week=1, split=SplitRequest(mode="IF_NEEDED"))
+                )
+                assert (
+                    isinstance(fallback, TeamComparison)
+                    and fallback.options
+                    and not fallback.review
+                )
+                assert (
+                    await ReassignmentService(
+                        foreign, SimulationRepository(create_session_factory(engine))
+                    ).split(ref, split_scope)
+                    is None
+                )
             missing = await svc.split(ref, split_scope)
             assert (
                 isinstance(missing, SplitComparison)
@@ -234,8 +252,42 @@ async def test_chat_task_decision(
                 await db.execute(
                     text("UPDATE tasks SET description='Extract and validate' WHERE id=:t"), params
                 )
+            if case == "started":
+                progress = {**params, "draft": uuid4(), "update": uuid4(), "obs": uuid4()}
+                async with engine.begin() as db:
+                    await db.execute(
+                        text(
+                            "UPDATE tasks SET status='IN_PROGRESS',"
+                            "estimated_effort_hours=8 WHERE id=:t"
+                        ),
+                        params,
+                    )
+                waiting = await svc.split(ref, split_scope)
+                assert isinstance(waiting, SplitComparison)
+                assert waiting.blocker == "NEED_CONFIRMED_REMAINING_HOURS"
+                async with engine.begin() as db:
+                    for sql in (
+                        """INSERT INTO daily_update_drafts(id,organization_id,
+                        owner_membership_id,version) VALUES (:draft,:org,:m,1)""",
+                        """INSERT INTO daily_updates(id,organization_id,draft_id,
+                        owner_membership_id,draft_version,confirmed_at)
+                        VALUES (:update,:org,:draft,:m,1,now())""",
+                        """INSERT INTO task_progress_observations(id,organization_id,
+                        update_id,task_id,owner_membership_id,progress_version,reporting_date,
+                        reporting_at,confirmed_at,reported_percent,remaining_hours,payload)
+                        VALUES (:obs,:org,:update,:t,:m,1,current_date,now(),now(),25,6,
+                        jsonb_build_object('item',jsonb_build_object('done_text','Setup',
+                        'expected_task_version',1)))""",
+                        """INSERT INTO task_actual_projections(id,organization_id,task_id,
+                        progress_version,observation_id)
+                        VALUES (gen_random_uuid(),:org,:t,1,:obs)""",
+                    ):
+                        await db.execute(text(sql), progress)
             prepared = await svc.split(ref, split_scope)
             assert isinstance(prepared, PreparedSplit)
+            if case == "started":
+                assert prepared.facts and prepared.facts.done_text == "Setup"
+                assert prepared.facts.remaining == 6 and prepared.facts.total == 8
             parts = tuple(
                 Part(
                     title=t,
@@ -403,6 +455,41 @@ async def test_chat_task_decision(
                     await client.post(endpoint, json={"decision": "APPROVE"})
                 ).json() == response.json()
                 assert await read_card() == response.json()
+                if split and case == "approve":
+                    async with engine.connect() as db:
+                        first, successor = (
+                            await db.execute(
+                                text(
+                                    "SELECT predecessor_task_id,"
+                                    "successor_task_id FROM task_dependencies "
+                                    "WHERE organization_id=:org"
+                                ),
+                                params,
+                            )
+                        ).one()
+                    parent_url = f"/api/v1/tasks/{task}"
+                    parent = (await client.get(parent_url)).json()
+                    assert parent["split_total_hours"] == 6 and parent["split_completed_hours"] == 0
+                    child = (await client.get(f"/api/v1/tasks/{successor}")).json()
+                    assert child["parent_task_id"] == str(task)
+                    blocked = await client.post(
+                        f"/api/v1/tasks/{successor}/status",
+                        json={"to_status": "IN_PROGRESS"},
+                        headers={"Idempotency-Key": str(uuid4()), "If-Match": '"1"'},
+                    )
+                    assert blocked.status_code == 409
+                    async with engine.begin() as db:
+                        await db.execute(
+                            text("UPDATE tasks SET status='DONE' WHERE id=:first"), {"first": first}
+                        )
+                    assert (await client.get(parent_url)).json()["split_completed_hours"] == 3
+                    assert (
+                        await client.post(
+                            f"/api/v1/tasks/{successor}/status",
+                            json={"to_status": "IN_PROGRESS"},
+                            headers={"Idempotency-Key": str(uuid4()), "If-Match": '"1"'},
+                        )
+                    ).status_code == 200
         async with engine.connect() as db:
             row = (
                 await db.execute(
@@ -415,7 +502,7 @@ async def test_chat_task_decision(
             ).one()
             changed = case in ("approve", "race", "both_transfers", "swap")
             if split:
-                created = case in ("approve", "race")
+                created = case in ("approve", "race", "started")
                 children = (
                     await db.execute(
                         text(
@@ -450,16 +537,16 @@ async def test_chat_task_decision(
                         )
                         == 2
                     )
-                    assert (
-                        await db.scalar(
-                            text(
-                                "SELECT split_total_hours FROM tasks WHERE id=:t "
-                                "AND estimated_effort_hours IS NULL"
-                            ),
-                            params,
-                        )
-                        == 6
-                    )
+                    assert await db.scalar(
+                        text(
+                            "SELECT split_total_hours FROM tasks WHERE id=:t "
+                            "AND estimated_effort_hours IS NULL"
+                        ),
+                        params,
+                    ) == (8 if case == "started" else 6)
+                    assert await db.scalar(
+                        text("SELECT split_completed_hours FROM tasks WHERE id=:t"), params
+                    ) == (2 if case == "started" else 0)
                 return
             if transfer:
                 assert tuple(row) == (

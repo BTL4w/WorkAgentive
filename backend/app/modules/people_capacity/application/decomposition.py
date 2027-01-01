@@ -65,6 +65,19 @@ async def source_for_split(
         if title
         else [t for t in w.tasks if rows[t.member].overload_hours and t.effort and t.effort >= 2]
     )
+    if not title and request.mode == "IF_NEEDED":
+        requirements = {r.id: {s.lower() for s in r.skills} for r in data.requirements}
+        candidates = [
+            t
+            for t in candidates
+            if requirements[t.id]
+            and any(
+                m.id != t.member
+                and requirements[t.id] <= set(m.skills)
+                and (rows[m.id].effective_hours or 0) > rows[m.id].allocated_hours
+                for m in data.team
+            )
+        ]
     if len(candidates) != 1:
         return "SPECIFY_ONE_OPEN_TASK"
     task = candidates[0]
@@ -113,6 +126,7 @@ async def source_for_split(
         return "MISSING_EFFORT"
     remaining = total
     observation = None
+    progress: dict[str, str] = {}
     if req.in_progress:
         obs, actual = TaskProgressObservationModel, TaskActualProjectionModel
         observation = await db.scalar(
@@ -135,6 +149,10 @@ async def source_for_split(
             or not 0 < observation.remaining_hours <= total
         ):
             return "NEED_CONFIRMED_REMAINING_HOURS"
+        item = observation.payload.get("item", {})
+        if not item.get("done_text") or item.get("expected_task_version") != task.version:
+            return "NEED_CONFIRMED_PROGRESS"
+        progress = {"done_text": item["done_text"], "next_steps": item.get("next_steps", "")}
         remaining = int(observation.remaining_hours)
     if remaining < (request.count or 2):
         return "INSUFFICIENT_REMAINING_HOURS"
@@ -145,7 +163,7 @@ async def source_for_split(
                     0,
                     (rows[m.id].effective_hours or 0)
                     - rows[m.id].allocated_hours
-                    + (remaining if m.id == task.member else 0),
+                    + (total if m.id == task.member else 0),
                 )
                 for m in data.team
                 if set(skills) <= set(m.skills)
@@ -161,6 +179,7 @@ async def source_for_split(
         total=total,
         remaining=remaining,
         started=req.in_progress,
+        **progress,
         skills=skills,
         free_hours=free,
     )
