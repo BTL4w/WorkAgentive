@@ -242,6 +242,7 @@ class TeamPlan(_Frozen):
 
 
 class TeamComparison(_Frozen):
+    priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
     as_of: date | None = Field(default=None, exclude_if=lambda v: v is None)
     week: PositiveInt
     options: tuple[TeamOption, ...] = Field(max_length=MAX_TEAM_OPTIONS)
@@ -266,6 +267,21 @@ class TeamComparison(_Frozen):
             "team_balance": True,
             **self.model_dump(mode="json", exclude={"review", "options"}),
         }
+
+        if self.options:
+            # Stable, one-based references for both the full and compact views.
+            view["recommended_option"] = 1
+            best = self.options[0]
+            started = sum(c.in_progress for c in best.changes)
+            alternatives = [
+                (sum(c.in_progress for c in option.changes), i)
+                for i, option in enumerate(self.options[1:], 2)
+                if option.overload_after == best.overload_after
+            ]
+            if alternatives:
+                count, index = min(alternatives)
+                if count < started:
+                    view["same_relief_fewer_started_option"] = index
 
         def exposure(option: TeamOption) -> dict[str, JsonValue]:
             # Counts describe evidence, not a probability or a severity classification.

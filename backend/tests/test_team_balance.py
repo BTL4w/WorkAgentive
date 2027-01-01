@@ -236,3 +236,26 @@ def test_handoff_evidence_survives_summary() -> None:
         assert option["earliest_due"] == view["as_of"] == data.today.isoformat()
         assert option["started_tasks"] == option["due_today"] == 1
         assert option["open_links"] == option["undated"] == 0
+
+
+def test_recommendation_reflects_priority_and_equal_relief_alternative() -> None:
+    data = pair()
+    w = data.workload
+    data = replace(
+        data,
+        workload=replace(w, weeks=(replace(w.weeks[0], other_efforts=(24,)), w.weeks[1])),
+        requirements=(replace(data.requirements[0], in_progress=True), data.requirements[1]),
+    )
+    scope = ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=1))
+    balanced = compare_team(data, scope)
+    assert balanced.options[0].changes[0].in_progress
+    for summary in (True, False):
+        advice = balanced.observation(summaries=summary)
+        assert advice["recommended_option"] == 1
+        assert advice["same_relief_fewer_started_option"] == 2
+    continuity = compare_team(data, scope.model_copy(update={"priority": "CONTINUITY"}))
+    assert continuity.observation()["priority"] == "CONTINUITY"
+    assert not continuity.options[0].changes[0].in_progress
+    assert "same_relief_fewer_started_option" not in continuity.observation()
+    blocked = compare_team(replace(data, team=data.team[:1]), scope)
+    assert "recommended_option" not in blocked.observation()

@@ -44,3 +44,14 @@ search can miss feasible plans and returns search_limited. Larger requests can
 ask for up to 40 changes and 10 alternatives (defaults 5 and 3). Counts are upper
 bounds unless min_changes also specifies a minimum. The benchmark excludes
 week moves, task splitting, heterogeneous capacity and approval latency.
+
+## Manager advice checks (T54.1)
+
+Use the same simulated workload for BALANCE and CONTINUITY. With equal overload
+relief and an in-progress task due today, confirm the response explains how
+utilization and handoff disruption differ. The first option follows the selected
+priority. An alternative with fewer started tasks is identified only among the
+returned options with identical relief. Check that facts-only requests stay
+factual, a blocked mixed request has no recommendation, and no alternate plan
+is described as pending. Repeat using compact observations. Counts of open
+links alone do not establish a risk level. Dates are relative to the snapshot.

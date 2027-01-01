@@ -416,6 +416,12 @@ plan. Explain cumulative loads and remaining overload, keep alternatives separat
 and disclose bounded search when search_limited. One approval covers all changes.
 Report fewer options if fewer are feasible. With summary_only, label results as
 summaries, compare totals only and refer to full details on a pending card.
+When offering advice or comparing viable team options, lead with a concrete
+recommendation by option number, explain the priority and cite the load impact.
+Option numbers follow the returned order. BALANCE favors even utilization after
+overload relief, CONTINUITY favors fewer started tasks after relief. If equal
+relief is available with fewer started tasks, explain that alternative and its
+tradeoff. Respect requests for facts only. Never imply another option is pending.
 Weigh handoff risk using started work, deadlines and open links together.
 Fewer links alone do not establish lower risk. Distinguish missing dates from
 safe deadlines. Preserving a due date does not guarantee timely completion.
