@@ -76,41 +76,70 @@ class _LoadRequest(_StrictFrozenModel):
 
 
 class SingleTransfer(_LoadRequest):
-    strategy: Literal["SINGLE_TRANSFER"]
+    goal: Literal["SINGLE_TRANSFER"]
     task_title: str | None = None
     recipient: str | None = None
 
 
-class WholeTeam(_LoadRequest):
-    strategy: Literal["WHOLE_ONLY"]
-    team_balance: TeamBalance
-
-
 class PartitionTask(_LoadRequest):
-    strategy: Literal["EXPLICIT", "IF_NEEDED", "COMPARE"]
+    goal: Literal["DECOMPOSE_TASK"]
     task_title: str | None = None
     count: Count | None = None
     redistribute: bool = Field(default=False, strict=True)
-    target_week: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
 
 
-class LoadSelection(RootModel[PartitionTask | WholeTeam | SingleTransfer]):
+class TeamRequest(_LoadRequest):
+    goal: Literal["BALANCE_TEAM", "COMPARE_METHODS"] = Field(
+        description="COMPARE_METHODS only when the user asks to evaluate alternatives side by side."
+    )
+    split_policy: Literal["FORBIDDEN", "ONLY_IF_NEEDED", "UNRESTRICTED"] = Field(
+        description=(
+            "FORBIDDEN unless authorized. ONLY_IF_NEEDED if whole transfers take precedence. "
+            "UNRESTRICTED only if splitting is allowed even when whole transfers suffice."
+        )
+    )
+    team_balance: TeamBalance | None = None
+    task_title: str | None = None
+    count: Count | None = None
+
+
+class LoadSelection(RootModel[TeamRequest | PartitionTask | SingleTransfer]):
     def scope(self) -> ReassignmentScope:
         choice = self.root
+        if isinstance(choice, SingleTransfer):
+            return ReassignmentScope.model_validate(choice.model_dump(exclude={"goal"}))
         if isinstance(choice, PartitionTask):
-            return ReassignmentScope(
-                week=choice.week,
-                priority=choice.priority,
-                request_review=choice.request_review,
-                task_title=choice.task_title,
-                split=SplitRequest(
-                    mode=choice.strategy,
-                    count=choice.count,
-                    redistribute=choice.redistribute,
-                    target_week=choice.target_week,
-                ),
+            split = SplitRequest(
+                mode="EXPLICIT", count=choice.count, redistribute=choice.redistribute
             )
-        return ReassignmentScope.model_validate(choice.model_dump(exclude={"strategy"}))
+        else:
+            limits = choice.team_balance or TeamBalance()
+            if choice.split_policy == "FORBIDDEN":
+                if choice.count is not None or choice.task_title is not None:
+                    raise ValueError("UNEXPECTED_PARTITION_CONSTRAINT")
+                return ReassignmentScope(
+                    week=choice.week,
+                    priority=choice.priority,
+                    team_balance=limits,
+                    request_review=choice.request_review,
+                )
+            # A conditional permission always takes precedence over a comparison goal.
+            compare = choice.goal == "COMPARE_METHODS" and choice.split_policy == "UNRESTRICTED"
+            if limits != TeamBalance(target_week=limits.target_week if compare else None):
+                raise ValueError("UNSUPPORTED_SPLIT_LIMITS")
+            split = SplitRequest(
+                mode="COMPARE" if compare else "IF_NEEDED",
+                target_week=limits.target_week,
+                count=choice.count,
+                redistribute=True,
+            )
+        return ReassignmentScope(
+            week=choice.week,
+            priority=choice.priority,
+            request_review=choice.request_review,
+            task_title=choice.task_title,
+            split=split,
+        )
 
 
 # Only the intake model sees these choices. Receipts retain the verified scope.

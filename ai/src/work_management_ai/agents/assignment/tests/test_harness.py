@@ -974,7 +974,7 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(
                 "assignment_agent.vi.goal_intake": {
                     "operation": "ANALYZE_WORKLOAD",
                     "reassignment": {
-                        "strategy": "SINGLE_TRANSFER",
+                        "goal": "SINGLE_TRANSFER",
                         "week": 1,
                         "request_review": review,
                     },
@@ -1064,7 +1064,7 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
                 "reassignment": {
                     "week": 1,
                     "request_review": True,
-                    "strategy": "EXPLICIT",
+                    "goal": "DECOMPOSE_TASK",
                     "count": 2,
                 },
             },
@@ -1111,26 +1111,58 @@ def test_assignment_model_scope_is_exclusive() -> None:
             {"operation": "ANALYZE_WORKLOAD", "reassignment": {"week": 5, **scope}}
         )
 
-    fallback = "IF_NEEDED"
-    choice = parse(strategy=fallback)
-    assert choice.reassignment and choice.reassignment.split
-    assert choice.reassignment.split.mode == "IF_NEEDED"
+    fallback = {"goal": "BALANCE_TEAM", "split_policy": "ONLY_IF_NEEDED"}
     invalid: list[dict[str, object]] = [
-        {"team_balance": {}},
+        {"team_balance": {"keep_started": True}},
+        {"team_balance": {"target_week": 6}},
         {"recipient": "Lan"},
         {"request_review": True},
+        {"task_title": "Load"},
     ]
     for extra in invalid:
         with pytest.raises(ValidationError):
-            parse(strategy=fallback, **extra)
-    team = parse(strategy="WHOLE_ONLY", team_balance={"target_week": 6})
+            parse(**fallback, **extra)
+    team = parse(goal="BALANCE_TEAM", split_policy="FORBIDDEN", team_balance={"target_week": 6})
     assert team.reassignment and team.reassignment.team_balance
     assert team.reassignment.team_balance.target_week == 6
-    compare = parse(strategy="COMPARE", target_week=6, task_title="Load")
+    compare = parse(
+        goal="COMPARE_METHODS",
+        split_policy="UNRESTRICTED",
+        team_balance={"target_week": 6},
+        task_title="Load",
+    )
     assert compare.reassignment and compare.reassignment.split
     assert compare.reassignment.split.target_week == 6
     assert compare.reassignment.task_title == "Load"
     with pytest.raises(ValidationError):
-        parse(strategy=fallback, task_title="Load")
+        parse(goal="BALANCE_TEAM")
     with pytest.raises(ValidationError):
-        parse(team_balance={})
+        parse(strategy="COMPARE")
+
+
+@pytest.mark.parametrize("goal", ["BALANCE_TEAM", "COMPARE_METHODS"])
+@pytest.mark.parametrize("policy", ["FORBIDDEN", "ONLY_IF_NEEDED", "UNRESTRICTED"])
+def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
+    from work_management_ai.agents.assignment.contracts import AssignmentGoalChoice
+
+    scope = AssignmentGoalChoice.model_validate(
+        {
+            "operation": "ANALYZE_WORKLOAD",
+            "reassignment": {
+                "week": 5,
+                "goal": goal,
+                "split_policy": policy,
+                "priority": "CONTINUITY",
+            },
+        }
+    ).reassignment
+    assert scope and scope.week == 5 and scope.priority == "CONTINUITY"
+    assert not scope.request_review
+    if policy == "FORBIDDEN":
+        assert scope.team_balance and not scope.split
+    else:
+        assert scope.split and scope.split.redistribute and not scope.team_balance
+        expected = (
+            "COMPARE" if goal == "COMPARE_METHODS" and policy == "UNRESTRICTED" else "IF_NEEDED"
+        )
+        assert scope.split.mode == expected

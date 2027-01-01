@@ -21,6 +21,7 @@ from app.modules.people_capacity.application.reassignment import ReassignmentSer
 from app.modules.people_capacity.application.simulation_service import SimulationService
 from tests.test_orchestrator_tool_loop_worker_integration import seed_manager
 from tests.test_task_api_integration import seed_approved_project_team
+from work_management_ai.agents.assignment.contracts import AssignmentGoalChoice
 from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
 from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
@@ -29,6 +30,22 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(os.getenv("RUN_POSTGRES_INTEGRATION") != "1", reason="requires PostgreSQL"),
 ]
+
+
+def team_scope(policy: str, **params: object) -> ReassignmentScope:
+    choice = AssignmentGoalChoice.model_validate(
+        {
+            "operation": "ANALYZE_WORKLOAD",
+            "reassignment": {
+                "week": 1,
+                "goal": "COMPARE_METHODS",
+                "split_policy": policy,
+                **params,
+            },
+        }
+    )
+    assert choice.reassignment
+    return choice.reassignment
 
 
 @pytest.mark.asyncio
@@ -229,12 +246,11 @@ async def test_chat_task_decision(
             if case == "approve":
                 from work_management_ai.agents.assignment.reassignment import TeamComparison
 
-                fallback = await svc.split(
-                    ref, ReassignmentScope(week=1, split=SplitRequest(mode="IF_NEEDED"))
-                )
+                fallback = await svc.split(ref, team_scope("ONLY_IF_NEEDED"))
                 assert (
                     isinstance(fallback, TeamComparison)
                     and fallback.options
+                    and fallback.options[0].overload_after == 0
                     and not fallback.review
                 )
                 assert (
@@ -305,8 +321,8 @@ async def test_chat_task_decision(
             if case == "approve":
                 from work_management_ai.agents.assignment.reassignment import StrategyComparison
 
-                compare_scope = ReassignmentScope(
-                    week=1, task_title="Review", split=SplitRequest(mode="COMPARE", target_week=2)
+                compare_scope = team_scope(
+                    "UNRESTRICTED", task_title="Review", team_balance={"target_week": 2}
                 )
                 candidate = await svc.split(ref, compare_scope)
                 assert isinstance(candidate, PreparedSplit)
