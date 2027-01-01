@@ -88,48 +88,60 @@ class PartitionTask(_LoadRequest):
     redistribute: bool = Field(default=False, strict=True)
 
 
-class TeamRequest(_LoadRequest):
+class _TeamGoal(_LoadRequest):
     goal: Literal["BALANCE_TEAM", "COMPARE_METHODS"] = Field(
         description="COMPARE_METHODS only when the user asks to evaluate alternatives side by side."
     )
-    split_policy: Literal["FORBIDDEN", "ONLY_IF_NEEDED", "UNRESTRICTED"] = Field(
-        description=(
-            "FORBIDDEN unless authorized. ONLY_IF_NEEDED if whole transfers take precedence. "
-            "UNRESTRICTED only if splitting is allowed even when whole transfers suffice."
-        )
+
+
+class WholeTeam(_TeamGoal):
+    split_policy: Literal["FORBIDDEN"]
+    team_balance: TeamBalance
+
+
+class ConditionalSplit(_TeamGoal):
+    split_policy: Literal["ONLY_IF_NEEDED"] = Field(
+        description="Split only if whole transfers fail to relieve overload."
     )
-    team_balance: TeamBalance | None = None
+    count: Count | None = None
+
+
+class AllowedSplit(_TeamGoal):
+    split_policy: Literal["UNRESTRICTED"] = Field(
+        description="Splitting is allowed even when whole transfers suffice."
+    )
+    target_week: int | None = Field(
+        strict=True,
+        ge=1,
+        le=2147483647,
+        description=(
+            "Destination week number for the schedule alternative in a comparison. "
+            "Copy the requested later week. Null excludes rescheduling."
+        ),
+    )
     task_title: str | None = None
     count: Count | None = None
 
 
-class LoadSelection(RootModel[TeamRequest | PartitionTask | SingleTransfer]):
+class LoadSelection(
+    RootModel[ConditionalSplit | AllowedSplit | WholeTeam | PartitionTask | SingleTransfer]
+):
     def scope(self) -> ReassignmentScope:
         choice = self.root
-        if isinstance(choice, SingleTransfer):
-            return ReassignmentScope.model_validate(choice.model_dump(exclude={"goal"}))
+        if isinstance(choice, (SingleTransfer, WholeTeam)):
+            return ReassignmentScope.model_validate(
+                choice.model_dump(exclude={"goal", "split_policy"})
+            )
         if isinstance(choice, PartitionTask):
             split = SplitRequest(
                 mode="EXPLICIT", count=choice.count, redistribute=choice.redistribute
             )
         else:
-            limits = choice.team_balance or TeamBalance()
-            if choice.split_policy == "FORBIDDEN":
-                if choice.count is not None or choice.task_title is not None:
-                    raise ValueError("UNEXPECTED_PARTITION_CONSTRAINT")
-                return ReassignmentScope(
-                    week=choice.week,
-                    priority=choice.priority,
-                    team_balance=limits,
-                    request_review=choice.request_review,
-                )
             # A conditional permission always takes precedence over a comparison goal.
-            compare = choice.goal == "COMPARE_METHODS" and choice.split_policy == "UNRESTRICTED"
-            if limits != TeamBalance(target_week=limits.target_week if compare else None):
-                raise ValueError("UNSUPPORTED_SPLIT_LIMITS")
+            compare = choice.goal == "COMPARE_METHODS" and isinstance(choice, AllowedSplit)
             split = SplitRequest(
                 mode="COMPARE" if compare else "IF_NEEDED",
-                target_week=limits.target_week,
+                target_week=choice.target_week if isinstance(choice, AllowedSplit) else None,
                 count=choice.count,
                 redistribute=True,
             )
@@ -137,7 +149,7 @@ class LoadSelection(RootModel[TeamRequest | PartitionTask | SingleTransfer]):
             week=choice.week,
             priority=choice.priority,
             request_review=choice.request_review,
-            task_title=choice.task_title,
+            task_title=None if isinstance(choice, ConditionalSplit) else choice.task_title,
             split=split,
         )
 

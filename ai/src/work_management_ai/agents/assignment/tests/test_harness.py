@@ -1115,6 +1115,7 @@ def test_assignment_model_scope_is_exclusive() -> None:
     invalid: list[dict[str, object]] = [
         {"team_balance": {"keep_started": True}},
         {"team_balance": {"target_week": 6}},
+        {"target_week": 6},
         {"recipient": "Lan"},
         {"request_review": True},
         {"task_title": "Load"},
@@ -1128,7 +1129,7 @@ def test_assignment_model_scope_is_exclusive() -> None:
     compare = parse(
         goal="COMPARE_METHODS",
         split_policy="UNRESTRICTED",
-        team_balance={"target_week": 6},
+        target_week=6,
         task_title="Load",
     )
     assert compare.reassignment and compare.reassignment.split
@@ -1138,6 +1139,8 @@ def test_assignment_model_scope_is_exclusive() -> None:
         parse(goal="BALANCE_TEAM")
     with pytest.raises(ValidationError):
         parse(strategy="COMPARE")
+    with pytest.raises(ValidationError):
+        parse(goal="COMPARE_METHODS", split_policy="UNRESTRICTED")
 
 
 @pytest.mark.parametrize("goal", ["BALANCE_TEAM", "COMPARE_METHODS"])
@@ -1152,6 +1155,8 @@ def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
                 "week": 5,
                 "goal": goal,
                 "split_policy": policy,
+                **({"team_balance": {}} if policy == "FORBIDDEN" else {}),
+                **({"target_week": None} if policy == "UNRESTRICTED" else {}),
                 "priority": "CONTINUITY",
             },
         }
