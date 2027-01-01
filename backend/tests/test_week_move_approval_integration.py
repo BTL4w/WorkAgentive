@@ -302,6 +302,23 @@ async def test_chat_task_decision(
                 fingerprint=prepared.fingerprint,
                 choice=SplitChoice(breakdown=Breakdown(parts=parts), clarification=None),
             )
+            if case == "approve":
+                from work_management_ai.agents.assignment.reassignment import StrategyComparison
+
+                compare_scope = ReassignmentScope(
+                    week=1, split=SplitRequest(mode="COMPARE", target_week=2)
+                )
+                candidate = await svc.split(ref, compare_scope)
+                assert isinstance(candidate, PreparedSplit)
+                advice = await svc.split(
+                    ref,
+                    compare_scope,
+                    attempt.model_copy(update={"fingerprint": candidate.fingerprint}),
+                )
+                assert isinstance(advice, StrategyComparison) and not advice.review
+                assert advice.option and advice.schedule and not advice.schedule.options
+                assert {item.strategy for item in advice.ranked()} == {"transfers", "split"}
+                assert advice.ranked()[0].strategy == "transfers"
             plan = await svc.split(ref, split_scope, attempt)
             assert isinstance(plan, SplitComparison) and plan.option
             output = {"transfer": plan.model_dump(mode="json")}

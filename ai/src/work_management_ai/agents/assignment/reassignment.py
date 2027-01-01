@@ -373,6 +373,24 @@ class TeamComparison(_Frozen):
         return view
 
 
+class StrategyImpact(_Frozen):
+    strategy: Literal["transfers", "schedule", "split"]
+    overload_after: int = Field(ge=0)
+    started_tasks: int = Field(ge=0)
+    newly_full_slots: int = Field(ge=0)
+    links: int = Field(ge=0)
+    changes: PositiveInt
+
+    def rank(self) -> tuple[int, ...]:
+        return (
+            self.overload_after,
+            self.started_tasks,
+            self.newly_full_slots,
+            self.links,
+            self.changes,
+        )
+
+
 class StrategyComparison(SplitComparison):
     """Read-only best whole plan per strategy alongside the split or its blocker."""
 
@@ -390,9 +408,43 @@ class StrategyComparison(SplitComparison):
             raise ValueError("INVALID_STRATEGY_COMPARISON")
         return self
 
+    def ranked(self) -> list[StrategyImpact]:
+        impacts: list[StrategyImpact] = []
+        for plan in (self.transfers, self.schedule):
+            if not plan or not plan.options:
+                continue
+            best = plan.options[0]
+            impacts.append(
+                StrategyImpact(
+                    strategy="transfers" if plan is self.transfers else "schedule",
+                    overload_after=best.overload_after,
+                    started_tasks=sum(c.in_progress for c in best.changes),
+                    newly_full_slots=sum(r.before < r.capacity == r.after for r in best.loads),
+                    links=sum(c.open_links for c in best.changes),
+                    changes=len(best.changes),
+                )
+            )
+        if self.option:
+            split = self.option
+            relief = sum(
+                max(0, r.before - r.capacity) - max(0, r.after - r.capacity) for r in split.loads
+            )
+            impacts.append(
+                StrategyImpact(
+                    strategy="split",
+                    overload_after=self.overload_before - relief,
+                    started_tasks=int(self.split_started),
+                    newly_full_slots=sum(r.before < r.capacity == r.after for r in split.loads),
+                    links=split.external_links + sum(len(p.depends_on) for p in split.parts),
+                    changes=len(split.parts),
+                )
+            )
+        return sorted(impacts, key=StrategyImpact.rank)
+
     def observation(self) -> dict[str, JsonValue]:
         view = self.model_dump(mode="json", exclude={"review", "transfers", "schedule"})
         view["decomposition"] = True
+        view["ranked_strategies"] = [item.model_dump(mode="json") for item in self.ranked()]
         for name, plan in (("transfers", self.transfers), ("schedule", self.schedule)):
             if plan:
                 detail = plan.observation()

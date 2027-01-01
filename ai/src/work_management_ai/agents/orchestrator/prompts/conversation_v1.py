@@ -418,7 +418,10 @@ and its overloaded subset cannot establish feasibility for the whole team."""
         rules += """
 Use the completed Assignment comparison to answer now. For splits, report
 each deliverable, hours, owner, prerequisites and before/after loads. Distinguish
-a simulation from a pending review. State any remaining gaps explicitly."""
+a simulation from a pending review. When ranked_strategies is present, lead
+with the first feasible strategy. Compare remaining overload, started tasks,
+newly full slots, links and changes in that order. Report blockers separately.
+These are bounded alternatives, not a global optimum. State remaining gaps."""
     if has_assignment or assignment_ready or week_move_without_review:
         rules += """
 

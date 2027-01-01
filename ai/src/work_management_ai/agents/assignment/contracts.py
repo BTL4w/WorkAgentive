@@ -6,7 +6,15 @@ from enum import StrEnum
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    StringConstraints,
+    ValidateAs,
+    model_validator,
+)
 
 from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TeamBalance
 from work_management_ai.agents.planning.decomposition import SplitRequest
@@ -81,6 +89,10 @@ class PartitionTask(_LoadRequest):
     task_title: str | None = None
 
 
+class LoadSelection(RootModel[PartitionTask | WholeTeam | SingleTransfer]):
+    pass
+
+
 # Keep the stored scope and all of its cross-field checks. Only the model sees
 # separate shapes, so team limits and named recipients cannot leak into a split.
 class AssignmentGoalChoice(_StrictFrozenModel):
@@ -88,7 +100,7 @@ class AssignmentGoalChoice(_StrictFrozenModel):
         Annotated[
             ReassignmentScope,
             ValidateAs(
-                PartitionTask | WholeTeam | SingleTransfer,
+                LoadSelection,
                 lambda request: ReassignmentScope.model_validate(request.model_dump()),
             ),
         ]

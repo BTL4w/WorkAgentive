@@ -94,3 +94,25 @@ def test_comparison_preserves_whole_alternatives_when_split_blocked() -> None:
     assert parse_comparison(result.model_dump(mode="json"), scope) == result
     assert str(data.workload.project_id) not in str(result.observation())
     assert not result.review and not result.transfers.review and not result.schedule.review
+
+
+def test_strategy_order_prioritizes_relief_then_exposure_then_changes() -> None:
+    from work_management_ai.agents.assignment.reassignment import StrategyImpact
+
+    best = StrategyImpact(
+        strategy="transfers",
+        overload_after=0,
+        started_tasks=0,
+        newly_full_slots=0,
+        links=0,
+        changes=1,
+    )
+    ordered = [
+        best,
+        best.model_copy(update={"changes": 3}),
+        best.model_copy(update={"links": 1}),
+        best.model_copy(update={"newly_full_slots": 1}),
+        best.model_copy(update={"started_tasks": 1}),
+        best.model_copy(update={"overload_after": 1}),
+    ]
+    assert sorted(reversed(ordered), key=StrategyImpact.rank) == ordered

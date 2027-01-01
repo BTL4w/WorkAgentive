@@ -341,7 +341,7 @@ class RetrievalAnswerProjection(Protocol):
     ) -> dict[str, JsonValue]: ...
 
 
-def _workload_ready(output: dict[str, JsonValue]) -> bool:
+def workload_ready(output: dict[str, JsonValue]) -> bool:
     """Only consume the validated, public projection of a completed comparison."""
     view = output.get("transfer")
     if not isinstance(view, dict) or output.get("applied") is not False:
@@ -349,7 +349,8 @@ def _workload_ready(output: dict[str, JsonValue]) -> bool:
     if output.get("reassignment_pending") is True:
         return True
     if view.get("decomposition") is True:
-        return isinstance(view.get("option"), dict)
+        ranked = view.get("ranked_strategies")
+        return isinstance(view.get("option"), dict) or (isinstance(ranked, list) and bool(ranked))
     options = view.get("options")
     return (
         view.get("team_balance") is True
@@ -397,7 +398,7 @@ async def _collect_delegation_evidence(
             and result.interaction_outcome is InteractionOutcome.RESULT_READY
             and result.evidence
             and not result.requested_handoff
-            and _workload_ready(result.typed_output)
+            and workload_ready(result.typed_output)
         ):
             run.assignment_ready = True
         transfer = result.typed_output.get("transfer")

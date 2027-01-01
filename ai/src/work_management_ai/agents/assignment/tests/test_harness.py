@@ -1110,7 +1110,12 @@ def test_assignment_model_scope_is_exclusive() -> None:
     choice = parse(split=fallback)
     assert choice.reassignment and choice.reassignment.split
     assert choice.reassignment.split.mode == "IF_NEEDED"
-    for extra in ({"team_balance": {}}, {"recipient": "Lan"}, {"request_review": True}):
+    invalid: list[dict[str, object]] = [
+        {"team_balance": {}},
+        {"recipient": "Lan"},
+        {"request_review": True},
+    ]
+    for extra in invalid:
         with pytest.raises(ValidationError):
             parse(split=fallback, **extra)
     team = parse(team_balance={"target_week": 6})
