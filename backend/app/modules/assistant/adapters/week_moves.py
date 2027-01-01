@@ -18,6 +18,7 @@ from app.modules.assistant.adapters.database_models import (
     WeekMoveReceiptModel,
 )
 from app.modules.assistant.domain.week_moves import WeekMoveCard, WeekMoveDecision, pending_card
+from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
@@ -78,6 +79,10 @@ async def reviews(
                 run.status == "COMPLETED",
                 agent.agent_id == "planning",
                 agent.status == "COMPLETED",
+                turn.status == "COMPLETED",
+                live_payload(agent, "agent_runs"),
+                live_payload(run, "orchestration_runs"),
+                live_payload(turn, "assistant_turns"),
                 preview.is_not(None),
             )
             .order_by(agent.created_at.desc(), agent.id.desc())

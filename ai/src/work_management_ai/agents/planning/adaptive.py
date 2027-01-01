@@ -119,10 +119,12 @@ def _review_note(requested: bool, available: bool, vi: bool) -> str:
         )
     return (
         "\nChưa tạo thẻ duyệt. Cần một việc xác định, đủ tải trống, không xung đột phụ thuộc "
-        "và hạn giao nếu có phải nằm trong tuần đích."
+        "và hạn giao nếu có phải nằm trong tuần đích. "
+        "Thẻ này không thể đổi hạn giao hoặc bỏ qua xung đột."
         if vi
         else "\nNo approval card. Requires one verified task, capacity, resolved dependencies "
-        "and any existing deadline inside the destination week."
+        "and any existing deadline inside the destination week. "
+        "This card cannot change deadlines or override conflicts."
     )
 
 
