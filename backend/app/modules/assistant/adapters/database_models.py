@@ -813,3 +813,40 @@ class ReassignmentReceiptModel(Base):
     status: Mapped[str] = mapped_column(String(16))
     applied_version: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WorkloadReviewModel(Base):
+    __tablename__ = "workload_reviews"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "actor_membership_id"],
+            ["memberships.organization_id", "memberships.id"],
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "agent_run_id"],
+            ["agent_runs.organization_id", "agent_runs.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("agent_run_id", "option"),
+        Index(
+            "uq_workload_reviews_active",
+            "agent_run_id",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING','APPLIED')"),
+        ),
+        CheckConstraint("option BETWEEN 1 AND 10", name="option"),
+        CheckConstraint(
+            "status IN ('PENDING','APPLIED','REJECTED','REVISE','STALE','EXPIRED')"
+            " AND (status='PENDING') = (decided_at IS NULL)",
+            name="status",
+        ),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    organization_id: Mapped[UUID]
+    actor_membership_id: Mapped[UUID]
+    agent_run_id: Mapped[UUID]
+    option: Mapped[int]
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

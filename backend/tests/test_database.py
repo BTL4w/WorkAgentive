@@ -54,7 +54,9 @@ def test_alembic_environment_has_one_task_parts_head() -> None:
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0068_task_parts"]
+    assert scripts.get_heads() == ["0069_workload_reviews"]
+    reviews = scripts.get_revision("0069_workload_reviews")
+    assert reviews is not None and reviews.down_revision == "0068_task_parts"
     parts = scripts.get_revision("0068_task_parts")
     assert parts is not None and parts.down_revision == "0067_reassignment_receipts"
     risk = scripts.get_revision("0065_risk_pair_recovery")

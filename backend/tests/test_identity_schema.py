@@ -163,6 +163,7 @@ def test_active_phase_tables_are_registered() -> None:
         "assistant_turns",
         "week_move_receipts",
         "reassignment_receipts",
+        "workload_reviews",
         "orchestration_runs",
         "agent_runs",
         "agent_handoffs",
