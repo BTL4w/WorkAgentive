@@ -4531,3 +4531,22 @@ def test_team_deadline_evidence_survives_final_step_without_tools(blocked: bool)
         skills=(), specialist_agents=(), tools_available=False, team_deadline_blocked=blocked
     )
     assert ("Transfer-only impact" in str(prompt.content)) is blocked
+
+
+def test_workload_synthesis_requires_a_result() -> None:
+    from work_management_ai.agents.orchestrator.runner import _workload_ready
+
+    assert _workload_ready(
+        {"applied": False, "transfer": {"decomposition": True, "option": {"week": 5}}}
+    )
+    assert not _workload_ready(
+        {"applied": False, "transfer": {"decomposition": True, "blocker": "STALE_TASK_CONTEXT"}}
+    )
+    for hours in (0, 2):
+        assert _workload_ready(
+            {
+                "applied": False,
+                "transfer": {"team_balance": True, "options": [{"overload_after": hours}]},
+            }
+        ) is (hours == 0)
+    assert not _workload_ready({"transfer": {"team_balance": True, "options": []}})

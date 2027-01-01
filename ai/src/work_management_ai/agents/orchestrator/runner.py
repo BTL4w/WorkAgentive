@@ -300,6 +300,7 @@ class _SegmentRun:
     draft_available: bool = False
     proposal_pending: bool = False
     week_move_without_review: bool = False
+    assignment_ready: bool = False
     team_deadline_blocked: bool = False
     applied_write: bool = False
     verified_blocks: list[ResponseBlock] = field(default_factory=_empty_block_list)
@@ -340,6 +341,25 @@ class RetrievalAnswerProjection(Protocol):
     ) -> dict[str, JsonValue]: ...
 
 
+def _workload_ready(output: dict[str, JsonValue]) -> bool:
+    """Only consume the validated, public projection of a completed comparison."""
+    view = output.get("transfer")
+    if not isinstance(view, dict) or output.get("applied") is not False:
+        return False
+    if output.get("reassignment_pending") is True:
+        return True
+    if view.get("decomposition") is True:
+        return isinstance(view.get("option"), dict)
+    options = view.get("options")
+    return (
+        view.get("team_balance") is True
+        and isinstance(options, list)
+        and bool(options)
+        and isinstance(options[0], dict)
+        and options[0].get("overload_after") == 0
+    )
+
+
 async def _collect_delegation_evidence(
     run: _SegmentRun,
     result: DelegateAgentOutputV2,
@@ -372,6 +392,14 @@ async def _collect_delegation_evidence(
     ):
         run.week_move_without_review = not result.typed_output.get("week_move_review")
     if result.agent_id is AgentId.ASSIGNMENT and result.status is AgentRunStatus.COMPLETED:
+        if (
+            result.resolved_action == "assignment.analyze_workload"
+            and result.interaction_outcome is InteractionOutcome.RESULT_READY
+            and result.evidence
+            and not result.requested_handoff
+            and _workload_ready(result.typed_output)
+        ):
+            run.assignment_ready = True
         transfer = result.typed_output.get("transfer")
         run.team_deadline_blocked = isinstance(transfer, dict) and bool(
             transfer.get("deadline_conflict")
@@ -1098,6 +1126,9 @@ class _GraphHandlers:
                     specialists = ()
             elif not available.handoffs:
                 schemas = [schema for schema in schemas if schema.reference != "delegate_agent@2"]
+        if self._run.assignment_ready:
+            schemas.clear()
+            specialists = ()
         self._run.step_tools = tuple(schemas)
         admitted_tools = [admitted.resolve(schema.wire_name) for schema in schemas]
         # v16 requests one tool at a time. Some transports omit the parallel
@@ -1165,6 +1196,7 @@ class _GraphHandlers:
             build_conversation_prompt,
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
+            assignment_ready=self._run.assignment_ready,
             team_deadline_blocked=self._run.team_deadline_blocked,
             has_workload=any(
                 ref.resource_type == "WORKLOAD" for ref in self._run.observed_evidence

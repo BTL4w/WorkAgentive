@@ -239,6 +239,7 @@ def build_conversation_prompt(
     repair_hint: str | None = None,
     has_dependencies: bool = False,
     week_move_without_review: bool = False,
+    assignment_ready: bool = False,
     team_deadline_blocked: bool = False,
     has_workload: bool = False,
     has_compacted_observations: bool = False,
@@ -411,7 +412,12 @@ Ask for missing evidence on blockers. Only a pending review can be approved.
 Assignment evaluates a joint transfer and week move against one team snapshot.
 Delegate that combined question intact. Planning explores schedule-only changes
 and its overloaded subset cannot establish feasibility for the whole team."""
-    if has_assignment or week_move_without_review:
+    if assignment_ready:
+        rules += """
+Use the completed Assignment comparison to answer now. For splits, report
+each deliverable, hours, owner, prerequisites and before/after loads. Distinguish
+a simulation from a pending review. State any remaining gaps explicitly."""
+    if has_assignment or assignment_ready or week_move_without_review:
         rules += """
 
 Carry exact limits, mandatory conditions, prohibitions and preferences through
