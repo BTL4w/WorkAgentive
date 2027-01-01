@@ -13,6 +13,10 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+MAX_TEAM_CHANGES = 40
+MAX_TEAM_OPTIONS = 10
+
+
 class TeamBalance(_Frozen):
     """Allowed changes to distinct tasks from one project week."""
 
@@ -20,8 +24,12 @@ class TeamBalance(_Frozen):
     target_week: PositiveInt | None = Field(default=None, strict=True, le=2147483647)
     keep_started: bool = Field(default=False, strict=True)
     require_both: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
-    min_changes: PositiveInt = Field(default=1, strict=True, le=5)
-    max_changes: PositiveInt = Field(default=5, strict=True, le=5)
+    min_changes: PositiveInt = Field(default=1, strict=True, le=MAX_TEAM_CHANGES)
+    max_changes: PositiveInt = Field(default=5, strict=True, le=MAX_TEAM_CHANGES)
+    # Keep historical plan serialization (and therefore card IDs) for the default.
+    max_options: PositiveInt = Field(
+        default=3, strict=True, le=MAX_TEAM_OPTIONS, exclude_if=lambda v: v == 3
+    )
 
 
 class ReassignmentScope(_Frozen):
@@ -185,8 +193,8 @@ class TeamLoad(_Frozen):
 
 
 class TeamOption(_Frozen):
-    changes: tuple[TeamChange, ...] = Field(min_length=1, max_length=5)
-    loads: tuple[TeamLoad, ...] = Field(min_length=2, max_length=10)
+    changes: tuple[TeamChange, ...] = Field(min_length=1, max_length=MAX_TEAM_CHANGES)
+    loads: tuple[TeamLoad, ...] = Field(min_length=2, max_length=2 * MAX_TEAM_CHANGES)
     overload_before: int = Field(ge=0)
     overload_after: int = Field(ge=0)
 
@@ -235,7 +243,7 @@ class TeamPlan(_Frozen):
 
 class TeamComparison(_Frozen):
     week: PositiveInt
-    options: tuple[TeamOption, ...] = Field(max_length=3)
+    options: tuple[TeamOption, ...] = Field(max_length=MAX_TEAM_OPTIONS)
     blockers: tuple[str, ...]
     search_limited: bool
     eligible_transfer_pairs: int = Field(default=0, ge=0)
@@ -252,8 +260,31 @@ class TeamComparison(_Frozen):
             raise ValueError("INVALID_TEAM_SELECTION")
         return self
 
-    def observation(self) -> dict[str, JsonValue]:
-        return {"team_balance": True, **self.model_dump(mode="json", exclude={"review"})}
+    def observation(self, *, summaries: bool = False) -> dict[str, JsonValue]:
+        view: dict[str, JsonValue] = {
+            "team_balance": True,
+            **self.model_dump(mode="json", exclude={"review", "options"}),
+        }
+        if not summaries:
+            view["options"] = [o.model_dump(mode="json") for o in self.options]
+            return view
+
+        # Never drop a whole alternative or claim that a partial list is the plan.
+        view["summary_only"] = True
+        view["options"] = [
+            {
+                "change_count": len(o.changes),
+                "hours": sum(c.hours for c in o.changes),
+                "week_moves": sum(c.source_week != c.target_week for c in o.changes),
+                "started_tasks": sum(c.in_progress for c in o.changes),
+                "open_links": sum(c.open_links for c in o.changes),
+                "overload_before": o.overload_before,
+                "overload_after": o.overload_after,
+                "affected_members": len({row.member for row in o.loads}),
+            }
+            for o in self.options
+        ]
+        return view
 
 
 def parse_comparison(
@@ -264,6 +295,19 @@ def parse_comparison(
         if scope.team_balance
         else TransferComparison.model_validate(value)
     )
+    limits = scope.team_balance
+    if (
+        isinstance(result, TeamComparison)
+        and limits
+        and (
+            len(result.options) > limits.max_options
+            or any(
+                not limits.min_changes <= len(o.changes) <= limits.max_changes
+                for o in result.options
+            )
+        )
+    ):
+        raise ValueError("COMPARISON_LIMIT_MISMATCH")
     if result.week != scope.week or (result.review and result.review.scope != scope):
         raise ValueError("COMPARISON_SCOPE_MISMATCH")
     return result

@@ -135,3 +135,37 @@ def test_bounded_search_reports_pruning_and_excludes_duplicate_tasks() -> None:
     assert result.search_limited and result.review and len(result.options) == 3
     assert len({e.task_id for e in result.review.edits}) == 5
     assert result == compare_team(data, scope)
+
+
+def test_requested_limits_and_summary_preserve_full_review() -> None:
+    import json
+
+    data = pair()
+    w = data.workload
+    tasks = tuple(replace(w.tasks[0], id=uuid4(), title=f"Import {i}", effort=1) for i in range(40))
+    weeks = (
+        replace(w.weeks[0], other_efforts=(40,)),
+        replace(w.weeks[1], capacity=40, leave=0, other_efforts=()),
+    )
+    data = replace(
+        data,
+        workload=replace(w, tasks=tasks, weeks=weeks),
+        requirements=tuple(replace(data.requirements[0], id=t.id) for t in tasks),
+    )
+
+    def compare(limits: TeamBalance):
+        return compare_team(
+            data, ReassignmentScope(week=1, team_balance=limits, request_review=True)
+        )
+
+    assert "max_options" not in TeamBalance().model_dump()
+    assert [len(o.changes) for o in compare(TeamBalance()).options] == [5] * 3
+    result = compare(TeamBalance(min_changes=20, max_changes=20, max_options=10))
+    assert len(result.options) == 10 and result.review and len(result.review.edits) == 20
+    summary = result.observation(summaries=True)
+    assert len(json.dumps(summary)) < 16384 < len(json.dumps(result.observation()))
+    assert "review" not in summary and summary["summary_only"]
+    assert len(json.loads(json.dumps(summary))["options"]) == 10
+    largest = compare(TeamBalance(min_changes=40, max_changes=40))
+    assert largest.review and len(largest.review.edits) == 40
+    assert largest.review.option.overload_after == 0

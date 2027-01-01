@@ -19,8 +19,9 @@ from work_management_ai.agents.assignment.reassignment import (
     TeamPlan,
 )
 
-# Retain alternative partial solutions separately for each number of changes.
-_WIDTH = 16
+# Deterministic work limits keep approval replay independent of machine speed.
+_DEFAULT_WIDTH = 16
+_MAX_EXPANSIONS = 100_000
 type Slot = tuple[UUID, UUID]
 
 
@@ -152,8 +153,18 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
 
     empty = _State((), {}, total, 0, 0, 0)
     levels: list[list[_State]] = [[empty]] + [[] for _ in range(limits.max_changes)]
+    # Depth one visits every candidate once. Later levels expand a bounded
+    # number of partial plans for each task, even for a 40 x 100 roster.
+    ordered = sorted(choices)
+    branches = sum(
+        len(choices[key]) * min(i, limits.max_changes - 1) for i, key in enumerate(ordered)
+    )
+    width = min(
+        _DEFAULT_WIDTH,
+        max(1, (_MAX_EXPANSIONS - sum(map(len, choices.values()))) // max(1, branches)),
+    )
     limited = False
-    for task_id in sorted(choices):
+    for task_id in ordered:
         # Descending depth ensures each task can appear only once per option.
         for depth in range(limits.max_changes, 0, -1):
             pool = levels[depth]
@@ -179,9 +190,9 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                             state.links + action.public.open_links,
                         )
                     )
-            if len(pool) > _WIDTH:
+            if len(pool) > width:
                 limited = True
-                levels[depth] = sorted(pool, key=rank)[:_WIDTH]
+                levels[depth] = sorted(pool, key=rank)[:width]
     best = sorted(
         (
             s
@@ -191,7 +202,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             and (not limits.require_both or len({a.edit.move_week for a in s.actions}) == 2)
         ),
         key=rank,
-    )[:3]
+    )[: limits.max_options]
 
     def option(s: _State) -> TeamOption:
         return TeamOption(

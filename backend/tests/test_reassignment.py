@@ -165,7 +165,11 @@ def test_team_plan_requires_distinct_tasks_and_valid_scope() -> None:
         {"min_changes": 2, "max_changes": 1},
         {"target_week": 1},
         {"allow_transfers": False},
-        {"min_changes": 6},
+        {"min_changes": 6, "max_changes": 5},
+        {"max_changes": 41},
+        {"max_options": 11},
+        {"max_options": 0},
+        {"max_changes": True},
     ):
         with pytest.raises(ValidationError):
             ReassignmentScope(week=1, team_balance=TeamBalance.model_validate(limits))

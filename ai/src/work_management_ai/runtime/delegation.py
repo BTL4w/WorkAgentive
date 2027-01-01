@@ -2147,6 +2147,7 @@ class DelegationAdapterV2:
             # comparison facts and whether the server supplied an approval preview.
             from work_management_ai.agents.assignment.reassignment import (
                 ReassignmentScope,
+                TeamComparison,
                 parse_comparison,
             )
 
@@ -2161,6 +2162,17 @@ class DelegationAdapterV2:
                     }
                 }
             )
+            if isinstance(comparison, TeamComparison) and tool_output_size_bytes(
+                value
+            ) > tool_output_limit(value):
+                value = value.model_copy(
+                    update={
+                        "typed_output": {
+                            **value.typed_output,
+                            "transfer": comparison.observation(summaries=True),
+                        }
+                    }
+                )
             if tool_output_size_bytes(value) > tool_output_limit(value):
                 raise DelegationError("TOOL_OUTPUT_LIMIT", terminal=True)
         if (
