@@ -269,6 +269,41 @@ async def test_simulation_preserves_unrelated_load_and_checks_version_and_access
         assert partial and partial.changes[1].unknown_after == 1
         assert partial.changes[1].overload_after is None
         assert "?" in partial.summary(vi=True)
+        # Review -> Import -> Gate -> out-of-project. Only Review is selected.
+        gate = uuid4()
+        async with engine.begin() as conn:
+            for sql in (
+                """INSERT INTO tasks (id,organization_id,project_id,project_week_id,title,
+                assignee_membership_id,estimated_effort_hours,status,
+                created_by_membership_id,updated_by_membership_id)
+                VALUES (:gate,:org,:p,:b,'Gate',:m,1,'TO_DO',:m,:m)""",
+                """INSERT INTO task_dependencies
+                (id,organization_id,predecessor_task_id,successor_task_id,
+                 created_by_membership_id,updated_by_membership_id)
+                SELECT gen_random_uuid(),:org,id,:gate,:m,:m FROM tasks
+                WHERE project_id=:p AND title='Import'""",
+                """INSERT INTO task_dependencies
+                (id,organization_id,predecessor_task_id,successor_task_id,
+                 created_by_membership_id,updated_by_membership_id)
+                VALUES (gen_random_uuid(),:org,:gate,:h,:m,:m)""",
+            ):
+                await conn.execute(text(sql), {**params, "gate": gate})
+        chain = await service.compare(actor=actor, ref=ref, request=request)
+        assert chain and chain.checks[0].checked_links == 3
+        assert chain.checks[0].uncertain_links == 1
+        assert all(
+            v not in chain.model_dump_json() for v in ("Gate", "Other work", str(hidden), str(gate))
+        )
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE tasks SET due_date='2027-01-15' WHERE id=:g"), {"g": gate}
+            )
+        edited = await service.compare(actor=actor, ref=ref, request=request)
+        assert edited and edited.baseline_fingerprint != chain.baseline_fingerprint
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE tasks SET status='DONE' WHERE id=:g"), {"g": gate})
+        completed = await service.compare(actor=actor, ref=ref, request=request)
+        assert completed and completed.checks[0].checked_links == 1
         async with engine.begin() as conn:
             await conn.execute(text("UPDATE memberships SET role='EMPLOYEE' WHERE id=:m"), params)
         assert await service.explore(actor=actor, ref=ref, request=discovery) is None

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import literal, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.identity.adapters.active_scope import active_actor_scope
@@ -319,68 +319,15 @@ class SimulationRepository:
                     names[member],
                 )
             )
-        # Only adjacent edges are needed. Keep out-of-project endpoints unresolved.
-        ids = {t.id for t in selected}
-        edge = TaskDependencyModel
-        edges = (
-            await db.execute(
-                select(edge.predecessor_task_id, edge.successor_task_id)
-                .where(
-                    edge.organization_id == org,
-                    edge.predecessor_task_id.in_(ids) | edge.successor_task_id.in_(ids),
-                )
-                .order_by(edge.predecessor_task_id, edge.successor_task_id)
-            )
-        ).all()
-        neighbors = {i for a, b in edges for i in (a, b)}
-        links: list[RelatedTask] = []
-        if neighbors:
-            rows = (
-                await db.execute(
-                    select(
-                        TaskModel.id,
-                        TaskModel.status,
-                        TaskModel.due_date,
-                        week.start_date,
-                        week.end_date,
-                    )
-                    .outerjoin(
-                        week,
-                        (week.id == TaskModel.project_week_id)
-                        & (week.organization_id == org)
-                        & (week.project_id == project),
-                    )
-                    .where(
-                        TaskModel.organization_id == org,
-                        TaskModel.project_id == project,
-                        TaskModel.id.in_(neighbors),
-                    )
-                )
-            ).all()
-            related = {r[0]: r for r in rows}
-            for a, b in edges:
-                for task, other, predecessor in ((a, b, False), (b, a, True)):
-                    if task not in ids:
-                        continue
-                    row = related.get(other)
-                    if row is not None and row[1] == TaskStatus.DONE:
-                        continue
-                    links.append(
-                        RelatedTask(
-                            task,
-                            other,
-                            predecessor,
-                            row[3] if row else None,
-                            row[4] if row else None,
-                            row[2] if row else None,
-                        )
-                    )
+        links = await _dependency_links(db, org, project, {t.id for t in selected})
+        if links is None:
+            return None
         return WorkloadSnapshot(
             project,
             version,
             tuple(sorted(selected, key=lambda t: t.id)),
             tuple(loads),
-            tuple(links),
+            links,
             await db.scalar(
                 select(ProjectModel.name).where(
                     ProjectModel.id == project, ProjectModel.organization_id == org
@@ -388,3 +335,77 @@ class SimulationRepository:
             )
             or "",
         )
+
+
+async def _dependency_links(
+    db: AsyncSession, org: UUID, project: UUID, roots: set[UUID]
+) -> tuple[RelatedTask, ...] | None:
+    """Expand each direction independently. Never treat a truncated chain as complete."""
+    edge = TaskDependencyModel
+    task = TaskModel
+    week = ProjectWeekModel
+    frontier: set[tuple[UUID, bool]] = {
+        (i, direction) for i in roots for direction in (False, True)
+    }
+    seen: set[tuple[UUID, bool]] = set()
+    links: list[RelatedTask] = []
+    # A batched query per layer, including a final check for leaves.
+    max_links = 4096
+    for _ in range(32):
+        if not frontier:
+            break
+        seen.update(frontier)
+        forward = [i for i, backward in frontier if not backward]
+        reverse = [i for i, backward in frontier if backward]
+        a, b = edge.predecessor_task_id, edge.successor_task_id
+        adjacent = (
+            select(a.label("src"), b.label("dst"), literal(False).label("backward"))
+            .where(edge.organization_id == org, a.in_(forward))
+            .union_all(
+                select(b, a, literal(True)).where(edge.organization_id == org, b.in_(reverse))
+            )
+            .subquery()
+        )
+        # An endpoint outside this project stays unresolved and cannot expand.
+        rows = await db.execute(
+            select(
+                adjacent.c.src,
+                adjacent.c.dst,
+                adjacent.c.backward,
+                task.id,
+                week.start_date,
+                week.end_date,
+                task.due_date,
+            )
+            .select_from(adjacent)
+            .outerjoin(
+                task,
+                (task.id == adjacent.c.dst)
+                & (task.organization_id == org)
+                & (task.project_id == project),
+            )
+            .outerjoin(
+                week,
+                (week.id == task.project_week_id)
+                & (week.organization_id == org)
+                & (week.project_id == project),
+            )
+            .where(task.status.is_distinct_from(TaskStatus.DONE))
+            .limit(max_links + 1 - len(links))
+        )
+        frontier = set()
+        for src, dst, backward, local, start, end, due in rows:
+            if len(links) >= max_links:
+                return None
+            links.append(RelatedTask(src, dst, backward, start, end, due))
+            if local and (dst, backward) not in seen:
+                frontier.add((dst, backward))
+    if frontier:
+        return None
+    # Preserve the existing order of direct edges for approval fingerprints.
+    return tuple(
+        sorted(
+            links,
+            key=lambda e: (e.other, e.task, True) if e.is_predecessor else (e.task, e.other, False),
+        )
+    )
