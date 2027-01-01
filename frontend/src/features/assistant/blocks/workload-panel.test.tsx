@@ -27,6 +27,16 @@ const plan: WorkloadOption = {
 };
 const combined = { kind: "combined", week: 1, search_limited: true, options: [plan] };
 
+it("retains the combined panel and daily warning with a verified destination end", () => {
+  const move = { ...plan.changes[1], due: "2030-01-16", target_end: "2030-01-20" };
+  const view = workloadViewSchema.parse({
+    ...combined, options: [{ ...plan, changes: [plan.changes[0], move] }],
+  });
+  renderWithAppProviders(<WorkloadPanel message={{ workload_view: view }} />);
+  fireEvent.click(screen.getByText(/Dời tuần · 1 việc/));
+  expect(screen.getByText(/Hãy kiểm tra lịch từng ngày/)).toBeVisible();
+});
+
 it("composes one simulation with all changes and shared member-weeks", () => {
   renderWithAppProviders(<WorkloadPanel message={{ workload_view: workloadViewSchema.parse(combined) }} />);
   expect(screen.getByText("Quá tải · 26 → 0 h")).toBeVisible();

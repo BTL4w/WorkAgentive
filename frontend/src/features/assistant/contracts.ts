@@ -241,6 +241,7 @@ export const teamBalanceSchema = weekMoveSchema.pick({
   changes: z.array(strict({
     task: z.string(), source: z.string(), target: z.string(),
     source_week: positive, target_week: positive, hours: positive,
+    target_end: z.iso.date().optional(),
     due: z.iso.date().nullable(), skills: z.array(z.string()),
     in_progress: z.boolean(), open_links: hours,
   })).min(1).max(maxTeamChanges),
