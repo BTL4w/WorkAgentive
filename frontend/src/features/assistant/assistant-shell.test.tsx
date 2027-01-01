@@ -153,7 +153,7 @@ describe("AssistantShell", () => {
     expect(counter.textContent).toBe("");
     expect(counter.querySelector("circle[stroke-dasharray]")).toBeNull();
     await waitFor(() => expect(fetchSnapshot).toHaveBeenCalledWith(
-      `/api/v1/ai/conversations/${conversationId}?include_response_refs=true&include_context_usage=true&include_week_moves=true`,
+      `/api/v1/ai/conversations/${conversationId}?include_response_refs=true&include_context_usage=true&include_reassignments=true&include_week_moves=true`,
       expect.anything(),
     ));
     await waitFor(() => expect(poll).toBeDefined());

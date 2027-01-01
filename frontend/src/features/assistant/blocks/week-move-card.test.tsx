@@ -31,3 +31,21 @@ it("does not claim success on a lost response", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Result unconfirmed");
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+it("presents the verified people and risks and submits only the reassignment decision", async () => {
+  const transfer = {
+    ...card, task_title: "Load", week: 1, hours: 14, due: "2030-01-13",
+    source: "Minh", target: "Lan", skills: ["SQL"], open_links: 2, in_progress: true,
+  };
+  const decide = vi.fn().mockResolvedValue({ ...transfer, status: "APPLIED", applied_version: 2 });
+  renderWithAppProviders(<WeekMoveCard card={transfer} decide={decide} />);
+  expect(screen.getByRole("region", { name: "Duyệt đổi người phụ trách" })).toBeVisible();
+  expect(screen.getByText("Minh → Lan")).toBeVisible();
+  expect(screen.getByText(/Kỹ năng đã xác minh · SQL/)).toBeVisible();
+  expect(screen.getByText(/2 quan hệ phụ thuộc/)).toBeVisible();
+  expect(screen.getByText(/Cần bàn giao/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Phê duyệt" }));
+  expect(decide).toHaveBeenCalledWith(card.id, "APPROVE");
+  expect(await screen.findByText("Đã đổi người phụ trách · phiên bản 2")).toBeVisible();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});

@@ -3,6 +3,7 @@ import { requestJson, requestJsonWithMetadata, type ApiResult } from "@/shared/a
 import {
   assistantTurnAcceptedSchema,
   weekMoveSchema,
+  reassignmentSchema,
   conversationListSchema,
   conversationSchema,
   conversationSnapshotSchema,
@@ -46,11 +47,12 @@ export function listConversations(): Promise<AssistantConversation[]> {
 
 export function getConversation(
   conversationId: string,
-  { includeResponseRefs = false, includeContextUsage = false, includeWeekMoves = false } = {},
+  { includeResponseRefs = false, includeContextUsage = false, includeWeekMoves = false, includeReassignments = false } = {},
 ): Promise<ApiResult<ConversationSnapshot>> {
   const params = new URLSearchParams();
   if (includeResponseRefs) params.set("include_response_refs", "true");
   if (includeContextUsage) params.set("include_context_usage", "true");
+  if (includeReassignments) params.set("include_reassignments", "true");
   if (includeWeekMoves) params.set("include_week_moves", "true");
   const query = params.size ? `?${params}` : "";
   return requestJsonWithMetadata(`/api/v1/ai/conversations/${conversationId}${query}`, {
@@ -95,6 +97,13 @@ export function manageConversation(conversation: AssistantConversation, change: 
 export function decideWeekMove(conversation: string, id: string, decision: "APPROVE" | "REJECT" | "REVISE") {
   return requestJson(`/api/v1/ai/conversations/${conversation}/week-moves/${id}/decision`, {
     schema: weekMoveSchema,
+    init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ decision }) },
+  });
+}
+
+export function decideReassignment(conversation: string, id: string, decision: "APPROVE" | "REJECT" | "REVISE") {
+  return requestJson(`/api/v1/ai/conversations/${conversation}/reassignments/${id}/decision`, {
+    schema: reassignmentSchema,
     init: { method: "POST", headers: jsonHeaders, body: JSON.stringify({ decision }) },
   });
 }

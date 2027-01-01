@@ -13,7 +13,7 @@ import { admissionErrorMessage, ApiError, isDefinitiveMutationRejection } from "
 import { navigateWorkspace } from "@/shared/navigation/workspace-location";
 import { ThemeToggle } from "@/shared/theme/theme-toggle";
 
-import { assistantKeys, createConversation, decideWeekMove, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
+import { assistantKeys, createConversation, decideReassignment, decideWeekMove, getConversation, listConversations, manageConversation, postAssistantMessage } from "./api";
 import { LocalAgyContext } from "./local-agy-context";
 import { Composer } from "./composer";
 import { ConversationList, mobileNavigationQuery, type AssistantNavigationSection } from "./conversation-list";
@@ -179,6 +179,7 @@ export function AssistantShell({
       includeResponseRefs: true,
       includeContextUsage: true,
       includeWeekMoves: true,
+      includeReassignments: true,
     }).then((result) => result.data),
     enabled: assistantActive && activeConversationId !== null,
     staleTime: 0,
@@ -472,6 +473,24 @@ export function AssistantShell({
                 setDrafts((previous) => ({
                   ...previous,
                   [conversationScope]: { text: previous[conversationScope]?.text || t("weekMove.edit", { task: result.task, project: result.project }) },
+                }));
+                setFocusSignal((n) => n + 1);
+              }
+              return result;
+            } finally {
+              void queryClient.invalidateQueries({ queryKey: snapshotKey });
+            }
+          } : undefined}
+          onDecideReassignment={activeConversationId && snapshotKey ? async (id, action) => {
+            try {
+              const result = await decideReassignment(activeConversationId, id, action);
+              if (result.status === "APPLIED") {
+                void queryClient.invalidateQueries({ queryKey: ["work", organizationId, membershipId] });
+              }
+              if (action === "REVISE" && result.status === "REVISE") {
+                setDrafts((previous) => ({
+                  ...previous,
+                  [conversationScope]: { text: previous[conversationScope]?.text || t("reassignment.edit", { task: result.task_title, project: result.project, week: result.week }) },
                 }));
                 setFocusSignal((n) => n + 1);
               }

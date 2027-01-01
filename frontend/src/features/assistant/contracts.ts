@@ -223,7 +223,19 @@ export const weekMoveSchema = strict({
 export type WeekMove = z.infer<typeof weekMoveSchema>;
 export type DecideWeekMove = (id: string, action: "APPROVE" | "REJECT" | "REVISE") => Promise<WeekMove>;
 
+export const reassignmentSchema = weekMoveSchema.omit({
+  task: true, source_week: true, target_week: true,
+}).extend({
+  week: z.number().int().positive(), task_title: z.string(),
+  source: z.string(), target: z.string(), hours: z.number().int().positive(),
+  skills: z.array(z.string()).min(1), due: z.iso.date(),
+  open_links: z.number().int().nonnegative(), in_progress: z.boolean(),
+});
+export type Reassignment = z.infer<typeof reassignmentSchema>;
+export type DecideReassignment = (...args: Parameters<DecideWeekMove>) => Promise<Reassignment>;
+
 export const assistantMessageSchema = strict({
+  reassignment: reassignmentSchema.optional(),
   week_move: weekMoveSchema.optional(),
   id: uuid,
   sequence: z.number().int().positive(),

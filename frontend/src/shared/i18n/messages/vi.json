@@ -521,6 +521,15 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "reassignment": {
+      "title": "Duyệt đổi người phụ trách",
+      "skills": "Kỹ năng đã xác minh · {skills}",
+      "links": "Có {count} quan hệ phụ thuộc chưa hoàn tất. Hãy kiểm tra thứ tự thực hiện và tiến độ trước khi duyệt.",
+      "handoff": "Việc đang thực hiện. Cần bàn giao phần đã làm.",
+      "expires": "Giữ nguyên tuần và hạn giao. Hết hạn duyệt lúc {time}.",
+      "applied": "Đã đổi người phụ trách · phiên bản {version}",
+      "edit": "Tuần {week} dự án “{project}”, hãy lập đề xuất điều chuyển khác cho việc “{task}” với yêu cầu "
+    },
     "weekMove": {
       "title": "Duyệt chuyển tuần",
       "week": "Tuần {week}",

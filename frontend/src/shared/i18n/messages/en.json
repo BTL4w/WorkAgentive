@@ -521,6 +521,15 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "reassignment": {
+      "title": "Review reassignment",
+      "skills": "Verified skills · {skills}",
+      "links": "Open dependency links · {count}. Check sequencing and delivery timing before approval.",
+      "handoff": "Work is in progress. Coordinate the handoff.",
+      "expires": "Week and deadline unchanged. Review expires at {time}.",
+      "applied": "Assignee changed · version {version}",
+      "edit": "Propose a different assignee for “{task}” in week {week} of “{project}” with this constraint "
+    },
     "weekMove": {
       "title": "Review week change",
       "week": "Week {week}",
