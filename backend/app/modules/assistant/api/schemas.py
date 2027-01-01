@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.modules.assistant.domain.models import AssistantConversation, AssistantMessage
+from app.modules.assistant.domain.week_moves import WeekMoveCard
 from work_management_ai.agents.risk.contracts import RiskCardContent
 from work_management_ai.runtime.contracts import (
     PlanningDraftResponseBlock,
@@ -310,6 +311,7 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    week_move: WeekMoveCard | None = Field(default=None, exclude_if=lambda value: value is None)
     id: UUID
     sequence: int
     role: str

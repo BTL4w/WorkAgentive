@@ -27,8 +27,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import DBAPIError
 
 from app.api.errors import ADMISSION_ERROR_RESPONSES, ApplicationError, ErrorResponse
+from app.core.database import create_session_factory
+from app.modules.assistant.adapters.week_moves import WeekMoveService
 from app.modules.assistant.api.dependencies import (
     AssistantEventServiceDependency,
     AssistantServiceDependency,
@@ -50,7 +53,9 @@ from app.modules.assistant.application.service import (
     IdempotencyConflictError,
     ResourceNotFoundError,
 )
+from app.modules.assistant.domain.week_moves import WeekMoveCard, WeekMoveDecision
 from app.modules.identity.api.dependencies import ActorDependency
+from app.modules.work.domain.tasks import TaskError
 
 router = APIRouter(tags=["AI assistant"])
 
@@ -210,6 +215,7 @@ async def get_conversation(
     request: Request,
     response: Response,
     include_response_refs: bool = False,
+    include_week_moves: bool = False,
     include_context_usage: Annotated[
         bool,
         Query(description="Include the latest measured token counts for the Orchestrator."),
@@ -225,6 +231,17 @@ async def get_conversation(
         _raise_assistant_error(error)
     response.headers["ETag"] = f'"{snapshot.conversation.version}"'
     messages = [MessageResponse.from_domain(message) for message in snapshot.messages]
+    if include_week_moves:
+        moves = WeekMoveService(create_session_factory(request.app.state.database_engine))
+        cards = await moves.cards(actor, conversation_id)
+        for original, message in reversed(list(zip(snapshot.messages, messages, strict=True))):
+            if (
+                original.turn_id
+                and message.role == "ASSISTANT"
+                and any(b.kind != "activity" for b in message.content_blocks)
+                and (card := cards.pop(original.turn_id, None))
+            ):
+                message.week_move = card
     refs: list[AssistantResponseRef] | None = None
     if include_response_refs:
         responses = {
@@ -451,3 +468,39 @@ async def delete_conversation(
         idempotency_key,
         if_match,
     )
+
+
+@router.post(
+    "/ai/conversations/{conversation_id}/week-moves/{card_id}/decision",
+    response_model=WeekMoveCard,
+    responses=_ERROR_RESPONSES,
+)
+async def decide_week_move(
+    conversation_id: UUID,
+    card_id: UUID,
+    payload: WeekMoveDecision,
+    request: Request,
+    actor: ActorDependency,
+) -> WeekMoveCard:
+    service = WeekMoveService(create_session_factory(request.app.state.database_engine))
+    try:
+        card = await service.decide(
+            actor, conversation_id, card_id, payload, str(request.state.request_id)
+        )
+    except (TaskError, DBAPIError) as error:
+        if isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) not in (
+            "40001",
+            "23505",
+            "40P01",
+        ):
+            raise
+        raise ApplicationError(
+            status_code=409,
+            code="RESOURCE_VERSION_MISMATCH",
+            message_key="common.error.versionMismatch",
+        ) from error
+    if card is None:
+        raise ApplicationError(
+            status_code=404, code="RESOURCE_NOT_FOUND", message_key="common.error.notFound"
+        )
+    return card

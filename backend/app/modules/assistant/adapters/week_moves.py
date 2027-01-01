@@ -1,12 +1,14 @@
 """Project only verified Planning previews from the owner's completed chat turns."""
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.adapters.database_models import (
     AgentRunModel,
@@ -15,11 +17,18 @@ from app.modules.assistant.adapters.database_models import (
     OrchestrationRunModel,
     WeekMoveReceiptModel,
 )
-from app.modules.assistant.domain.week_moves import WeekMoveCard, pending_card
+from app.modules.assistant.domain.week_moves import WeekMoveCard, WeekMoveDecision, pending_card
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.organization.domain.roles import MembershipRole
+from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.week_move_policy import review_plan
 from app.modules.work.adapters.actor_scope import activate_actor
+from app.modules.work.adapters.database_models import ProjectModel
+from app.modules.work.adapters.task_repository import SqlAlchemyTaskRepository
+from app.modules.work.application.task_ports import TaskRepository
+from app.modules.work.application.task_service import TaskService
+from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 from work_management_ai.tools.planning.week_move import WeekMovePlan
 
 
@@ -107,3 +116,102 @@ async def reviews(
             )
             pending[item.turn] = PendingMove(item.turn, item.plan, card)
     return list(pending.values())
+
+
+@dataclass(frozen=True)
+class WeekMoveService:
+    sessions: async_sessionmaker[AsyncSession]
+
+    async def cards(
+        self, actor: AuthenticatedActor, conversation_id: UUID
+    ) -> dict[UUID, WeekMoveCard]:
+        async with self.sessions.begin() as db:
+            return {item.turn: item.card for item in await reviews(db, actor, conversation_id)}
+
+    async def decide(
+        self,
+        actor: AuthenticatedActor,
+        conversation_id: UUID,
+        card_id: UUID,
+        decision: WeekMoveDecision,
+        request_id: str,
+    ) -> WeekMoveCard | None:
+        async with self.sessions.begin() as db:
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
+            items = await reviews(db, actor, conversation_id, lock=True)
+            item = next((p for p in items if p.card.id == card_id), None)
+            if not item:
+                return None
+            card = item.card
+            if card.status != "PENDING":
+                return card
+            version = None
+            if decision.decision == "APPROVE":
+                version = await self._apply(db, actor, item, request_id)
+                status = "APPLIED" if version is not None else "STALE"
+            else:
+                status = "REJECTED" if decision.decision == "REJECT" else "REVISE"
+            db.add(
+                WeekMoveReceiptModel(
+                    id=card_id,
+                    organization_id=actor.organization_id,
+                    actor_membership_id=actor.membership_id,
+                    task_id=item.plan.task_id,
+                    status=status,
+                    applied_version=version,
+                )
+            )
+            return WeekMoveCard.model_validate(
+                {**card.model_dump(), "status": status, "applied_version": version}
+            )
+
+    async def _apply(
+        self, db: AsyncSession, actor: AuthenticatedActor, item: PendingMove, request_id: str
+    ) -> int | None:
+        plan = item.plan
+        project = await db.scalar(
+            select(ProjectModel.id)
+            .where(
+                ProjectModel.organization_id == actor.organization_id,
+                ProjectModel.id == plan.project_id,
+                ProjectModel.version == plan.project_version,
+            )
+            .with_for_update()
+        )
+        if not project:
+            return None
+        request = SimulationInput(
+            project_ref=project,
+            baseline_version=plan.project_version,
+            moves=(SimulationMove(task_title=plan.task_title, target_week=plan.target_week),),
+        )
+        loaded = await SimulationRepository(self.sessions).load_in_scope(
+            db, actor.organization_id, project, request
+        )
+        if not loaded or review_plan(loaded[0], loaded[1][0]) != plan:
+            return None
+        if datetime.now(UTC) >= item.card.expires_at:
+            return None
+
+        @asynccontextmanager
+        async def bound_transaction() -> AsyncGenerator[TaskRepository]:
+            yield SqlAlchemyTaskRepository(db)
+
+        result = await TaskService(bound_transaction).update_task(
+            actor=actor,
+            task_id=plan.task_id,
+            expected_version=plan.task_version,
+            project_week_id=plan.target_id,
+            project_week_supplied=True,
+            title=None,
+            title_supplied=False,
+            description=None,
+            description_supplied=False,
+            assignee_membership_id=None,
+            assignee_supplied=False,
+            due_date=None,
+            due_date_supplied=False,
+            request_id=request_id,
+            idempotency_key=f"week-move:{item.card.id}",
+        )
+        return result.task.version

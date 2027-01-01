@@ -148,84 +148,90 @@ class SimulationRepository:
         async with self._authorized(actor, ref, request.baseline_version) as db:
             if db is None:
                 return None
-            titles = [m.task_title for m in request.moves]
-            found = (
-                await db.scalars(
-                    select(TaskModel)
-                    .where(
-                        TaskModel.organization_id == org,
-                        TaskModel.project_id == project,
-                        TaskModel.title.in_(titles),
-                    )
-                    .limit(len(titles) + 1)
+            return await self.load_in_scope(db, org, project, request)
+
+    async def load_in_scope(
+        self, db: AsyncSession, org: UUID, project: UUID, request: SimulationInput
+    ) -> tuple[WorkloadSnapshot, tuple[WeekMove, ...]] | None:
+        """Reuse an already authorized transaction for approval-time verification."""
+        titles = [m.task_title for m in request.moves]
+        found = (
+            await db.scalars(
+                select(TaskModel)
+                .where(
+                    TaskModel.organization_id == org,
+                    TaskModel.project_id == project,
+                    TaskModel.title.in_(titles),
                 )
-            ).all()
-            tasks = {t.title: t for t in found}
-            if len(found) != len(titles) or len(tasks) != len(titles):
+                .limit(len(titles) + 1)
+            )
+        ).all()
+        tasks = {t.title: t for t in found}
+        if len(found) != len(titles) or len(tasks) != len(titles):
+            return None
+        week = ProjectWeekModel
+        # Fetch only the requested source weeks and candidate destinations.
+        sources = {t.project_week_id for t in found if t.project_week_id is not None}
+        numbers = {m.target_week for m in request.moves if m.target_week != "NEXT"}
+        next_numbers = select(week.week_number + 1).where(
+            week.organization_id == org, week.project_id == project, week.id.in_(sources)
+        )
+        weeks = (
+            await db.scalars(
+                select(week).where(
+                    week.organization_id == org,
+                    week.project_id == project,
+                    week.status != ProjectWeekStatus.COMPLETED,
+                    week.id.in_(sources)
+                    | week.week_number.in_(numbers)
+                    | week.week_number.in_(next_numbers),
+                )
+            )
+        ).all()
+        by_id = {w.id: w for w in weeks}
+        by_number = {w.week_number: w for w in weeks}
+        selected: list[SimulationTask] = []
+        moves: list[WeekMove] = []
+        slots: set[tuple[UUID, UUID]] = set()
+        for move in request.moves:
+            t = tasks[move.task_title]
+            mid = t.assignee_membership_id
+            if mid is None or t.status == TaskStatus.DONE or t.project_week_id is None:
                 return None
-            week = ProjectWeekModel
-            # Fetch only the requested source weeks and candidate destinations.
-            sources = {t.project_week_id for t in found if t.project_week_id is not None}
-            numbers = {m.target_week for m in request.moves if m.target_week != "NEXT"}
-            next_numbers = select(week.week_number + 1).where(
-                week.organization_id == org, week.project_id == project, week.id.in_(sources)
+            src = by_id.get(t.project_week_id)
+            if src is None:
+                return None
+            dest = by_number.get(
+                src.week_number + 1 if move.target_week == "NEXT" else move.target_week
             )
-            weeks = (
-                await db.scalars(
-                    select(week).where(
-                        week.organization_id == org,
-                        week.project_id == project,
-                        week.status != ProjectWeekStatus.COMPLETED,
-                        week.id.in_(sources)
-                        | week.week_number.in_(numbers)
-                        | week.week_number.in_(next_numbers),
-                    )
+            if (
+                dest is None
+                or src.id == dest.id
+                or (
+                    move.target_week == "NEXT"
+                    and dest.start_date != src.start_date + timedelta(days=7)
                 )
-            ).all()
-            by_id = {w.id: w for w in weeks}
-            by_number = {w.week_number: w for w in weeks}
-            selected: list[SimulationTask] = []
-            moves: list[WeekMove] = []
-            slots: set[tuple[UUID, UUID]] = set()
-            for move in request.moves:
-                t = tasks[move.task_title]
-                mid = t.assignee_membership_id
-                if mid is None or t.status == TaskStatus.DONE or t.project_week_id is None:
-                    return None
-                src = by_id.get(t.project_week_id)
-                if src is None:
-                    return None
-                dest = by_number.get(
-                    src.week_number + 1 if move.target_week == "NEXT" else move.target_week
+            ):
+                return None
+            selected.append(
+                SimulationTask(
+                    t.id,
+                    project,
+                    t.version,
+                    mid,
+                    src.id,
+                    t.estimated_effort_hours,
+                    True,
+                    t.due_date,
+                    t.title,
                 )
-                if (
-                    dest is None
-                    or src.id == dest.id
-                    or (
-                        move.target_week == "NEXT"
-                        and dest.start_date != src.start_date + timedelta(days=7)
-                    )
-                ):
-                    return None
-                selected.append(
-                    SimulationTask(
-                        t.id,
-                        project,
-                        t.version,
-                        mid,
-                        src.id,
-                        t.estimated_effort_hours,
-                        True,
-                        t.due_date,
-                        t.title,
-                    )
-                )
-                moves.append(WeekMove(t.id, dest.id))
-                slots.update(((mid, src.id), (mid, dest.id)))
-            snapshot = await self._snapshot(
-                db, org, project, request.baseline_version, selected, slots, by_id
             )
-            return (snapshot, tuple(moves)) if snapshot else None
+            moves.append(WeekMove(t.id, dest.id))
+            slots.update(((mid, src.id), (mid, dest.id)))
+        snapshot = await self._snapshot(
+            db, org, project, request.baseline_version, selected, slots, by_id
+        )
+        return (snapshot, tuple(moves)) if snapshot else None
 
     async def _snapshot(
         self,
