@@ -1,10 +1,12 @@
 """Public approval data. Only the server can supply the proposed change."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt
+
+from work_management_ai.tools.planning.week_move import WeekMovePlan
 
 REVIEW_TTL = timedelta(minutes=30)
 
@@ -31,3 +33,25 @@ class WeekMoveCard(BaseModel):
     expires_at: AwareDatetime
     status: Literal["PENDING", "REJECTED", "REVISE", "EXPIRED", "STALE", "APPLIED"]
     applied_version: PositiveInt | None = None
+
+
+def pending_card(
+    run_id: UUID, plan: WeekMovePlan, created: datetime, now: datetime
+) -> WeekMoveCard:
+    expires = created + REVIEW_TTL
+    return WeekMoveCard(
+        id=uuid5(run_id, "week-move-v1:" + plan.model_dump_json()),
+        project=plan.project_name,
+        task=plan.task_title,
+        source_week=plan.source_week,
+        target_week=plan.target_week,
+        source_before=plan.source_before,
+        source_after=plan.source_before - plan.hours,
+        source_capacity=plan.source_capacity,
+        target_capacity=plan.target_capacity,
+        target_before=plan.target_before,
+        target_after=plan.target_before + plan.hours,
+        due=plan.due.isoformat() if plan.due else None,
+        expires_at=expires,
+        status="EXPIRED" if now >= expires else "PENDING",
+    )

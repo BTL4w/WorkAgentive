@@ -762,3 +762,27 @@ class SkillDecisionModel(Base):
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WeekMoveReceiptModel(Base):
+    """One terminal decision per immutable Planning result."""
+
+    __tablename__ = "week_move_receipts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "actor_membership_id"],
+            ["memberships.organization_id", "memberships.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "status IN ('APPLIED','REJECTED','REVISE','STALE','EXPIRED')", name="status"
+        ),
+        CheckConstraint("(status='APPLIED') = (applied_version IS NOT NULL)", name="receipt"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    organization_id: Mapped[UUID]
+    actor_membership_id: Mapped[UUID]
+    task_id: Mapped[UUID]
+    status: Mapped[str] = mapped_column(String(16))
+    applied_version: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

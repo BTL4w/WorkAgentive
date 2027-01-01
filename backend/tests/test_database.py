@@ -54,7 +54,7 @@ def test_alembic_environment_has_one_risk_pair_recovery_head() -> None:
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0065_risk_pair_recovery"]
+    assert scripts.get_heads() == ["0066_week_move_receipts"]
     risk = scripts.get_revision("0065_risk_pair_recovery")
     assert risk is not None and risk.down_revision == "0064_work_goal_recovery"
     goal = scripts.get_revision("0064_work_goal_recovery")
