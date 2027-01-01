@@ -1,0 +1,1 @@
+Hãy tự tìm cách cân bằng tải tuần 1 cho toàn đội Hải Đăng Logistics. Ưu tiên đổi người nguyên việc trước, nếu không đủ chỗ thì có thể chia một việc và phân bổ lại. Chỉ mô phỏng, giữ nguyên deadline, không tạo thẻ.

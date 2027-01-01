@@ -1,7 +1,10 @@
 // Run from frontend with the January demo and a project manager account.
 const { chromium } = require(process.cwd() + '/node_modules/@playwright/test');
 const { readFileSync } = require('node:fs');
-const prompt = readFileSync(__dirname + '/../t55/README.md', 'utf8')
+const wholeFirst = process.argv.includes('--whole-first');
+const prompt = wholeFirst
+  ? readFileSync(__dirname + '/../t57/whole-first.txt', 'utf8').trim()
+  : readFileSync(__dirname + '/../t55/README.md', 'utf8')
   .split('\n').find(line => line.startsWith('3. Hãy')).slice(3);
 
 async function trial(browser) {
@@ -26,11 +29,18 @@ async function trial(browser) {
       await page.waitForTimeout(1600);
       const preview = answer.split_preview;
       const rendered = await page.locator('.week-move-card li').count();
-      const pass = !answer.reassignment && rendered === 3 &&
+      const card = !!(answer.reassignment || answer.week_move);
+      const team = answer.team_comparison;
+      const best = team?.options[0];
+      const pass = wholeFirst
+        ? !preview && team?.week === 1 && best?.overload_before === 8 &&
+          best.overload_after === 0 && best.changes.length > 0 &&
+          best.changes.every(c => c.source_week === 1 && c.target_week === 1 && c.source !== c.target)
+        : rendered === 3 &&
         preview?.task === 'Đối soát dữ liệu ba miền' &&
         preview.parts.map(p => p.hours).sort().join() === '4,4,6' &&
         preview.loads.length === 2 && preview.loads.every(l => l.after <= l.capacity);
-      return { id, rendered, card: !!answer.reassignment, pass: !!pass };
+      return { id, rendered, card, pass: !card && !!pass };
     }
     return { id, pass: false, timeout: true };
   } finally {
