@@ -492,6 +492,7 @@ export function AssistantShell({
                   ...previous,
                   [conversationScope]: { text: previous[conversationScope]?.text || ("changes" in result
                     ? t("teamBalance.edit", { project: result.project, week: result.week })
+                    : "parts" in result ? t("split.edit", { task: result.task, project: result.project, week: result.week })
                     : t("reassignment.edit", { task: result.task_title, project: result.project, week: result.week })) },
                 }));
                 setFocusSignal((n) => n + 1);

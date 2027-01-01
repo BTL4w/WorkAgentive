@@ -2,17 +2,20 @@
 
 import { useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { SplitDetails } from "./split-details";
 import type { DecideReassignment, DecideWeekMove, Reassignment, WeekMove } from "../contracts";
 
 type CardProps = { card: WeekMove; decide: DecideWeekMove } | { card: Reassignment; decide: DecideReassignment };
 
 export function WeekMoveCard({ card, decide }: CardProps) {
+  const split = "parts" in card;
+  const s = useTranslations("assistant.split");
   const team = "changes" in card;
   const balance = useTranslations("assistant.teamBalance");
   const transfer = "task_title" in card;
   const r = useTranslations("assistant.reassignment");
   const t = useTranslations("assistant.weekMove");
-  const title = team ? balance("title") : transfer ? r("title") : t("title");
+  const title = split ? s("title") : team ? balance("title") : transfer ? r("title") : t("title");
   const locale = useLocale();
   const [receipt, setReceipt] = useState<WeekMove | Reassignment>();
   const [busy, setBusy] = useState(false);
@@ -36,7 +39,7 @@ export function WeekMoveCard({ card, decide }: CardProps) {
     }
   }
 
-  const statusLabel = status === "APPLIED" && "changes" in result
+  const statusLabel = status === "APPLIED" && "parts" in result ? s("applied", { count: result.parts.length }) : status === "APPLIED" && "changes" in result
     ? balance("applied", { count: result.changes.length })
     : transfer && status === "APPLIED" && "task_title" in result
       ? r("applied", { version: result.applied_version ?? 0 })
@@ -58,7 +61,7 @@ export function WeekMoveCard({ card, decide }: CardProps) {
 
   return <section className="week-move-card" aria-label={title} aria-busy={busy}>
     <header><strong>{title}</strong><span role="status">{statusLabel}</span></header>
-    {team ? <>
+    {split ? <><p>{card.project}</p><SplitDetails plan={card} /></> : team ? <>
       <p>{card.project} · {t("week", { week: card.week })}</p>
       <div className="team-balance-summary">
         <strong>{balance("overload")}</strong>
@@ -88,7 +91,7 @@ export function WeekMoveCard({ card, decide }: CardProps) {
       </table>
     </>}
     {status === "PENDING" && <>
-      {team ? <p>{balance("expires", { time })}</p> : <>
+      {team || split ? <p>{balance("expires", { time })}</p> : <>
         <p>{card.due ? t("due", { date: card.due }) : t("unknown")}</p>
         {transfer && <>
           <p>{r("skills", { skills: card.skills.join(", ") })}</p>
@@ -99,7 +102,7 @@ export function WeekMoveCard({ card, decide }: CardProps) {
       </>}
       {failed ? <p role="alert">{t("error")}</p> :
         <footer>
-          <button type="button" disabled={busy} onClick={() => void submit("APPROVE")}>{team ? balance("approve") : t("approve")}</button>
+          <button type="button" disabled={busy} onClick={() => void submit("APPROVE")}>{team || split ? balance("approve") : t("approve")}</button>
           <button type="button" disabled={busy} onClick={() => void submit("REJECT")}>{t("reject")}</button>
           <button type="button" disabled={busy} onClick={() => void submit("REVISE")}>{t("revise")}</button>
         </footer>}

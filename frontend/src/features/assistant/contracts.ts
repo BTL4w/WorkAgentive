@@ -258,11 +258,27 @@ export const teamComparisonSchema = strict({
   })).min(1).max(10),
 });
 export type TeamComparison = z.infer<typeof teamComparisonSchema>;
-export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSchema]);
+export const splitPreviewSchema = strict({
+  task: z.string(), source: z.string(), week: positive, due: z.iso.date(),
+  total: positive, remaining: positive, external_links: hours,
+  parts: z.array(strict({
+    title: z.string(), deliverable: z.string(), hours: positive,
+    skills: z.array(z.string()), depends_on: z.array(positive),
+  })).min(2).max(6),
+  owners: z.array(z.string()).min(2).max(6),
+  loads: z.array(strict({ member: z.string(), before: hours, after: hours, capacity: hours })),
+});
+export type SplitPreview = z.infer<typeof splitPreviewSchema>;
+export const splitCardSchema = splitPreviewSchema.extend({
+  ...weekMoveSchema.pick({ id: true, project: true, expires_at: true, status: true }).shape,
+  applied_versions: z.array(positive).max(6),
+});
+export const reassignmentSchema = z.union([singleTransferSchema, teamBalanceSchema, splitCardSchema]);
 export type Reassignment = z.infer<typeof reassignmentSchema>;
 export type DecideReassignment = (...args: Parameters<DecideWeekMove>) => Promise<Reassignment>;
 
 export const assistantMessageSchema = strict({
+  split_preview: splitPreviewSchema.optional(),
   team_comparison: teamComparisonSchema.optional(),
   reassignment: reassignmentSchema.optional(),
   week_move: weekMoveSchema.optional(),

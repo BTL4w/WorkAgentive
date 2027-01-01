@@ -89,6 +89,9 @@ export const assigneeSchema = z.object({
 });
 
 export const taskSchema = z.object({
+  parent_task_id: z.uuid().nullable().optional(),
+  split_total_hours: z.number().int().positive().nullable().optional(),
+  split_completed_hours: z.number().int().nonnegative().nullable().optional(),
   id: z.uuid(),
   project_id: z.uuid(),
   project_week_id: z.uuid().nullable(),

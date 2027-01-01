@@ -396,6 +396,9 @@
       "title": "Tiêu đề task",
       "description": "Mô tả task",
       "assignee": "Người thực hiện",
+      "subtask": "Việc thành phần",
+      "parent": "Công việc gốc",
+      "splitProgress": "Đã hoàn thành {done}/{total} giờ ước tính",
       "unassigned": "Chưa giao",
       "week": "Tuần dự án",
       "selectWeek": "Chọn tuần dự án",
@@ -521,6 +524,14 @@
     "error": { "safe": "Không thể hoàn tất yêu cầu lúc này.", "reference": "Mã tham chiếu: {requestId}" }
   },
   "assistant": {
+    "split": {
+      "title": "Duyệt chia công việc",
+      "applied": "Đã tạo {count} việc thành phần",
+      "hours": "{total} giờ ban đầu · {remaining} giờ còn lại · {count} phần",
+      "after": "Sau phần {parts}",
+      "links": "Giữ {count} liên kết ngoài trên việc gốc. Kiểm tra thứ tự và thời gian bàn giao trước khi duyệt.",
+      "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
+    },
     "teamComparison": {
       "title": "Mô phỏng tuần {week}",
       "BALANCE": "Cân bằng tải",

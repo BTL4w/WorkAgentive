@@ -104,3 +104,22 @@ it("compares ten simulations and expands details without any decision controls",
   expect(screen.getAllByText(/48 → 38\/40 h/)[9]).toBeVisible();
   expect(screen.getAllByText("Minh → Lan")[0]).not.toBeVisible();
 });
+
+it("shows split scope and dependency order before one bound decision", async () => {
+  const split = {
+    id: card.id, project: "Launch", week: 1, expires_at: card.expires_at,
+    status: "PENDING" as const, applied_versions: [], total: 12, remaining: 8,
+    source: "Minh", task: "Import", due: "2030-01-13", external_links: 1,
+    parts: ["Load", "Check"].map((title, index) => ({
+      title, deliverable: title, skills: ["SQL"], depends_on: index ? [1] : [], hours: 4,
+    })),
+    owners: ["Minh", "Lan"], loads: [{ member: "Lan", before: 6, after: 10, capacity: 40 }],
+  };
+  const decide = vi.fn().mockResolvedValue({ ...split, status: "APPLIED", applied_versions: [1, 1] });
+  renderWithAppProviders(<WeekMoveCard card={split} decide={decide} />);
+  expect(screen.getByText(/12 giờ ban đầu · 8 giờ còn lại/)).toBeVisible();
+  expect(screen.getByText("Sau phần 1")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Duyệt toàn bộ" }));
+  expect(decide).toHaveBeenCalledWith(split.id, "APPROVE");
+  expect(await screen.findByText("Đã tạo 2 việc thành phần")).toBeVisible();
+});

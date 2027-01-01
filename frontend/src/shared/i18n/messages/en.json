@@ -396,6 +396,9 @@
       "title": "Task title",
       "description": "Task description",
       "assignee": "Assignee",
+      "subtask": "Subtask",
+      "parent": "Parent task",
+      "splitProgress": "Completed {done}/{total} estimated hours",
       "unassigned": "Unassigned",
       "week": "Project week",
       "selectWeek": "Select a project week",
@@ -521,6 +524,14 @@
     "error": { "safe": "The request could not be completed right now.", "reference": "Reference: {requestId}" }
   },
   "assistant": {
+    "split": {
+      "title": "Review task split",
+      "applied": "Created {count} subtasks",
+      "hours": "{total} original hours · {remaining} remaining · {count} parts",
+      "after": "After part {parts}",
+      "links": "Retains {count} external links on the parent. Check sequencing and handoff timing before approval.",
+      "edit": "Revise the split for “{task}” in week {week} of “{project}” as follows "
+    },
     "teamComparison": {
       "title": "Week {week} simulation",
       "BALANCE": "Balance workload",

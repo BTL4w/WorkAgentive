@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import case, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.modules.audit.adapters.database_models import AuditEventModel
@@ -60,7 +61,7 @@ from work_management_ai.agents.planning.decomposition import SplitPlan
 _TTL = timedelta(hours=24)
 
 
-def _task_from_row(model: TaskModel, display_name: str | None) -> Task:
+def _task_from_row(model: TaskModel, display_name: str | None, done: int = 0) -> Task:
     return Task(
         id=model.id,
         organization_id=model.organization_id,
@@ -69,7 +70,9 @@ def _task_from_row(model: TaskModel, display_name: str | None) -> Task:
         milestone_id=model.milestone_id,
         parent_task_id=model.parent_task_id,
         split_total_hours=model.split_total_hours,
-        split_completed_hours=model.split_completed_hours,
+        split_completed_hours=(
+            model.split_completed_hours + done if model.split_completed_hours is not None else None
+        ),
         title=model.title,
         description=model.description,
         assignee_membership_id=model.assignee_membership_id,
@@ -154,8 +157,23 @@ class SqlAlchemyTaskRepository:
         self._session = session
 
     def _base(self):
+        child = aliased(TaskModel)
+        done = (
+            select(func.coalesce(func.sum(child.estimated_effort_hours), 0))
+            .where(
+                child.organization_id == TaskModel.organization_id,
+                child.parent_task_id == TaskModel.id,
+                child.status == TaskStatus.DONE,
+            )
+            .correlate(TaskModel)
+            .scalar_subquery()
+        )
         return (
-            select(TaskModel, UserModel.display_name)
+            select(
+                TaskModel,
+                UserModel.display_name,
+                case((TaskModel.split_total_hours.is_not(None), done), else_=0),
+            )
             .outerjoin(
                 MembershipModel,
                 (MembershipModel.organization_id == TaskModel.organization_id)
@@ -210,7 +228,7 @@ class SqlAlchemyTaskRepository:
             )
         ).all()
         return TaskPage(
-            items=tuple(_task_from_row(model, name) for model, name in rows),
+            items=tuple(_task_from_row(model, name, done) for model, name, done in rows),
             page=page,
             page_size=page_size,
             total=total,
@@ -229,7 +247,7 @@ class SqlAlchemyTaskRepository:
                 *self._visible_predicates(actor), TaskModel.id.in_(task_ids), current
             )
         )
-        return tuple(_task_from_row(task, display_name) for task, display_name in rows)
+        return tuple(_task_from_row(task, display_name, done) for task, display_name, done in rows)
 
     async def get_task(self, *, actor: AuthenticatedActor, task_id: UUID) -> Task | None:
         await activate_actor(self._session, actor)
@@ -238,7 +256,7 @@ class SqlAlchemyTaskRepository:
                 self._base().where(*self._visible_predicates(actor), TaskModel.id == task_id)
             )
         ).one_or_none()
-        return _task_from_row(row[0], row[1]) if row else None
+        return _task_from_row(row[0], row[1], row[2]) if row else None
 
     def _visible_predicates(self, actor: AuthenticatedActor) -> list[ColumnElement[bool]]:
         predicates: list[ColumnElement[bool]] = [TaskModel.organization_id == actor.organization_id]
@@ -271,7 +289,7 @@ class SqlAlchemyTaskRepository:
                 .limit(1)
             )
         ).one_or_none()
-        return _task_from_row(row[0], row[1]) if row else None
+        return _task_from_row(row[0], row[1], row[2]) if row else None
 
     async def find_visible_tasks_by_title(
         self, *, actor: AuthenticatedActor, query: str, limit: int
@@ -285,7 +303,7 @@ class SqlAlchemyTaskRepository:
                 .limit(min(max(limit, 1), 20))
             )
         ).all()
-        return tuple(_task_from_row(model, name) for model, name in rows)
+        return tuple(_task_from_row(model, name, done) for model, name, done in rows)
 
     async def _assignee_name(
         self,

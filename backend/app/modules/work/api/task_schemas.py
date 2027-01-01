@@ -86,6 +86,9 @@ class AssigneeResponse(BaseModel):
 
 
 class TaskResponse(BaseModel):
+    parent_task_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    split_total_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    split_completed_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
     id: UUID
     project_id: UUID
     project_week_id: UUID | None
@@ -104,6 +107,9 @@ class TaskResponse(BaseModel):
     @classmethod
     def from_domain(cls, task: Task) -> Self:
         return cls(
+            parent_task_id=task.parent_task_id,
+            split_total_hours=task.split_total_hours,
+            split_completed_hours=task.split_completed_hours,
             id=task.id,
             project_id=task.project_id,
             project_week_id=task.project_week_id,

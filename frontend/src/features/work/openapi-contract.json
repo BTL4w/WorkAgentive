@@ -221,6 +221,9 @@
         "updated_at"
       ],
       "properties": {
+        "parent_task_id": "null|string:uuid",
+        "split_total_hours": "integer|null",
+        "split_completed_hours": "integer|null",
         "id": "string:uuid",
         "project_id": "string:uuid",
         "project_week_id": "null|string:uuid",
