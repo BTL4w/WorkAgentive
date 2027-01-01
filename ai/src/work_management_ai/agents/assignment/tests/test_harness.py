@@ -1126,8 +1126,11 @@ def test_assignment_model_scope_is_exclusive() -> None:
     team = parse(strategy="WHOLE_ONLY", team_balance={"target_week": 6})
     assert team.reassignment and team.reassignment.team_balance
     assert team.reassignment.team_balance.target_week == 6
-    compare = parse(strategy="COMPARE", target_week=6)
+    compare = parse(strategy="COMPARE", target_week=6, task_title="Load")
     assert compare.reassignment and compare.reassignment.split
     assert compare.reassignment.split.target_week == 6
+    assert compare.reassignment.task_title == "Load"
+    with pytest.raises(ValidationError):
+        parse(strategy=fallback, task_title="Load")
     with pytest.raises(ValidationError):
         parse(team_balance={})

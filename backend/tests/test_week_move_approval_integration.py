@@ -306,7 +306,7 @@ async def test_chat_task_decision(
                 from work_management_ai.agents.assignment.reassignment import StrategyComparison
 
                 compare_scope = ReassignmentScope(
-                    week=1, split=SplitRequest(mode="COMPARE", target_week=2)
+                    week=1, task_title="Review", split=SplitRequest(mode="COMPARE", target_week=2)
                 )
                 candidate = await svc.split(ref, compare_scope)
                 assert isinstance(candidate, PreparedSplit)

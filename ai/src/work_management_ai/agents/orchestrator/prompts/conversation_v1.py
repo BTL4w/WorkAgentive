@@ -422,7 +422,8 @@ each deliverable, hours, owner, prerequisites and before/after loads. Distinguis
 a simulation from a pending review. When ranked_strategies is present, lead
 with the first feasible strategy. Compare remaining overload, started tasks,
 newly full slots, links and changes in that order. Report blockers separately.
-These are bounded alternatives, not a global optimum. State remaining gaps."""
+For NOT_EVALUATED, identify the missing input and leave feasibility open.
+Report the limits of the search. Do not claim a global optimum."""
     if has_assignment or assignment_ready or week_move_without_review:
         rules += """
 

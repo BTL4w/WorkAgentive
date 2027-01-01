@@ -80,7 +80,7 @@ def test_comparison_preserves_whole_alternatives_when_split_blocked() -> None:
 
     request = SplitRequest(mode="COMPARE", target_week=2)
     scope = ReassignmentScope(week=1, split=request)
-    for change in ({"request_review": True}, {"week": 2}, {"task_title": "Load"}):
+    for change in ({"request_review": True}, {"week": 2}, {"recipient": "Lan"}):
         with pytest.raises(ValidationError):
             ReassignmentScope.model_validate({**scope.model_dump(), **change})
     data = pair(move=True)
@@ -92,7 +92,16 @@ def test_comparison_preserves_whole_alternatives_when_split_blocked() -> None:
     assert all(c.source != c.target for c in result.transfers.options[0].changes)
     assert result.overload_before == 18
     assert parse_comparison(result.model_dump(mode="json"), scope) == result
-    assert str(data.workload.project_id) not in str(result.observation())
+    view = result.observation()
+    assert view["split_evaluation"] == {
+        "status": "NOT_EVALUATED",
+        "required_input": "ONE_OPEN_TASK_TITLE",
+        "feasibility": "UNKNOWN",
+    }
+    transfers, schedule = view["transfers"], view["schedule"]
+    assert isinstance(transfers, dict) and "eligible_week_moves" not in transfers
+    assert isinstance(schedule, dict) and "eligible_transfer_pairs" not in schedule
+    assert str(data.workload.project_id) not in str(view)
     assert not result.review and not result.transfers.review and not result.schedule.review
 
 
