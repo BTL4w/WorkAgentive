@@ -57,6 +57,11 @@ class SplitChoice(_Frozen):
         return self
 
 
+class SplitAttempt(_Frozen):
+    fingerprint: str = Field(pattern="^[a-f0-9]{64}$")
+    choice: SplitChoice
+
+
 class SplitFacts(_Frozen):
     task: Title
     description: str

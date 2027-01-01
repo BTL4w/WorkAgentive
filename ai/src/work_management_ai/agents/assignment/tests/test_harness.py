@@ -999,3 +999,94 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(
         "blockers": ["NO_MATCHING_PAIR"],
         "review": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", [True, False])
+async def test_split_uses_verified_source_and_second_review_signal(review: bool) -> None:
+    from datetime import date
+
+    from work_management_ai.agents.assignment.reassignment import ReassignmentScope
+    from work_management_ai.agents.planning.decomposition import (
+        PreparedSplit,
+        SplitAttempt,
+        SplitComparison,
+        SplitFacts,
+    )
+
+    actor = _actor()
+    ref = _ref(actor, "PROJECT", uuid4(), 3)
+
+    class App:
+        async def read(self, handoff: AgentHandoffV2) -> str:
+            return "Split import"
+
+        async def compare(self, project: ContextReference, scope: ReassignmentScope) -> None:
+            raise AssertionError
+
+        async def split(
+            self,
+            project: ContextReference,
+            scope: ReassignmentScope,
+            attempt: SplitAttempt | None = None,
+        ) -> PreparedSplit | SplitComparison:
+            assert project == ref and scope.request_review is review
+            if not attempt:
+                return PreparedSplit(
+                    facts=SplitFacts(
+                        task="Import",
+                        description="Extract and clean",
+                        criteria=(),
+                        skills=("sql",),
+                        due=date(2030, 1, 12),
+                        total=8,
+                        remaining=8,
+                        started=False,
+                        free_hours=(4, 4),
+                    ),
+                    fingerprint="a" * 64,
+                )
+            assert attempt.fingerprint == "a" * 64 and attempt.choice.breakdown
+            return SplitComparison(week=1, blocker="INSUFFICIENT_CAPACITY")
+
+    app = App()
+    gateway = MockModelGateway(
+        fixtures={
+            "assignment_agent.vi.goal_intake": {
+                "operation": "ANALYZE_WORKLOAD",
+                "reassignment": {
+                    "week": 1,
+                    "request_review": True,
+                    "split": {"mode": "EXPLICIT", "count": 2},
+                },
+            },
+            "planning_agent.vi.decompose": {
+                "breakdown": {
+                    "parts": [
+                        {
+                            "title": t,
+                            "deliverable": t,
+                            "hours": 4,
+                            "skills": ["sql"],
+                            "depends_on": [],
+                        }
+                        for t in ("Extract", "Clean")
+                    ]
+                },
+                "clarification": None,
+            },
+        }
+    )
+    harness = AssignmentAgentHarness(
+        model_gateway=gateway,
+        tool_executor=RecordingToolExecutor({}),
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+        transfers=app,
+        source_turns=app,
+    )
+    result = await harness.run(
+        _goal(actor, "Split", ref).model_copy(update={"reassignment_review_requested": review})
+    )
+    assert result.status == AgentRunStatus.COMPLETED
+    assert result.model_attempts_used == result.tool_calls_used == 2 and not result.proposed_actions

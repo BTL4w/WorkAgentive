@@ -8,13 +8,20 @@ from math import inf
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from work_management_ai.agents.assignment.reassignment import (
     ReassignmentPlan,
     ReassignmentScope,
+    TeamBalance,
     TeamComparison,
     TransferComparison,
+)
+from work_management_ai.agents.planning.decomposition import (
+    PreparedSplit,
+    SplitAttempt,
+    SplitComparison,
 )
 from work_management_ai.runtime.contracts import ContextReference
 
@@ -74,11 +81,65 @@ class ReassignmentService:
     actor: AuthenticatedActor
     repo: SimulationRepository
 
+    async def split(
+        self,
+        project: ContextReference,
+        scope: ReassignmentScope,
+        attempt: SplitAttempt | None = None,
+    ) -> PreparedSplit | SplitComparison | TeamComparison | None:
+        req = scope.split
+        if (
+            not req
+            or project.organization_id != self.actor.organization_id
+            or project.resource_type.upper() != "PROJECT"
+            or not project.version
+        ):
+            return None
+        async with self.repo.authorized_read(self.actor, project, project.version) as db:
+            if db is None:
+                return None
+            data = await load_transfer_snapshot(
+                self.repo,
+                db,
+                self.actor.organization_id,
+                project.resource_id,
+                project.version,
+                scope.week,
+            )
+            if data is None:
+                return None
+            if req.mode == "IF_NEEDED":
+                whole = compare_team(
+                    data,
+                    ReassignmentScope(
+                        week=scope.week, priority=scope.priority, team_balance=TeamBalance()
+                    ),
+                )
+                if whole.options and whole.options[0].overload_after == 0:
+                    return whole
+            source = await source_for_split(
+                db, self.actor.organization_id, data, scope.task_title, req
+            )
+            if isinstance(source, str):
+                return SplitComparison(week=scope.week, blocker=source)
+            if not attempt:
+                return source.prepare()
+            if attempt.fingerprint != source.fingerprint:
+                return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+            if not attempt.choice.breakdown:
+                return SplitComparison(
+                    week=scope.week,
+                    blocker="NEEDS_CLARIFICATION",
+                    clarification=attempt.choice.clarification,
+                )
+            return simulate_split(data, source, req, attempt.choice.breakdown, scope.request_review)
+
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
     ) -> TransferComparison | TeamComparison | None:
         if (
-            project.organization_id != self.actor.organization_id
+            scope.split is not None
+            or project.organization_id != self.actor.organization_id
             or project.resource_type.upper() != "PROJECT"
             or not project.version
         ):

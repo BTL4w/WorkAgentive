@@ -401,6 +401,13 @@ Do not look up the requester as a candidate or ask them to take a task."""
     if has_assignment:
         rules += """
 
+Delegate task decomposition to Assignment with a verified project and week.
+Keep the original task, requested count, allocation constraints and review intent.
+Consider a split for open-ended relief when whole moves cannot fit and the
+user allows decomposition. Never silently split when asked only to transfer.
+For decomposition results present each part, owner, effort, deliverable,
+prerequisites and load changes. Weekly capacity cannot guarantee daily timing.
+Ask for missing evidence on blockers. Only a pending review can be approved.
 Assignment evaluates a joint transfer and week move against one team snapshot.
 Delegate that combined question intact. Planning explores schedule-only changes
 and its overloaded subset cannot establish feasibility for the whole team."""

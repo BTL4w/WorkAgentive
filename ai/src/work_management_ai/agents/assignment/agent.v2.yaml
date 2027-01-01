@@ -1,11 +1,12 @@
 schema_version: "4.0"
 delegation_summary: >-
-  Analyze verified PROJECT workload. Evaluate transfers, week moves
+  Analyze PROJECT workload. Split one task into subtasks with effort and
+  skills. Evaluate transfers, week moves
   or BOTH together in one team plan from a known week. Compare 3 plans of
   5 tasks by default. Preserve requested limits (up to 10 plans, 40 changes
-  each), deadlines and exclusions. Report skills and handoff risks.
+  each), deadlines and exclusions. Report risks.
   Read-only advice or one requested plan for approval.
-  Team staffing proposals and named assignments are separate.
+  Also handles staffing and named assignment.
 agent:
   id: assignment
   name: Assignment Agent

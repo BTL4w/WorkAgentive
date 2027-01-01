@@ -60,6 +60,7 @@ from work_management_ai.agents.assignment.contracts import (
     explicit_goal_assignment_key,
 )
 from work_management_ai.agents.assignment.reassignment import ReassignmentScope, parse_comparison
+from work_management_ai.agents.planning.decomposition import SplitAttempt
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
@@ -510,11 +511,20 @@ class PostgreSQLAssignmentReceiptReader:
                         or (scope.request_review and not handoff.reassignment_review_requested)
                         or saved.resolved_action != "assignment.analyze_workload"
                         or saved.interaction_outcome is not InteractionOutcome.RESULT_READY
-                        or await ReassignmentService(
-                            self._actor, SimulationRepository(self._sessions)
-                        ).compare(project, scope)
-                        != comparison
                     ):
+                        raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                    service = ReassignmentService(self._actor, SimulationRepository(self._sessions))
+                    attempt = saved.typed_output.get("split_attempt")
+                    verified = (
+                        await service.split(
+                            project,
+                            scope,
+                            SplitAttempt.model_validate(attempt) if attempt else None,
+                        )
+                        if scope.split
+                        else await service.compare(project, scope)
+                    )
+                    if verified != comparison:
                         raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
                     return saved
                 data = AssignmentAgentOutput.model_validate(saved.typed_output)

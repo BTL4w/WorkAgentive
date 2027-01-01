@@ -1,11 +1,17 @@
 """Read-only comparisons and immutable plans for human review."""
 
 from datetime import date
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
+from work_management_ai.agents.planning.decomposition import (
+    PreparedSplit,
+    SplitAttempt,
+    SplitComparison,
+    SplitRequest,
+)
 from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
 
@@ -33,6 +39,7 @@ class TeamBalance(_Frozen):
 
 
 class ReassignmentScope(_Frozen):
+    split: SplitRequest | None = Field(default=None, exclude_if=lambda v: v is None)
     team_balance: TeamBalance | None = Field(
         default=None,
         exclude_if=lambda v: v is None,
@@ -54,6 +61,12 @@ class ReassignmentScope(_Frozen):
 
     @model_validator(mode="after")
     def valid_team_scope(self) -> "ReassignmentScope":
+        if self.split and (
+            self.team_balance
+            or self.recipient
+            or (self.split.mode == "IF_NEEDED" and (self.task_title or self.request_review))
+        ):
+            raise ValueError("INVALID_SPLIT_SCOPE")
         team = self.team_balance
         if team and (
             self.task_title
@@ -341,7 +354,14 @@ class TeamComparison(_Frozen):
 
 def parse_comparison(
     value: object, scope: ReassignmentScope
-) -> TransferComparison | TeamComparison:
+) -> TransferComparison | TeamComparison | SplitComparison:
+    if scope.split:
+        split = SplitComparison.model_validate(value)
+        if split.week != scope.week or (
+            split.review and (not scope.request_review or split.review.request != scope.split)
+        ):
+            raise ValueError("COMPARISON_SCOPE_MISMATCH")
+        return split
     result = (
         TeamComparison.model_validate(value)
         if scope.team_balance
@@ -369,3 +389,13 @@ class ReassignmentPort(Protocol):
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
     ) -> TransferComparison | TeamComparison | None: ...
+
+
+@runtime_checkable
+class SplitPort(Protocol):
+    async def split(
+        self,
+        project: ContextReference,
+        scope: ReassignmentScope,
+        attempt: SplitAttempt | None = None,
+    ) -> PreparedSplit | SplitComparison | TeamComparison | None: ...

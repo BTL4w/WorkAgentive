@@ -30,12 +30,20 @@ from work_management_ai.agents.assignment.evaluators.explanation import (
     verify_assignment_explanation,
     verify_workload_explanation,
 )
-from work_management_ai.agents.assignment.reassignment import ReassignmentPort
+from work_management_ai.agents.assignment.reassignment import (
+    ReassignmentPort,
+    ReassignmentScope,
+    SplitPort,
+    TeamBalance,
+    TeamComparison,
+)
 from work_management_ai.agents.assignment.workflows.graph import (
     AssignmentAgentGraph,
     AssignmentAgentState,
 )
 from work_management_ai.agents.orchestrator.contracts import ActorContextResolverPort
+from work_management_ai.agents.planning.breakdown import propose_parts
+from work_management_ai.agents.planning.decomposition import PreparedSplit, SplitAttempt
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import (
     ModelGateway,
@@ -247,8 +255,51 @@ class AssignmentAgentHarness:
                 project = next(
                     r for r in handoff.context_references if r.resource_type.upper() == "PROJECT"
                 )
-                async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
-                    comparison = await self._transfers.compare(project, transfer)
+                calls = 1
+                extra: dict[str, JsonValue] = {}
+                if transfer.split:
+                    if not isinstance(self._transfers, SplitPort):
+                        raise ValueError("SPLIT_UNAVAILABLE")
+                    async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                        comparison = await self._transfers.split(project, transfer)
+                    if isinstance(comparison, TeamComparison):
+                        transfer = ReassignmentScope(
+                            week=transfer.week,
+                            priority=transfer.priority,
+                            team_balance=TeamBalance(),
+                        )
+                    elif isinstance(comparison, PreparedSplit):
+                        if (
+                            not comparison.facts
+                            or attempts >= budget.max_model_attempts
+                            or budget.max_tool_calls < 2
+                            or attempts + 3 > budget.max_iterations
+                        ):
+                            return self._goal_boundary_result(
+                                handoff, needs_input=False, attempts=attempts
+                            )
+                        original = await self._source_turns.read(handoff)
+                        if not original:
+                            raise ValueError("MISSING_SOURCE")
+                        attempts += 1
+                        decision = await propose_parts(
+                            self._model_gateway,
+                            budget,
+                            handoff.locale,
+                            original,
+                            transfer.split,
+                            comparison.facts,
+                        )
+                        attempt = SplitAttempt(fingerprint=comparison.fingerprint, choice=decision)
+                        extra["split_attempt"] = attempt.model_dump(mode="json")
+                        calls += 1
+                        async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                            comparison = await self._transfers.split(project, transfer, attempt)
+                        if isinstance(comparison, (PreparedSplit, TeamComparison)):
+                            raise ValueError("STALE_TASK_CONTEXT")
+                else:
+                    async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                        comparison = await self._transfers.compare(project, transfer)
                 if comparison is None:
                     return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
                 return GoalDirectedAgentResult(
@@ -258,14 +309,15 @@ class AssignmentAgentHarness:
                     status=AgentRunStatus.COMPLETED,
                     interaction_outcome=InteractionOutcome.RESULT_READY,
                     typed_output={
+                        **extra,
                         "transfer_scope": transfer.model_dump(mode="json"),
                         "transfer": comparison.model_dump(mode="json"),
                     },
                     evidence=(project,),
                     stop_reason="COMPLETED",
                     model_attempts_used=attempts,
-                    iterations_used=attempts + 1,
-                    tool_calls_used=1,
+                    iterations_used=attempts + calls,
+                    tool_calls_used=calls,
                 )
         except (ModelGatewayError, ValidationError):
             return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
@@ -341,7 +393,13 @@ class AssignmentAgentHarness:
                             "previous name, next name and reason in replacement. "
                             "Use null when any is missing. Do not invent a replacement. "
                             "For load balancing with a known week use ANALYZE_WORKLOAD with "
-                            "reassignment.week. For team-wide balancing or combined changes set "
+                            "reassignment.week. For splitting one task use reassignment.split "
+                            "with mode EXPLICIT, task_title as supplied, count if exact (2-6), "
+                            "redistribute only if the user wants balancing or allocation. "
+                            "Use IF_NEEDED for open read-only balancing when the user permits "
+                            "splitting as fallback, with no title or review. Set team_balance "
+                            "and recipient null for either split mode. Otherwise split is null. "
+                            "For team-wide balancing or combined changes set "
                             "reassignment.team_balance. Leave it null for one transfer. "
                             "In team_balance, target_week is null for same-week only, otherwise "
                             "the permitted later week number. Disable transfers for schedule-only "
