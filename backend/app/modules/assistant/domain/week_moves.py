@@ -6,6 +6,7 @@ from uuid import UUID, uuid5
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt
 
+from work_management_ai.agents.assignment.reassignment import ReassignmentPlan, TransferOption
 from work_management_ai.tools.planning.week_move import WeekMovePlan
 
 REVIEW_TTL = timedelta(minutes=30)
@@ -52,6 +53,34 @@ def pending_card(
         target_before=plan.target_before,
         target_after=plan.target_before + plan.hours,
         due=plan.due.isoformat() if plan.due else None,
+        expires_at=expires,
+        status="EXPIRED" if now >= expires else "PENDING",
+    )
+
+
+class ReassignmentCard(TransferOption):
+    id: UUID
+    project: str
+    week: PositiveInt
+    source_after: int
+    target_after: int
+    expires_at: AwareDatetime
+    status: Literal["PENDING", "REJECTED", "REVISE", "EXPIRED", "STALE", "APPLIED"]
+    applied_version: PositiveInt | None = None
+
+
+def transfer_card(
+    run_id: UUID, plan: ReassignmentPlan, created: datetime, now: datetime
+) -> ReassignmentCard:
+    expires = created + REVIEW_TTL
+    opt = plan.option
+    return ReassignmentCard(
+        **opt.model_dump(),
+        id=uuid5(run_id, "reassignment-v1:" + plan.model_dump_json()),
+        project=plan.project_name,
+        week=plan.scope.week,
+        source_after=opt.source_before - opt.hours,
+        target_after=opt.target_before + opt.hours,
         expires_at=expires,
         status="EXPIRED" if now >= expires else "PENDING",
     )

@@ -31,7 +31,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.api.errors import ADMISSION_ERROR_RESPONSES, ApplicationError, ErrorResponse
 from app.core.database import create_session_factory
-from app.modules.assistant.adapters.week_moves import WeekMoveService
+from app.modules.assistant.adapters.week_moves import TaskReviewService
 from app.modules.assistant.api.dependencies import (
     AssistantEventServiceDependency,
     AssistantServiceDependency,
@@ -53,7 +53,7 @@ from app.modules.assistant.application.service import (
     IdempotencyConflictError,
     ResourceNotFoundError,
 )
-from app.modules.assistant.domain.week_moves import WeekMoveCard, WeekMoveDecision
+from app.modules.assistant.domain.week_moves import ReassignmentCard, WeekMoveCard, WeekMoveDecision
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
 
@@ -216,6 +216,7 @@ async def get_conversation(
     response: Response,
     include_response_refs: bool = False,
     include_week_moves: bool = False,
+    include_reassignments: bool = False,
     include_context_usage: Annotated[
         bool,
         Query(description="Include the latest measured token counts for the Orchestrator."),
@@ -231,8 +232,12 @@ async def get_conversation(
         _raise_assistant_error(error)
     response.headers["ETag"] = f'"{snapshot.conversation.version}"'
     messages = [MessageResponse.from_domain(message) for message in snapshot.messages]
-    if include_week_moves:
-        moves = WeekMoveService(create_session_factory(request.app.state.database_engine))
+    for transfer, enabled in ((False, include_week_moves), (True, include_reassignments)):
+        if not enabled:
+            continue
+        moves = TaskReviewService(
+            create_session_factory(request.app.state.database_engine), transfer=transfer
+        )
         cards = await moves.cards(actor, conversation_id)
         for original, message in reversed(list(zip(snapshot.messages, messages, strict=True))):
             if (
@@ -241,7 +246,10 @@ async def get_conversation(
                 and any(b.kind != "activity" for b in message.content_blocks)
                 and (card := cards.pop(original.turn_id, None))
             ):
-                message.week_move = card
+                if isinstance(card, ReassignmentCard):
+                    message.reassignment = card
+                else:
+                    message.week_move = card
     refs: list[AssistantResponseRef] | None = None
     if include_response_refs:
         responses = {
@@ -482,7 +490,40 @@ async def decide_week_move(
     request: Request,
     actor: ActorDependency,
 ) -> WeekMoveCard:
-    service = WeekMoveService(create_session_factory(request.app.state.database_engine))
+    card = await _decide_review(conversation_id, card_id, payload, request, actor, transfer=False)
+    assert isinstance(card, WeekMoveCard)
+    return card
+
+
+@router.post(
+    "/ai/conversations/{conversation_id}/reassignments/{card_id}/decision",
+    response_model=ReassignmentCard,
+    responses=_ERROR_RESPONSES,
+)
+async def decide_reassignment(
+    conversation_id: UUID,
+    card_id: UUID,
+    payload: WeekMoveDecision,
+    request: Request,
+    actor: ActorDependency,
+) -> ReassignmentCard:
+    card = await _decide_review(conversation_id, card_id, payload, request, actor, transfer=True)
+    assert isinstance(card, ReassignmentCard)
+    return card
+
+
+async def _decide_review(
+    conversation_id: UUID,
+    card_id: UUID,
+    payload: WeekMoveDecision,
+    request: Request,
+    actor: ActorDependency,
+    *,
+    transfer: bool,
+) -> WeekMoveCard | ReassignmentCard:
+    service = TaskReviewService(
+        create_session_factory(request.app.state.database_engine), transfer=transfer
+    )
     try:
         card = await service.decide(
             actor, conversation_id, card_id, payload, str(request.state.request_id)

@@ -49,12 +49,12 @@ def test_metadata_has_stable_constraint_naming_convention() -> None:
     assert NAMING_CONVENTION["fk"].startswith("fk_%(table_name)s")
 
 
-def test_alembic_environment_has_one_risk_pair_recovery_head() -> None:
+def test_alembic_environment_has_one_reassignment_head() -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["0066_week_move_receipts"]
+    assert scripts.get_heads() == ["0067_reassignment_receipts"]
     risk = scripts.get_revision("0065_risk_pair_recovery")
     assert risk is not None and risk.down_revision == "0064_work_goal_recovery"
     goal = scripts.get_revision("0064_work_goal_recovery")

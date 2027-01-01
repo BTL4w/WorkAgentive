@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -17,8 +17,11 @@ from app.core.database import create_session_factory
 from app.main import create_app
 from app.modules.identity.api.dependencies import get_authenticated_actor
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
+from app.modules.people_capacity.application.reassignment import ReassignmentService
 from app.modules.people_capacity.application.simulation_service import SimulationService
 from tests.test_orchestrator_tool_loop_worker_integration import seed_manager
+from tests.test_task_api_integration import seed_approved_project_team
+from work_management_ai.agents.assignment.reassignment import ReassignmentScope
 from work_management_ai.runtime.contracts import ContextReference
 from work_management_ai.tools.planning.simulation import SimulationInput, SimulationMove
 
@@ -29,17 +32,22 @@ pytestmark = [
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transfer", [True, False])
 @pytest.mark.parametrize(
     "case", ["approve", "reject", "revise", "expired", "stale", "revoked", "race"]
 )
-async def test_chat_week_move_decision(case: str) -> None:
+async def test_chat_task_decision(case: str, transfer: bool) -> None:
     app = create_app(Settings(environment="test", ai_provider="mock"))
     engine: AsyncEngine = app.state.database_engine
     org, member, project, src, dst, task, chat, turn, run, msg, agent = (uuid4() for _ in range(11))
     try:
         actor = await seed_manager(engine, org, member)
         foreign = await seed_manager(engine, uuid4(), uuid4())
+        recipient = uuid4()
         params = dict(
+            recipient=recipient,
+            user=uuid4(),
+            email=f"{recipient}@example.test",
             org=org,
             m=member,
             p=project,
@@ -60,15 +68,15 @@ async def test_chat_week_move_decision(case: str) -> None:
                 """INSERT INTO project_weeks(id,organization_id,project_id,
                 week_number,start_date,end_date,
                 objective,created_by_membership_id,updated_by_membership_id) VALUES
-                (:a,:org,:p,1,'2027-01-04','2027-01-10','First',:m,:m),
-                (:b,:org,:p,2,'2027-01-11','2027-01-17','Second',:m,:m)""",
+                (:a,:org,:p,1,'2030-01-07','2030-01-13','First',:m,:m),
+                (:b,:org,:p,2,'2030-01-14','2030-01-20','Second',:m,:m)""",
                 """INSERT INTO tasks(id,organization_id,project_id,project_week_id,title,
                 assignee_membership_id,estimated_effort_hours,status,
                 created_by_membership_id,updated_by_membership_id)
                 VALUES (:t,:org,:p,:a,'Review',:m,6,'TO_DO',:m,:m)""",
                 """INSERT INTO capacity_entries(id,organization_id,
                 membership_id,kind,hours,effective_from,effective_to)
-                VALUES (gen_random_uuid(),:org,:m,'DEFAULT',32,'2027-01-01','2027-12-31')""",
+                VALUES (gen_random_uuid(),:org,:m,'DEFAULT',32,'2030-01-01','2030-12-31')""",
                 """INSERT INTO assistant_conversations(id,organization_id,
                 owner_membership_id,locale)
                 VALUES (:chat,:org,:m,'en')""",
@@ -88,6 +96,38 @@ async def test_chat_week_move_decision(case: str) -> None:
                 VALUES (:run,:org,:turn,:m,'1.0.0','test','{}','{}','{}','COMPLETED')""",
             ):
                 await db.execute(text(sql), params)
+        if transfer:
+            async with engine.begin() as db:
+                for sql in (
+                    """INSERT INTO users(id,email_normalized,email_display,
+                    display_name,password_hash)
+                    VALUES (:user,:email,:email,'Lan','hash')""",
+                    """INSERT INTO memberships(id,organization_id,user_id,role)
+                    VALUES (:recipient,:org,:user,'EMPLOYEE')""",
+                    """UPDATE tasks SET due_date='2030-01-13',
+                    required_skill_labels='["fixture-skill"]' WHERE id=:t""",
+                    """UPDATE capacity_entries SET hours=4 WHERE organization_id=:org""",
+                    """INSERT INTO capacity_entries(id,organization_id,membership_id,kind,
+                    hours,effective_from,effective_to) VALUES
+                    (gen_random_uuid(),:org,:recipient,'DEFAULT',32,'2030-01-01','2030-12-31')""",
+                ):
+                    await db.execute(text(sql), params)
+            await seed_approved_project_team(
+                engine,
+                organization_id=org,
+                project_id=project,
+                project_week_id=src,
+                manager_member=member,
+                member_ids=(member, recipient),
+            )
+            async with engine.begin() as db:
+                await db.execute(
+                    text("""INSERT INTO person_skills(id,organization_id,membership_id,
+                skill_id,level,verified_by_membership_id,verified_at)
+                SELECT gen_random_uuid(),:org,:recipient,id,3,:m,now() FROM skills
+                WHERE organization_id=:org"""),
+                    params,
+                )
         service = SimulationService(SimulationRepository(create_session_factory(engine)))
         ref = ContextReference(
             reference_id=uuid4(),
@@ -97,33 +137,37 @@ async def test_chat_week_move_decision(case: str) -> None:
             version=1,
             observed_at=datetime.now(UTC),
         )
-        result = await service.compare(
-            actor=actor,
-            ref=ref,
-            request=SimulationInput(
-                project_ref=ref.reference_id,
-                baseline_version=1,
-                moves=(SimulationMove(task_title="Review", target_week=2),),
-            ),
-        )
-        assert result and result.review
+        if transfer:
+            comparison = await ReassignmentService(
+                actor, SimulationRepository(create_session_factory(engine))
+            ).compare(ref, ReassignmentScope(week=1, request_review=True))
+            assert comparison and comparison.review
+            output = {"transfer": comparison.model_dump(mode="json")}
+        else:
+            result = await service.compare(
+                actor=actor,
+                ref=ref,
+                request=SimulationInput(
+                    project_ref=ref.reference_id,
+                    baseline_version=1,
+                    moves=(SimulationMove(task_title="Review", target_week=2),),
+                ),
+            )
+            assert result and result.review
+            output = {"week_move_review": result.review.model_dump(mode="json")}
         async with engine.begin() as db:
             await db.execute(
                 text("""INSERT INTO agent_runs(id,organization_id,
                 orchestration_run_id,agent_id,agent_version,
                 manifest_fingerprint,capability,typed_input,typed_output,budget,status,created_at)
-                VALUES (:agent,:org,:run,'planning','2.8.0','test',
-                'planning.explain','{}',cast(:body AS jsonb),
+                VALUES (:agent,:org,:run,:specialist,'2.8.0','test',
+                :capability,'{}',cast(:body AS jsonb),
                 '{}','COMPLETED',now()-:age*interval '1 minute')"""),
                 {
                     **params,
-                    "body": json.dumps(
-                        {
-                            "typed_output": {
-                                "week_move_review": result.review.model_dump(mode="json")
-                            }
-                        }
-                    ),
+                    "specialist": "assignment" if transfer else "planning",
+                    "capability": "assignment.analyze_workload" if transfer else "planning.explain",
+                    "body": json.dumps({"typed_output": output}),
                     "age": 31 if case == "expired" else 0,
                 },
             )
@@ -131,14 +175,17 @@ async def test_chat_week_move_decision(case: str) -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             url = f"/api/v1/ai/conversations/{chat}"
 
+            field = "reassignment" if transfer else "week_move"
+            route = "reassignments" if transfer else "week-moves"
+
             async def read_card() -> dict[str, Any]:
-                response = await client.get(url + "?include_week_moves=true")
+                response = await client.get(url + f"?include_{field}s=true")
                 assert response.status_code == 200, response.text
-                return response.json()["messages"][-1]["week_move"]
+                return response.json()["messages"][-1][field]
 
             card = await read_card()
             assert card["status"] == ("EXPIRED" if case == "expired" else "PENDING")
-            endpoint = url + f"/week-moves/{card['id']}/decision"
+            endpoint = url + f"/{route}/{card['id']}/decision"
             body = {"decision": {"reject": "REJECT", "revise": "REVISE"}.get(case, "APPROVE")}
             app.dependency_overrides[get_authenticated_actor] = lambda: foreign
             assert (await client.post(endpoint, json=body)).status_code == 404
@@ -189,6 +236,19 @@ async def test_chat_week_move_decision(case: str) -> None:
                 )
             ).one()
             changed = case in ("approve", "race")
-            assert tuple(row) == (dst if changed else src, 2 if changed else 1, None, member)
+            if transfer:
+                assert tuple(row) == (
+                    src,
+                    2 if changed else 1,
+                    date(2030, 1, 13),
+                    recipient if changed else member,
+                )
+                receipts = await db.scalar(
+                    text("SELECT count(*) FROM reassignment_receipts WHERE organization_id=:org"),
+                    params,
+                )
+                assert receipts == int(case not in ("revoked", "expired"))
+            else:
+                assert tuple(row) == (dst if changed else src, 2 if changed else 1, None, member)
     finally:
         await engine.dispose()
