@@ -171,7 +171,7 @@ class ReassignmentService:
             elif not attempt:
                 return source.prepare()
             elif attempt.fingerprint != source.fingerprint:
-                return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+                result = SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
             elif not attempt.choice.breakdown:
                 result = SplitComparison(
                     week=scope.week,

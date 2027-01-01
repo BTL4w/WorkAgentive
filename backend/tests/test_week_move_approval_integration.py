@@ -310,6 +310,13 @@ async def test_chat_task_decision(
                 )
                 candidate = await svc.split(ref, compare_scope)
                 assert isinstance(candidate, PreparedSplit)
+                stale = await svc.split(
+                    ref, compare_scope, attempt.model_copy(update={"fingerprint": "0" * 64})
+                )
+                assert (
+                    isinstance(stale, StrategyComparison) and stale.blocker == "STALE_TASK_CONTEXT"
+                )
+                assert not stale.option and not stale.review
                 advice = await svc.split(
                     ref,
                     compare_scope,

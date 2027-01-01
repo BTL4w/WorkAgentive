@@ -137,6 +137,8 @@ async def test_openapi_document_is_available() -> None:
         "/api/v1/ai/conversations/{conversation_id}",
         "/api/v1/ai/conversations/{conversation_id}/messages",
         "/api/v1/ai/conversations/{conversation_id}/events",
+        "/api/v1/ai/conversations/{conversation_id}/week-moves/{card_id}/decision",
+        "/api/v1/ai/conversations/{conversation_id}/reassignments/{card_id}/decision",
     }
     login_responses = response.json()["paths"]["/api/v1/auth/login"]["post"]["responses"]
     assert login_responses["422"]["content"]["application/json"]["schema"] == {
