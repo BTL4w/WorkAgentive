@@ -240,6 +240,7 @@ def build_conversation_prompt(
     has_dependencies: bool = False,
     week_move_without_review: bool = False,
     assignment_ready: bool = False,
+    workload_only: bool = False,
     team_deadline_blocked: bool = False,
     has_workload: bool = False,
     has_compacted_observations: bool = False,
@@ -294,7 +295,13 @@ def build_conversation_prompt(
                 f"Shared tool calls left: {remaining.total_tool_calls}. "
                 f"Handoffs left: {remaining.handoffs}."
             )
-    if prompt_version in FOCUSED_PROMPT_VERSIONS:
+    # No Work/Risk investigation or skill discovery remains in this final step.
+    workload_final = workload_only and assignment_ready and not tools_available
+    if workload_final:
+        rules += """
+Keep identifiers private. State gaps explicitly. Weekly effort is not remaining
+duration. A deadline alone cannot establish timely completion or project delay."""
+    elif prompt_version in FOCUSED_PROMPT_VERSIONS:
         rules += f"\n{_FOCUSED_WORK_RULES}"
         if prompt_version in SCORE_PROMPT_VERSIONS:
             rules += f"""
@@ -365,7 +372,11 @@ earlier fields for that reference_id. Missing RISK_CONTEXT does not rule out a
 blocker. If evidence is missing, narrow the next objective to that gap and pass
 the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
-    if prompt_version in GROUNDED_PROMPT_VERSIONS and prompt_version not in FOCUSED_PROMPT_VERSIONS:
+    if (
+        not workload_final
+        and prompt_version in GROUNDED_PROMPT_VERSIONS
+        and prompt_version not in FOCUSED_PROMPT_VERSIONS
+    ):
         rules += """
 
 For per-task scores, reconcile visible_task_risk with each task. For unchecked
@@ -565,7 +576,7 @@ task they want to receive. Never promise a transfer or deadline waiver."""
             "\n\nEarlier completed turns may be outside this context window. "
             "Use visible evidence for claims about earlier discussion."
         )
-    if skills:
+    if skills and not workload_final:
         entries: list[str] = []
         for skill in skills:
             trigger_note = f" Triggers: {', '.join(skill.triggers)}." if skill.triggers else ""
@@ -589,7 +600,7 @@ If a forecast or attribution cannot be established, state why and stop there.
 Omit speculative alternatives, dependency analysis and advice unless requested.
 For analysis or reports, explain the decision, supporting facts, tradeoffs
 and uncertainties. Preserve requested detail and material gaps in either case."""
-        if prompt_version in SCORE_PROMPT_VERSIONS:
+        if prompt_version in SCORE_PROMPT_VERSIONS and not workload_final:
             system += """
 
 Use a separate task/score table. Only no_stored_assessment=true proves

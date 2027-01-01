@@ -4597,12 +4597,16 @@ def test_workload_synthesis_requires_a_result() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["split", "combined", "exploration", "simulation", "clear"])
+@pytest.mark.parametrize(
+    "case", ["split", "combined", "exploration", "simulation", "clear", "selected", "unconfirmed"]
+)
 async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
     agent = AgentId.PLANNING if case in {"exploration", "simulation"} else AgentId.ASSIGNMENT
     check: dict[str, JsonValue] = {"deadline": "WITHIN_WEEK", "due": "2027-01-27"}
     data: dict[str, JsonValue]
-    if case == "split":
+    if case in {"selected", "unconfirmed"}:
+        data = {"previous_option": 2, "reassignment_pending": case == "selected", "applied": False}
+    elif case == "split":
         data = {
             "applied": False,
             "transfer": {
@@ -4675,7 +4679,7 @@ async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
             },
         }
     }
-    orch, value, scope, lease, *_ = _make_harness(
+    orch, value, scope, lease, gateway, *_ = _make_harness(
         responses=(call, _answer_fixture("Chưa ghi thay đổi.")),
         locale="vi",
         backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
@@ -4683,13 +4687,41 @@ async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
     assert isinstance(result, PublishedResponse)
     block = result.output.blocks[0]
-    assert isinstance(block, TextResponseBlock) and block.text.endswith("Chưa ghi thay đổi.")
+    assert isinstance(block, TextResponseBlock)
+    if case == "selected":
+        assert len(gateway.step_requests) == 1
+        assert "Phương án 2 đang chờ duyệt" in block.text and "Chưa áp dụng" in block.text
+        assert result.output.evidence_call_ids == ("compare",)
+        return
+    assert len(gateway.step_requests) == 2
+    assert block.text.endswith("Chưa ghi thay đổi.")
     if case == "split":
         assert "Quân (tuần 5, 40/40 h)" in block.text
         assert "Trang (tuần 5, 36/36 h)" in block.text
         assert "Lan" not in block.text
-    elif case == "clear":
+    elif case in {"clear", "unconfirmed"}:
         assert block.text == "Chưa ghi thay đổi."
     else:
         assert block.text.count("kiểm tra lịch từng ngày") == 1
         assert "27/01/2027" in block.text
+
+
+def test_workload_final_only_omits_unrelated_investigation_guidance() -> None:
+    from work_management_ai.agents.orchestrator.prompts.conversation_v1 import SCORE_PROMPT_VERSION
+
+    def prompt(only: bool, tools: bool) -> str:
+        return str(
+            build_conversation_prompt(
+                skills=(),
+                tools_available=tools,
+                assignment_ready=True,
+                workload_only=only,
+                prompt_version=SCORE_PROMPT_VERSION,
+            ).content
+        )
+
+    full, focused = prompt(False, False), prompt(True, False)
+    assert len(focused) < len(full)
+    assert "graph_continuations" in full and "graph_continuations" not in focused
+    assert "newly_full_slots" in focused and "pending reviews" in focused
+    assert prompt(True, True) == prompt(False, True)

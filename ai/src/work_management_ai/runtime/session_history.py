@@ -388,24 +388,40 @@ def _skill_observation(output: LoadedSkill) -> dict[str, JsonValue]:
     }
 
 
-def _workload_table(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """Share column names across rows only in the model's copy of the snapshot."""
-    snapshot = data.get("deterministic_result")
-    if not isinstance(snapshot, dict):
-        return data
-    workloads = snapshot.get("workloads")
-    if not isinstance(workloads, list) or len(workloads) < 2 or not isinstance(workloads[0], dict):
-        return data
-    columns = tuple(workloads[0])
+def _row_table(items: JsonValue) -> JsonValue:
+    """Share column names in homogeneous model-facing rows, retaining row order."""
+    if not isinstance(items, list) or len(items) < 2 or not isinstance(items[0], dict):
+        return items
+    columns = tuple(items[0])
     rows: list[JsonValue] = []
-    for row in workloads:
-        if not isinstance(row, dict) or row.keys() != workloads[0].keys():
-            return data
+    for row in items:
+        if not isinstance(row, dict) or row.keys() != items[0].keys():
+            return items
         rows.append([row[key] for key in columns])
-    return {
-        **data,
-        "deterministic_result": {**snapshot, "workloads": {"columns": [*columns], "rows": rows}},
-    }
+    table: dict[str, JsonValue] = {"columns": [*columns], "rows": rows}
+    return table if len(json.dumps(table)) < len(json.dumps(items)) else items
+
+
+def _workload_table(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    snapshot = data.get("deterministic_result")
+    if isinstance(snapshot, dict) and "workloads" in snapshot:
+        return {
+            **data,
+            "deterministic_result": {**snapshot, "workloads": _row_table(snapshot["workloads"])},
+        }
+    view = data.get("transfer")
+    if (
+        isinstance(view, dict)
+        and view.get("team_balance")
+        and isinstance(plans := view.get("options"), list)
+    ):
+        options: list[JsonValue] = []
+        for plan in plans:
+            if isinstance(plan, dict) and "changes" in plan:
+                plan = {**plan, "changes": _row_table(plan["changes"])}
+            options.append(plan)
+        return {**data, "transfer": {**view, "options": options}}
+    return data
 
 
 def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
@@ -425,11 +441,21 @@ def _model_tool_output(tool_reference: str, output: JsonValue) -> JsonValue:
             and output.get("resolved_action") == "planning.explain"
             and isinstance(typed_output, dict)
             and ("exploration" in typed_output or "simulation" in typed_output)
-            and isinstance(typed_output.get("public_summary"), str)
-            and output.get("summary") == typed_output["public_summary"]
         ):
-            # Replay retains the complete receipt. Send identical prose only once.
-            typed_output = {k: v for k, v in typed_output.items() if k != "public_summary"}
+            if (
+                isinstance(typed_output.get("public_summary"), str)
+                and output.get("summary") == typed_output["public_summary"]
+            ):
+                typed_output = {k: v for k, v in typed_output.items() if k != "public_summary"}
+            exploration = typed_output.get("exploration")
+            if isinstance(exploration, dict):
+                # Nested checks stay attached to their trial, in move index order.
+                compact: dict[str, JsonValue] = {
+                    k: _row_table(v) if k in {"candidates", "trials"} else v
+                    for k, v in exploration.items()
+                }
+                typed_output = dict(typed_output)
+                typed_output["exploration"] = compact
             output = {**output, "typed_output": typed_output}
         if isinstance(typed_output, dict) and "planning_review" in typed_output:
             evidence = output.get("evidence")

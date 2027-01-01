@@ -780,6 +780,25 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
     handoff = handoff.model_copy(
         update={"budget": handoff.budget.model_copy(update={"max_iterations": 4})}
     )
+    from work_management_ai.runtime.contracts import ContextReference
+
+    project = ContextReference(
+        reference_id=uuid4(),
+        organization_id=actor.organization_id,
+        resource_type="PROJECT",
+        resource_id=task.project_id,
+        observed_at=datetime.now(UTC),
+    )
+    review = handoff.model_copy(
+        update={
+            "context_references": (project,),
+            "reassignment_review_requested": True,
+        }
+    )
+    from unittest.mock import patch
+
+    with patch.object(reader, "read", side_effect=AssertionError("unexpected command lookup")):
+        assert await reader.prepare(review) is review
     prepared = await reader.prepare(handoff)
     command = await reader.read(prepared)
     if allowed:

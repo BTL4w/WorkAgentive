@@ -1538,3 +1538,56 @@ async def test_planning_summary_deduplicated_only_when_complete(summary: str) ->
     expected = {"exploration": {"trials": [1]}} if summary == "impact" else data
     assert history.items[-1].content == {**output, "typed_output": expected}
     assert data["public_summary"] == "impact"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["planning", "assignment"])
+async def test_balance_history_round_trips_each_option_and_deadline(agent: str) -> None:
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="delegate")
+    f.checkpoint = f.checkpoint.model_copy(update={"tool_versions": (pin,)})
+    _, ref = f.pair(tool_reference=pin.reference, tool_version=pin.version)
+    if agent == "planning":
+        rows = [
+            {
+                "indices": [i],
+                "overload_after": 16,
+                "new_target_overload": 0,
+                "checks": [{"deadline": "WITHIN_WEEK" if i == 2 else "LATE"}],
+            }
+            for i in range(1, 9)
+        ]
+        data = {"exploration": {"trials": rows}}
+    else:
+        rows = [
+            {
+                "task": str(i),
+                "source_week": 4,
+                "target_week": 4,
+                "source": "A",
+                "target": "B",
+                "hours": i,
+                "open_links": 0,
+            }
+            for i in range(1, 5)
+        ]
+        data = {"transfer": {"team_balance": True, "options": [{"changes": rows}]}}
+    output = {
+        "agent_id": agent,
+        "resolved_action": "planning.explain"
+        if agent == "planning"
+        else "assignment.analyze_workload",
+        "typed_output": data,
+    }
+    original = json.dumps(output)
+    f.payloads.values[ref.payload_id] = {"kind": "TOOL_RESULT", "output": output}
+    history = await f.project()
+    assert history.status == "READY" and json.dumps(output) == original
+    projected = json.loads(json.dumps(history.items[-1].content))["typed_output"]
+    table = (
+        projected["exploration"]["trials"]
+        if agent == "planning"
+        else projected["transfer"]["options"][0]["changes"]
+    )
+    assert [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]] == rows
+    assert len(json.dumps(projected)) < len(json.dumps(data))

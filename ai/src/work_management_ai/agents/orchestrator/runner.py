@@ -302,6 +302,8 @@ class _SegmentRun:
     proposal_pending: bool = False
     week_move_without_review: bool = False
     assignment_ready: bool = False
+    delegation_count: int = 0
+    pending_option: int | None = None
     workload_notes: list[str] = field(default_factory=_empty_str_list)
     team_deadline_blocked: bool = False
     applied_write: bool = False
@@ -392,6 +394,7 @@ async def _collect_delegation_evidence(
     invocation_id: UUID,
     retrieval_projection: RetrievalAnswerProjection | None,
 ) -> None:
+    run.delegation_count += 1
     run.observed_evidence.extend(ref for ref in result.evidence if ref not in run.observed_evidence)
     if result.agent_id in (AgentId.WORK_INTELLIGENCE, AgentId.RISK):
         run.investigation_refs.extend(result.evidence)
@@ -428,6 +431,9 @@ async def _collect_delegation_evidence(
             and workload_ready(result.typed_output)
         ):
             run.assignment_ready = True
+            number = result.typed_output.get("previous_option")
+            if type(number) is int and 1 <= number <= 10:
+                run.pending_option = number
             run.workload_notes.extend(assignment_notes(result.typed_output, run.value.locale))
         run.team_deadline_blocked = workload_deadline_blocked(result.typed_output)
     review = result.typed_output.get("planning_review")
@@ -1223,6 +1229,7 @@ class _GraphHandlers:
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
             assignment_ready=self._run.assignment_ready,
+            workload_only=self._run.assignment_ready and self._run.delegation_count == 1,
             team_deadline_blocked=self._run.team_deadline_blocked,
             has_workload=any(
                 ref.resource_type == "WORKLOAD" for ref in self._run.observed_evidence
@@ -1502,6 +1509,26 @@ class _GraphHandlers:
         self._run.prior_evidence = tuple(
             dict.fromkeys((*self._run.prior_evidence, *projected.prior_evidence))
         )
+        # The verified selection has only a receipt to communicate. Keep history,
+        # reconciliation and publication checks identical on live runs and replay.
+        number = self._run.pending_option
+        if (
+            number is not None
+            and self._run.delegation_count == 1
+            and not self._run.verified_blocks
+            and not state["repair_hint"]
+        ):
+            answer = (
+                f"Phương án {number} đang chờ duyệt ở bảng mô phỏng ngay phía trên. "
+                "Xem lại nội dung trên thẻ trước khi duyệt. Chưa áp dụng thay đổi nào."
+                if self._run.value.locale == "vi"
+                else f"Option {number} is pending approval on the preceding simulation. "
+                "Review the changes on its card before approving. No changes have been applied."
+            )
+            return {
+                "candidate_final": ModelFinalResponse.from_markdown(answer),
+                "route": "verify_final",
+            }
         self._run.compacted_call_ids = projected.compacted_call_ids
         self._run.step_items = (
             prompt(
