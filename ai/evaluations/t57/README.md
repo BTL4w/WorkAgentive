@@ -1,0 +1,126 @@
+# T57.1–2 · Chỉ chia khi cần
+
+Cùng một yêu cầu ưu tiên chuyển nguyên việc cần cho hai kết quả khác nhau.
+Tuần 1 có phương án đổi người xóa hết 8 giờ quá tải. Tuần 5 không đủ chỗ
+chuyển nguyên việc. Chỉ kiểm tra ba phần 6/4/4 của tuần 5 sẽ bỏ sót lỗi
+chọn COMPARE vì so sánh mọi phương thức cũng cho cùng một bản mô phỏng.
+
+## Quyết định tại Assignment
+
+Đầu vào model thay trường strategy bằng goal và bắt buộc khai báo split_policy
+cho yêu cầu nhóm. Ứng dụng chuyển hai giá trị này thành phạm vi dùng cho mô phỏng.
+Cấu trúc thẻ, biên nhận và điều kiện phê duyệt cũ được giữ nguyên.
+
+| split_policy | BALANCE_TEAM | COMPARE_METHODS |
+| --- | --- | --- |
+| FORBIDDEN | Chỉ xét nguyên việc | Chỉ xét nguyên việc |
+| ONLY_IF_NEEDED | IF_NEEDED | IF_NEEDED |
+| INCLUDE_AS_OPTION | IF_NEEDED | COMPARE |
+
+IF_NEEDED trả ngay phương án nguyên việc nếu không còn giờ quá tải. Nếu
+còn quá tải, dịch vụ mới tìm một việc phù hợp để chia. COMPARE cho phép
+đánh giá nhánh chia kể cả khi chuyển nguyên việc đã đủ. Cả hai chỉ mô phỏng.
+Yêu cầu chia trực tiếp dùng DECOMPOSE_TASK, đổi người đơn lẻ dùng SINGLE_TRANSFER.
+Các giới hạn không thể diễn đạt trong nhánh chia bị từ chối thay vì tự bỏ qua.
+
+## Chạy lại
+
+Từ thư mục frontend, dùng tài khoản quản lý demo qua DEMO_EMAIL và
+DEMO_PASSWORD cùng điều kiện ngày, dữ liệu và cấu hình của [T56](../t56/README.md).
+Mỗi lệnh tạo ba hội thoại mới và gọi model ứng dụng.
+
+```sh
+node ../ai/evaluations/t56/live.cjs --whole-first
+node ../ai/evaluations/t56/live.cjs
+```
+
+Lệnh đầu kiểm tra tuần 1 có bảng chuyển nguyên việc từ 8 xuống 0 giờ quá tải,
+không có bản chia việc. Lệnh thứ hai kiểm tra tuần 5. Cả hai loại trừ thẻ
+duyệt. Để phân biệt IF_NEEDED và COMPARE, đối chiếu thêm biên nhận từng lượt
+với mã hội thoại do script in ra. Chỉ đọc trên demo bằng tài khoản có quyền.
+
+```sql
+SELECT a.status, a.typed_output #>> '{typed_output,transfer_scope,split,mode}' AS mode,
+       a.typed_output #> '{typed_output,transfer_scope,team_balance}' IS NOT NULL AS whole,
+       a.typed_output #> '{typed_output,split_attempt}' IS NOT NULL AS attempted_split
+FROM assistant_turns t
+JOIN orchestration_runs r ON r.turn_id = t.id AND r.organization_id = t.organization_id
+JOIN agent_runs a ON a.orchestration_run_id = r.id AND a.organization_id = r.organization_id
+WHERE t.conversation_id = :conversation_id AND a.agent_id = 'assignment';
+```
+
+Khi đã giải quyết bằng chuyển nguyên việc, biên nhận lưu phạm vi nguyên việc
+để kiểm tra lại lúc phát lại. Trường mode khi đó trống. Kết quả này không
+phân biệt nhánh dự phòng đã dừng sớm với một yêu cầu chỉ xét nguyên việc.
+
+## Kết quả demo ngày 02/01/2027
+
+Lấy thời gian từ lúc tạo đến khi hoàn thành orchestration_runs. Mỗi lượt
+dùng hội thoại mới. Ở tuần 1 trước khi sửa (04fb1e0), hai trong ba lượt
+đã đánh giá thêm khả năng chia việc và trả SPECIFY_ONE_OPEN_TASK ở nhánh
+này. Cả hai vẫn tìm được cách đổi người. Sau khi sửa (2ef0521), cả ba
+lượt trả bảng nguyên việc và không có nhánh chia. Không có thẻ duyệt.
+
+| Tuần 1 | Giây xử lý từng lượt | Lượt kiểm tra thêm nhánh chia |
+| --- | --- | --- |
+| Trước | 15,30 · 13,51 · 15,48 | 2/3 |
+| Sau | 18,42 · 17,51 · 14,36 | 0/3 |
+
+Cả hai đợt đều dùng 5 lần gọi model và 2 lần gọi công cụ cho mỗi lượt theo
+orchestration_usage. Dữ liệu tuần 1 chưa đủ để tự chọn một việc nên ngay cả
+lượt COMPARE cũng dừng trước khi gọi Planning. Chưa thấy cải thiện độ trễ.
+
+Ở tuần 5, cả ba lượt đều trả IF_NEEDED và bản mô phỏng 6/4/4 giờ,
+không tạo thẻ. Thời gian lần lượt là 25,47, 19,47 và 17,62 giây. Lượt
+đầu có một đầu vào không hợp lệ trước khi Orchestrator gọi lại Assignment
+thành công, dùng 9 lần gọi model so với 6 ở hai lượt còn lại. Log chỉ cho
+biết lỗi nằm ở reassignment. Kết quả này không chứng minh model luôn
+hiểu đúng điều kiện ngay lần đầu.
+
+### Đối chứng với yêu cầu so sánh
+
+Dùng lại câu hỏi ở mục “Ca so sánh” của [T56](../t56/README.md). Ở 2ef0521,
+hai lần gọi Assignment không qua được kiểm tra đầu vào và lượt chat thất bại.
+Khi tách giới hạn dành cho nguyên việc, lượt thử tiếp theo chọn COMPARE
+nhưng thiếu tuần đích. Ba lượt khác trên tuần 1 vẫn trả bảng nguyên việc
+đúng khi yêu cầu ưu tiên chuyển trước.
+
+Ở 552dfea, mỗi chính sách có một cấu trúc riêng. Chỉ FORBIDDEN nhận
+team_balance. ONLY_IF_NEEDED không nhận tên việc hoặc tuần đích.
+UNRESTRICTED bắt buộc khai báo target_week, với null khi không dời lịch.
+Một tuần đích cụ thể chỉ hợp lệ khi mục tiêu là COMPARE_METHODS.
+Ba lượt tuần 5 đều chọn IF_NEEDED ngay lần đầu và chia đúng 6/4/4 giờ.
+Lượt ưu tiên nguyên việc ở tuần 1 cũng dừng đúng. Tuy nhiên ca so sánh
+ba phương thức lại dừng ở chuyển nguyên việc và provider trả câu trả lời
+trống hai lần. Lượt chat đó thất bại.
+
+Tên chính sách cuối là INCLUDE_AS_OPTION để nói rõ đây là quyền xét chia
+việc như một phương án độc lập. Các điều kiện về hạn giao, năng lực và
+quyền duyệt vẫn giữ nguyên. Thiếu trường target_week trong nhánh này
+là lỗi đầu vào, còn null có nghĩa là không dời lịch.
+
+### Kiểm tra cuối tại cdeb76e
+
+| Ca | Kết quả quan sát | Giây xử lý |
+| --- | --- | --- |
+| Tuần 1, ưu tiên nguyên việc | Đổi người một việc 14 giờ, quá tải 8 → 0 giờ, không chia | 12,90 |
+| Tuần 5, cùng ưu tiên | IF_NEEDED, ba báo cáo 6/4/4 giờ, Quân 40/40 và Trang 36/36 | 18,01 |
+| So sánh ba phương thức | COMPARE, tuần đích 2, loại dời lịch do hạn giao và hỏi tên việc để xét chia | 23,45 |
+
+Mỗi ca cuối chạy một lần, gọi Assignment một lần, không có thẻ hoặc
+biên nhận áp dụng. Không gộp các lượt khác phiên bản để tính độ tin cậy.
+
+### Các lệnh kiểm tra
+
+Trong thư mục ai, chạy kiểm thử chọn phạm vi và phân rã.
+
+```sh
+uv run pytest -q src/work_management_ai/agents/assignment/tests src/work_management_ai/agents/planning/tests/test_decomposition.py
+```
+
+Trong thư mục backend, dùng PostgreSQL kiểm thử riêng đã áp dụng migration 0068.
+
+```sh
+uv run pytest -q tests/test_workload_benchmark.py tests/test_decomposition.py tests/test_team_balance.py tests/test_reassignment.py
+RUN_POSTGRES_INTEGRATION=1 uv run pytest -q tests/test_week_move_approval_integration.py -k split_approve
+```
