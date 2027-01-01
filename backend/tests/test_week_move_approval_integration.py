@@ -32,9 +32,14 @@ pytestmark = [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transfer", [True, False])
 @pytest.mark.parametrize(
-    "case", ["approve", "reject", "revise", "expired", "stale", "revoked", "race"]
+    ("case", "transfer"),
+    [
+        (case, transfer)
+        for case in ("approve", "reject", "revise", "expired", "stale", "revoked", "race")
+        for transfer in (True, False)
+    ]
+    + [("left_team", True), ("lost_skill", True)],
 )
 async def test_chat_task_decision(case: str, transfer: bool) -> None:
     app = create_app(Settings(environment="test", ai_provider="mock"))
@@ -193,16 +198,18 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
             assert (
                 await client.post(endpoint, json={**body, "task_id": str(uuid4())})
             ).status_code in (400, 422)
-            if case in ("stale", "revoked"):
+            changes = {
+                "stale": "UPDATE capacity_entries SET hours=31 WHERE organization_id=:org",
+                "revoked": "UPDATE memberships SET role='EMPLOYEE' WHERE id=:m",
+                "left_team": "UPDATE project_team_memberships SET active=false "
+                "WHERE project_id=:p AND membership_id=:recipient",
+                "lost_skill": "UPDATE person_skills SET active=false "
+                "WHERE organization_id=:org AND membership_id=:recipient",
+            }
+            if case in changes:
                 async with engine.begin() as db:
-                    await db.execute(
-                        text(
-                            "UPDATE memberships SET role='EMPLOYEE' WHERE id=:m"
-                            if case == "revoked"
-                            else "UPDATE capacity_entries SET hours=31 WHERE organization_id=:org"
-                        ),
-                        params,
-                    )
+                    changed_rows = await db.execute(text(changes[case]), params)
+                    assert changed_rows.rowcount > 0
             if case == "race":
                 responses = await asyncio.gather(
                     client.post(endpoint, json=body), client.post(endpoint, json=body)
@@ -218,6 +225,8 @@ async def test_chat_task_decision(case: str, transfer: bool) -> None:
                     "reject": "REJECTED",
                     "revise": "REVISE",
                     "stale": "STALE",
+                    "left_team": "STALE",
+                    "lost_skill": "STALE",
                     "expired": "EXPIRED",
                 }.get(case, "APPLIED")
                 assert response.json()["status"] == expected

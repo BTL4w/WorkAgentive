@@ -403,7 +403,9 @@ Do not look up the requester as a candidate or ask them to take a task."""
         rules += """
 
 For overload relief, distinguish a schedule move from changing assignees.
-A transfer comparison changes nothing. When reassignment_pending is true,
+A transfer comparison changes nothing. Each eligible option has verified
+active project membership and all listed skills. Open links still require
+coordination. When reassignment_pending is true,
 present the first option, before/after hours for both people, verified skill
 match and handoff risks. Direct the user to the approval card. Do not request
 another transfer or execute an explicit assignment. Otherwise report the

@@ -103,3 +103,54 @@ def test_comparison_limits_display_and_binds_review_to_verified_winner() -> None
     assert not compare_options(
         data, ReassignmentScope(week=1, task_title="Other", request_review=True)
     ).review
+
+
+def test_comparison_hides_rejected_pair_reasons_and_private_review_fields() -> None:
+    from app.modules.people_capacity.application.reassignment import compare_options
+
+    data = sample()
+    other = TeamMember(uuid4(), "No matching skill", ())
+    result = compare_options(
+        replace(data, team=(*data.team, other)), ReassignmentScope(week=1, request_review=True)
+    )
+    assert result.review and result.blockers
+    view = result.observation()
+    assert view["blockers"] == [] and "review" not in view
+    assert str(other.id) not in str(view) and str(result.review.target_id) not in str(view)
+    options = view["options"]
+    assert isinstance(options, list) and isinstance(options[0], dict)
+    assert options[0]["verified_matching_skills"] == ["sql"]
+    assert options[0]["source_after"] == 34 and options[0]["target_after"] == 24
+
+
+def test_no_eligible_transfer_reports_blockers_without_review() -> None:
+    from app.modules.people_capacity.application.reassignment import compare_options
+
+    data = sample()
+    result = compare_options(
+        replace(data, team=data.team[:1]), ReassignmentScope(week=1, request_review=True)
+    )
+    view = result.observation()
+    assert not result.review and view["options"] == []
+    assert result.blockers and view["blockers"] == list(result.blockers)
+
+
+def test_continuity_prefers_not_started_when_both_remove_overload() -> None:
+    from app.modules.people_capacity.application.reassignment import compare_options
+
+    data = sample()
+    w = data.workload
+    extra = replace(w.tasks[0], id=uuid4(), title="In progress", effort=16)
+    source = replace(w.weeks[0], other_efforts=(18,))
+    data = replace(
+        data,
+        workload=replace(w, tasks=(*w.tasks, extra), weeks=(source, w.weeks[1])),
+        requirements=(*data.requirements, TaskRequirements(extra.id, ("sql",), True)),
+    )
+    assert compare_options(data, ReassignmentScope(week=1)).options[0].task_title == "In progress"
+    assert (
+        compare_options(data, ReassignmentScope(week=1, priority="CONTINUITY"))
+        .options[0]
+        .task_title
+        == "Load"
+    )

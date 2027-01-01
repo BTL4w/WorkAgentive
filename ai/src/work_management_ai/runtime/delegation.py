@@ -2145,7 +2145,7 @@ class DelegationAdapterV2:
             value = value.model_copy(
                 update={
                     "typed_output": {
-                        "transfer": comparison.model_dump(mode="json", exclude={"review"}),
+                        "transfer": comparison.observation(),
                         "reassignment_pending": comparison.review is not None,
                         "applied": False,
                     }

@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
-from work_management_ai.runtime.contracts import ContextReference
+from work_management_ai.runtime.contracts import ContextReference, JsonValue
 
 
 class _Frozen(BaseModel):
@@ -78,6 +78,25 @@ class TransferComparison(_Frozen):
     options: tuple[TransferOption, ...] = Field(max_length=3)
     blockers: tuple[str, ...]
     review: ReassignmentPlan | None = None
+
+    def observation(self) -> dict[str, JsonValue]:
+        """No private review arguments or rejected-pair reasons on eligible options."""
+        options: list[JsonValue] = []
+        for item in self.options:
+            options.append(
+                {
+                    **item.model_dump(mode="json", exclude={"skills"}),
+                    "verified_matching_skills": list(item.skills),
+                    "source_after": item.source_before - item.hours,
+                    "target_after": item.target_before + item.hours,
+                }
+            )
+        return {
+            "week": self.week,
+            "eligible_count": self.eligible_count,
+            "options": options,
+            "blockers": [] if options else list(self.blockers),
+        }
 
     @model_validator(mode="after")
     def validate_selection(self) -> "TransferComparison":

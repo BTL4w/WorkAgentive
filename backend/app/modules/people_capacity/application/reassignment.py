@@ -3,7 +3,7 @@
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from fractions import Fraction
+from math import inf
 
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
@@ -20,19 +20,17 @@ from work_management_ai.runtime.contracts import ContextReference
 def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> TransferComparison:
     choices, reasons = simulate(data, scope)
 
-    def rank(c: Candidate) -> tuple[int, Fraction, Fraction, int, str, str]:
+    def rank(c: Candidate) -> tuple[int, float, float, int, str, str]:
         opt = c.option
         relief = min(opt.source_before - opt.source_capacity, opt.hours)
         # Minimize the higher utilization. A zero-capacity source retains
         # infinite pressure unless all its work has been moved.
         remaining = opt.source_before - opt.hours
         pressure = max(
-            Fraction(remaining, opt.source_capacity)
-            if opt.source_capacity
-            else Fraction(10**9 if remaining else 0),
-            Fraction(opt.target_before + opt.hours, opt.target_capacity),
+            remaining / opt.source_capacity if opt.source_capacity else (inf if remaining else 0),
+            (opt.target_before + opt.hours) / opt.target_capacity,
         )
-        started = Fraction(int(opt.in_progress))
+        started = int(opt.in_progress)
         first, second = (
             (started, pressure) if scope.priority == "CONTINUITY" else (pressure, started)
         )
