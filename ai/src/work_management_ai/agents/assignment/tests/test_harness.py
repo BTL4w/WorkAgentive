@@ -1128,7 +1128,7 @@ def test_assignment_model_scope_is_exclusive() -> None:
     assert team.reassignment.team_balance.target_week == 6
     compare = parse(
         goal="COMPARE_METHODS",
-        split_policy="UNRESTRICTED",
+        split_policy="INCLUDE_AS_OPTION",
         target_week=6,
         task_title="Load",
     )
@@ -1140,11 +1140,11 @@ def test_assignment_model_scope_is_exclusive() -> None:
     with pytest.raises(ValidationError):
         parse(strategy="COMPARE")
     with pytest.raises(ValidationError):
-        parse(goal="COMPARE_METHODS", split_policy="UNRESTRICTED")
+        parse(goal="COMPARE_METHODS", split_policy="INCLUDE_AS_OPTION")
 
 
 @pytest.mark.parametrize("goal", ["BALANCE_TEAM", "COMPARE_METHODS"])
-@pytest.mark.parametrize("policy", ["FORBIDDEN", "ONLY_IF_NEEDED", "UNRESTRICTED"])
+@pytest.mark.parametrize("policy", ["FORBIDDEN", "ONLY_IF_NEEDED", "INCLUDE_AS_OPTION"])
 def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
     from work_management_ai.agents.assignment.contracts import AssignmentGoalChoice
 
@@ -1156,7 +1156,7 @@ def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
                 "goal": goal,
                 "split_policy": policy,
                 **({"team_balance": {}} if policy == "FORBIDDEN" else {}),
-                **({"target_week": None} if policy == "UNRESTRICTED" else {}),
+                **({"target_week": None} if policy == "INCLUDE_AS_OPTION" else {}),
                 "priority": "CONTINUITY",
             },
         }
@@ -1168,6 +1168,8 @@ def test_team_split_policy_precedes_goal(goal: str, policy: str) -> None:
     else:
         assert scope.split and scope.split.redistribute and not scope.team_balance
         expected = (
-            "COMPARE" if goal == "COMPARE_METHODS" and policy == "UNRESTRICTED" else "IF_NEEDED"
+            "COMPARE"
+            if goal == "COMPARE_METHODS" and policy == "INCLUDE_AS_OPTION"
+            else "IF_NEEDED"
         )
         assert scope.split.mode == expected

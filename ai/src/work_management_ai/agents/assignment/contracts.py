@@ -106,9 +106,9 @@ class ConditionalSplit(_TeamGoal):
     count: Count | None = None
 
 
-class AllowedSplit(_TeamGoal):
-    split_policy: Literal["UNRESTRICTED"] = Field(
-        description="Splitting is allowed even when whole transfers suffice."
+class SplitAlternative(_TeamGoal):
+    split_policy: Literal["INCLUDE_AS_OPTION"] = Field(
+        description="Evaluate splitting alongside transfers, preserving all constraints."
     )
     target_week: int | None = Field(
         strict=True,
@@ -124,7 +124,7 @@ class AllowedSplit(_TeamGoal):
 
 
 class LoadSelection(
-    RootModel[ConditionalSplit | AllowedSplit | WholeTeam | PartitionTask | SingleTransfer]
+    RootModel[ConditionalSplit | SplitAlternative | WholeTeam | PartitionTask | SingleTransfer]
 ):
     def scope(self) -> ReassignmentScope:
         choice = self.root
@@ -138,10 +138,10 @@ class LoadSelection(
             )
         else:
             # A conditional permission always takes precedence over a comparison goal.
-            compare = choice.goal == "COMPARE_METHODS" and isinstance(choice, AllowedSplit)
+            compare = choice.goal == "COMPARE_METHODS" and isinstance(choice, SplitAlternative)
             split = SplitRequest(
                 mode="COMPARE" if compare else "IF_NEEDED",
-                target_week=choice.target_week if isinstance(choice, AllowedSplit) else None,
+                target_week=choice.target_week if isinstance(choice, SplitAlternative) else None,
                 count=choice.count,
                 redistribute=True,
             )

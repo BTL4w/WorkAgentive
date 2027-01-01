@@ -321,7 +321,7 @@ async def test_chat_task_decision(
             if case == "approve":
                 from work_management_ai.agents.assignment.reassignment import StrategyComparison
 
-                compare_scope = team_scope("UNRESTRICTED", task_title="Review", target_week=2)
+                compare_scope = team_scope("INCLUDE_AS_OPTION", task_title="Review", target_week=2)
                 candidate = await svc.split(ref, compare_scope)
                 assert isinstance(candidate, PreparedSplit)
                 stale = await svc.split(
