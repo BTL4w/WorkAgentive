@@ -16,7 +16,15 @@ class _Frozen(BaseModel):
 class ReassignmentScope(_Frozen):
     week: PositiveInt = Field(le=2147483647, strict=True)
     task_title: str | None = Field(default=None, min_length=1, max_length=300)
-    recipient: str | None = Field(default=None, min_length=1, max_length=255)
+    recipient: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Exact teammate name supplied by the user. Use null for open selection. "
+            "Never use pronouns, roles or descriptions of the requester as names."
+        ),
+    )
     priority: Literal["BALANCE", "CONTINUITY"] = "BALANCE"
     request_review: bool = Field(default=False, strict=True)
 

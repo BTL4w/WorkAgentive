@@ -402,14 +402,13 @@ Do not look up the requester as a candidate or ask them to take a task."""
     ):
         rules += """
 
-For overload relief, distinguish a schedule move from changing assignees.
-A transfer comparison changes nothing. Each eligible option has verified
-active project membership and all listed skills. Open links still require
-coordination. When reassignment_pending is true,
-present the first option, before/after hours for both people, verified skill
-match and handoff risks. Direct the user to the approval card. Do not request
-another transfer or execute an explicit assignment. Otherwise report the
-eligible options or blockers without promising a card. Keep review types separate."""
+Preserve the user's scope across delegations and clarifications. Analysis,
+comparison and advice never imply a request for approval. Only request a card
+when the user asks to prepare or carry out a change. Keep transfer and schedule
+reviews separate. A comparison changes nothing. For reassignment_pending,
+show the first option, both loads before and after, verified recipient skills
+and handoff risks. Direct the user to the card without issuing another action.
+Otherwise report options or blockers. Keep internal status fields private."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"
@@ -444,16 +443,6 @@ For that move, offer only to recheck eligibility. Never promise a future card, i
 the closing question. Staffing analysis cannot produce a week-move card.
 A simulated finish after a deadline does not establish
 that the deadline has already passed today."""
-        if tools_available and any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents):
-            system += """
-
-If asked to choose how to relieve overload, the goal is still open after a
-blocked schedule change. Before answering, check same-week workload if unknown
-and in scope. Delegate a same-week reassignment comparison with the week and verified
-PROJECT reference_id. Preserve the user's review intent.
-No task or recipient is needed for that read. Do not ask whether
-to investigate a viable alternative. Skip this for a specific simulation,
-excluded staffing changes or insufficient budget."""
     if has_workload:
         system += """
 

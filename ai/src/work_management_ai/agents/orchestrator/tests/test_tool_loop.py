@@ -4487,7 +4487,7 @@ async def test_week_move_without_review_informs_next_answer(
     before, after = gateway.step_requests
     assert "produced no approval card" not in str(before.items[0].content)
     assert ("produced no approval card" in str(after.items[0].content)) is warn
-    assert ("check same-week workload" in str(after.items[0].content)) is warn
+    assert "Delegate a same-week reassignment" not in str(after.items[0].content)
 
 
 @pytest.mark.parametrize("tools_available", [False, True])
@@ -4508,7 +4508,9 @@ def test_alternative_reads_respect_current_catalog(
     )
     content = str(prompt.content)
     assert ("reassess the original goal" in content) is tools_available
-    assert ("check same-week workload" in content) is (tools_available and assignment_available)
+    assert "check same-week workload" not in content
+    assert ("Analyze capacity." in content) is assignment_available
+    assert "Only request a card" in content
     assert "produced no approval card" in content
 
 
