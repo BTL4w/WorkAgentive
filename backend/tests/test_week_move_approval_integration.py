@@ -60,6 +60,10 @@ def team_scope(policy: str, **params: object) -> ReassignmentScope:
         ("split_" + case, True)
         for case in (
             "combined",
+            "combined_apply",
+            "combined_rollback",
+            "combined_stale",
+            "combined_race",
             "batch",
             "started",
             "approve",
@@ -84,6 +88,7 @@ def team_scope(policy: str, **params: object) -> ReassignmentScope:
             "lost_skill",
             "reject",
             "rollback",
+            "second",
             "both_transfers",
             "swap",
             "simulate",
@@ -258,11 +263,74 @@ async def test_chat_task_decision(
                         "capability": "assignment.analyze_workload"
                         if transfer
                         else "planning.explain",
-                        "body": json.dumps({"typed_output": output}),
+                        "body": json.dumps(
+                            {
+                                "typed_output": output,
+                                "resolved_action": "assignment.analyze_workload",
+                                "evidence": [ref.model_dump(mode="json")],
+                            }
+                        ),
                         "age": 31 if case == "expired" else 0,
                     },
                 )
 
+        if case == "second":
+            second_scope = ReassignmentScope(week=1, team_balance=TeamBalance(target_week=2))
+            svc2 = ReassignmentService(actor, SimulationRepository(create_session_factory(engine)))
+            options = await svc2.compare(ref, second_scope)
+            assert options and len(options.options) > 1
+            await save_result(
+                {
+                    "transfer": options.model_dump(mode="json"),
+                    "transfer_scope": second_scope.model_dump(mode="json"),
+                }
+            )
+            url = f"/api/v1/ai/conversations/{chat}"
+            app.dependency_overrides[get_authenticated_actor] = lambda: actor
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                message = (await client.get(url + "?include_reassignments=true")).json()[
+                    "messages"
+                ][-1]
+                prepare = f"{url}/messages/{message['id']}/workload-review"
+                assert (await client.post(prepare, json={"option": 10})).status_code == 409
+                assert (
+                    await client.post(prepare, json={"option": 2, "task": str(task)})
+                ).status_code in (400, 422)
+                prepared = await client.post(prepare, json={"option": 2})
+                assert prepared.status_code == 200, prepared.text
+                proposed = prepared.json()
+                assert (
+                    proposed["plan"]["changes"]
+                    == message["team_comparison"]["options"][1]["changes"]
+                )
+                assert (await client.post(prepare, json={"option": 1})).status_code == 409
+                endpoint = f"{url}/workload-reviews/{proposed['id']}/decision"
+                app.dependency_overrides[get_authenticated_actor] = lambda: foreign
+                assert (
+                    await client.post(endpoint, json={"decision": "APPROVE"})
+                ).status_code == 404
+                app.dependency_overrides[get_authenticated_actor] = lambda: actor
+                assert (await client.post(endpoint, json={"decision": "APPROVE"})).json()[
+                    "status"
+                ] == "APPLIED"
+                changed_titles = {c["task"] for c in proposed["plan"]["changes"]}
+                async with engine.connect() as db:
+                    assert (
+                        set(
+                            (
+                                await db.scalars(
+                                    text(
+                                        "SELECT title FROM tasks WHERE project_id=:p AND version=2"
+                                    ),
+                                    params,
+                                )
+                            ).all()
+                        )
+                        == changed_titles
+                    )
+            return
         if split:
             from work_management_ai.agents.planning.decomposition import (
                 Breakdown,
@@ -306,7 +374,7 @@ async def test_chat_task_decision(
                 await db.execute(
                     text("UPDATE tasks SET description='Extract and validate' WHERE id=:t"), params
                 )
-            if case == "combined":
+            if case.startswith("combined"):
                 from work_management_ai.agents.assignment.reassignment import (
                     CombinedBlock,
                     CombinedPlan,
@@ -368,7 +436,13 @@ async def test_chat_task_decision(
                 assert (mixed.overload_before, mixed.overload_after) == (9, 0)
                 assert parse_comparison(mixed.model_dump(mode="json"), scope) == mixed
                 assert await svc.split(ref, scope, draft) == mixed
-                await save_result({"transfer": mixed.model_dump(mode="json")})
+                await save_result(
+                    {
+                        "transfer": mixed.model_dump(mode="json"),
+                        "transfer_scope": scope.model_dump(mode="json"),
+                        "split_attempt": draft.model_dump(mode="json"),
+                    }
+                )
                 app.dependency_overrides[get_authenticated_actor] = lambda: actor
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test"
@@ -384,6 +458,69 @@ async def test_chat_task_decision(
                     assert len(option["changes"]) == 2 and len(option["loads"]) == 3
                     assert option["splits"][0]["owners"][1] == "Lan"
                     assert str(task) not in json.dumps(panel) and "review" not in json.dumps(panel)
+                    if case != "combined":
+                        prepare = f"{url}/messages/{message['id']}/workload-review"
+                        prepared = await client.post(prepare, json={"option": 1})
+                        assert prepared.status_code == 200, prepared.text
+                        proposed = prepared.json()
+                        assert proposed["status"] == "PENDING" and proposed["plan"] == option
+                        assert (await client.post(prepare, json={"option": 1})).json() == proposed
+                        endpoint = f"{url}/workload-reviews/{proposed['id']}/decision"
+                        body = {"decision": "APPROVE"}
+                        if case == "combined_stale":
+                            async with engine.begin() as db:
+                                await db.execute(
+                                    text("UPDATE tasks SET version=version+1 WHERE id=:second"),
+                                    params,
+                                )
+                        if case == "combined_rollback":
+                            from app.modules.work.adapters.task_repository import (
+                                SqlAlchemyTaskRepository,
+                            )
+                            from app.modules.work.domain.tasks import TaskError
+
+                            async def fail_parts(*args: Any, **kwargs: Any) -> None:
+                                raise TaskError()
+
+                            monkeypatch.setattr(
+                                SqlAlchemyTaskRepository, "create_parts", fail_parts
+                            )
+                        if case == "combined_race":
+                            results = await asyncio.gather(
+                                client.post(endpoint, json=body), client.post(endpoint, json=body)
+                            )
+                            assert 200 in [r.status_code for r in results]
+                            assert all(r.status_code in (200, 409) for r in results)
+                        reply = await client.post(endpoint, json=body)
+                        status = {"combined_stale": "STALE", "combined_rollback": "PENDING"}.get(
+                            case, "APPLIED"
+                        )
+                        if case == "combined_rollback":
+                            assert reply.status_code == 409
+                        else:
+                            assert reply.status_code == 200, reply.text
+                            assert reply.json()["status"] == status
+                            assert (await client.post(endpoint, json=body)).json() == reply.json()
+                        saved = (await client.get(url + "?include_reassignments=true")).json()[
+                            "messages"
+                        ][-1]
+                        assert saved["workload_review"]["status"] == status
+                        async with engine.connect() as db:
+                            assert await db.scalar(
+                                text("SELECT count(*) FROM tasks WHERE parent_task_id=:t"), params
+                            ) == (2 if status == "APPLIED" else 0)
+                            assert await db.scalar(
+                                text(
+                                    "SELECT project_week_id FROM tasks "
+                                    "WHERE project_id=:p AND title='Later'"
+                                ),
+                                params,
+                            ) == (dst if status == "APPLIED" else src)
+                            assert await db.scalar(
+                                text("SELECT assignee_membership_id FROM tasks WHERE id=:second"),
+                                params,
+                            ) == (recipient if status == "APPLIED" else member)
+                        return
                     app.dependency_overrides[get_authenticated_actor] = lambda: foreign
                     assert (
                         await client.get(url + "?include_reassignments=true")

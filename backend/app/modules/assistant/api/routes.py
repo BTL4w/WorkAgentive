@@ -22,16 +22,19 @@ Idempotency:
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy.exc import DBAPIError
 
 from app.api.errors import ADMISSION_ERROR_RESPONSES, ApplicationError, ErrorResponse
 from app.core.database import create_session_factory
 from app.modules.assistant.adapters.week_moves import TaskReviewService
+from app.modules.assistant.adapters.workload_reviews import SelectionConflict, WorkloadReviews
 from app.modules.assistant.api.dependencies import (
     AssistantEventServiceDependency,
     AssistantServiceDependency,
@@ -60,7 +63,12 @@ from app.modules.assistant.domain.week_moves import (
     WeekMoveCard,
     WeekMoveDecision,
 )
-from app.modules.assistant.domain.workload_view import DeadlineView, WorkloadView
+from app.modules.assistant.domain.workload_view import (
+    DeadlineView,
+    SelectWorkloadOption,
+    WorkloadReview,
+    WorkloadView,
+)
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
 from work_management_ai.agents.planning.decomposition import SplitOption
@@ -247,12 +255,21 @@ async def get_conversation(
             create_session_factory(request.app.state.database_engine), transfer=transfer
         )
         cards, tables = await moves.cards(actor, conversation_id)
+        selections = (
+            await WorkloadReviews(create_session_factory(request.app.state.database_engine)).cards(
+                actor, conversation_id
+            )
+            if transfer
+            else {}
+        )
         for original, message in reversed(list(zip(snapshot.messages, messages, strict=True))):
             if (
                 original.turn_id
                 and message.role == "ASSISTANT"
                 and any(b.kind != "activity" for b in message.content_blocks)
             ):
+                if transfer:
+                    message.workload_review = selections.pop(original.turn_id, None)
                 table = tables.pop(original.turn_id, None)
                 if isinstance(table, SplitOption):
                     message.split_preview = table
@@ -546,6 +563,64 @@ async def _decide_review(
             actor, conversation_id, card_id, payload, str(request.state.request_id)
         )
     except (TaskError, DBAPIError) as error:
+        if isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) not in (
+            "40001",
+            "23505",
+            "40P01",
+        ):
+            raise
+        raise ApplicationError(
+            status_code=409,
+            code="RESOURCE_VERSION_MISMATCH",
+            message_key="common.error.versionMismatch",
+        ) from error
+    if card is None:
+        raise ApplicationError(
+            status_code=404, code="RESOURCE_NOT_FOUND", message_key="common.error.notFound"
+        )
+    return card
+
+
+@router.post(
+    "/ai/conversations/{conversation_id}/messages/{message_id}/workload-review",
+    response_model=WorkloadReview,
+    responses=_ERROR_RESPONSES,
+)
+async def prepare_workload_review(
+    conversation_id: UUID,
+    message_id: UUID,
+    payload: SelectWorkloadOption,
+    request: Request,
+    actor: ActorDependency,
+) -> WorkloadReview:
+    service = WorkloadReviews(create_session_factory(request.app.state.database_engine))
+    return await _workload_result(
+        service.prepare(actor, conversation_id, message_id, payload.option)
+    )
+
+
+@router.post(
+    "/ai/conversations/{conversation_id}/workload-reviews/{card_id}/decision",
+    response_model=WorkloadReview,
+    responses=_ERROR_RESPONSES,
+)
+async def decide_workload_review(
+    conversation_id: UUID,
+    card_id: UUID,
+    payload: WeekMoveDecision,
+    request: Request,
+    actor: ActorDependency,
+) -> WorkloadReview:
+    service = WorkloadReviews(create_session_factory(request.app.state.database_engine))
+    return await _workload_result(
+        service.decide(actor, conversation_id, card_id, payload, str(request.state.request_id))
+    )
+
+
+async def _workload_result(operation: Awaitable[WorkloadReview | None]) -> WorkloadReview:
+    try:
+        card = await operation
+    except (TaskError, DBAPIError, SelectionConflict, ValidationError, KeyError) as error:
         if isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) not in (
             "40001",
             "23505",

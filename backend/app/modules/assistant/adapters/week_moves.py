@@ -359,29 +359,38 @@ class TaskReviewService:
         if datetime.now(UTC) >= item.card.expires_at:
             return ()
 
-        @asynccontextmanager
-        async def bound_transaction() -> AsyncGenerator[TaskRepository]:
-            yield SqlAlchemyTaskRepository(db)
+        return await apply_whole_edits(db, actor, item.changes(), request_id)
 
-        service = TaskService(bound_transaction)
-        versions: list[int] = []
-        for rid, edit in item.changes():
-            result = await service.update_task(
-                actor=actor,
-                task_id=edit.task_id,
-                expected_version=edit.task_version,
-                project_week_id=edit.target_id if edit.move_week else None,
-                project_week_supplied=edit.move_week,
-                title=None,
-                title_supplied=False,
-                description=None,
-                description_supplied=False,
-                assignee_membership_id=None if edit.move_week else edit.target_id,
-                assignee_supplied=not edit.move_week,
-                due_date=None,
-                due_date_supplied=False,
-                request_id=request_id,
-                idempotency_key=f"week-move:{rid}" if edit.move_week else f"reassign:{rid}",
-            )
-            versions.append(result.task.version)
-        return tuple(versions)
+
+async def apply_whole_edits(
+    db: AsyncSession,
+    actor: AuthenticatedActor,
+    changes: tuple[tuple[UUID, BoundChange], ...],
+    request_id: str,
+) -> tuple[int, ...]:
+    @asynccontextmanager
+    async def bound_transaction() -> AsyncGenerator[TaskRepository]:
+        yield SqlAlchemyTaskRepository(db)
+
+    service = TaskService(bound_transaction)
+    versions: list[int] = []
+    for rid, edit in changes:
+        result = await service.update_task(
+            actor=actor,
+            task_id=edit.task_id,
+            expected_version=edit.task_version,
+            project_week_id=edit.target_id if edit.move_week else None,
+            project_week_supplied=edit.move_week,
+            title=None,
+            title_supplied=False,
+            description=None,
+            description_supplied=False,
+            assignee_membership_id=None if edit.move_week else edit.target_id,
+            assignee_supplied=not edit.move_week,
+            due_date=None,
+            due_date_supplied=False,
+            request_id=request_id,
+            idempotency_key=f"week-move:{rid}" if edit.move_week else f"reassign:{rid}",
+        )
+        versions.append(result.task.version)
+    return tuple(versions)

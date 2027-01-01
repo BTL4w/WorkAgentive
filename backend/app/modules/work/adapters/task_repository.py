@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -56,9 +57,22 @@ from app.modules.work.planning.assignment.adapters.repository import (
 )
 from app.modules.work.planning.assignment.application.assignment_service import AssignmentError
 from app.modules.work.planning.domain.project_weeks import ProjectWeekStatus
-from work_management_ai.agents.planning.decomposition import SplitPlan
+from work_management_ai.agents.planning.decomposition import SplitAllocation, SplitPlan
 
 _TTL = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class PartCreation:
+    """One verified family inside a reviewed multi-task transaction."""
+
+    project_id: UUID
+    task_id: UUID
+    task_version: int
+    source_id: UUID
+    owner_ids: tuple[UUID, ...]
+    fingerprint: str
+    option: SplitAllocation
 
 
 def _task_from_row(model: TaskModel, display_name: str | None, done: int = 0) -> Task:
@@ -479,7 +493,11 @@ class SqlAlchemyTaskRepository:
         )
 
     async def create_parts(
-        self, actor: AuthenticatedActor, plan: SplitPlan, card_id: UUID, request_id: str
+        self,
+        actor: AuthenticatedActor,
+        plan: SplitPlan | PartCreation,
+        card_id: UUID,
+        request_id: str,
     ) -> tuple[int, ...]:
         """Only called after serializable approval replay. Never commit a partial family."""
         if actor.role not in (MembershipRole.ADMIN, MembershipRole.MANAGER):

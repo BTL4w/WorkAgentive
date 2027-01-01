@@ -2,8 +2,9 @@
 
 from datetime import date
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field, PositiveInt
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt
 
 from app.modules.assistant.domain.week_moves import TeamTable
 from work_management_ai.agents.assignment.reassignment import (
@@ -32,7 +33,7 @@ class DeadlineView(BaseModel):
 
 
 class WorkloadOption(BaseModel):
-    method: Literal["transfers", "schedule", "split", "combined"]
+    method: Literal["transfers", "schedule", "split", "combined", "mixed"]
     overload_before: int = Field(ge=0)
     overload_after: int = Field(ge=0)
     changes: tuple[TeamChange, ...] = ()
@@ -152,3 +153,33 @@ def workload_preview(data: dict[str, object]) -> Preview | None:
                 options=team.options,
             )
     return None
+
+
+class SelectWorkloadOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    option: int = Field(strict=True, ge=1, le=10)
+
+
+class WorkloadReview(BaseModel):
+    id: UUID
+    project: str
+    week: PositiveInt
+    option: PositiveInt
+    plan: WorkloadOption | SplitOption
+    status: Literal["PENDING", "REJECTED", "REVISE", "APPLIED", "EXPIRED", "STALE"]
+    expires_at: AwareDatetime
+
+
+def selected_option(view: Preview | None, number: int) -> WorkloadOption | SplitOption | None:
+    if isinstance(view, SplitOption):
+        return view if number == 1 else None
+    if not isinstance(view, (TeamTable, WorkloadView)) or not 1 <= number <= len(view.options):
+        return None
+    if isinstance(view, WorkloadView):
+        return view.options[number - 1]
+    whole = view.options[number - 1]
+    moves = sum(c.source_week != c.target_week for c in whole.changes)
+    method: Literal["transfers", "schedule", "mixed"] = (
+        "transfers" if not moves else "schedule" if moves == len(whole.changes) else "mixed"
+    )
+    return WorkloadOption(method=method, **whole.model_dump())

@@ -16,7 +16,7 @@ from app.modules.assistant.domain.week_moves import (
     TeamTable,
     WeekMoveCard,
 )
-from app.modules.assistant.domain.workload_view import DeadlineView, WorkloadView
+from app.modules.assistant.domain.workload_view import DeadlineView, WorkloadReview, WorkloadView
 from work_management_ai.agents.planning.decomposition import SplitOption
 from work_management_ai.agents.risk.contracts import RiskCardContent
 from work_management_ai.runtime.contracts import (
@@ -319,6 +319,7 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    workload_review: WorkloadReview | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_view: WorkloadView | DeadlineView | None = Field(
         default=None, exclude_if=lambda v: v is None
     )

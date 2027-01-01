@@ -5,6 +5,8 @@ import json
 from dataclasses import asdict, dataclass, replace
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.modules.identity.domain.auth import AuthenticatedActor
 from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
@@ -191,110 +193,121 @@ class ReassignmentService:
             )
             if data is None:
                 return None
-            if req.mode == "IF_NEEDED":
-                whole = compare_team(
-                    data,
-                    ReassignmentScope(
-                        week=scope.week, priority=scope.priority, team_balance=TeamBalance()
-                    ),
+            return await self.simulate_split_in_session(db, data, scope, attempt)
+
+    async def simulate_split_in_session(
+        self,
+        db: AsyncSession,
+        data: TransferSnapshot,
+        scope: ReassignmentScope,
+        attempt: SplitAttempt | None,
+    ) -> PreparedSplit | SplitComparison | TeamComparison | CombinedPlan:
+        """The authorized caller owns the transaction and its exact two-week snapshot."""
+        req = scope.split
+        if req is None:
+            raise ValueError("MISSING_SPLIT_REQUEST")
+        if req.mode == "IF_NEEDED":
+            whole = compare_team(
+                data,
+                ReassignmentScope(
+                    week=scope.week, priority=scope.priority, team_balance=TeamBalance()
+                ),
+            )
+            if whole.options and whole.options[0].overload_after == 0:
+                return whole
+        # A split can only consume capacity in the source week. Preserve the
+        # full authorized snapshot separately for evaluating week moves.
+        current = data
+        if req.target_week:
+            w = data.workload
+            current = replace(
+                data,
+                workload=replace(
+                    w, weeks=tuple(slot for slot in w.weeks if slot.number == scope.week)
+                ),
+            )
+        if req.mode == "COMBINE":
+            assert req.target_week is not None
+            # A mandatory move can rule out the entire plan before asking for
+            # decomposition evidence or spending a Planning call.
+            dest = next((r for r in data.workload.weeks if r.number == req.target_week), None)
+            if not dest or not dest.start or dest.start <= data.today:
+                return CombinedBlock(
+                    week=scope.week,
+                    target_week=req.target_week,
+                    blocker="DESTINATION_WEEK_UNAVAILABLE",
                 )
-                if whole.options and whole.options[0].overload_after == 0:
-                    return whole
-            # A split can only consume capacity in the source week. Preserve the
-            # full authorized snapshot separately for evaluating week moves.
-            current = data
-            if req.target_week:
-                w = data.workload
-                current = replace(
-                    data,
-                    workload=replace(
-                        w, weeks=tuple(slot for slot in w.weeks if slot.number == scope.week)
-                    ),
+            if len(data.workload.tasks) < 3:
+                return CombinedBlock(
+                    week=scope.week,
+                    target_week=req.target_week,
+                    blocker="NEED_THREE_DISTINCT_TASKS",
                 )
-            if req.mode == "COMBINE":
-                assert req.target_week is not None
-                # A mandatory move can rule out the entire plan before asking for
-                # decomposition evidence or spending a Planning call.
-                dest = next((r for r in data.workload.weeks if r.number == req.target_week), None)
-                if not dest or not dest.start or dest.start <= data.today:
-                    return CombinedBlock(
-                        week=scope.week,
-                        target_week=req.target_week,
-                        blocker="DESTINATION_WEEK_UNAVAILABLE",
-                    )
-                if len(data.workload.tasks) < 3:
-                    return CombinedBlock(
-                        week=scope.week,
-                        target_week=req.target_week,
-                        blocker="NEED_THREE_DISTINCT_TASKS",
-                    )
-                dates = [t.due for t in data.workload.tasks if t.due]
-                if len(dates) == len(data.workload.tasks) and max(dates) < dest.start:
-                    return CombinedBlock(
-                        week=scope.week,
-                        target_week=req.target_week,
-                        latest_due=max(dates),
-                        task_count=len(dates),
-                        target_start=dest.start,
-                        blocker="ALL_TASKS_DUE_BEFORE_TARGET_WEEK",
-                    )
-                if scope.task_title:
-                    source = await source_for_split(
-                        db, self.actor.organization_id, current, scope.task_title, req
-                    )
-                else:
-                    selected = await select_sources(db, self.actor.organization_id, current, req)
-                    source = selected if isinstance(selected, str) else selected.sources[0]
-                if isinstance(source, str):
-                    return CombinedBlock(
-                        week=scope.week, target_week=req.target_week, blocker=source
-                    )
-                return combine(data, source, scope, attempt)
-            if req.max_tasks > 1:
-                selection = await select_sources(db, self.actor.organization_id, current, req)
-                if isinstance(selection, str):
-                    return SplitComparison(week=scope.week, blocker=selection)
-                if len(selection.sources) != 1:
-                    if not attempt:
-                        return PreparedSplit(
-                            candidates=selection.planning_facts(current),
-                            fingerprint=selection.fingerprint,
-                        )
-                    if attempt.fingerprint != selection.fingerprint:
-                        return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
-                    if not isinstance(attempt.choice, BatchChoice):
-                        return SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
-                    return simulate_batch(
-                        current, selection, req, attempt.choice, priority=scope.priority
-                    )
-                source = selection.sources[0]
-            else:
+            dates = [t.due for t in data.workload.tasks if t.due]
+            if len(dates) == len(data.workload.tasks) and max(dates) < dest.start:
+                return CombinedBlock(
+                    week=scope.week,
+                    target_week=req.target_week,
+                    latest_due=max(dates),
+                    task_count=len(dates),
+                    target_start=dest.start,
+                    blocker="ALL_TASKS_DUE_BEFORE_TARGET_WEEK",
+                )
+            if scope.task_title:
                 source = await source_for_split(
                     db, self.actor.organization_id, current, scope.task_title, req
                 )
-            if isinstance(source, str):
-                result = SplitComparison(week=scope.week, blocker=source)
-            elif not attempt:
-                return source.prepare()
-            elif attempt.fingerprint != source.fingerprint:
-                result = SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
-            elif not isinstance(attempt.choice, SplitChoice):
-                result = SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
-            elif not attempt.choice.breakdown:
-                result = SplitComparison(
-                    week=scope.week,
-                    blocker="NEEDS_CLARIFICATION",
-                    clarification=attempt.choice.clarification,
-                )
             else:
-                result = simulate_split(
-                    current, source, req, attempt.choice.breakdown, scope.request_review
+                selected = await select_sources(db, self.actor.organization_id, current, req)
+                source = selected if isinstance(selected, str) else selected.sources[0]
+            if isinstance(source, str):
+                return CombinedBlock(week=scope.week, target_week=req.target_week, blocker=source)
+            return combine(data, source, scope, attempt)
+        if req.max_tasks > 1:
+            selection = await select_sources(db, self.actor.organization_id, current, req)
+            if isinstance(selection, str):
+                return SplitComparison(week=scope.week, blocker=selection)
+            if len(selection.sources) != 1:
+                if not attempt:
+                    return PreparedSplit(
+                        candidates=selection.planning_facts(current),
+                        fingerprint=selection.fingerprint,
+                    )
+                if attempt.fingerprint != selection.fingerprint:
+                    return SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+                if not isinstance(attempt.choice, BatchChoice):
+                    return SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
+                return simulate_batch(
+                    current, selection, req, attempt.choice, priority=scope.priority
                 )
-            if req.mode == "COMPARE":
-                return compare_strategies(
-                    data, scope, result, not isinstance(source, str) and source.facts.started
-                )
-            return result
+            source = selection.sources[0]
+        else:
+            source = await source_for_split(
+                db, self.actor.organization_id, current, scope.task_title, req
+            )
+        if isinstance(source, str):
+            result = SplitComparison(week=scope.week, blocker=source)
+        elif not attempt:
+            return source.prepare()
+        elif attempt.fingerprint != source.fingerprint:
+            result = SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+        elif not isinstance(attempt.choice, SplitChoice):
+            result = SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
+        elif not attempt.choice.breakdown:
+            result = SplitComparison(
+                week=scope.week,
+                blocker="NEEDS_CLARIFICATION",
+                clarification=attempt.choice.clarification,
+            )
+        else:
+            result = simulate_split(
+                current, source, req, attempt.choice.breakdown, scope.request_review
+            )
+        if req.mode == "COMPARE":
+            return compare_strategies(
+                data, scope, result, not isinstance(source, str) and source.facts.started
+            )
+        return result
 
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope
