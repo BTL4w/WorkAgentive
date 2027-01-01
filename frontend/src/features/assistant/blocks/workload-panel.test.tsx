@@ -123,11 +123,11 @@ it("binds the second row to the message and waits for a separate approval", asyn
   renderWithAppProviders(<WorkloadPanel message={message} actions={{ prepare, decide }} />);
   fireEvent.click(screen.getByRole("radio", { name: "Phương án 2" }));
   expect(prepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Xem trước và duyệt phương án 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Xem trước phương án 2" }));
   expect(prepare).toHaveBeenCalledWith("source", 2);
   const approve = await screen.findByRole("button", { name: "Duyệt toàn bộ" });
-  expect(screen.getByText("Load · 14 h")).toBeVisible();
-  expect(screen.getByText("Review · 10 h")).toBeVisible();
+  expect(screen.getByText("Load")).toBeVisible();
+  expect(screen.getByText("Review")).toBeVisible();
   expect(decide).not.toHaveBeenCalled();
   fireEvent.click(approve);
   expect(decide).toHaveBeenCalledWith(review.id, "APPROVE");

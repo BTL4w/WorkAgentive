@@ -103,9 +103,10 @@ it("compares ten simulations and expands details without any decision controls",
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   expect(screen.getByRole("radio", { name: "Phương án 1" })).toBeChecked();
   fireEvent.click(screen.getByRole("radio", { name: "Phương án 10" }));
-  expect(screen.queryByText("Task 1 · 6 h")).not.toBeInTheDocument();
+  expect(screen.queryByText("Task 1")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("Đổi người · 1 việc · 6 h"));
-  expect(screen.getByText("Task 10 · 6 h")).toBeVisible();
+  expect(screen.getByText("Task 10")).toBeVisible();
+  expect(screen.getByText("Task 10").closest("li")).toHaveTextContent("6 h");
   expect(screen.getByText("Minh → Lan")).toBeVisible();
   expect(screen.getByText("Còn 2 h")).toBeVisible();
 });

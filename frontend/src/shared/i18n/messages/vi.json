@@ -535,7 +535,7 @@
     },
     "teamComparison": {
       "mixed": "Đổi người và dời tuần",
-      "prepare": "Xem trước và duyệt phương án {number}",
+      "prepare": "Xem trước phương án {number}",
       "review": "Duyệt phương án {number}",
       "applied": "Đã áp dụng toàn bộ phương án",
       "unavailableReview": "Không thể mở phương án này. Hãy tải lại cuộc trò chuyện hoặc mô phỏng lại.",

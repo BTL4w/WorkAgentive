@@ -67,12 +67,20 @@ function Review({ card, busy, decide }: {
   const status = expired && card.status === "PENDING" ? "EXPIRED" : card.status;
   const { plan, week } = card;
   const title = t("review", { number: card.option });
-  return <section className="week-move-card" aria-label={title} aria-busy={busy}>
-    <header><strong>{title}</strong><span role="status">{status === "APPLIED" ? t("applied") : w(status)}</span></header>
-    <p>{card.project} · {w("week", { week })}</p>
-    <div className={styles.panel}>
+  return <section className={styles.panel} aria-label={title} aria-busy={busy}>
+    <header className={styles.heading}>
+      <AssistantIcon name="tasks" />
+      <div><strong>{title}</strong><p>{card.project} · {w("week", { week })}</p></div>
+      <span role="status" data-status={status}>{status === "APPLIED" ? t("applied") : w(status)}</span>
+    </header>
+    <div className={styles.body}>
       {"method" in plan ? <>
-        <strong>{t("overload")} · {plan.overload_before} → {plan.overload_after} h</strong>
+        <div className={styles.summary}>
+          <strong>{t("loads")}</strong>
+          <span data-tone={plan.overload_after ? "warn" : "good"}>
+            {t("overload")} · {plan.overload_before} → {plan.overload_after} h
+          </span>
+        </div>
         <LoadBars loads={plan.loads} />
         <Changes changes={plan.changes} open />
         {plan.splits.map(split => <div key={split.task} className={styles.split}>
@@ -81,14 +89,12 @@ function Review({ card, busy, decide }: {
         </div>)}
       </> : <SplitDetails plan={plan} />}
     </div>
-    {status === "PENDING" && decide && <>
+    {status === "PENDING" && decide && <footer className={styles.actions}>
       <p>{b("expires", { time: new Date(card.expires_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }) })}</p>
-      <footer>
-        <button type="button" disabled={busy} onClick={() => decide("APPROVE")}>{b("approve")}</button>
-        <button type="button" disabled={busy} onClick={() => decide("REJECT")}>{w("reject")}</button>
-        <button type="button" disabled={busy} onClick={() => decide("REVISE")}>{w("revise")}</button>
-      </footer>
-    </>}
+      <button className={styles.reject} type="button" disabled={busy} onClick={() => decide("REJECT")}>{w("reject")}</button>
+      <button type="button" disabled={busy} onClick={() => decide("REVISE")}>{w("revise")}</button>
+      <button className={styles.primary} type="button" disabled={busy} onClick={() => decide("APPROVE")}>{b("approve")}</button>
+    </footer>}
   </section>;
 }
 
@@ -187,9 +193,11 @@ function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: P
         </div>
       </details>)}
     </div>
-    {prepare && closed !== index + 1 && <button className={styles.prepare} type="button"
-      disabled={busy} onClick={() => prepare(index + 1)}>{t("prepare", { number: index + 1 })}</button>}
-    {limited && <p className={styles.note}>{t("limited")}</p>}
+    {(limited || (prepare && closed !== index + 1)) && <footer className={styles.actions}>
+      {limited && <p>{t("limited")}</p>}
+      {prepare && closed !== index + 1 && <button className={styles.primary} type="button"
+        disabled={busy} onClick={() => prepare(index + 1)}>{t("prepare", { number: index + 1 })}</button>}
+    </footer>}
   </section>;
 }
 
@@ -216,20 +224,31 @@ function LoadBars({ loads }: Pick<Plan, "loads">) {
 function Changes({ changes, open }: Pick<Plan, "changes"> & { open?: boolean }) {
   const t = useTranslations("assistant.teamComparison");
   const w = useTranslations("assistant.weekMove");
+  const format = new Intl.DateTimeFormat(useLocale(), { dateStyle: "medium", timeZone: "UTC" });
   return <>{(["transfers", "schedule"] as const).map(method => {
     const sameWeek = method === "transfers";
     const tasks = changes.filter(c => (c.source_week === c.target_week) === sameWeek);
     if (!tasks.length) return null;
+    const route = (c: typeof tasks[number]) => sameWeek ? `${c.source} → ${c.target}` :
+      `${c.source} · ${w("week", { week: c.source_week })} → ${w("week", { week: c.target_week })}`;
+    const facts = (c: typeof tasks[number]) => [
+      c.due ? w("due", { date: format.format(new Date(c.due)) }) : w("unknown"),
+      ...c.skills, c.open_links ? `${t("links")} · ${c.open_links}` : null,
+    ].filter(Boolean).join(" · ");
+    const first = tasks[0];
+    const sharedRoute = tasks.every(c => c.source === first.source && c.target === first.target &&
+      c.source_week === first.source_week && c.target_week === first.target_week);
+    const sharedFacts = tasks.every(c => c.due === first.due && c.open_links === first.open_links &&
+      c.skills.length === first.skills.length && c.skills.every((skill, i) => skill === first.skills[i]));
     return <details key={method} open={open}>
       <summary>{t(method)} · {t("tasks", { count: tasks.length })} · {tasks.reduce((sum, c) => sum + c.hours, 0)} h</summary>
+      {sharedRoute && <div className={styles.route}><AssistantIcon name={sameWeek ? "assign" : "evaluation"} />{route(first)}</div>}
+      {sharedFacts && <p className={styles.facts}>{facts(first)}</p>}
       <ol className={styles.changes}>{tasks.map(c => <li key={c.task}>
-        <strong>{c.task} · {c.hours} h</strong>
-        <div>{sameWeek ? `${c.source} → ${c.target}` :
-          `${c.source} · ${w("week", { week: c.source_week })} → ${w("week", { week: c.target_week })}`}</div>
-        <div>{c.due ? w("due", { date: c.due }) : w("unknown")}</div>
-        {c.skills.length > 0 && <div>{c.skills.join(", ")}</div>}
-        {c.in_progress && <span data-tone="warn">{t("started")} · </span>}
-        <span>{t("links")} · {c.open_links}</span>
+        <strong>{c.task}</strong><b>{c.hours} h</b>
+        {!sharedRoute && <div>{route(c)}</div>}
+        {!sharedFacts && <div>{facts(c)}</div>}
+        {c.in_progress && <span data-tone="warn">{t("started")}</span>}
       </li>)}</ol>
     </details>;
   })}</>;

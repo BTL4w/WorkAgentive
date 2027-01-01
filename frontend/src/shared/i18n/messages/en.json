@@ -535,7 +535,7 @@
     },
     "teamComparison": {
       "mixed": "Reassign and reschedule",
-      "prepare": "Preview and review option {number}",
+      "prepare": "Preview option {number}",
       "review": "Review option {number}",
       "applied": "All changes applied",
       "unavailableReview": "Could not open this option. Reload the conversation or simulate again.",

@@ -293,7 +293,7 @@ sau mô phỏng. Không cộng số việc giữa các phương án.
 ## T57.8 · Chọn và duyệt một phương án trong chat
 
 Chạy migration `0069_workload_reviews` trước khi mở giao diện. Chọn một
-dòng để xem chi tiết, sau đó bấm **Xem trước và duyệt phương án** để mở thẻ.
+dòng để xem chi tiết, sau đó bấm **Xem trước phương án** để mở thẻ.
 Hoặc ngay sau bảng mô phỏng, nhắn “Chọn phương án 2 trong bảng cân bằng tải
 tuần 4 của Hải Đăng Logistics, chuẩn bị để tôi duyệt”. Với lời nhắn, cả
 Orchestrator và Assignment phải nhận diện yêu cầu duyệt. Backend đối chiếu
