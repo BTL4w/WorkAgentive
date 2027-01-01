@@ -10,6 +10,7 @@ from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRan
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot
 from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
+    CombinedBlock,
     CombinedPlan,
     ReassignmentScope,
     TeamBalance,
@@ -21,19 +22,22 @@ from work_management_ai.agents.planning.decomposition import (
     SplitAllocation,
     SplitAttempt,
     SplitChoice,
-    SplitComparison,
 )
 
 
 def combine(
     data: TransferSnapshot, source: Source, scope: ReassignmentScope, attempt: SplitAttempt | None
-) -> PreparedSplit | CombinedPlan | SplitComparison:
+) -> PreparedSplit | CombinedPlan | CombinedBlock:
     request = scope.split
     if not request or request.mode != "COMBINE" or not request.target_week or scope.request_review:
         raise ValueError("EXPECTED_COMBINED_SIMULATION")
 
-    def blocked(reason: str) -> SplitComparison:
-        return SplitComparison(week=scope.week, blocker=reason)
+    target_week = request.target_week
+
+    def blocked(reason: str, question: str | None = None) -> CombinedBlock:
+        return CombinedBlock(
+            week=scope.week, target_week=target_week, blocker=reason, clarification=question
+        )
 
     # Bind Planning's draft to both weeks, including other projects' occupied hours.
     fingerprint = hashlib.sha256(
@@ -106,11 +110,7 @@ def combine(
         return blocked("INVALID_SPLIT_SCOPE")
     draft = attempt.choice.breakdown
     if not draft:
-        return SplitComparison(
-            week=scope.week,
-            blocker="NEEDS_CLARIFICATION",
-            clarification=attempt.choice.clarification,
-        )
+        return blocked("NEEDS_CLARIFICATION", attempt.choice.clarification)
     reason = validate_parts(facts, request, draft)
     if reason:
         return blocked(reason)

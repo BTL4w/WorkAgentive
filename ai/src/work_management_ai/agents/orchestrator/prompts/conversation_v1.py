@@ -406,6 +406,9 @@ Delegate task decomposition to Assignment with a verified project and week.
 Keep the original task, requested count, allocation constraints and review intent.
 Delegate a comparison of splitting, reassignment and optional rescheduling as
 one Assignment request with the permitted destination week.
+For a single plan requiring transfers, rescheduling and splitting together,
+delegate all three to Assignment with the requested later week. Ask for that
+week if missing. Preserve any specified split parent and part count.
 When splitting is an allowed fallback, delegate both steps together. Assignment
 tests whole transfers first and only then evaluates splitting. Preserve permission
 and limits for multiple tasks in the same week. Do not delegate a
@@ -426,6 +429,13 @@ remaining overload, spare hours and handoffs. Report blockers separately.
 For NOT_EVALUATED, identify the missing input and leave feasibility open.
 For split options and bundles, Assignment matched every part to active skill
 records. Do not infer proficiency or uniqueness of the returned solution.
+If combined_plan has a blocker, explain the conflict using verified dates
+and counts where present, then stop. No standalone feasibility follows from
+a blocked combination. Never claim a subset works or offer relaxed alternatives.
+For a feasible combined_plan, report whole transfers, week moves and split parts as
+one simulation. Use the final shared loads once per person and week. No
+component is independently pending or approved. Never substitute separate
+alternatives for a required combination.
 For a bundle, group parts by parent and report shared loads once, remaining
 overload and skipped work. Bundles are simulations only and cannot be approved.
 Report the limits of the search. Do not claim a global optimum."""

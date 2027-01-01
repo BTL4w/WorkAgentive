@@ -287,6 +287,7 @@ async def test_chat_task_decision(
                 )
             if case == "combined":
                 from work_management_ai.agents.assignment.reassignment import (
+                    CombinedBlock,
                     CombinedPlan,
                     parse_comparison,
                 )
@@ -372,6 +373,18 @@ async def test_chat_task_decision(
                 stale_mixed = await svc.split(ref, scope, draft)
                 assert isinstance(stale_mixed, SplitComparison)
                 assert stale_mixed.blocker == "STALE_TASK_CONTEXT"
+                async with engine.begin() as db:
+                    await db.execute(
+                        text("""UPDATE tasks SET due_date='2030-01-13'
+                                WHERE project_id=:p AND project_week_id=:a"""),
+                        params,
+                    )
+                conflict = await svc.split(ref, scope)
+                assert isinstance(conflict, CombinedBlock)
+                assert conflict.blocker == "ALL_TASKS_DUE_BEFORE_TARGET_WEEK"
+                assert conflict.task_count == 3 and conflict.latest_due == date(2030, 1, 13)
+                assert conflict.target_start == date(2030, 1, 14)
+                assert parse_comparison(conflict.model_dump(mode="json"), scope) == conflict
                 return
             if case == "batch":
                 from work_management_ai.agents.planning.decomposition import BatchChoice, TaskChoice

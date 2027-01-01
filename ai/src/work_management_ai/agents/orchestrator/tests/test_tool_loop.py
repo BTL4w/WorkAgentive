@@ -4536,6 +4536,14 @@ def test_team_deadline_evidence_survives_final_step_without_tools(blocked: bool)
 def test_workload_synthesis_requires_a_result() -> None:
     from work_management_ai.agents.orchestrator.runner import workload_ready
 
+    combined: dict[str, JsonValue] = {"combined_plan": True}
+    assert not workload_ready({"applied": False, "transfer": combined})
+    results: tuple[dict[str, JsonValue], ...] = (
+        {"blocker": "ALL_TASKS_DUE_BEFORE_TARGET_WEEK"},
+        {"changes": [{"hours": 4}], "split": {"task": "Load"}},
+    )
+    for evidence in results:
+        assert workload_ready({"applied": False, "transfer": {**combined, **evidence}})
     assert workload_ready(
         {"applied": False, "transfer": {"decomposition": True, "option": {"week": 5}}}
     )

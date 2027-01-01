@@ -51,10 +51,12 @@ capabilities:
       - Checking which members have capacity in a Project's workload projection.
       - Understanding why a member is projected to be overloaded.
       - Comparing cumulative loads for transfers and later-week moves across 1–40 tasks.
+      - Simulating a whole transfer, a move to a specified later week and one split together.
       - Preparing one requested plan for human review without changing tasks.
     when_not_to_use:
       - Listing the requester's own Tasks.
       - Applying an unapproved transfer.
+      - Preparing approval for a combined plan that includes a split.
     examples:
       - "Who is projected to be overloaded on the Mobile Checkout project?"
       - "Trong dự án CRM, ai còn công suất để nhận thêm việc?"

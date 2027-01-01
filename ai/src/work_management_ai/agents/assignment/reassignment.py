@@ -243,6 +243,35 @@ class TeamOption(_Frozen):
     overload_after: int = Field(ge=0)
 
 
+class CombinedBlock(SplitComparison):
+    """No individual method is recommended when a required combination fails."""
+
+    target_week: PositiveInt
+    target_start: date | None = None
+    latest_due: date | None = None
+    task_count: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def blocked_only(self) -> "CombinedBlock":
+        if not self.blocker or self.target_week <= self.week:
+            raise ValueError("INVALID_COMBINED_BLOCK")
+        if self.blocker == "ALL_TASKS_DUE_BEFORE_TARGET_WEEK" and not (
+            self.latest_due
+            and self.target_start
+            and self.latest_due < self.target_start
+            and self.task_count
+        ):
+            raise ValueError("INVALID_DEADLINE_EVIDENCE")
+        return self
+
+    def observation(self) -> dict[str, JsonValue]:
+        return {
+            "combined_plan": True,
+            "individual_methods_evaluated_separately": False,
+            **self.model_dump(mode="json", exclude_none=True),
+        }
+
+
 class CombinedPlan(TeamOption):
     """One read-only simulation. Every row reflects all three kinds of changes."""
 
@@ -585,8 +614,8 @@ def parse_comparison(
                 ):
                     raise ValueError("COMPARISON_SCOPE_MISMATCH")
                 return plan
-            blocked = SplitComparison.model_validate(value)
-            if blocked.week != scope.week or not blocked.blocker:
+            blocked = CombinedBlock.model_validate(value)
+            if blocked.week != scope.week or blocked.target_week != scope.split.target_week:
                 raise ValueError("COMPARISON_SCOPE_MISMATCH")
             return blocked
         if scope.split.mode == "COMPARE":

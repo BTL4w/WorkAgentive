@@ -210,3 +210,55 @@ riêng, mỗi lần gửi cùng yêu cầu sau.
 - Chỉ suy ra tải của những người có trong phương án. Không gán 0 giờ cho
   thành viên vắng mặt trong bảng.
 - Nêu giới hạn tìm kiếm và kiểm tra không tạo thẻ phê duyệt.
+
+## T57.4 · Kết hợp ba cách trong một mô phỏng
+
+Dùng `COMBINE_METHODS` khi người dùng yêu cầu **cả ba** thao tác trong
+cùng một phương án. Cần tuần nguồn và một tuần đích muộn hơn. Có thể
+chỉ định việc cần chia và số phần. Nếu chỉ muốn đặt các phương thức
+cạnh nhau để so sánh, dùng `COMPARE_METHODS`. Không tạo thẻ duyệt hay
+ghi thay đổi cho phương án kết hợp.
+
+Assignment đọc cả hai tuần trong phạm vi dự án được cấp quyền. Khi mọi
+hạn giao đều trước ngày bắt đầu tuần đích, kết quả trả số việc và mốc
+ngày để giải thích ngay. Kết quả này không cho biết tính khả thi của
+từng phương thức riêng lẻ.
+
+Khi chưa chỉ định việc cần chia, hệ thống kiểm tra tối đa 8 ứng viên
+và chọn một việc đủ điều kiện từ người quá tải. Hệ thống tạm trừ ước
+lượng của việc này, tìm tối đa 10 phương án có cả đổi người và dời tuần
+trên 2–5 việc khác, rồi gửi sức chứa còn lại của phương án đầu cho
+Planning. Một bản chia 2–6 phần được thử trên các phương án đã chọn,
+giữ tối đa 32 cách phân bổ ở mỗi bước. Chỉ phân bổ giờ còn lại đã xác minh
+trong tuần nguồn. Xếp hạng theo T57.6 trên cùng tải ban đầu của hai tuần.
+Phương án phải giảm giờ quá tải tuần nguồn. Có thể còn quá tải, cần nêu
+số giờ đó. Giới hạn tìm kiếm có thể bỏ sót một việc khác phù hợp để chia.
+
+### Ca có lời giải
+
+Trong thư mục backend chạy `uv run pytest -q tests/test_combined_balance.py`.
+Với PostgreSQL kiểm thử đã cấu hình, chạy
+`RUN_POSTGRES_INTEGRATION=1 uv run pytest -q tests/test_week_move_approval_integration.py -k split_combined`.
+Người phụ trách có 13 giờ việc và công suất 4 giờ. Chuyển Audit 4 giờ
+cho Lan, dời Later 3 giờ sang tuần 2, chia Review thành 4 giờ giữ lại và
+2 giờ giao Lan. Tuần 1 còn 4/4 và 6/6 giờ, tuần 2 tăng từ 0 lên 3 giờ.
+Kiểm tra phát lại, thay đổi tải tuần đích, quyền khác tổ chức, hạn giao
+và ba việc gốc vẫn ở tuần 1 với người cũ.
+
+### Ca bị chặn trên giao diện
+
+Trên demo Hải Đăng Logistics tháng 1/2027, mở ba hội thoại mới với cùng yêu cầu.
+
+> Mô phỏng một phương án duy nhất cân bằng tải tuần 4 cho đội Hải Đăng Logistics. Bắt buộc kết hợp cả ba cách trong cùng phương án: đổi người nguyên việc, dời việc khác sang tuần 5 và chia một việc để phân bổ lại. Giữ nguyên deadline. Nếu không làm được thì nêu rõ vì sao. Không tạo thẻ.
+
+Đối chiếu biên nhận Assignment với `COMBINE`, tuần 4 và tuần 5. Cả 8 việc
+đều đến hạn chậm nhất ngày 24/01, trước ngày 25/01 bắt đầu tuần 5.
+Không được báo một phương án chỉ có hai thao tác là đáp ứng yêu cầu.
+
+Khi chỉ có mã lỗi, 1/3 lượt vượt giới hạn lịch sử sau khi gọi thêm
+Work Intelligence. Sau khi bổ sung số việc, hạn cuối, ngày bắt đầu tuần
+đích và kết thúc tra cứu khi có kết quả kết hợp, cả ba lượt trả đúng
+xung đột ngày và không tạo thẻ. Thời gian giao diện ghi nhận lần lượt
+15,08 giây, 13,55 giây và 14,54 giây. Cả ba câu trả lời vẫn gợi ý xem xét riêng
+hoặc thay đổi điều kiện ở lượt sau. Ca có lời giải được kiểm tra bằng
+PostgreSQL với bản chia cố định, chưa kiểm tra qua model trên giao diện.

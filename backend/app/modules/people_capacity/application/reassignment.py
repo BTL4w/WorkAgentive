@@ -16,6 +16,7 @@ from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRan
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
+    CombinedBlock,
     CombinedPlan,
     ReassignmentPlan,
     ReassignmentScope,
@@ -190,18 +191,6 @@ class ReassignmentService:
             )
             if data is None:
                 return None
-            if req.mode == "COMBINE":
-                # A mandatory move can rule out the entire plan before asking for
-                # decomposition evidence or spending a Planning call.
-                dest = next((r for r in data.workload.weeks if r.number == req.target_week), None)
-                if not dest or not dest.start or dest.start <= data.today:
-                    return SplitComparison(week=scope.week, blocker="DESTINATION_WEEK_UNAVAILABLE")
-                if len(data.workload.tasks) < 3:
-                    return SplitComparison(week=scope.week, blocker="NEED_THREE_DISTINCT_TASKS")
-                if all(t.due and t.due < dest.start for t in data.workload.tasks):
-                    return SplitComparison(
-                        week=scope.week, blocker="ALL_TASKS_DUE_BEFORE_TARGET_WEEK"
-                    )
             if req.mode == "IF_NEEDED":
                 whole = compare_team(
                     data,
@@ -222,7 +211,46 @@ class ReassignmentService:
                         w, weeks=tuple(slot for slot in w.weeks if slot.number == scope.week)
                     ),
                 )
-            if req.max_tasks > 1 or (req.mode == "COMBINE" and not scope.task_title):
+            if req.mode == "COMBINE":
+                assert req.target_week is not None
+                # A mandatory move can rule out the entire plan before asking for
+                # decomposition evidence or spending a Planning call.
+                dest = next((r for r in data.workload.weeks if r.number == req.target_week), None)
+                if not dest or not dest.start or dest.start <= data.today:
+                    return CombinedBlock(
+                        week=scope.week,
+                        target_week=req.target_week,
+                        blocker="DESTINATION_WEEK_UNAVAILABLE",
+                    )
+                if len(data.workload.tasks) < 3:
+                    return CombinedBlock(
+                        week=scope.week,
+                        target_week=req.target_week,
+                        blocker="NEED_THREE_DISTINCT_TASKS",
+                    )
+                dates = [t.due for t in data.workload.tasks if t.due]
+                if len(dates) == len(data.workload.tasks) and max(dates) < dest.start:
+                    return CombinedBlock(
+                        week=scope.week,
+                        target_week=req.target_week,
+                        latest_due=max(dates),
+                        task_count=len(dates),
+                        target_start=dest.start,
+                        blocker="ALL_TASKS_DUE_BEFORE_TARGET_WEEK",
+                    )
+                if scope.task_title:
+                    source = await source_for_split(
+                        db, self.actor.organization_id, current, scope.task_title, req
+                    )
+                else:
+                    selected = await select_sources(db, self.actor.organization_id, current, req)
+                    source = selected if isinstance(selected, str) else selected.sources[0]
+                if isinstance(source, str):
+                    return CombinedBlock(
+                        week=scope.week, target_week=req.target_week, blocker=source
+                    )
+                return combine(data, source, scope, attempt)
+            if req.max_tasks > 1:
                 selection = await select_sources(db, self.actor.organization_id, current, req)
                 if isinstance(selection, str):
                     return SplitComparison(week=scope.week, blocker=selection)
@@ -246,8 +274,6 @@ class ReassignmentService:
                 )
             if isinstance(source, str):
                 result = SplitComparison(week=scope.week, blocker=source)
-            elif req.mode == "COMBINE":
-                return combine(data, source, scope, attempt)
             elif not attempt:
                 return source.prepare()
             elif attempt.fingerprint != source.fingerprint:

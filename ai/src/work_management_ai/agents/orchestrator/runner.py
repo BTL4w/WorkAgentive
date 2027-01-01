@@ -348,6 +348,11 @@ def workload_ready(output: dict[str, JsonValue]) -> bool:
         return False
     if output.get("reassignment_pending") is True:
         return True
+    if view.get("combined_plan") is True:
+        # All three methods are mandatory. A blocker is conclusive for this scope.
+        return bool(view.get("blocker")) or (
+            bool(view.get("changes")) and isinstance(view.get("split"), dict)
+        )
     if view.get("decomposition") is True:
         ranked = view.get("ranked_strategies")
         return (
