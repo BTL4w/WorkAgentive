@@ -23,3 +23,39 @@ def test_ordered_parts() -> None:
             Breakdown(parts=invalid)
     with pytest.raises(ValidationError):
         SplitChoice(breakdown=result, clarification="why?")
+
+
+@pytest.mark.asyncio
+async def test_planning_can_decline_ambiguous_breakdown() -> None:
+    from datetime import date
+
+    from work_management_ai.agents.planning.breakdown import propose_parts
+    from work_management_ai.agents.planning.decomposition import SplitFacts, SplitRequest
+    from work_management_ai.model_gateway.mock import MockModelGateway
+    from work_management_ai.runtime.contracts import AgentBudget
+
+    gateway = MockModelGateway(
+        fixtures={
+            "planning_agent.en.decompose": {"breakdown": None, "clarification": "What remains?"}
+        }
+    )
+    facts = SplitFacts(
+        task="Import",
+        description="Finish it",
+        criteria=(),
+        skills=("sql",),
+        due=date(2030, 1, 12),
+        total=8,
+        remaining=4,
+        started=True,
+        free_hours=(4,),
+    )
+    result = await propose_parts(
+        gateway,
+        AgentBudget(max_iterations=4, max_tool_calls=2, timeout_seconds=30),
+        "en",
+        "Split",
+        SplitRequest(mode="EXPLICIT"),
+        facts,
+    )
+    assert result.breakdown is None and result.clarification
