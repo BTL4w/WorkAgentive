@@ -53,6 +53,7 @@ from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
 )
+from work_management_ai.agents.orchestrator.workload_notes import assignment_notes, planning_notes
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.model_gateway.answer_preview import (
     AnswerPreviewSink,
@@ -301,6 +302,7 @@ class _SegmentRun:
     proposal_pending: bool = False
     week_move_without_review: bool = False
     assignment_ready: bool = False
+    workload_notes: list[str] = field(default_factory=_empty_str_list)
     team_deadline_blocked: bool = False
     applied_write: bool = False
     verified_blocks: list[ResponseBlock] = field(default_factory=_empty_block_list)
@@ -415,6 +417,8 @@ async def _collect_delegation_evidence(
         and ("simulation" in result.typed_output or "exploration" in result.typed_output)
     ):
         run.week_move_without_review = not result.typed_output.get("week_move_review")
+        if result.evidence and result.interaction_outcome is InteractionOutcome.RESULT_READY:
+            run.workload_notes.extend(planning_notes(result.typed_output, run.value.locale))
     if result.agent_id is AgentId.ASSIGNMENT and result.status is AgentRunStatus.COMPLETED:
         if (
             result.resolved_action == "assignment.analyze_workload"
@@ -424,6 +428,7 @@ async def _collect_delegation_evidence(
             and workload_ready(result.typed_output)
         ):
             run.assignment_ready = True
+            run.workload_notes.extend(assignment_notes(result.typed_output, run.value.locale))
         run.team_deadline_blocked = workload_deadline_blocked(result.typed_output)
     review = result.typed_output.get("planning_review")
     if result.agent_id is AgentId.RISK and result.resolved_action == "risk.explain" and review:
@@ -1700,6 +1705,7 @@ class _GraphHandlers:
             self._orch.preview_factory is not None
             and not self._run.investigation_refs
             and not self._run.prior_evidence
+            and not self._run.workload_notes
         ):
             self._run.preview = self._orch.preview_factory()
         preview = self._run.preview
@@ -2325,6 +2331,18 @@ class _GraphHandlers:
             )
         )
         try:
+            if self._run.workload_notes and candidate.outcome == "ANSWER":
+                first, *rest = candidate.blocks
+                if first.kind == "text" and first.text:
+                    prefix = "\n\n".join(dict.fromkeys(self._run.workload_notes)) + "\n\n"
+                    text = prefix + first.text
+                    validate_publication_limits([{"kind": "text", "text": text}])
+                    candidate = candidate.model_copy(
+                        update={
+                            "summary": (prefix + candidate.summary)[:4000],
+                            "blocks": (first.model_copy(update={"text": text}), *rest),
+                        }
+                    )
             published = verify_final_candidate(
                 candidate,
                 scope=self._run.scope,

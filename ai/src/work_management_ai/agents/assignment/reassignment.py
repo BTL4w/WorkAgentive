@@ -220,6 +220,9 @@ class TeamChange(_Frozen):
     in_progress: bool
     open_links: int = Field(ge=0)
 
+    # Older receipts have no destination calendar. Never infer it from a week number.
+    target_end: date | None = Field(default=None, exclude_if=lambda v: v is None)
+
     @model_validator(mode="after")
     def one_effect(self) -> "TeamChange":
         move = self.source_week != self.target_week

@@ -4594,3 +4594,102 @@ def test_workload_synthesis_requires_a_result() -> None:
             }
         ) is (hours == 0)
     assert not workload_ready({"transfer": {"team_balance": True, "options": []}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["split", "combined", "exploration", "simulation", "clear"])
+async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
+    agent = AgentId.PLANNING if case in {"exploration", "simulation"} else AgentId.ASSIGNMENT
+    check: dict[str, JsonValue] = {"deadline": "WITHIN_WEEK", "due": "2027-01-27"}
+    data: dict[str, JsonValue]
+    if case == "split":
+        data = {
+            "applied": False,
+            "transfer": {
+                "week": 5,
+                "decomposition": True,
+                "newly_full_slots": 1,
+                "option": {
+                    "loads": [
+                        {"member": "Quân", "before": 48, "after": 40, "capacity": 40},
+                        {"member": "Trang", "before": 28, "after": 36, "capacity": 36},
+                        {"member": "Lan", "before": 40, "after": 39, "capacity": 40},
+                    ]
+                },
+            },
+        }
+    elif case in {"combined", "clear"}:
+        data = {
+            "applied": False,
+            "transfer": {
+                "combined_plan": True,
+                "split": {},
+                "changes": [
+                    {
+                        "due": "2027-01-27" if case == "combined" else "2027-01-31",
+                        "target_end": "2027-01-31",
+                    }
+                ],
+            },
+        }
+    elif case == "exploration":
+        data = {"exploration": {"trials": [{"checks": [check]}, {"checks": [check]}]}}
+    else:
+        data = {"simulation": {"checks": [check]}}
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        ref = ContextReference(
+            reference_id=uuid4(),
+            organization_id=ctx.scope.organization_id,
+            resource_type="project",
+            resource_id=uuid4(),
+            version=1,
+            observed_at=_NOW,
+        )
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=agent,
+                agent_version="1.0.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="planning.explain"
+                if agent is AgentId.PLANNING
+                else "assignment.analyze_workload",
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                summary="Simulation",
+                typed_output=data,
+                evidence=(ref,),
+                stop_reason="COMPLETED",
+            ),
+            evidence=(ref,),
+        )
+
+    call = {
+        "tool_call": {
+            "call_id": "compare",
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": agent.value,
+                "objective": "Compare weeks",
+                "expected_result": "Impact",
+            },
+        }
+    }
+    orch, value, scope, lease, *_ = _make_harness(
+        responses=(call, _answer_fixture("Chưa ghi thay đổi.")),
+        locale="vi",
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    block = result.output.blocks[0]
+    assert isinstance(block, TextResponseBlock) and block.text.endswith("Chưa ghi thay đổi.")
+    if case == "split":
+        assert "Quân (tuần 5, 40/40 h)" in block.text
+        assert "Trang (tuần 5, 36/36 h)" in block.text
+        assert "Lan" not in block.text
+    elif case == "clear":
+        assert block.text == "Chưa ghi thay đổi."
+    else:
+        assert block.text.count("kiểm tra lịch từng ngày") == 1
+        assert "27/01/2027" in block.text

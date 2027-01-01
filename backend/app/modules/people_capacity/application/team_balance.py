@@ -146,6 +146,7 @@ def compare_team(
                         source_week=scope.week,
                         target_week=dest.number,
                         hours=plan.hours,
+                        target_end=plan.end,
                         due=t.due,
                         skills=(),
                         in_progress=req.in_progress,

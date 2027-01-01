@@ -147,3 +147,19 @@ def test_move_blocker_never_returns_a_partial_plan() -> None:
         isinstance(blocked, SplitComparison)
         and blocked.blocker == "ALL_WHOLE_TASKS_DUE_BEFORE_TARGET_WEEK"
     )
+
+
+def test_combined_move_exposes_verified_target_end() -> None:
+    from datetime import date
+
+    data, source, scope = scenario()
+    t, move, parent = data.workload.tasks
+    move = replace(move, due=date(2030, 1, 16))
+    data = replace(data, workload=replace(data.workload, tasks=(t, move, parent)))
+    prepared = combine(data, source, scope, None)
+    assert isinstance(prepared, PreparedSplit)
+    result = combine(data, source, scope, proposal(prepared, (6, 2)))
+    assert isinstance(result, CombinedPlan)
+    (change,) = (c for c in result.changes if c.source_week != c.target_week)
+    assert change.due == move.due and change.target_end == date(2030, 1, 20)
+    assert parse_comparison(result.model_dump(mode="json"), scope) == result
