@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from app.modules.people_capacity.application.week_move_policy import review_plan
-from app.modules.people_capacity.domain.reassignment import TransferSnapshot, simulate
+from app.modules.people_capacity.domain.reassignment import TransferSnapshot, transfer_pairs
 from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
@@ -68,9 +68,9 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
     choices: dict[UUID, list[_Action]] = defaultdict(list)
     reasons: set[str] = set()
     if limits.allow_transfers:
-        candidates, blockers = simulate(data, scope)
+        candidates, blockers = transfer_pairs(data, scope)
         for c in candidates:
-            t, o = c.task, c.option
+            t, o = c.task, c.change
             if limits.keep_started and o.in_progress:
                 continue
             choices[t.id].append(
@@ -82,18 +82,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                         target_id=c.recipient,
                         move_week=False,
                     ),
-                    TeamChange(
-                        task=o.task_title,
-                        source=o.source,
-                        target=o.target,
-                        source_week=scope.week,
-                        target_week=scope.week,
-                        hours=o.hours,
-                        due=o.due,
-                        skills=o.skills,
-                        in_progress=o.in_progress,
-                        open_links=o.open_links,
-                    ),
+                    o,
                     (t.member, t.week),
                     (c.recipient, t.week),
                 )
@@ -140,6 +129,20 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             )
 
     moves = sum(len(group) for group in choices.values()) - transfers
+    standalone_transfers = sum(
+        not a.edit.move_week and initial[a.target] + a.public.hours <= capacity[a.target]
+        for group in choices.values()
+        for a in group
+    )
+    if limits.require_both and not moves:
+        # No mixed plan exists. This says nothing about transfer-only improvement.
+        return TeamComparison(
+            week=scope.week,
+            options=(),
+            blockers=tuple(sorted(reasons | {"NO_ELIGIBLE_WEEK_MOVE", "MIXED_PLAN_REQUIRED"})),
+            search_limited=False,
+            eligible_transfer_pairs=standalone_transfers,
+        )
     if limits.target_week and not moves:
         reasons.add("NO_ELIGIBLE_WEEK_MOVE")
 
@@ -164,7 +167,14 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         max(1, (_MAX_EXPANSIONS - sum(map(len, choices.values()))) // max(1, branches)),
     )
     limited = False
+    # Count each task once even if it has many destinations. Interim overload
+    # is useful only if unprocessed tasks could still free enough capacity.
+    remaining: Counter[Slot] = Counter()
+    for group in choices.values():
+        remaining[group[0].source] += group[0].public.hours
     for task_id in ordered:
+        first_action = choices[task_id][0]
+        remaining[first_action.source] -= first_action.public.hours
         # Descending depth ensures each task can appear only once per option.
         for depth in range(limits.max_changes, 0, -1):
             pool = levels[depth]
@@ -174,9 +184,11 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                     before = state.loads.get(src, initial[src])
                     current = state.loads.get(dst, initial[dst])
                     h = action.public.hours
-                    if current + h > capacity[dst] or before < h:
+                    available_later = remaining[dst] if depth < limits.max_changes else 0
+                    if current + h > capacity[dst] + available_later or before < h:
                         continue
                     relief = min(h, max(0, before - capacity[src]))
+                    added = max(0, current + h - capacity[dst]) - max(0, current - capacity[dst])
                     delta = ((current + h) ** 2 - current**2) / capacity[dst] + (
                         (before - h) ** 2 - before**2
                     ) / max(1, capacity[src])
@@ -184,7 +196,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
                         _State(
                             (*state.actions, action),
                             {**state.loads, src: before - h, dst: current + h},
-                            state.overload - relief,
+                            state.overload - relief + added,
                             round(state.pressure + delta, 9),
                             state.started + int(action.public.in_progress),
                             state.links + action.public.open_links,
@@ -199,6 +211,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
             for level in levels[limits.min_changes :]
             for s in level
             if (s.overload < total or (s.overload == total and s.pressure < 0))
+            and all(s.loads[a.target] <= capacity[a.target] for a in s.actions)
             and (not limits.require_both or len({a.edit.move_week for a in s.actions}) == 2)
         ),
         key=rank,
@@ -240,7 +253,7 @@ def compare_team(data: TransferSnapshot, scope: ReassignmentScope) -> TeamCompar
         options=options,
         review=review,
         search_limited=limited,
-        eligible_transfer_pairs=transfers,
+        eligible_transfer_pairs=standalone_transfers,
         eligible_week_moves=moves,
         blockers=() if options else tuple(sorted(reasons | {"NO_IMPROVING_COMBINATION_IN_SCOPE"})),
     )

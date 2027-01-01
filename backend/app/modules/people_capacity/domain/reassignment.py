@@ -10,7 +10,11 @@ from app.modules.people_capacity.domain.workload_simulation import (
     WorkloadSnapshot,
     allocations,
 )
-from work_management_ai.agents.assignment.reassignment import ReassignmentScope, TransferOption
+from work_management_ai.agents.assignment.reassignment import (
+    ReassignmentScope,
+    TeamChange,
+    TransferOption,
+)
 
 
 @dataclass(frozen=True)
@@ -42,9 +46,21 @@ class Candidate:
     option: TransferOption
 
 
-def simulate(
+@dataclass(frozen=True)
+class TransferPair:
+    task: SimulationTask
+    recipient: UUID
+    change: TeamChange
+    source_before: int
+    source_capacity: int
+    target_before: int
+    target_capacity: int
+
+
+def transfer_pairs(
     snapshot: TransferSnapshot, scope: ReassignmentScope
-) -> tuple[list[Candidate], tuple[str, ...]]:
+) -> tuple[list[TransferPair], tuple[str, ...]]:
+    """Validate immutable constraints. A pair may still need another task to move."""
     data = snapshot.workload
     team = {member.id: member for member in snapshot.team}
     requirements = {r.id: r for r in snapshot.requirements}
@@ -53,7 +69,7 @@ def simulate(
     names = Counter(m.name for m in snapshot.team)
     titles = Counter(t.title for t in data.tasks)
     reasons: set[str] = set()
-    candidates: list[Candidate] = []
+    candidates: list[TransferPair] = []
     if scope.recipient and names[scope.recipient] != 1:
         return [], ("RECIPIENT_NOT_UNIQUE_ON_TEAM",)
     if scope.task_title and titles[scope.task_title] != 1:
@@ -128,28 +144,65 @@ def simulate(
                 or dst.number != scope.week
                 or dst.unknown_efforts
                 or not dst.effective_hours
-                or dst.allocated_hours + task.effort > dst.effective_hours
+                or task.effort > dst.effective_hours
             ):
                 reasons.add("INSUFFICIENT_OR_UNKNOWN_CAPACITY")
                 continue
             candidates.append(
-                Candidate(
+                TransferPair(
                     task,
                     person.id,
-                    TransferOption(
-                        task_title=task.title,
+                    TeamChange(
+                        task=task.title,
                         source=source.name,
                         target=person.name,
+                        source_week=scope.week,
+                        target_week=scope.week,
                         hours=task.effort,
-                        source_before=src.allocated_hours,
-                        source_capacity=src.effective_hours,
-                        target_before=dst.allocated_hours,
-                        target_capacity=dst.effective_hours,
                         skills=required,
                         due=task.due,
                         open_links=len(links),
                         in_progress=req.in_progress,
                     ),
+                    src.allocated_hours,
+                    src.effective_hours,
+                    dst.allocated_hours,
+                    dst.effective_hours,
                 )
             )
     return candidates, tuple(sorted(reasons)) or (() if candidates else ("NO_MATCHING_PAIR",))
+
+
+def simulate(
+    snapshot: TransferSnapshot, scope: ReassignmentScope
+) -> tuple[list[Candidate], tuple[str, ...]]:
+    pairs, blockers = transfer_pairs(snapshot, scope)
+    reasons = set(blockers)
+    candidates: list[Candidate] = []
+    for pair in pairs:
+        c = pair.change
+        if pair.target_before + c.hours > pair.target_capacity:
+            reasons.add("INSUFFICIENT_OR_UNKNOWN_CAPACITY")
+            continue
+        assert c.due is not None
+        candidates.append(
+            Candidate(
+                pair.task,
+                pair.recipient,
+                TransferOption(
+                    task_title=c.task,
+                    source=c.source,
+                    target=c.target,
+                    hours=c.hours,
+                    source_before=pair.source_before,
+                    source_capacity=pair.source_capacity,
+                    target_before=pair.target_before,
+                    target_capacity=pair.target_capacity,
+                    skills=c.skills,
+                    due=c.due,
+                    open_links=c.open_links,
+                    in_progress=c.in_progress,
+                ),
+            )
+        )
+    return candidates, tuple(sorted(reasons))

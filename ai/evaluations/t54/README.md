@@ -1,0 +1,46 @@
+# T54 same-week workload comparison
+
+Run from the repository root. OR-Tools is installed only in the temporary uv environment.
+
+```sh
+cd backend
+PYTHONPATH=. uv run --with ortools==9.15.6755 python ../ai/evaluations/t54/compare.py
+```
+
+Each synthetic case runs three times. The columns give the case, initial overloaded
+hours, remaining hours in the best application plan (initial if none), solver status
+and solver remaining hours. To reproduce the baseline use the same script against
+the backend and AI package from 8d5aec0.
+
+All members have 40 hours of capacity. Each task can remain in place or go to
+one qualified destination. Any recipient must finish within capacity. There are
+at most five changes. Tasks share an eligible deadline and have no dependencies
+or work in progress. Under these conditions the BALANCE objective minimizes
+overload first, then squared loads, then changes. CP-SAT uses one worker, seed 1
+and a one-second solve limit. Timings include building each comparison.
+
+## Recorded run
+
+All three runs per case agreed on remaining hours. Times are medians in ms on
+the local development host. Only the primary objective is compared below.
+
+| Case | Initial h | T52 h | T54 h | CP-SAT h | CP-SAT status | T54 ms | CP-SAT ms |
+|---|---:|---:|---:|---:|---|---:|---:|
+| Direct | 18 | 0 | 0 | 0 | OPTIMAL | 0.37 | 4.49 |
+| Chain | 20 | 20 | 0 | 0 | OPTIMAL | 0.38 | 2.56 |
+| Swap | 10 | 10 | 0 | 0 | OPTIMAL | 0.35 | 3.38 |
+| 20 tasks, 8 members | 40 | 20 | 20 | 20 | OPTIMAL | 41.56 | 14.97 |
+| 40 tasks, 100 members | 40 | 30 | 30 | 30 | FEASIBLE | 516.60 | 1103.81 |
+
+The previous individual capacity check discarded both directions of the swap.
+The team search now allows intermediate overload if remaining work can free
+space and validates every receiving slot on the complete plan. Individual
+transfers still need immediate capacity. No partial changes may be approved.
+
+Keep CP-SAT as an evaluation dependency for now. Five cases do not establish
+global optimality. The application limits expansion work to 100,000 attempts
+for the supported roster and narrows the beam from 16 when necessary. A pruned
+search can miss feasible plans and returns search_limited. Larger requests can
+ask for up to 40 changes and 10 alternatives (defaults 5 and 3). Counts are upper
+bounds unless min_changes also specifies a minimum. The benchmark excludes
+week moves, task splitting, heterogeneous capacity and approval latency.

@@ -115,10 +115,13 @@ def test_explicit_mixed_strategy_cannot_fall_back_to_two_transfers() -> None:
     assert plan and {e.move_week for e in plan.edits} == {True, False}
     w = data.workload
     dated = replace(w, tasks=(w.tasks[0], replace(w.tasks[1], due=w.tasks[0].due)))
-    declined = compare_team(replace(data, workload=dated), scope)
+    data = replace(data, workload=dated)
+    transfers = compare_team(data, ReassignmentScope(week=1, team_balance=TeamBalance()))
+    assert transfers.options[0].overload_after == 0
+    declined = compare_team(data, scope)
     assert not declined.options and not declined.review
     assert declined.eligible_transfer_pairs == 2 and declined.eligible_week_moves == 0
-    assert set(declined.blockers) == {"NO_ELIGIBLE_WEEK_MOVE", "NO_IMPROVING_COMBINATION_IN_SCOPE"}
+    assert set(declined.blockers) == {"NO_ELIGIBLE_WEEK_MOVE", "MIXED_PLAN_REQUIRED"}
 
 
 def test_bounded_search_reports_pruning_and_excludes_duplicate_tasks() -> None:
@@ -169,3 +172,48 @@ def test_requested_limits_and_summary_preserve_full_review() -> None:
     largest = compare(TeamBalance(min_changes=40, max_changes=40))
     assert largest.review and len(largest.review.edits) == 40
     assert largest.review.option.overload_after == 0
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("swap", [True, False])
+def test_joint_capacity_and_standalone_safety(reverse: bool, swap: bool) -> None:
+    from uuid import UUID
+
+    from app.modules.people_capacity.domain.reassignment import TeamMember, simulate
+
+    data = pair()
+    w = data.workload
+    a, b = data.team
+    c = TeamMember(uuid4(), "Hoa", ("etl",))
+    a = replace(a, skills=("etl",) if swap else ())
+    first = replace(w.tasks[0], id=UUID(int=2 if reverse else 1), effort=20)
+    second = replace(w.tasks[1], id=UUID(int=1 if reverse else 2), member=b.id, effort=10)
+    weeks = (
+        replace(w.weeks[0], other_efforts=(30 if swap else 40,)),
+        replace(w.weeks[1], leave=0, other_efforts=(20,)),
+        replace(w.weeks[0], member=c.id, other_efforts=(20,)),
+    )
+    data = replace(
+        data,
+        team=(a, b) if swap else (a, b, c),
+        workload=replace(w, tasks=(first, second), weeks=weeks[:2] if swap else weeks),
+        requirements=(
+            replace(data.requirements[0], id=first.id),
+            replace(data.requirements[1], id=second.id, skills=("etl",)),
+        ),
+    )
+    assert not simulate(data, ReassignmentScope(week=1))[0]
+    scope = ReassignmentScope(week=1, team_balance=TeamBalance(), request_review=True)
+    result = compare_team(data, scope)
+    assert result.review and len(result.review.edits) == 2
+    plan = result.review.option
+    assert plan.overload_after == 0 and all(r.after <= r.capacity for r in plan.loads)
+    assert plan.overload_before == (10 if swap else 20)
+    assert {(e.source_id, e.target_id) for e in result.review.edits} == {
+        (a.id, b.id),
+        (b.id, a.id if swap else c.id),
+    }
+    limited = compare_team(data, ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=1)))
+    assert all(
+        r.after <= r.capacity for o in limited.options for r in o.loads if r.member == b.name
+    )

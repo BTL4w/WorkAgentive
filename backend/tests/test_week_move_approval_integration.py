@@ -50,6 +50,7 @@ pytestmark = [
             "reject",
             "rollback",
             "both_transfers",
+            "swap",
             "expired",
             "revise",
             "revoked",
@@ -163,7 +164,17 @@ async def test_chat_task_decision(
                 VALUES (:second,:org,:p,:a,'Later',:m,3,'TO_DO',:m,:m)"""),
                     params,
                 )
-                if case == "both_transfers":
+                if case == "swap":
+                    for sql in (
+                        "UPDATE tasks SET assignee_membership_id=:recipient WHERE id=:second",
+                        "UPDATE capacity_entries SET hours=6 WHERE membership_id=:recipient",
+                        """INSERT INTO person_skills(id,organization_id,membership_id,
+                        skill_id,level,verified_by_membership_id,verified_at)
+                        SELECT gen_random_uuid(),:org,:m,id,3,:m,now() FROM skills
+                        WHERE organization_id=:org""",
+                    ):
+                        await db.execute(text(sql), params)
+                if case in ("both_transfers", "swap"):
                     await db.execute(
                         text("""UPDATE tasks SET due_date='2030-01-13',
                     required_skill_labels='["fixture-skill"]' WHERE id=:second"""),
@@ -187,7 +198,7 @@ async def test_chat_task_decision(
                     week=1,
                     request_review=True,
                     team_balance=TeamBalance(
-                        target_week=None if case == "both_transfers" else 2,
+                        target_week=None if case in ("both_transfers", "swap") else 2,
                         min_changes=2,
                         max_changes=2,
                     )
@@ -241,7 +252,8 @@ async def test_chat_task_decision(
             assert card["status"] == ("EXPIRED" if case == "expired" else "PENDING")
             if team:
                 assert len(card["changes"]) == 2 and "edits" not in card
-                assert card["overload_before"] == 5 and card["overload_after"] == 0
+                assert card["overload_before"] == (2 if case == "swap" else 5)
+                assert card["overload_after"] == 0
             endpoint = url + f"/{route}/{card['id']}/decision"
             body = {"decision": {"reject": "REJECT", "revise": "REVISE"}.get(case, "APPROVE")}
             app.dependency_overrides[get_authenticated_actor] = lambda: foreign
@@ -314,7 +326,7 @@ async def test_chat_task_decision(
                     params,
                 )
             ).one()
-            changed = case in ("approve", "race", "both_transfers")
+            changed = case in ("approve", "race", "both_transfers", "swap")
             if transfer:
                 assert tuple(row) == (
                     src,
@@ -326,6 +338,20 @@ async def test_chat_task_decision(
                     text("SELECT count(*) FROM reassignment_receipts WHERE organization_id=:org"),
                     params,
                 )
+                if case == "swap":
+                    assert receipts == 2
+                    assert response.json()["applied_versions"] == [2, 2]
+                    assert (
+                        await db.scalar(
+                            text(
+                                "SELECT assignee_membership_id FROM tasks "
+                                "WHERE id=:second AND version=2"
+                            ),
+                            params,
+                        )
+                        == member
+                    )
+                    return
                 if case == "both_transfers":
                     assert receipts == 2
                     assert (
