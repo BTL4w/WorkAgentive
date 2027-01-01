@@ -1053,6 +1053,9 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
                     ),
                     fingerprint="a" * 64,
                 )
+            from work_management_ai.agents.planning.decomposition import SplitChoice
+
+            assert isinstance(attempt.choice, SplitChoice)
             assert attempt.fingerprint == "a" * 64 and attempt.choice.breakdown
             return SplitComparison(week=1, blocker="INSUFFICIENT_CAPACITY")
 

@@ -23,6 +23,7 @@ from work_management_ai.agents.assignment.reassignment import (
 from work_management_ai.agents.planning.decomposition import (
     PreparedSplit,
     SplitAttempt,
+    SplitChoice,
     SplitComparison,
 )
 from work_management_ai.runtime.contracts import ContextReference
@@ -172,6 +173,8 @@ class ReassignmentService:
                 return source.prepare()
             elif attempt.fingerprint != source.fingerprint:
                 result = SplitComparison(week=scope.week, blocker="STALE_TASK_CONTEXT")
+            elif not isinstance(attempt.choice, SplitChoice):
+                result = SplitComparison(week=scope.week, blocker="INVALID_SPLIT_SCOPE")
             elif not attempt.choice.breakdown:
                 result = SplitComparison(
                     week=scope.week,

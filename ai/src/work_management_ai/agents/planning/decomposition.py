@@ -1,4 +1,4 @@
-"""A single, same-week breakdown. All indices are one-based."""
+"""Same-week breakdowns. All indices are one-based."""
 
 from datetime import date
 from typing import Annotated, Literal
@@ -70,9 +70,23 @@ class SplitChoice(_Frozen):
         return self
 
 
+class TaskChoice(SplitChoice):
+    task: Title
+
+
+class BatchChoice(_Frozen):
+    choices: tuple[TaskChoice, ...] = Field(min_length=2, max_length=3)
+
+    @model_validator(mode="after")
+    def distinct_sources(self) -> "BatchChoice":
+        if len({c.task.casefold() for c in self.choices}) != len(self.choices):
+            raise ValueError("DUPLICATE_SPLIT_SOURCE")
+        return self
+
+
 class SplitAttempt(_Frozen):
     fingerprint: str = Field(pattern="^[a-f0-9]{64}$")
-    choice: SplitChoice
+    choice: SplitChoice | BatchChoice
 
 
 class SplitFacts(_Frozen):
@@ -90,6 +104,7 @@ class SplitFacts(_Frozen):
 
 
 class PreparedSplit(_Frozen):
+    candidates: tuple[SplitFacts, ...] = Field(default=(), max_length=3, exclude_if=lambda v: not v)
     facts: SplitFacts | None = None
     blocker: str | None = None
     fingerprint: str = ""

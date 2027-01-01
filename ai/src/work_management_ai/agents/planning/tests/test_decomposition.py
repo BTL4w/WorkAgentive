@@ -82,3 +82,60 @@ def test_fallback_only_normalizes_the_identical_whole_task_search() -> None:
         ReassignmentScope(week=5, split=SplitRequest(mode="EXPLICIT"), team_balance=TeamBalance())
     with pytest.raises(ValidationError):
         ReassignmentScope(week=5, split=fallback, request_review=True)
+
+
+@pytest.mark.asyncio
+async def test_plan_batch_scopes_each_task_in_one_call() -> None:
+    import json
+    from datetime import date
+    from unittest.mock import AsyncMock
+
+    from work_management_ai.agents.planning.breakdown import propose_batch
+    from work_management_ai.agents.planning.decomposition import (
+        BatchChoice,
+        SplitFacts,
+        SplitRequest,
+        TaskChoice,
+    )
+    from work_management_ai.model_gateway.mock import MockModelGateway
+    from work_management_ai.runtime.contracts import AgentBudget
+
+    facts = SplitFacts(
+        task="Audit",
+        description="Two reports",
+        criteria=(),
+        skills=("sql",),
+        total=4,
+        remaining=4,
+        started=False,
+        due=date(2030, 1, 10),
+        free_hours=(2, 2),
+    )
+    first = TaskChoice(
+        task="Audit", breakdown=Breakdown(parts=(part("A"), part("B", 1))), clarification=None
+    )
+    second = TaskChoice(task="Test", breakdown=None, clarification="Which tests remain?")
+    with pytest.raises(ValidationError):
+        BatchChoice(choices=(first, first))
+    with pytest.raises(ValidationError):
+        SplitRequest(mode="EXPLICIT", max_tasks=2)
+    with pytest.raises(ValidationError):
+        SplitRequest(mode="IF_NEEDED", max_tasks=4)
+    expected = BatchChoice(choices=(first, second))
+    capture = AsyncMock(
+        wraps=MockModelGateway(
+            fixtures={"planning_agent.en.decompose_batch": expected.model_dump(mode="json")}
+        )
+    )
+    result = await propose_batch(
+        capture,
+        AgentBudget(max_iterations=4, max_tool_calls=2, timeout_seconds=30),
+        "en",
+        SplitRequest(mode="IF_NEEDED", max_tasks=2),
+        (facts, facts.model_copy(update={"task": "Test", "started": True})),
+    )
+    assert result == expected
+    capture.generate_structured.assert_awaited_once()
+    payload = json.loads(capture.generate_structured.await_args.args[0].messages[-1].content)
+    assert [t["work_state"] for t in payload["tasks"]] == ["NOT_STARTED", "IN_PROGRESS"]
+    assert set(payload) == {"tasks", "count_per_task"}
