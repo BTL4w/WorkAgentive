@@ -18,6 +18,8 @@ from work_management_ai.agents.assignment.reassignment import (
     ReassignmentPlan,
     ReassignmentScope,
     StrategyComparison,
+    StrategyImpact,
+    StrategyName,
     TeamBalance,
     TeamComparison,
     TransferComparison,
@@ -84,6 +86,7 @@ def compare_options(data: TransferSnapshot, scope: ReassignmentScope) -> Transfe
             baseline_fingerprint=fingerprint,
         )
     return TransferComparison(
+        priority=scope.priority,
         week=scope.week,
         eligible_count=len(choices),
         options=tuple(c.option for c in choices[:3]),
@@ -111,17 +114,45 @@ def compare_strategies(
             ),
         )
 
-    return StrategyComparison(
+    rows = allocations(data.workload, ())
+    result = StrategyComparison(
         **split.model_dump(),
         transfers=whole(None),
         schedule=whole(request.target_week) if request.target_week else None,
-        overload_before=sum(
-            row.overload_hours or 0
-            for row in allocations(data.workload, ())
-            if row.number == scope.week
-        ),
+        overload_before=sum(row.overload_hours or 0 for row in rows if row.number == scope.week),
         split_started=started,
     )
+
+    impacts = result.ranked()
+    if len(impacts) < 2:
+        return result
+    # Only the backend has the complete comparison baseline, including unchanged weeks.
+    names = {m.id: m.name for m in data.team}
+    profile = LoadProfile(
+        {(names[r.member], r.number): r.allocated_hours for r in rows},
+        {(names[r.member], r.number): r.effective_hours or 0 for r in rows},
+    )
+    changes: dict[StrategyName, dict[tuple[str, int], int]] = {}
+    whole_plans: dict[StrategyName, TeamComparison | None] = {
+        "transfers": result.transfers,
+        "schedule": result.schedule,
+    }
+    for method, plan in whole_plans.items():
+        if plan and plan.options:
+            changes[method] = {(r.member, r.week): r.after for r in plan.options[0].loads}
+    if split.option:
+        changes["split"] = {(r.member, scope.week): r.after for r in split.option.loads}
+
+    def rank(item: StrategyImpact) -> tuple[LoadRank, int, int]:
+        impact = profile.measure(changes[item.strategy])
+        return (
+            impact.rank(item.overload_after, item.started_tasks, scope.priority),
+            item.changes,
+            item.links,
+        )
+
+    order = tuple(item.strategy for item in sorted(impacts, key=rank))
+    return result.model_copy(update={"strategy_order": order})
 
 
 @dataclass(frozen=True)

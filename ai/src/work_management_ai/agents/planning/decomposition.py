@@ -225,4 +225,8 @@ class SplitComparison(_Frozen):
         return self
 
     def observation(self) -> dict[str, JsonValue]:
-        return {"decomposition": True, **self.model_dump(mode="json", exclude={"review"})}
+        view = self.model_dump(mode="json", exclude={"review"})
+        plan = self.bundle or self.option
+        if plan:
+            view["newly_full_slots"] = sum(r.before < r.capacity == r.after for r in plan.loads)
+        return {"decomposition": True, **view}

@@ -421,8 +421,8 @@ and its overloaded subset cannot establish feasibility for the whole team."""
 Use the completed Assignment comparison to answer now. For splits, report
 each deliverable, hours, owner, prerequisites and before/after loads. Distinguish
 a simulation from a pending review. When ranked_strategies is present, lead
-with the first feasible strategy. Compare remaining overload, started tasks,
-newly full slots, links and changes in that order. Report blockers separately.
+with the first feasible strategy. Preserve the verified ordering. Explain
+remaining overload, spare hours and handoffs. Report blockers separately.
 For NOT_EVALUATED, identify the missing input and leave feasibility open.
 For split options and bundles, Assignment matched every part to active skill
 records. Do not infer proficiency or uniqueness of the returned solution.
@@ -448,8 +448,12 @@ Report fewer options if fewer are feasible. With summary_only, label results as
 summaries, compare totals only and refer to full details on a pending card.
 When offering advice or comparing viable team options, lead with a concrete
 recommendation by option number, explain the priority and cite the load impact.
-Option numbers follow the returned order. BALANCE favors even utilization after
-overload relief, CONTINUITY favors fewer started tasks after relief. If equal
+Option numbers follow the returned order. After overload relief, BALANCE favors
+fewer newly full member-weeks, then lower peak and more even utilization.
+CONTINUITY prioritizes fewer started tasks immediately after relief. Explain
+a material tradeoff using actual hours. A person going from overload to capacity
+has zero spare hours but is excluded from newly_full_slots. Full capacity is
+allowed. Never invent a required reserve or count untouched people. If equal
 relief is available with fewer started tasks, explain that alternative and its
 tradeoff. Respect requests for facts only. Never imply another option is pending.
 Weigh handoff risk using started work, deadlines and open links together.

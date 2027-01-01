@@ -158,6 +158,9 @@ class ReassignmentPlan(_Frozen):
 
 
 class TransferComparison(_Frozen):
+    priority: Literal["BALANCE", "CONTINUITY"] = Field(
+        default="BALANCE", exclude_if=lambda v: v == "BALANCE"
+    )
     week: PositiveInt
     eligible_count: int = Field(ge=0)
     options: tuple[TransferOption, ...] = Field(max_length=3)
@@ -174,10 +177,15 @@ class TransferComparison(_Frozen):
                     "verified_matching_skills": list(item.skills),
                     "source_after": item.source_before - item.hours,
                     "target_after": item.target_before + item.hours,
+                    "target_spare_hours": item.target_capacity - item.target_before - item.hours,
+                    "newly_full_slots": int(
+                        item.target_before + item.hours == item.target_capacity
+                    ),
                 }
             )
         return {
             "week": self.week,
+            "priority": self.priority,
             "eligible_count": self.eligible_count,
             "options": options,
             "blockers": [] if options else list(self.blockers),
@@ -343,6 +351,7 @@ class TeamComparison(_Frozen):
             # Counts describe evidence, not a probability or a severity classification.
             return {
                 "started_tasks": sum(c.in_progress for c in option.changes),
+                "newly_full_slots": sum(r.before < r.capacity == r.after for r in option.loads),
                 "open_links": sum(c.open_links for c in option.changes),
                 "due_today": sum(c.due == self.as_of for c in option.changes)
                 if self.as_of
@@ -374,8 +383,11 @@ class TeamComparison(_Frozen):
         return view
 
 
+type StrategyName = Literal["transfers", "schedule", "split"]
+
+
 class StrategyImpact(_Frozen):
-    strategy: Literal["transfers", "schedule", "split"]
+    strategy: StrategyName
     overload_after: int = Field(ge=0)
     started_tasks: int = Field(ge=0)
     newly_full_slots: int = Field(ge=0)
@@ -399,6 +411,9 @@ class StrategyComparison(SplitComparison):
     schedule: TeamComparison | None
     overload_before: int = Field(ge=0)
     split_started: bool
+    strategy_order: tuple[StrategyName, ...] = Field(
+        default=(), max_length=3, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def advice_only(self) -> "StrategyComparison":
@@ -407,6 +422,18 @@ class StrategyComparison(SplitComparison):
             for plan in (self.transfers, self.schedule)
         ):
             raise ValueError("INVALID_STRATEGY_COMPARISON")
+        if self.strategy_order:
+            available = {
+                name
+                for name, ok in (
+                    ("transfers", self.transfers.options),
+                    ("schedule", self.schedule and self.schedule.options),
+                    ("split", self.option),
+                )
+                if ok
+            }
+            if len(self.strategy_order) != len(available) or set(self.strategy_order) != available:
+                raise ValueError("INVALID_STRATEGY_ORDER")
         return self
 
     def ranked(self) -> list[StrategyImpact]:
@@ -440,10 +467,15 @@ class StrategyComparison(SplitComparison):
                     changes=len(split.parts),
                 )
             )
+        if self.strategy_order:
+            return sorted(impacts, key=lambda item: self.strategy_order.index(item.strategy))
+        # Older receipts only contain the affected rows, without the full team baseline.
         return sorted(impacts, key=StrategyImpact.rank)
 
     def observation(self) -> dict[str, JsonValue]:
-        view = self.model_dump(mode="json", exclude={"review", "transfers", "schedule"})
+        view = self.model_dump(
+            mode="json", exclude={"review", "transfers", "schedule", "strategy_order"}
+        )
         view["decomposition"] = True
         if self.blocker == "SPECIFY_ONE_OPEN_TASK":
             view["split_evaluation"] = {

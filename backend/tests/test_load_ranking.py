@@ -137,3 +137,65 @@ def test_single_and_batch_assignments_preserve_headroom_after_leave() -> None:
     assert single.review and batch
     assert single.review.option.owners == batch.tasks[0].owners == ("Minh", "Trang")
     assert sorted((r.after, r.capacity) for r in batch.loads) == [(2, 8), (37, 40), (40, 40)]
+
+
+def test_ranking_evidence_explains_the_remaining_hours_in_both_views() -> None:
+    data = workload()
+    scope = ReassignmentScope(week=1)
+    options = compare_options(data, scope).observation()["options"]
+    assert isinstance(options, list) and len(options) == 2
+    assert isinstance(options[0], dict) and options[0]["target_spare_hours"] == 8
+    assert isinstance(options[1], dict) and options[1]["target_spare_hours"] == 0
+    team = compare_team(data, ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=1)))
+    for condensed in (True, False):
+        view = team.observation(summaries=condensed)["options"]
+        assert isinstance(view, list) and len(view) == 2
+        assert isinstance(view[0], dict) and view[0]["newly_full_slots"] == 0
+        assert isinstance(view[1], dict) and view[1]["newly_full_slots"] == 1
+
+
+def test_strategy_comparison_uses_common_baseline_and_survives_replay() -> None:
+    from app.modules.people_capacity.application.decomposition import Source, simulate_split
+    from app.modules.people_capacity.application.reassignment import compare_strategies
+    from work_management_ai.agents.assignment.reassignment import StrategyComparison
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    data = workload(24, 24)
+    task = data.workload.tasks[0]
+    assert task.due
+    facts = SplitFacts(
+        task=task.title,
+        total=8,
+        remaining=8,
+        description="Reports",
+        criteria=(),
+        skills=("sql",),
+        due=task.due,
+        started=False,
+        free_hours=(16, 16, 0),
+    )
+    source = Source(task, facts, "a" * 64)
+    draft = Breakdown(
+        parts=tuple(
+            Part(title=name, deliverable="Report", hours=4, skills=facts.skills, depends_on=())
+            for name in ("East", "West")
+        )
+    )
+    req = SplitRequest(mode="COMPARE")
+    split = simulate_split(data, source, req, draft, False)
+    scope = ReassignmentScope(week=1, split=req)
+    result = compare_strategies(data, scope, split, False)
+    assert result.strategy_order == ("split", "transfers")
+    assert (
+        StrategyComparison.model_validate_json(result.model_dump_json()).ranked()[0].strategy
+        == "split"
+    )
+    payload = result.model_dump(mode="json")
+    payload["strategy_order"] = ["split", "split"]
+    with pytest.raises(ValueError, match="INVALID_STRATEGY_ORDER"):
+        StrategyComparison.model_validate(payload)
