@@ -61,6 +61,9 @@ def _task_from_row(model: TaskModel, display_name: str | None) -> Task:
         project_id=model.project_id,
         project_week_id=model.project_week_id,
         milestone_id=model.milestone_id,
+        parent_task_id=model.parent_task_id,
+        split_total_hours=model.split_total_hours,
+        split_completed_hours=model.split_completed_hours,
         title=model.title,
         description=model.description,
         assignee_membership_id=model.assignee_membership_id,
@@ -82,6 +85,9 @@ def _json(task: Task) -> dict[str, Any]:
         "project_id": str(task.project_id),
         "project_week_id": str(task.project_week_id) if task.project_week_id else None,
         "milestone_id": str(task.milestone_id) if task.milestone_id else None,
+        "parent_task_id": str(task.parent_task_id) if task.parent_task_id else None,
+        "split_total_hours": task.split_total_hours,
+        "split_completed_hours": task.split_completed_hours,
         "title": task.title,
         "description": task.description,
         "assignee_membership_id": (
@@ -108,6 +114,9 @@ def _from_json(value: dict[str, Any]) -> Task:
             UUID(str(value["project_week_id"])) if value.get("project_week_id") else None
         ),
         milestone_id=(UUID(str(value["milestone_id"])) if value.get("milestone_id") else None),
+        parent_task_id=UUID(value["parent_task_id"]) if value.get("parent_task_id") else None,
+        split_total_hours=value.get("split_total_hours"),
+        split_completed_hours=value.get("split_completed_hours"),
         title=str(value["title"]),
         description=str(value["description"]) if value["description"] is not None else None,
         assignee_membership_id=(
@@ -575,6 +584,16 @@ class SqlAlchemyTaskRepository:
         )
         if model is None:
             raise TaskNotFoundError
+        if model.split_total_hours is not None or (
+            model.parent_task_id
+            and (
+                patch.estimated_effort_hours_supplied
+                or patch.project_week_supplied
+                or patch.due_date_supplied
+                or patch.milestone_supplied
+            )
+        ):
+            raise TaskReferenceError("parent_task_id")
         if model.version != expected_version:
             raise TaskVersionMismatchError(model.version)
         display_name = (
@@ -709,6 +728,47 @@ class SqlAlchemyTaskRepository:
             raise TaskForbiddenError
         if model.version != expected_version:
             raise TaskVersionMismatchError(model.version)
+        if (
+            model.split_total_hours is not None
+            and target == TaskStatus.DONE
+            and await self._session.scalar(
+                select(TaskModel.id)
+                .where(
+                    TaskModel.organization_id == actor.organization_id,
+                    TaskModel.parent_task_id == task_id,
+                    TaskModel.status != TaskStatus.DONE,
+                )
+                .limit(1)
+            )
+        ):
+            raise InvalidStatusTransitionError
+        if model.parent_task_id:
+            parent = await self._session.scalar(
+                select(TaskModel)
+                .where(
+                    TaskModel.organization_id == actor.organization_id,
+                    TaskModel.id == model.parent_task_id,
+                )
+                .with_for_update()
+            )
+            if not parent or parent.status == TaskStatus.DONE:
+                raise InvalidStatusTransitionError
+            if target in (TaskStatus.IN_PROGRESS, TaskStatus.DONE):
+                from app.modules.work.planning.adapters.database_models import TaskDependencyModel
+
+                edge = TaskDependencyModel
+                if await self._session.scalar(
+                    select(TaskModel.id)
+                    .join(edge, edge.predecessor_task_id == TaskModel.id)
+                    .where(
+                        edge.organization_id == actor.organization_id,
+                        TaskModel.organization_id == actor.organization_id,
+                        edge.successor_task_id == task_id,
+                        TaskModel.status != TaskStatus.DONE,
+                    )
+                    .limit(1)
+                ):
+                    raise InvalidStatusTransitionError
         if (model.status, target) not in {
             (TaskStatus.TO_DO, TaskStatus.IN_PROGRESS),
             (TaskStatus.IN_PROGRESS, TaskStatus.TO_DO),

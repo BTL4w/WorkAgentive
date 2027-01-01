@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKeyConstraint,
@@ -130,6 +131,22 @@ class TaskModel(Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("organization_id", "id"),
+        UniqueConstraint("organization_id", "project_id", "id", name="uq_tasks_split_project"),
+        ForeignKeyConstraint(
+            ["organization_id", "project_id", "parent_task_id"],
+            ["tasks.organization_id", "tasks.project_id", "tasks.id"],
+            name="fk_tasks_parent",
+        ),
+        Index("ix_tasks_parent", "organization_id", "parent_task_id"),
+        CheckConstraint(
+            "(parent_task_id IS NULL OR parent_task_id <> id) AND "
+            "((split_total_hours IS NULL AND split_completed_hours IS NULL) OR "
+            "(split_total_hours IS NOT NULL AND split_completed_hours IS NOT NULL AND "
+            "split_completed_hours >= 0 AND split_total_hours > split_completed_hours "
+            "AND parent_task_id IS NULL AND estimated_effort_hours IS NULL "
+            "AND assignee_membership_id IS NULL))",
+            name="task_parts",
+        ),
         Index("ix_tasks_project_status", "organization_id", "project_id", "status", "id"),
         Index("ix_tasks_milestone", "organization_id", "milestone_id", "id"),
         Index("ix_tasks_project_week", "organization_id", "project_week_id", "id"),
@@ -152,6 +169,9 @@ class TaskModel(Base):
     description: Mapped[str | None] = mapped_column(Text)
     assignee_membership_id: Mapped[UUID | None]
     required_skill_labels: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    parent_task_id: Mapped[UUID | None]
+    split_total_hours: Mapped[int | None]
+    split_completed_hours: Mapped[int | None]
     estimated_effort_hours: Mapped[int | None]
     status: Mapped[TaskStatus] = mapped_column(
         SQLAlchemyEnum(TaskStatus, name="task_status", validate_strings=True)

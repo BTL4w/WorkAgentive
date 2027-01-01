@@ -246,6 +246,10 @@ class Task:
     required_skill_labels: tuple[str, ...] = ()
     estimated_effort_hours: int | None = None
 
+    parent_task_id: UUID | None = None
+    split_total_hours: int | None = None
+    split_completed_hours: int | None = None
+
     def apply(self, patch: TaskPatch, *, updated_at: datetime) -> Task:
         patch.validate_not_empty()
         return replace(
