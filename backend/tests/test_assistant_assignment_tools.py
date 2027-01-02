@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from app.modules.assistant.adapters.agent_runtime import resolve_planned_chat_context
+from app.modules.assistant.adapters.assignment_receipts import PostgreSQLAssignmentReceiptReader
 from app.modules.assistant.adapters.assignment_tools import (
     AssignmentApplicationService,
     AssistantAssignmentContextResolver,
@@ -59,6 +60,7 @@ from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
     AgentId,
     DelegationBrief,
+    GoalDirectedAgentResult,
     ToolExecutionRequest,
 )
 from work_management_ai.tools.assignment.manage_team.contracts import ManageTeamInput
@@ -842,18 +844,18 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
         assert command is None
 
 
-@pytest.mark.asyncio
-async def test_saved_review_cannot_expand_a_read_only_assignment_handoff(monkeypatch) -> None:
+ReadReceipt = tuple[PostgreSQLAssignmentReceiptReader, AgentHandoffV2, GoalDirectedAgentResult]
+
+
+@pytest.fixture
+def assignment_read_receipt(monkeypatch) -> ReadReceipt:
     from unittest.mock import AsyncMock, Mock
 
-    from app.modules.assistant.adapters.assignment_receipts import PostgreSQLAssignmentReceiptReader
     from work_management_ai.runtime.contracts import (
         AgentRunStatus,
         ContextReference,
-        GoalDirectedAgentResult,
         InteractionOutcome,
     )
-    from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 
     actor = ActorReference(organization_id=uuid4(), membership_id=uuid4())
     project = ContextReference(
@@ -895,5 +897,55 @@ async def test_saved_review_cannot_expand_a_read_only_assignment_handoff(monkeyp
         session_factory=Mock(), actor=Mock(organization_id=actor.organization_id)
     )
     monkeypatch.setattr(reader, "recover_goal", AsyncMock(return_value=None))
+    return reader, handoff, saved
+
+
+@pytest.mark.asyncio
+async def test_saved_review_cannot_expand_a_read_only_assignment_handoff(
+    assignment_read_receipt: ReadReceipt,
+) -> None:
+    from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+
+    reader, handoff, saved = assignment_read_receipt
     with pytest.raises(ToolPolicyError, match="ASSIGNMENT_RECEIPT_BINDING_INVALID"):
         await reader.verify_goal(handoff, saved)
+
+
+@pytest.mark.asyncio
+async def test_current_load_receipt_requires_matching_authorized_snapshot(
+    assignment_read_receipt: ReadReceipt, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.modules.people_capacity.application.reassignment import ReassignmentService
+    from work_management_ai.agents.assignment.reassignment import CurrentWorkload
+    from work_management_ai.runtime.tool_pipeline import ToolPolicyError
+
+    reader, original, saved = assignment_read_receipt
+    handoff = original.model_copy(update={"current_workload_week": 1})
+    snapshot = CurrentWorkload.model_validate(
+        {
+            "week": 1,
+            "project_tasks": 1,
+            "rows": [{"member": "Lan", "allocated": 8, "capacity": 40, "unknown_efforts": 0}],
+        }
+    )
+    read = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr(ReassignmentService, "current_workload", read)
+    receipt = saved.model_copy(
+        update={"typed_output": {"current_workload": snapshot.model_dump(mode="json")}}
+    )
+    assert await reader.verify_goal(handoff, receipt) is receipt
+    read.assert_awaited_once_with(original.context_references[0], 1)
+    for request, result in (
+        (original, receipt),
+        (handoff.model_copy(update={"current_workload_week": 2}), receipt),
+        (handoff, saved),
+        (handoff, receipt.model_copy(update={"evidence": ()})),
+    ):
+        with pytest.raises(ToolPolicyError, match="ASSIGNMENT_RECEIPT_BINDING_INVALID"):
+            await reader.verify_goal(request, result)
+    for changed in (None, snapshot.model_copy(update={"project_tasks": 2})):
+        read.return_value = changed
+        with pytest.raises(ToolPolicyError, match="ASSIGNMENT_RECEIPT_BINDING_INVALID"):
+            await reader.verify_goal(handoff, receipt)

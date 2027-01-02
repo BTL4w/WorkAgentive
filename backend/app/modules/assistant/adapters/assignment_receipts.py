@@ -60,7 +60,11 @@ from work_management_ai.agents.assignment.contracts import (
     TeamRequirementsPendingSnapshot,
     explicit_goal_assignment_key,
 )
-from work_management_ai.agents.assignment.reassignment import ReassignmentScope, parse_comparison
+from work_management_ai.agents.assignment.reassignment import (
+    CurrentWorkload,
+    ReassignmentScope,
+    parse_comparison,
+)
 from work_management_ai.agents.planning.decomposition import SplitAttempt
 from work_management_ai.runtime.contracts import (
     AgentHandoffV2,
@@ -518,6 +522,30 @@ class PostgreSQLAssignmentReceiptReader:
                     ref.organization_id != self._actor.organization_id for ref in saved.evidence
                 ):
                     raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                if (
+                    handoff.current_workload_week is not None
+                    or "current_workload" in saved.typed_output
+                ):
+                    week = handoff.current_workload_week
+                    if (
+                        week is None
+                        or not project
+                        or handoff.context_references != (project,)
+                        or saved.evidence != (project,)
+                        or saved.requested_handoff
+                        or saved.resolved_action != "assignment.analyze_workload"
+                        or saved.interaction_outcome is not InteractionOutcome.RESULT_READY
+                        or set(saved.typed_output) != {"current_workload"}
+                    ):
+                        raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                    current = CurrentWorkload.model_validate(saved.typed_output["current_workload"])
+                    service = ReassignmentService(self._actor, SimulationRepository(self._sessions))
+                    if (
+                        current.week != week
+                        or await service.current_workload(project, week) != current
+                    ):
+                        raise ToolPolicyError("ASSIGNMENT_RECEIPT_BINDING_INVALID")
+                    return saved
                 if "previous_option" in saved.typed_output:
                     number = saved.typed_output["previous_option"]
                     if (
