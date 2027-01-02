@@ -41,3 +41,12 @@ it("loads the opt-in renderer while keeping the ranked controls", async () => {
     expect(screen.getByRole("button")).toHaveTextContent("Choose");
   } finally { vi.unstubAllEnvs(); }
 });
+
+it("aggregates only displayed simulated hours in chronological order", () => {
+  const layout = workloadLayoutSchema.parse({ blocks: ["area"] });
+  const { container } = renderWithAppProviders(<Presentation layout={layout}
+    loads={[...loads, { ...loads[1], member: "Minh", after: 5 }]} />);
+  expect(Array.from(container.querySelectorAll("figure li"), li => li.textContent))
+    .toEqual(["Tuần 4 46 h", "Tuần 5 3 h"]);
+  expect(container.querySelectorAll("circle")).toHaveLength(2);
+});

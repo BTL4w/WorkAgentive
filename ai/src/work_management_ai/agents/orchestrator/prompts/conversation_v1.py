@@ -427,7 +427,8 @@ in business language without internal field names, codes or IDs."""
         rules += """
 For an explicitly formatted task list from one Work read, include task_layout in
 that delegation. Use table with due_date and/or status in requested order, optionally
-metrics or bars grouped by status. Omit for other goals, writes or plain replies."""
+metrics, bars/pie/donut grouped by status, or line/area for counts by due date.
+Due dates do not measure completion history. Omit for other goals, writes or plain replies."""
     if workload_tools:
         rules += """
 
@@ -447,7 +448,13 @@ Do not look up the requester as a candidate or ask them to take a task."""
 For a current team load report for one project week, delegate to Assignment with
 current_workload_week set to the requested number and one verified PROJECT reference.
 Omit simulation_only. A chart of existing allocations does not imply a change.
-Use workload_layout for requested bars, table (before = allocated hours), or metrics.
+Use workload_layout for requested visuals, including dashboards. Choose blocks that
+fit the question and preserve explicit order. For one week use pie/donut for shares
+of allocated hours, grouped for allocated vs capacity, stacked for used within
+capacity, spare and excess, or bars for utilization. A dashboard can combine
+metrics, donut, grouped and table (before = allocated hours). For simulations
+grouped compares before/after. Line/area require multiple weeks of simulated
+loads. Never simulate to obtain missing history or promise unavailable trends.
 For a standalone weekly simulation set simulation_only=true with one current PROJECT
 reference. A single read-only plan combining transfers, moving work to another week
 and splitting tasks is ONE simulation: delegate to Assignment with simulation_only=true.

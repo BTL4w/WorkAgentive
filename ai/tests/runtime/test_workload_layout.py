@@ -50,3 +50,15 @@ def test_shared_browser_contract() -> None:
     )
     for valid, raw in json.loads(cases.read_text()):
         assert (WorkloadLayout.read(raw) is not None) == valid, raw
+
+
+def test_task_charts_require_the_correct_axes_and_verified_table() -> None:
+    from work_management_ai.schemas.task_layout import TaskLayout
+
+    for chart in ("pie", "donut", "bars"):
+        raw = {"blocks": [chart, "line", "table"], "columns": ["status"]}
+        assert TaskLayout.read(raw) is None
+        assert TaskLayout.read({**raw, "group_by": "status"})
+    assert TaskLayout.read({"blocks": ["area", "table"], "columns": ["due_date"]})
+    assert TaskLayout.read({"blocks": ["line"], "columns": ["due_date"]}) is None
+    assert TaskLayout.read({"blocks": ["stacked", "table"], "columns": ["status"]}) is None

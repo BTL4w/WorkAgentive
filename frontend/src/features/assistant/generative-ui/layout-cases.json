@@ -1,4 +1,9 @@
 [
+  [true, {"blocks":["metrics","donut","grouped","stacked","table"],"columns":["before","capacity"]}],
+  [true, {"blocks":["line","area","pie"]}],
+  [false, {"blocks":["pie","pie"]}],
+  [false, {"blocks":["donut"],"values":[10,90]}],
+  [false, {"blocks":["grouped"],"source":"external"}],
   [true, {"blocks":["recommendation","comparison","timeline","table","metrics","bars"],"columns":["after","spare"]}],
   [true, {"blocks":["bars"]}],
   [false, {"blocks":["table"]}],

@@ -4,7 +4,20 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-type Block = Literal["metrics", "bars", "table", "timeline", "comparison", "recommendation"]
+type Block = Literal[
+    "metrics",
+    "bars",
+    "table",
+    "timeline",
+    "comparison",
+    "recommendation",
+    "pie",
+    "donut",
+    "line",
+    "area",
+    "grouped",
+    "stacked",
+]
 type Column = Literal["before", "after", "capacity", "spare"]
 
 
@@ -24,7 +37,9 @@ class WorkloadLayout(BaseModel):
     def coherent(self) -> Self:
         if len(set(self.blocks)) != len(self.blocks) or len(set(self.columns)) != len(self.columns):
             raise ValueError("DUPLICATE_LAYOUT_ITEM")
-        if not {"bars", "table"}.intersection(self.blocks):
+        if not {"bars", "table", "pie", "donut", "line", "area", "grouped", "stacked"}.intersection(
+            self.blocks
+        ):
             raise ValueError("LOAD_VIEW_REQUIRED")
         if ("table" in self.blocks) != bool(self.columns):
             raise ValueError("COLUMNS_REQUIRE_TABLE")

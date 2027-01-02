@@ -2,12 +2,12 @@ import { z } from "zod";
 
 export const taskLayoutSchema = z.strictObject({
   version: z.literal("1").default("1"),
-  blocks: z.array(z.enum(["table", "metrics", "bars"])).min(1).max(3),
+  blocks: z.array(z.enum(["table", "metrics", "bars", "pie", "donut", "line", "area"])).min(1).max(6),
   columns: z.array(z.enum(["due_date", "status"])).min(1).max(2),
   group_by: z.literal("status").nullish(),
 }).refine(({ blocks, columns, group_by }) =>
   new Set(blocks).size === blocks.length && new Set(columns).size === columns.length &&
-  blocks.includes("table") && blocks.includes("bars") === (group_by === "status"));
+  blocks.includes("table") && blocks.some(b => b === "bars" || b === "pie" || b === "donut") === (group_by === "status"));
 
 export const taskViewSchema = z.strictObject({
   layout: taskLayoutSchema,

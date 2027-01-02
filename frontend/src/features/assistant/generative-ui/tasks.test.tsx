@@ -65,3 +65,13 @@ it("renders the requested Vietnamese order and reverts to evidence alone", async
   expect(screen.queryByRole("table")).toBeNull();
   expect(screen.getByText("Only one page.")).toBeVisible();
 });
+
+it("counts only cited tasks and keeps the table when too few due dates are known", async () => {
+  const chartView = taskViewSchema.parse({ ...view,
+    layout: { ...layout, blocks: ["pie", "line", "table"] },
+  });
+  renderWithAppProviders(<WorkEvidenceBlock block={block} view={chartView} />);
+  expect(await screen.findByRole("table")).toBeVisible();
+  expect(screen.getAllByText("1 · 50%")).toHaveLength(2);
+  expect(screen.getByText("Cần ít nhất hai ngày đến hạn khác nhau.")).toBeVisible();
+});

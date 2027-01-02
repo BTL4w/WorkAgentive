@@ -2,7 +2,7 @@ import { PanelBoundary } from "../generative-ui/boundary";
 import { lazy, Fragment, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import type { WorkloadOption } from "../contracts";
-import type { WorkloadLayout } from "../workload-layout";
+import { isChart, type ChartKind, type WorkloadLayout } from "../workload-layout";
 import styles from "./workload-panel.module.css";
 
 type Plan = Pick<WorkloadOption, "loads">;
@@ -60,7 +60,7 @@ function LegacyBlocks({ layout, loads, comparison, recommendation, impactHeading
   const t = useTranslations("assistant.teamComparison");
   const w = useTranslations("assistant.weekMove");
   const locale = useLocale();
-  if (!layout || (layout.blocks.includes("recommendation") && !recommendation) ||
+  if (!layout || layout.blocks.some(isChart) || (layout.blocks.includes("recommendation") && !recommendation) ||
       (layout.blocks.includes("comparison") && !comparison)) {
     return <>{comparison}{impactHeading}<LoadBars loads={loads} /></>;
   }
@@ -75,7 +75,7 @@ function LegacyBlocks({ layout, loads, comparison, recommendation, impactHeading
     rows.reduce((sum, row) => sum + Math.max(0, row[key] - row.capacity), 0);
   const overloaded = (key: "before" | "after") =>
     new Set(rows.filter(row => row[key] > row.capacity).map(row => row.member)).size;
-  const registry: Record<WorkloadLayout["blocks"][number], () => ReactNode> = {
+  const registry: Record<Exclude<WorkloadLayout["blocks"][number], ChartKind>, () => ReactNode> = {
     comparison: () => comparison,
     recommendation: () => recommendation,
     bars: () => <LoadBars loads={rows} />,
@@ -111,7 +111,7 @@ function LegacyBlocks({ layout, loads, comparison, recommendation, impactHeading
     {!layout.blocks.includes("comparison") && comparison}
     {layout.blocks.map((block, i) => <Fragment key={block}>
       {i === firstImpact && impactHeading}
-      {registry[block]()}
+      {!isChart(block) && registry[block]()}
     </Fragment>)}
   </>;
 }

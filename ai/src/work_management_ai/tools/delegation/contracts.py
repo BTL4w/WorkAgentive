@@ -604,7 +604,8 @@ class DelegateAgentInputV2(_StrictContract):
     task_layout: TaskLayout | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Requested Work lists only. Table required. Group bars by status.",
+        description="Requested Work lists only. Include table. "
+        "Group bars/pie/donut by status. Line/area count tasks by due date.",
     )
 
     @field_validator("task_layout", mode="before")
@@ -616,7 +617,9 @@ class DelegateAgentInputV2(_StrictContract):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "Optional current workload or simulation display. Follow user order. Use bars and/or "
+            "Optional current workload or simulation display. Follow user order. "
+            "Choose bars, pie/donut for shares, grouped for pairs, "
+            "stacked for capacity use, line/area for multi-week simulations, or "
             "table (supply columns), optional metrics or weekly timeline. For ranked alternatives "
             "add comparison or recommendation (first ranked). No data, text or actions."
         ),
@@ -635,7 +638,7 @@ class DelegateAgentInputV2(_StrictContract):
         exclude_if=lambda v: v is None,
         description="Assignment only. Read the existing load of one project's active team for "
         "this project week. No scenarios, recommendations, approvals or writes. "
-        "Use one PROJECT reference. Optional workload_layout for bars, table or metrics.",
+        "Use one PROJECT reference. Optional workload_layout for one week. No time series.",
     )
     simulation_only: bool = Field(
         default=False,

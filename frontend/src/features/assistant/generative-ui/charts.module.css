@@ -14,13 +14,13 @@
 .figure figcaption { font-weight: 600; margin-bottom: .8rem; }
 .figure p { margin: 0; color: var(--chat-muted); }
 .share { display: flex; align-items: center; justify-content: center; gap: 1rem; flex-wrap: wrap; }
-.share svg { width: min(10rem, 100%); }
+.figure .share svg { height: auto; width: min(10rem, 100%); }
 .share text { fill: var(--foreground); font-weight: 600; font-size: 15px; }
 .legend { flex: 1 1 15rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .legend li { display: flex; align-items: center; gap: .5rem; padding: .35rem 0; }
 .legend span { margin-left: auto; white-space: nowrap; }
 .figure i { display: inline-block; height: .6rem; width: .6rem; border-radius: 3px; flex: none; }
-.plot { display: block; width: 100%; color: var(--ink); }
+.figure svg.plot { height: auto; display: block; width: 100%; color: var(--ink); }
 .points { list-style: none; margin: .3rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; color: var(--chat-muted); }
 .points strong { color: var(--foreground); }
 .keys, .values { display: flex; gap: .35rem .9rem; flex-wrap: wrap; color: var(--chat-muted); font-size: .78rem; }

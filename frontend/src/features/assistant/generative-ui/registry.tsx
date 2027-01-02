@@ -1,3 +1,4 @@
+import { isChart, type ChartKind } from "../workload-layout";
 import { Fragment, type ReactNode } from "react";
 import styles from "../blocks/workload-panel.module.css";
 
@@ -59,7 +60,7 @@ function Bars({ label, bars }: PanelData) {
 }
 
 const registry = { table: Table, metrics: Metrics, bars: Bars };
-type Slot = "comparison" | "recommendation" | "timeline";
+type Slot = ChartKind | "comparison" | "recommendation" | "timeline";
 
 export function Panel({ blocks, data, slots = {}, impactHeading }: {
   blocks: (keyof typeof registry | Slot)[];
@@ -70,7 +71,7 @@ export function Panel({ blocks, data, slots = {}, impactHeading }: {
   const firstImpact = blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
   return blocks.map((block, i) => {
     const heading = i === firstImpact ? impactHeading : null;
-    if (block === "comparison" || block === "recommendation" || block === "timeline") {
+    if (isChart(block) || block === "comparison" || block === "recommendation" || block === "timeline") {
       return <Fragment key={block}>{heading}{slots[block]}</Fragment>;
     }
     const Component = registry[block];

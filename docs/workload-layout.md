@@ -7,7 +7,7 @@ Ví dụ người dùng muốn xem giờ dự phòng từng người trước ph
 {"version":"1","blocks":["table","metrics"],"columns":["spare","after"],"group_by":"member"}
 ```
 
-- Thứ tự `blocks` là thứ tự đọc. Chọn ít nhất một trong `bars` và `table`.
+- Thứ tự `blocks` là thứ tự đọc. Chọn ít nhất một biểu đồ hoặc `table`, tối đa sáu khối khác nhau.
   Với bảng, chọn từ một đến bốn cột `before`, `after`, `capacity`, `spare`.
   Tên và tuần luôn đi cùng hàng. `group_by` nhận `week` hoặc `member`.
 - `metrics` tổng hợp các dòng tải đang xem. `timeline` trình bày theo tuần.
@@ -36,3 +36,7 @@ So sánh theo cách tích hợp React, khả năng đọc bằng công nghệ h�
 - Chọn [d3-shape](https://d3js.org/d3-shape) để tính đường SVG. React quản lý nhãn, số liệu, bố cục và màu theo giao diện hiện có. Đổi lại ứng dụng tự quản lý trục và chú giải. Lockfile thêm hai gói runtime gồm d3-shape và d3-path.
 
 Chỉ adapter của ứng dụng tạo chuỗi số liệu từ các hàng đã xác minh. Model chỉ chọn loại biểu đồ và thứ tự. Nhãn và giá trị vẫn đọc được khi không phân biệt màu.
+
+- Tải một tuần dùng `pie` hoặc `donut` cho tỷ trọng giờ, `grouped` cho giờ phân bổ so với công suất, `stacked` cho giờ trong công suất, còn dư và vượt tải. Nếu có hơn sáu hàng, biểu đồ tỷ trọng giữ năm hàng lớn nhất và gộp phần còn lại vào “Khác”.
+- Mô phỏng dùng `grouped` cho trước và sau, các biểu đồ khác dùng giờ sau mô phỏng. `line` và `area` cần ít nhất hai tuần và chỉ cộng các hàng hiển thị của từng tuần. Khi không đủ dữ liệu vẽ, giao diện giữ bảng hoặc thanh để tra cứu.
+- Với `task_layout`, luôn kèm bảng. `bars`, `pie` và `donut` yêu cầu `group_by: "status"`. `line` và `area` đếm việc theo ngày đến hạn đã biết trên các hàng được trích dẫn. Không dùng những mốc này để suy ra lịch sử hoàn thành.

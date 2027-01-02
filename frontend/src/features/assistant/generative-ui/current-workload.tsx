@@ -1,3 +1,5 @@
+import { isChart } from "../workload-layout";
+import { useWorkloadCharts, withFallback } from "./workload-charts";
 import { useTranslations } from "next-intl";
 import type { AssistantMessage } from "../contracts";
 import { AssistantIcon } from "../assistant-icon";
@@ -14,7 +16,10 @@ export default function CurrentWorkloadPanel({ view, layout }: {
   const load = useTranslations("assistant.teamComparison");
   const title = t("title", { week: view.week });
   const rows = view.rows.toSorted((a, b) => b.allocated - a.allocated);
-  const blocks = layout?.blocks.filter(b => b === "metrics" || b === "table" || b === "bars");
+  const charts = useWorkloadCharts(rows.map(r => ({
+    label: r.member, hours: r.allocated, capacity: r.capacity, incomplete: r.unknown_efforts > 0,
+  })), false);
+  const blocks = layout?.blocks.filter(b => isChart(b) || b === "metrics" || b === "table" || b === "bars");
   // A single snapshot has no before/after pair. Show allocated hours once.
   const columns = [...new Set(layout?.columns.map(c =>
     c === "before" || c === "after" ? "allocated" : c))];
@@ -56,7 +61,7 @@ export default function CurrentWorkloadPanel({ view, layout }: {
   return <section className={styles.panel} aria-label={title}>
     <header className={styles.heading}><AssistantIcon name="evaluation" /><strong>{title}</strong></header>
     <div className={`${styles.body} ${styles.currentLoad}`}>
-      <Panel data={data} blocks={blocks?.length ? blocks : ["metrics", "bars"]} />
+      <Panel data={data} slots={charts.slots} blocks={blocks?.length ? withFallback(blocks, charts) : ["metrics", "bars"]} />
       <p className={styles.note}>{t("scope")}</p>
     </div>
   </section>;
