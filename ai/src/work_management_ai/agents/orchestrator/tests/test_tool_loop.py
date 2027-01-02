@@ -4602,13 +4602,36 @@ def test_workload_synthesis_requires_a_result() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["split", "combined", "exploration", "simulation", "clear", "selected", "unconfirmed"]
+    "case",
+    [
+        "split",
+        "combined",
+        "exploration",
+        "simulation",
+        "clear",
+        "selected",
+        "unconfirmed",
+        "current",
+    ],
 )
 async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
     agent = AgentId.PLANNING if case in {"exploration", "simulation"} else AgentId.ASSIGNMENT
     check: dict[str, JsonValue] = {"deadline": "WITHIN_WEEK", "due": "2027-01-27"}
     data: dict[str, JsonValue]
-    if case in {"selected", "unconfirmed"}:
+    if case == "current":
+        data = {
+            "current_workload": {
+                "week": 1,
+                "project_tasks": 1,
+                "rows": [
+                    {"member": "Lan", "allocated": 48, "capacity": 40, "unknown_efforts": 0},
+                    {"member": "Hà", "allocated": 0, "capacity": 36, "unknown_efforts": 0},
+                    {"member": "Mai", "allocated": 0, "capacity": 36, "unknown_efforts": 0},
+                    {"member": "An", "allocated": 0, "capacity": 40, "unknown_efforts": 0},
+                ],
+            }
+        }
+    elif case in {"selected", "unconfirmed"}:
         data = {"previous_option": 2, "reassignment_pending": case == "selected", "applied": False}
     elif case == "split":
         data = {
@@ -4703,6 +4726,15 @@ async def test_workload_facts_survive_incomplete_markdown(case: str) -> None:
         return
     assert len(gateway.step_requests) == 2
     assert block.text.endswith("Chưa ghi thay đổi.")
+    prompt = str(gateway.step_requests[-1].items[0].content)
+    if case == "current":
+        assert "at most two sentences" in prompt
+        assert "under-capacity members: 112" in prompt
+        assert "Net team balance after excess: 104" in prompt
+        assert "newly_full_slots" not in prompt and "per-item values" not in prompt
+        assert not gateway.step_requests[-1].tools
+        return
+    assert "at most two sentences" not in prompt
     if case == "split":
         assert "Quân (tuần 5, 40/40 h)" in block.text
         assert "Trang (tuần 5, 36/36 h)" in block.text

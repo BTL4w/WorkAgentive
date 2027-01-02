@@ -307,6 +307,7 @@ class _SegmentRun:
     proposal_pending: bool = False
     week_move_without_review: bool = False
     assignment_ready: bool = False
+    current_workload_totals: dict[str, int] | None = None
     delegation_count: int = 0
     pending_option: int | None = None
     simulation_result: DelegateAgentOutputV2 | None = None
@@ -531,6 +532,11 @@ async def _collect_delegation_evidence(
             and workload_ready(result.typed_output)
         ):
             run.assignment_ready = True
+            if "current_workload" in result.typed_output:
+                from work_management_ai.agents.assignment.reassignment import CurrentWorkload
+
+                snapshot = CurrentWorkload.model_validate(result.typed_output["current_workload"])
+                run.current_workload_totals = snapshot.capacity_totals()
             number = result.typed_output.get("previous_option")
             if type(number) is int and 1 <= number <= 10:
                 run.pending_option = number
@@ -1385,6 +1391,7 @@ class _GraphHandlers:
             and bool(schemas)
             and not self._run.delegation_count
             and all(ref.resource_type.upper() == "PROJECT" for ref in self._run.observed_evidence),
+            current_workload_totals=self._run.current_workload_totals,
             workload_only=self._run.assignment_ready and self._run.delegation_count == 1,
             team_deadline_blocked=self._run.team_deadline_blocked,
             has_workload=any(

@@ -62,3 +62,18 @@ def test_task_charts_require_the_correct_axes_and_verified_table() -> None:
     assert TaskLayout.read({"blocks": ["area", "table"], "columns": ["due_date"]})
     assert TaskLayout.read({"blocks": ["line"], "columns": ["due_date"]}) is None
     assert TaskLayout.read({"blocks": ["stacked", "table"], "columns": ["status"]}) is None
+
+
+@pytest.mark.parametrize(
+    ("capacity", "unknown", "expected"),
+    [(None, 0, {}), (40, 1, {}), (0, 0, {"spare": 0, "excess": 8, "net": -8})],
+)
+def test_capacity_totals_need_complete_rows(
+    capacity: int | None, unknown: int, expected: dict[str, int]
+) -> None:
+    from work_management_ai.agents.assignment.reassignment import CurrentMemberLoad, CurrentWorkload
+
+    member = CurrentMemberLoad(
+        member="Lan", allocated=8, capacity=capacity, unknown_efforts=unknown
+    )
+    assert CurrentWorkload(week=1, project_tasks=1, rows=(member,)).capacity_totals() == expected

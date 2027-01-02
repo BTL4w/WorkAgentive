@@ -242,6 +242,7 @@ def build_conversation_prompt(
     assignment_ready: bool = False,
     allow_task_layout: bool = False,
     workload_only: bool = False,
+    current_workload_totals: dict[str, int] | None = None,
     routing_only: bool = False,
     investigating_work: bool = False,
     team_deadline_blocked: bool = False,
@@ -300,6 +301,7 @@ def build_conversation_prompt(
             )
     # No Work/Risk investigation or skill discovery remains in this final step.
     workload_final = workload_only and assignment_ready and not tools_available
+    snapshot_final = workload_final and current_workload_totals is not None
     if workload_final:
         rules += """
 Keep identifiers private. State gaps explicitly. Weekly effort is not remaining
@@ -502,7 +504,7 @@ flag establishes work in progress. At capacity means zero spare hours. Only
 hours above capacity are overload. Missing checks leave risk unknown.
 Describe simulated after-loads as conditional, pending reviews as awaiting
 approval, and changes as applied only with a confirmed execution receipt."""
-    if assignment_ready:
+    if assignment_ready and not snapshot_final:
         rules += """
 Answer now. For current_workload give the findings in a short paragraph only.
 The app handles presentation. Omit UI descriptions, tables, text charts and field names.
@@ -531,7 +533,7 @@ Report the limits of the search. Do not claim a global optimum."""
 Preserve exact constraints, preferences and permitted methods. Never relax requirements.
 Only request a card for explicit preparation or execution. Keep transfer and schedule
 reviews separate. Advice and comparisons are read-only."""
-    elif has_assignment or assignment_ready or week_move_without_review:
+    elif not snapshot_final and (has_assignment or assignment_ready or week_move_without_review):
         rules += """
 
 Carry exact limits, mandatory conditions, prohibitions and preferences through
@@ -620,7 +622,7 @@ Include task count and current loads only when supplied. Preserve all constraint
 Transfer-only impact
 was not evaluated. End after reporting the conflict and unchanged status.
 Do not offer alternatives, ask follow-up questions or repeat this check."""
-    if has_workload:
+    if has_workload and not snapshot_final:
         system += """
 
 For workload evidence on the same project, use the verified week number and
@@ -659,7 +661,28 @@ task they want to receive. Never promise a transfer or deadline waiver."""
             + "\n".join(entries)
         )
 
-    if prompt_version in FOCUSED_PROMPT_VERSIONS:
+    if snapshot_final:
+        system += """
+
+## Final answer
+Write only the main finding about the verified current workload. Start directly
+with the person or team and the key number. Use at most two sentences in one
+paragraph (aim for 35 words total) unless the user asks for more detail.
+Respect a shorter requested length. The app handles all visuals. Omit any
+mention of the interface, headings, lists, tables, repeated facts or recap.
+Distinguish individual overload from team spare capacity. Allocations include
+other projects. Zero hours alone cannot establish absence of tasks. Missing
+estimates make known hours a lower bound. With incomplete data, state the
+relevant limitation and avoid unsupported spare hours."""
+        if current_workload_totals:
+            system += (
+                " Verified unused hours across under-capacity members: "
+                f"{current_workload_totals['spare']}."
+                f" Excess hours: {current_workload_totals['excess']}."
+                f" Net team balance after excess: {current_workload_totals['net']}."
+                " Omit these totals unless requested. Never attribute the net to a subgroup."
+            )
+    elif prompt_version in FOCUSED_PROMPT_VERSIONS:
         system += """
 
 ## Final answer

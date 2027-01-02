@@ -49,7 +49,11 @@ Ví dụ cho tải tuần 1 của đội Hải Đăng Logistics, với chỉ s�
 {"blocks":["metrics","donut","grouped","table"],"columns":["before","capacity","spare"],"group_by":"member"}
 ```
 
-Các biểu đồ liền nhau dùng hai cột khi thẻ rộng từ 42 rem, một cột khi hẹp hơn. Bảng, chỉ số và nút chọn phương án giữ vị trí theo thứ tự đọc. Mỗi thẻ chỉ sử dụng dữ liệu của lượt đọc hoặc phương án đang xem.
+Các biểu đồ liền nhau dùng hai cột khi thẻ rộng từ 42 rem, một cột khi hẹp hơn. Với tải hiện tại, `bars` cũng ghép cột khi nằm cạnh một biểu đồ khác. Khi chỉ một nhóm có số giờ dương, vòng donut thu nhỏ và chú giải vẫn ghi các giá trị bằng 0. Bảng, chỉ số và nút chọn phương án giữ vị trí theo thứ tự đọc. Mỗi thẻ chỉ sử dụng dữ liệu của lượt đọc hoặc phương án đang xem.
+
+Khi một lượt đọc tải hiện tại đã được xác minh và không kèm nhiệm vụ khác, Orchestrator được hướng dẫn nêu nhận xét trong tối đa hai câu, trừ khi người dùng yêu cầu chi tiết hơn. Đây là hướng dẫn khi tạo câu trả lời mới. Nội dung đã lưu được giữ nguyên.
+
+Ứng dụng chỉ tính tổng khi mọi hàng có đủ ước lượng và công suất. Tổng giờ còn trống cộng phần dư dương của từng người. Số dư ròng của đội bằng tổng giờ còn trống trừ tổng giờ vượt tải. Ví dụ ba người còn 36, 36 và 40 giờ, một người vượt 8 giờ. Ba người còn 112 giờ, đội dư ròng 104 giờ. Các tổng này không chứng minh việc có thể chuyển giao.
 
 ### Kiểm thử dashboard
 

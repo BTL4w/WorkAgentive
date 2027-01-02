@@ -692,6 +692,17 @@ class CurrentWorkload(_Frozen):
     project_tasks: int = Field(ge=0)
     rows: tuple[CurrentMemberLoad, ...] = Field(min_length=1, max_length=100)
 
+    def capacity_totals(self) -> dict[str, int]:
+        """Keep unused member hours separate from the net team balance."""
+        spare = excess = 0
+        for row in self.rows:
+            if row.unknown_efforts or row.capacity is None:
+                return {}
+            delta = row.capacity - row.allocated
+            spare += max(0, delta)
+            excess += max(0, -delta)
+        return {"spare": spare, "excess": excess, "net": spare - excess}
+
 
 @runtime_checkable
 class CurrentWorkloadPort(Protocol):
