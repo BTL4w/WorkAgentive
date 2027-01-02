@@ -169,20 +169,8 @@ def test_person_skill_factories_copy_evidence_into_immutable_tuples() -> None:
     assert len(patch.evidence) == 1
 
 
-@pytest.mark.parametrize("level", [0, 6])
-def test_person_skill_rejects_level_outside_range(level: int) -> None:
-    with pytest.raises(InvalidSkillLevelError):
-        PersonSkillDraft.create(
-            membership_id=uuid4(),
-            skill_id=uuid4(),
-            level=level,
-            verified_by_membership_id=uuid4(),
-            evidence=(),
-        )
-
-
-@pytest.mark.parametrize("level", [True, 1.0, "3"])
-def test_person_skill_rejects_non_integer_level(level: object) -> None:
+@pytest.mark.parametrize("level", [0, 6, True, 1.0, "3"])
+def test_person_skill_rejects_invalid_level(level: object) -> None:
     with pytest.raises(InvalidSkillLevelError):
         PersonSkillDraft.create(
             membership_id=uuid4(),

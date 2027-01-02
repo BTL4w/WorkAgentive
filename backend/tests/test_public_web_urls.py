@@ -13,12 +13,15 @@ import pytest
         "http://10.1.2.3/",
         "http://169.254.169.254/",
         "http://100.100.100.200/",
+        "http://168.63.129.16/",
         "http://0.0.0.0/",
         "http://192.168.0.1/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
         "http://[fc00::1]/",
         "http://[fe80::1]/",
+        "http://[2002:7f00:1::]/",
+        "http://[64:ff9b::7f00:1]/",
         "http://localhost/",
         "https://x.local/",
         "https://metadata.google.internal/",
@@ -42,6 +45,7 @@ import pytest
         "https://example.org/\nsecret",
         "https://example.org@127.0.0.1/",
         "https://example.org/?q=user%40company.test",
+        "https://example.org/?q=user%2540company.test",
     ],
 )
 def test_unsafe_public_urls_are_rejected(url: str) -> None:
@@ -72,19 +76,3 @@ def test_dns_requires_every_answer_to_be_public(addresses: tuple[str, ...]) -> N
 
     with pytest.raises(ValueError, match="UNSAFE_PUBLIC_URL"):
         validate_public_addresses(addresses)
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://168.63.129.16/",
-        "http://[2002:7f00:1::]/",
-        "http://[64:ff9b::7f00:1]/",
-        "https://example.org/?q=user%2540company.test",
-    ],
-)
-def test_cloud_metadata_and_encoded_private_query_are_rejected(url: str) -> None:
-    from app.modules.retrieval.domain.public_urls import validate_public_url
-
-    with pytest.raises(ValueError, match="UNSAFE_PUBLIC_URL"):
-        validate_public_url(url)

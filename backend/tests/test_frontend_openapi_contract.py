@@ -4,7 +4,15 @@ import json
 from pathlib import Path
 from typing import cast
 
+import pytest
+
 from app.main import app
+
+_MANIFEST = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
+    ).read_text(encoding="utf-8")
+)
 
 
 def _describe(schema: dict[str, object], schemas: dict[str, object]) -> str:
@@ -44,16 +52,28 @@ def _describe(schema: dict[str, object], schemas: dict[str, object]) -> str:
     raise AssertionError(f"Unsupported OpenAPI schema fragment: {schema}")
 
 
+def _assert_schemas(expected_schemas: dict[str, object]) -> None:
+    schemas = cast(dict[str, object], app.openapi()["components"]["schemas"])
+    for schema_name, expected in expected_schemas.items():
+        schema = cast(dict[str, object], schemas[schema_name])
+        properties = cast(dict[str, dict[str, object]], schema["properties"])
+        actual = {
+            "required": cast(list[str], schema.get("required", [])),
+            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
+        }
+        assert actual == expected, schema_name
+
+
+def _assert_feature_contract(feature: str) -> None:
+    manifest = _MANIFEST[feature]
+    paths = app.openapi()["paths"]
+    for path, methods in manifest["paths"].items():
+        assert set(paths[path]) == set(methods), path
+    _assert_schemas(manifest["schemas"])
+
+
 def test_frontend_work_contract_manifest_matches_openapi() -> None:
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = _MANIFEST
     schemas = cast(
         dict[str, object],
         app.openapi()["components"]["schemas"],
@@ -81,45 +101,18 @@ def test_frontend_work_contract_manifest_matches_openapi() -> None:
         assert isinstance(schema, dict)
         assert schema["enum"] == expected
 
-    for schema_name, expected in manifest["schemas"].items():
-        schema = cast(dict[str, object], schemas[schema_name])
-        properties = cast(dict[str, dict[str, object]], schema["properties"])
-        actual = {
-            "required": cast(list[str], schema.get("required", [])),
-            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
-        }
-        assert actual == expected, schema_name
+    _assert_schemas(manifest["schemas"])
 
 
 def test_assistant_openapi_exposes_typed_transcript_contract() -> None:
+    _assert_feature_contract("assistant")
     schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["assistant"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
+    manifest = _MANIFEST["assistant"]
     message = schema["components"]["schemas"]["MessageResponse"]
     block_items = message["properties"]["content_blocks"]["items"]
 
     assert block_items["discriminator"]["propertyName"] == "kind"
     assert block_items["discriminator"]["mapping"] == manifest["content_block_mapping"]
-
-    for path, expected_methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(expected_methods)
-
-    for schema_name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[schema_name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        actual = {
-            "required": cast(list[str], contract.get("required", [])),
-            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
-        }
-        assert actual == expected, schema_name
 
     message_post = schema["paths"]["/api/v1/ai/conversations/{conversation_id}/messages"]["post"]
     assert message_post["responses"]["202"]["content"]["application/json"]["schema"] == {
@@ -128,175 +121,39 @@ def test_assistant_openapi_exposes_typed_transcript_contract() -> None:
 
 
 def test_people_capacity_openapi_paths_match_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["people_capacity"]
-
-    for path, expected_methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(expected_methods)
+    paths = app.openapi()["paths"]
+    for path, methods in _MANIFEST["people_capacity"]["paths"].items():
+        assert set(paths[path]) == set(methods), path
 
 
-def test_team_requirements_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["team_requirements"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, expected_methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(expected_methods)
-    for schema_name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[schema_name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        actual = {
-            "required": cast(list[str], contract.get("required", [])),
-            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
-        }
-        assert actual == expected, schema_name
-
-
-def test_team_recommendations_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["team_recommendations"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, expected_methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(expected_methods)
-    for schema_name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[schema_name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        actual = {
-            "required": cast(list[str], contract.get("required", [])),
-            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
-        }
-        assert actual == expected, schema_name
-
-
-def test_explicit_assignment_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "features"
-        / "work"
-        / "openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["explicit_assignment"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, expected_methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(expected_methods)
-    for schema_name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[schema_name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        actual = {
-            "required": cast(list[str], contract.get("required", [])),
-            "properties": {name: _describe(value, schemas) for name, value in properties.items()},
-        }
-        assert actual == expected, schema_name
-
-
-def test_weekly_progress_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text())["weekly_progress"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(methods)
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {key: _describe(value, schemas) for key, value in properties.items()},
-        } == expected
-
-
-def test_daily_updates_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest_path = (
-        Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-    )
-    manifest = json.loads(manifest_path.read_text())["daily_updates"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(methods)
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {key: _describe(value, schemas) for key, value in properties.items()},
-        } == expected
-
-
-def test_blocker_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest = json.loads(
-        (
-            Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-        ).read_text()
-    )["blockers"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for path, methods in manifest["paths"].items():
-        assert set(schema["paths"][path]) == set(methods)
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {key: _describe(value, schemas) for key, value in properties.items()},
-        } == expected
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "team_requirements",
+        "team_recommendations",
+        "explicit_assignment",
+        "weekly_progress",
+        "daily_updates",
+        "blockers",
+        "feedback",
+    ],
+)
+def test_feature_openapi_matches_frontend_manifest(feature: str) -> None:
+    _assert_feature_contract(feature)
 
 
 def test_risk_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    path = Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-    manifest = json.loads(path.read_text())["risk"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for route, methods in manifest["paths"].items():
-        assert set(schema["paths"][route]) == set(methods)
-        for method in methods:
-            if method == "post":
-                assert any(
-                    p["name"] == "Idempotency-Key"
-                    for p in schema["paths"][route][method]["parameters"]
-                )
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {key: _describe(value, schemas) for key, value in properties.items()},
-        } == expected, name
+    _assert_feature_contract("risk")
+    paths = app.openapi()["paths"]
+    for route, methods in _MANIFEST["risk"]["paths"].items():
+        if "post" in methods:
+            assert any(p["name"] == "Idempotency-Key" for p in paths[route]["post"]["parameters"])
 
 
 def test_reporting_openapi_matches_frontend_manifest() -> None:
+    _assert_feature_contract("reporting")
     schema = app.openapi()
-    path = Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-    manifest = json.loads(path.read_text())["reporting"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
+    manifest = _MANIFEST["reporting"]
     assert set(manifest["paths"]) == {
         "/api/v1/reports",
         "/api/v1/reports/defaults",
@@ -307,78 +164,31 @@ def test_reporting_openapi_matches_frontend_manifest() -> None:
         "/api/v1/reports/{report_id}/versions",
         "/api/v1/reports/{report_id}/review-decisions",
     }
-    for route, methods in manifest["paths"].items():
-        assert set(schema["paths"][route]) == set(methods)
     post = schema["paths"]["/api/v1/reports"]["post"]
     assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
     assert post["responses"]["201"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/ReportResponse"
     }
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {key: _describe(value, schemas) for key, value in properties.items()},
-        } == expected, name
-
-
-def test_report_publication_requires_transport_precondition_and_retry_key():
-    post = app.openapi()["paths"]["/api/v1/reports/{report_id}/publish"]["post"]
-    assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
-    assert any(p["name"] == "If-Match" for p in post["parameters"])
-    assert {"201", "400", "403", "404", "409", "412", "422", "428"} <= set(post["responses"])
-
-
-def test_report_generation_requires_retry_key_and_version():
-    post = app.openapi()["paths"]["/api/v1/reports/{report_id}/generate"]["post"]
-    assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
-    assert any(p["name"] == "If-Match" for p in post["parameters"])
-    assert {"202", "400", "403", "404", "409", "412", "422", "428"} <= set(post["responses"])
-
-
-def test_feedback_openapi_matches_frontend_manifest() -> None:
-    schema = app.openapi()
-    manifest = json.loads(
-        (
-            Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-        ).read_text()
-    )["feedback"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
-    for route, methods in manifest["paths"].items():
-        assert set(schema["paths"][route]) == set(methods)
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {k: _describe(v, schemas) for k, v in properties.items()},
-        } == expected
 
 
 def test_evaluation_openapi_matches_frontend_manifest() -> None:
+    _assert_feature_contract("evaluations")
     schema = app.openapi()
-    manifest = json.loads(
-        (
-            Path(__file__).resolve().parents[2] / "frontend/src/features/work/openapi-contract.json"
-        ).read_text()
-    )["evaluations"]
-    schemas = cast(dict[str, object], schema["components"]["schemas"])
+    manifest = _MANIFEST["evaluations"]
     assert set(manifest["paths"]) == {
         "/api/v1/evaluations/runs",
         "/api/v1/evaluations/runs/{run_id}",
     }
-    for route, methods in manifest["paths"].items():
-        assert set(schema["paths"][route]) == set(methods)
     post = schema["paths"]["/api/v1/evaluations/runs"]["post"]
     assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
     assert post["responses"]["202"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/EvaluationRun"
     }
-    for name, expected in manifest["schemas"].items():
-        contract = cast(dict[str, object], schemas[name])
-        properties = cast(dict[str, dict[str, object]], contract["properties"])
-        assert {
-            "required": contract.get("required", []),
-            "properties": {k: _describe(v, schemas) for k, v in properties.items()},
-        } == expected
+
+
+@pytest.mark.parametrize(("action", "status"), [("publish", "201"), ("generate", "202")])
+def test_report_action_requires_retry_key_and_version(action: str, status: str) -> None:
+    post = app.openapi()["paths"][f"/api/v1/reports/{{report_id}}/{action}"]["post"]
+    assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
+    assert any(p["name"] == "If-Match" for p in post["parameters"])
+    assert {status, "400", "403", "404", "409", "412", "422", "428"} <= set(post["responses"])
