@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 
 import type { ProposalContent } from "@/features/ai-proposals/contracts";
@@ -48,6 +48,8 @@ type TranscriptEntry =
     startedAt: string;
     endedAt: string;
   };
+
+const CurrentWorkloadPanel = lazy(() => import("./generative-ui/current-workload"));
 
 export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMove, positions, scope, messages, latestCanonicalMessageId, draft, responseKeys, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, onContinueManually, onDraftAction, onSelectPrompt }: {
   reviewActions?: ReviewActions;
@@ -200,6 +202,10 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
             {entry.message.role === "ASSISTANT" && canManage &&
               <WorkloadPanel message={entry.message} actions={entry.message.reassignment ? undefined : reviewActions} />}
           </>}
+          {entry.message.role === "ASSISTANT" && canManage && entry.message.current_workload &&
+            <PanelBoundary fallback={null}>
+              <CurrentWorkloadPanel view={entry.message.current_workload} layout={entry.message.workload_layout} />
+            </PanelBoundary>}
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
           {entry.message.role === "ASSISTANT" && canManage && entry.message.schedule_preview && !entry.message.week_move &&

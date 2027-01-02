@@ -6,7 +6,7 @@ type Bar = {
   label: string;
   value: ReactNode;
   note?: string;
-  percent: number;
+  percent: number | null;
   beforePercent?: number;
   tone?: "good" | "warn" | "bad";
 };
@@ -44,7 +44,7 @@ function Bars({ label, bars }: PanelData) {
     {bars.map(({ label, value, note, tone, percent, beforePercent }, i) => <li key={i}>
       <div><strong>{label}</strong></div>
       <span>{value}</span>
-      <div className={styles.track} aria-hidden="true">
+      {percent !== null && <div className={styles.track} aria-hidden="true">
         {beforePercent !== undefined && beforePercent > percent &&
           <div className={styles.trackGhost} style={{ width: beforePercent + "%" }} />}
         {beforePercent !== undefined && beforePercent < percent && beforePercent > 0 ? <>
@@ -52,7 +52,7 @@ function Bars({ label, bars }: PanelData) {
           <div data-tone={tone} className={styles.trackAdded}
             style={{ left: beforePercent + "%", width: (percent - beforePercent) + "%" }} />
         </> : <div data-tone={tone} style={{ width: percent + "%" }} />}
-      </div>
+      </div>}
       {note && <small data-tone={tone}>{note}</small>}
     </li>)}
   </ul>;

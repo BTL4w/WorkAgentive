@@ -548,6 +548,18 @@
       "limited": "Nguồn dữ liệu có giới hạn. Thống kê chỉ tính các việc đang hiển thị.",
       "original": "Câu trả lời gốc và nguồn dữ liệu"
     },
+    "currentWorkload": {
+      "title": "Tải hiện tại · Tuần {week}",
+      "member": "Thành viên",
+      "allocated": "Giờ đã phân bổ",
+      "capacity": "Công suất",
+      "spare": "Dư / thiếu",
+      "overload": "Giờ quá tải",
+      "tasks": "Việc đang mở của dự án",
+      "unknown": "Chưa đủ dữ liệu",
+      "atLeast": "Ít nhất {hours} h",
+      "scope": "Tính cho thành viên của đội tại thời điểm tra cứu. Số giờ bao gồm cả việc ở dự án khác trong cùng tuần."
+    },
     "teamComparison": {
       "moveTitle": "Mô phỏng dời tuần",
       "deadlineLate": "Hạn trước tuần đích",

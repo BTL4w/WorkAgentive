@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithAppProviders } from "@/test/render";
 
-import type { AssistantMessage } from "./contracts";
+import { assistantMessageSchema, type AssistantMessage } from "./contracts";
 import { formatWorkedDuration } from "./message-timing";
 import { Transcript } from "./transcript";
 
@@ -386,4 +386,66 @@ it("shows a concise lead-in above multi-option workload cards and keeps full pro
   renderWithAppProviders(<Transcript messages={[message]} canManage={false} {...callbacks} />);
   expect(screen.getByText("Văn bản mô phỏng đầy đủ từng phương án 1, 2, 3.")).toBeVisible();
   expect(screen.queryByRole("radiogroup")).toBeNull();
+});
+
+const weeklyLoad = {
+  id: "11111111-1111-4111-8111-111111111112",
+  sequence: 1, role: "ASSISTANT", created_at: "2027-01-02T07:00:00Z",
+  content_blocks: [{ kind: "text", text: "Verified summary" }],
+  current_workload: { week: 1, project_tasks: 3, rows: [
+    { member: "Minh", allocated: 48, capacity: 40, unknown_efforts: 0 },
+    { member: "Lan", allocated: 0, capacity: 36, unknown_efforts: 0 },
+    { member: "Hoa", allocated: 32, capacity: 32, unknown_efforts: 0 },
+  ] },
+};
+
+it("renders actual hours without simulating changes or offering approval", async () => {
+  const message = assistantMessageSchema.parse({ ...weeklyLoad, workload_layout: {
+    blocks: ["table", "metrics", "bars"], columns: ["before", "after", "capacity", "spare"],
+  } });
+  const view = renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  const table = await screen.findByRole("table", { name: "Thành viên" });
+  expect(table.querySelectorAll("thead th")).toHaveLength(4);
+  expect(table).toHaveTextContent("-8 h");
+  expect(screen.getByText("Vượt 8 h")).toBeVisible();
+  expect(screen.getByText("Còn 36 h")).toBeVisible();
+  expect(screen.getByText("Đầy tải")).toBeVisible();
+  expect(screen.getByText("80 h")).toBeVisible();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
+  expect(screen.queryByText(/Xem trước phương án/)).toBeNull();
+  view.unmount();
+  renderWithAppProviders(<Transcript messages={[message]} canManage={false} {...callbacks} />);
+  expect(screen.queryByText("Minh")).toBeNull();
+  expect(screen.getByText("Verified summary")).toBeVisible();
+});
+
+it("keeps missing estimates and capacity distinct from zero and rejects malformed snapshots", async () => {
+  const row = { member: "Minh", allocated: 7, capacity: null, unknown_efforts: 1 };
+  const message = assistantMessageSchema.parse({ ...weeklyLoad,
+    current_workload: { ...weeklyLoad.current_workload, rows: [row] } });
+  renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  expect(await screen.findByText("Ít nhất 7 h / —")).toBeVisible();
+  expect(screen.getAllByText("Chưa đủ dữ liệu")).toHaveLength(2);
+  expect(screen.queryByText("Đầy tải")).toBeNull();
+  const bad = assistantMessageSchema.parse({ ...weeklyLoad,
+    current_workload: { ...weeklyLoad.current_workload, rows: [{ ...row, allocated: -1 }] } });
+  expect(bad.current_workload).toBeUndefined();
+  expect(bad.content_blocks).toEqual(weeklyLoad.content_blocks);
+});
+
+it("honors a bars-only request and distinguishes zero capacity from full load", async () => {
+  const message = assistantMessageSchema.parse({
+    ...weeklyLoad,
+    workload_layout: { blocks: ["bars"] },
+    current_workload: { ...weeklyLoad.current_workload, rows: [
+      { member: "Lan", allocated: 0, capacity: 0, unknown_efforts: 0 },
+      { member: "Hoa", allocated: 5, capacity: 0, unknown_efforts: 0 },
+    ] },
+  });
+  renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  expect(await screen.findByText("Không có giờ khả dụng")).toBeVisible();
+  expect(screen.getByText("Vượt 5 h")).toBeVisible();
+  expect(screen.queryByText("Đầy tải")).toBeNull();
+  expect(screen.queryByText("Giờ quá tải")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
 });

@@ -360,6 +360,13 @@ export type ReviewActions = {
 };
 
 export const assistantMessageSchema = strict({
+  current_workload: strict({
+    week: positive, project_tasks: hours,
+    rows: z.array(strict({
+      member: z.string().min(1).max(200), allocated: hours,
+      capacity: hours.nullable(), unknown_efforts: hours,
+    })).min(1).max(100),
+  }).optional().catch(undefined),
   task_view: taskViewSchema.optional().catch(undefined),
   workload_layout: workloadLayoutSchema.optional().catch(undefined),
   schedule_layout: workloadLayoutSchema.optional().catch(undefined),

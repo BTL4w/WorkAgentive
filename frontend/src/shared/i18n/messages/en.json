@@ -548,6 +548,18 @@
       "limited": "Source coverage is limited. Counts include only the tasks shown.",
       "original": "Original answer and sources"
     },
+    "currentWorkload": {
+      "title": "Current workload · Week {week}",
+      "member": "Team member",
+      "allocated": "Allocated hours",
+      "capacity": "Capacity",
+      "spare": "Spare / shortfall",
+      "overload": "Overload",
+      "tasks": "Open project tasks",
+      "unknown": "Insufficient data",
+      "atLeast": "At least {hours} h",
+      "scope": "Team snapshot at the time of the request. Hours include work on other projects in the same week."
+    },
     "teamComparison": {
       "moveTitle": "Week move simulation",
       "deadlineLate": "Due before the target week",
