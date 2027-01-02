@@ -271,7 +271,11 @@ async def get_conversation(
             ):
                 if transfer:
                     message.workload_review = selections.pop(original.turn_id, None)
-                table = tables.pop(original.turn_id, None)
+                table, layout = tables.pop(original.turn_id, (None, None))
+                if transfer:
+                    message.workload_layout = layout
+                else:
+                    message.schedule_layout = layout
                 if isinstance(table, SchedulePreview):
                     message.schedule_preview = table
                 elif isinstance(table, SplitOption):

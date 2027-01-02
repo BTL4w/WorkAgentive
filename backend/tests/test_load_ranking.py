@@ -191,10 +191,16 @@ def test_strategy_comparison_uses_common_baseline_and_survives_replay() -> None:
     scope = ReassignmentScope(week=1, split=req)
     result = compare_strategies(data, scope, split, False)
     assert result.strategy_order == ("split", "transfers")
-    from app.modules.assistant.domain.workload_view import WorkloadView, workload_preview
+    from app.modules.assistant.domain.workload_view import WorkloadView, present, workload_preview
 
     view = workload_preview(result.model_dump(mode="json"))
     assert isinstance(view, WorkloadView)
+    layout = {"blocks": ["recommendation", "table"], "columns": ["spare"]}
+    assert present(view, layout)[1] is not None
+    assert present(view, {**layout, "action": "approve"}) == (view, None)
+    single = view.model_copy(update={"options": view.options[:1]})
+    assert present(single, layout) == (single, None)
+    assert present(single, {"blocks": ["bars"]})[1] is not None
     assert tuple(o.method for o in view.options) == result.strategy_order
     assert len(view.options[0].splits) == len(view.options[1].changes) == 1
     assert (

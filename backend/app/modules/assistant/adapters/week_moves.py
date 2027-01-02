@@ -31,7 +31,7 @@ from app.modules.assistant.domain.week_moves import (
     team_card,
     transfer_card,
 )
-from app.modules.assistant.domain.workload_view import Preview, workload_preview
+from app.modules.assistant.domain.workload_view import PresentedPreview, present, workload_preview
 from app.modules.feedback.adapters.payload_repository import live_payload
 from app.modules.identity.adapters.active_scope import active_actor_scope
 from app.modules.identity.domain.auth import AuthenticatedActor
@@ -107,7 +107,7 @@ async def reviews(
     *,
     transfer: bool = False,
     lock: bool = False,
-    tables: dict[UUID, Preview] | None = None,
+    tables: dict[UUID, PresentedPreview] | None = None,
 ) -> list[PendingMove]:
     if actor.role not in (MembershipRole.MANAGER, MembershipRole.ADMIN):
         return []
@@ -133,7 +133,13 @@ async def reviews(
         preview = data_column
     rows = (
         await db.execute(
-            select(turn.id, agent.id, agent.created_at, preview)
+            select(
+                turn.id,
+                agent.id,
+                agent.created_at,
+                preview,
+                agent.version_metadata["workload_layout"],
+            )
             .select_from(agent)
             .join(run, run.id == agent.orchestration_run_id)
             .join(turn, turn.id == run.turn_id)
@@ -160,7 +166,7 @@ async def reviews(
     ).all()
     now = datetime.now(UTC)
     pending: dict[UUID, PendingMove] = {}
-    for turn_id, agent_id, created, data in rows:
+    for turn_id, agent_id, created, data, layout in rows:
         if include_schedule and tables is not None and isinstance(data, dict):
             output = cast(dict[str, object], data)
             data = output.get("week_move_review")
@@ -171,7 +177,7 @@ async def reviews(
                     except ValidationError:
                         continue
                     if schedule:
-                        tables[turn_id] = schedule
+                        tables[turn_id] = present(schedule, layout)
                 continue
         if transfer and tables is not None and isinstance(data, dict):
             if turn_id not in tables:
@@ -180,7 +186,7 @@ async def reviews(
                 except ValidationError:
                     continue
                 if view is not None:
-                    tables[turn_id] = view
+                    tables[turn_id] = present(view, layout)
             data = cast(dict[str, object], data).get("review")
             if data is None:
                 continue
@@ -252,9 +258,9 @@ class TaskReviewService:
         self, actor: AuthenticatedActor, conversation_id: UUID
     ) -> tuple[
         dict[UUID, WeekMoveCard | ReassignmentCard | TeamCard | SplitCard],
-        dict[UUID, Preview],
+        dict[UUID, PresentedPreview],
     ]:
-        tables: dict[UUID, Preview] = {}
+        tables: dict[UUID, PresentedPreview] = {}
         async with self.sessions.begin() as db:
             items = await reviews(db, actor, conversation_id, transfer=self.transfer, tables=tables)
             return {item.turn: item.card for item in items}, tables

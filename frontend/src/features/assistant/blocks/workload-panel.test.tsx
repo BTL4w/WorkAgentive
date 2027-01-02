@@ -199,3 +199,34 @@ it("omits the daily warning when a moved task is due at the end of the destinati
   fireEvent.click(screen.getByText(/Dời tuần · 1 việc/));
   expect(screen.queryByText(/Hãy kiểm tra lịch từng ngày/)).not.toBeInTheDocument();
 });
+
+it("keeps a verified preview and its warning when layout input is invalid", () => {
+  const message = assistantMessageSchema.parse({
+    id: "11111111-1111-4111-8111-111111111111", sequence: 1, role: "ASSISTANT",
+    content_blocks: [{ kind: "text", text: "Simulation" }],
+    created_at: "2027-01-01T09:00:00Z", workload_view: combined,
+    workload_layout: { blocks: ["table"], columns: ["after"], action: "APPROVE" },
+  });
+  expect(message.workload_layout).toBeUndefined();
+  renderWithAppProviders(<WorkloadPanel message={message} />);
+  expect(screen.getByText("Quá tải · 26 → 0 h")).toBeVisible();
+  expect(screen.getByText("Còn 30 h")).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("switches ranked options with an agent-selected table and preserves the review number", () => {
+  const prepare = vi.fn().mockReturnValue(new Promise(() => {}));
+  const view = workloadViewSchema.parse({ ...combined, kind: "strategies", options: [
+    { ...plan, method: "split", changes: [] },
+    { ...plan, method: "transfers", splits: [], split_started: null, changes: [plan.changes[0]] },
+  ] });
+  renderWithAppProviders(<WorkloadPanel message={{ id: "message", workload_view: view,
+    workload_layout: { version: "1", blocks: ["recommendation", "table", "comparison"],
+      columns: ["spare"], group_by: "week" } }} actions={{ prepare, decide: vi.fn() }} />, "en");
+  expect(screen.getByText("Preferred · Task split")).toBeVisible();
+  expect(screen.getAllByRole("table")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("radio", { name: "Reassignments" }));
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button"));
+  expect(prepare).toHaveBeenCalledWith("message", 2);
+});

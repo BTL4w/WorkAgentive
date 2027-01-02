@@ -2,13 +2,15 @@ import { useEffect, useId, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { AssistantIcon } from "../assistant-icon";
 import type { AssistantMessage, ReviewActions, WorkloadReview, TeamComparison, WorkloadOption, WorkloadView } from "../contracts";
-import { LoadBars } from "./workload-blocks";
+import type { WorkloadLayout } from "../workload-layout";
+import { LoadBars, WorkloadBlocks } from "./workload-blocks";
 import { SplitDetails, SplitParts } from "./split-details";
 import styles from "./workload-panel.module.css";
 
 type Plan = Pick<WorkloadOption, "changes" | "loads" | "splits" | "split_started"> &
   Partial<Pick<WorkloadOption, "method" | "overload_before" | "overload_after">>;
 type Panel = {
+  layout?: WorkloadLayout;
   week: number;
   mode: TeamComparison["priority"] | "strategies" | "combined" | "batch" | "split";
   limited: boolean;
@@ -19,7 +21,7 @@ type Panel = {
 };
 
 export function WorkloadPanel({ message, actions }: {
-  message: Pick<AssistantMessage, "workload_view" | "team_comparison" | "split_preview" | "workload_review"> & { id?: string };
+  message: Pick<AssistantMessage, "workload_layout" | "workload_view" | "team_comparison" | "split_preview" | "workload_review"> & { id?: string };
   actions?: ReviewActions;
 }) {
   const t = useTranslations("assistant.teamComparison");
@@ -45,7 +47,7 @@ export function WorkloadPanel({ message, actions }: {
     {card && <Review key={card.id} card={card} busy={busy}
       decide={actions ? action => void run(actions.decide(card.id, action)) : undefined} />}
     {card?.status !== "PENDING" && card?.status !== "APPLIED" &&
-      <Simulation message={message} controls={{ prepare, busy, closed: card?.option }} />}
+      <Simulation message={message} controls={{ prepare, busy, closed: card?.option, layout: message.workload_layout }} />}
     {failed && <p role="alert">{t("unavailableReview")}</p>}
   </>;
 }
@@ -100,8 +102,8 @@ function Review({ card, busy, decide }: {
 }
 
 function Simulation({ message, controls }: {
-  message: Pick<AssistantMessage, "workload_view" | "team_comparison" | "split_preview">;
-  controls: Pick<Panel, "prepare" | "busy" | "closed">;
+  message: Pick<AssistantMessage, "workload_layout" | "workload_view" | "team_comparison" | "split_preview">;
+  controls: Pick<Panel, "prepare" | "busy" | "closed" | "layout">;
 }) {
   const { workload_view: view, team_comparison: team, split_preview: split } = message;
   if (view?.kind === "deadline") return <DeadlineNotice view={view} />;
@@ -134,7 +136,7 @@ function DeadlineNotice({ view }: { view: Extract<WorkloadView, { kind: "deadlin
   </section>;
 }
 
-function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: Panel) {
+function PlanExplorer({ layout, mode, week, limited, options, prepare, busy, closed }: Panel) {
   const t = useTranslations("assistant.teamComparison");
   const group = useId();
   const [selection, select] = useState(0);
@@ -143,12 +145,7 @@ function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: P
   const title = t("title", { week });
   const label = (plan: Plan, i: number) =>
     plan.method ? t(plan.method) : t("number", { number: i + 1 });
-  return <section className={styles.panel} aria-label={title}>
-    <header className={styles.heading}>
-      <AssistantIcon name="evaluation" /><strong>{title}</strong>
-      <span>{t(mode)}</span>
-    </header>
-    {options.length > 1 && <table className={styles.table} aria-label={t("compare")}>
+  const comparison = options.length > 1 && <table className={styles.table} aria-label={t("compare")}>
       <thead><tr>
         <th scope="col">{t("option")}</th><th scope="col">{t("overload")}</th>
         <th scope="col">{t("started")}</th><th scope="col">{t("links")}</th>
@@ -176,17 +173,29 @@ function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: P
           <td>{started}</td><td>{links}</td>
         </tr>;
       })}</tbody>
-    </table>}
-    <div key={index} className={styles.body}>
+    </table>;
+  const preferred = options[0];
+  const recommendation = options.length > 1 && <p className={styles.recommendation}>
+    <strong>{t("preferred")} · {label(preferred, 0)}</strong>
+    <span>{t("overload")} · {preferred.overload_before} → {preferred.overload_after} h</span>
+  </p>;
+  return <section className={styles.panel} aria-label={title}>
+    <header className={styles.heading}>
+      <AssistantIcon name="evaluation" /><strong>{title}</strong>
+      <span>{t(mode)}</span>
+    </header>
+    {!layout && comparison}
+    <div className={styles.body}>
       <div className={styles.summary} aria-live="polite">
         <strong>{options.length > 1 || mode === "strategies" ? label(active, index) : t("loads")}</strong>
         {active.overload_after !== undefined && <span data-tone={active.overload_after ? "warn" : "good"}>
           {t("overload")} · {active.overload_before} → {active.overload_after} h
         </span>}
       </div>
-      <LoadBars loads={active.loads} />
-      <Changes changes={active.changes} />
-      {active.splits.map(split => <details key={split.task} open={active.splits.length === 1}>
+      <WorkloadBlocks layout={layout} loads={active.loads}
+        comparison={layout && comparison} recommendation={recommendation} />
+      <Changes key={index} changes={active.changes} />
+      {active.splits.map(split => <details key={index + ":" + split.task} open={active.splits.length === 1}>
         <summary>{t("split")} · {split.task} · {t("parts", { count: split.parts.length })}</summary>
         <div className={styles.split}>
           {active.split_started && <p>{t("started")}</p>}
@@ -243,7 +252,8 @@ const deadlineLabels = {
   LATE: "deadlineLate", AFTER_WEEK: "deadlineAfter",
 } as const;
 
-export function SchedulePanel({ preview, onDraft }: {
+export function SchedulePanel({ preview, onDraft, layout }: {
+  layout?: WorkloadLayout;
   preview: NonNullable<AssistantMessage["schedule_preview"]>;
   onDraft?: (text: string) => void;
 }) {
@@ -259,7 +269,7 @@ export function SchedulePanel({ preview, onDraft }: {
         const source = loads.find(l => l.before > l.after)?.week;
         return <details key={index} open={index === 0}>
           <summary>{tasks.map(task => task.title).join(" + ")} · {t("overload")} {excess("before")} → {excess("after")} h</summary>
-          <LoadBars loads={loads} />
+          <WorkloadBlocks layout={layout} loads={loads} />
           {tasks.map(({ title, check }, i) => {
             const risk = check.blocks || check.blocked_by || check.uncertain_links;
             return <p key={i} className={styles.facts} data-tone={risk || check.deadline !== "CLEAR" ? "warn" : "good"}>

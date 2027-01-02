@@ -1,3 +1,4 @@
+import { workloadLayoutSchema } from "./workload-layout";
 import { z } from "zod";
 import {
   materializationScopeSchema,
@@ -345,6 +346,8 @@ export type ReviewActions = {
 };
 
 export const assistantMessageSchema = strict({
+  workload_layout: workloadLayoutSchema.optional().catch(undefined),
+  schedule_layout: workloadLayoutSchema.optional().catch(undefined),
   workload_review: workloadReviewSchema.optional().catch(undefined),
   workload_view: workloadViewSchema.optional().catch(undefined),
   split_preview: splitPreviewSchema.optional(),

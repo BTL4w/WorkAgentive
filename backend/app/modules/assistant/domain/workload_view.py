@@ -22,6 +22,7 @@ from work_management_ai.agents.planning.decomposition import (
     SplitLoad,
     SplitOption,
 )
+from work_management_ai.schemas.workload_layout import WorkloadLayout
 
 
 class DeadlineView(BaseModel):
@@ -51,6 +52,23 @@ class WorkloadView(BaseModel):
 
 
 type Preview = SchedulePreview | WorkloadView | DeadlineView | TeamTable | SplitOption
+
+
+type PresentedPreview = tuple[Preview, WorkloadLayout | None]
+
+
+def present(view: Preview, raw: object) -> PresentedPreview:
+    """Bind only to the verified preview from the same completed agent run."""
+    if isinstance(view, DeadlineView):
+        return view, None
+    layout = WorkloadLayout.read(raw)
+    if (
+        layout
+        and {"comparison", "recommendation"}.intersection(layout.blocks)
+        and (not isinstance(view, (TeamTable, WorkloadView)) or len(view.options) < 2)
+    ):
+        return view, None
+    return view, layout
 
 
 def _loads(week: int, rows: tuple[SplitLoad, ...]) -> tuple[TeamLoad, ...]:

@@ -183,7 +183,7 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
           {entry.message.role === "ASSISTANT" && canManage && entry.message.schedule_preview && !entry.message.week_move &&
-            <SchedulePanel preview={entry.message.schedule_preview} onDraft={onSelectPrompt} />}
+            <SchedulePanel layout={entry.message.schedule_layout} preview={entry.message.schedule_preview} onDraft={onSelectPrompt} />}
           {!isUser && canManage && entry.message.week_move && onDecideWeekMove &&
             <WeekMoveCard key={entry.message.week_move.id} card={entry.message.week_move} decide={onDecideWeekMove} />}
         </div>

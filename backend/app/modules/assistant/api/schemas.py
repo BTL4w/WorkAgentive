@@ -26,6 +26,7 @@ from work_management_ai.runtime.contracts import (
     ReportResponseBlock,
     RetrievalAnswerResponseBlock,
 )
+from work_management_ai.schemas.workload_layout import WorkloadLayout
 from work_management_ai.workflows.planning.adaptive_materialization import MaterializationScope
 from work_management_ai.workflows.planning.adaptive_patch import DraftScopeSelection
 
@@ -320,6 +321,8 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    workload_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
+    schedule_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_review: WorkloadReview | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_view: WorkloadView | DeadlineView | None = Field(
         default=None, exclude_if=lambda v: v is None
