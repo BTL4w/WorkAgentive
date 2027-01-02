@@ -693,7 +693,14 @@ class OrchestratorRunner:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
-        self.allow_task_layout = allow_task_layout and prompt_version in WORK_PROJECTION_VERSIONS
+        # Structured task replies cannot replace a mandatory Markdown review or use
+        # a budget profile that only counts plain-text replies.
+        self.allow_task_layout = (
+            allow_task_layout
+            and prompt_version in WORK_PROJECTION_VERSIONS
+            and prompt_version not in REVIEW_PROMPT_VERSIONS
+            and not (request_budget and request_budget.enabled_for(model_ref))
+        )
         self.allow_evidence_sets = (
             allow_evidence_sets and prompt_version in WORK_PROJECTION_VERSIONS
         )
@@ -1120,13 +1127,11 @@ class _GraphHandlers:
     def _task_citations(self, items: tuple[ToolItem, ...]) -> bool:
         """Keep native Markdown for ordinary replies, repair and Markdown-only counters."""
         run = self._run
-        policy = self._orch.request_budget
         if (
             not self._orch.allow_task_layout
             or run.delegation_count != 1
             or run.first_output_error
             or run.tool_repair_items
-            or (policy and policy.enabled_for(self._orch.model_ref))
             or not any(ref.resource_type == "TASK" for ref in run.investigation_refs)
         ):
             return False

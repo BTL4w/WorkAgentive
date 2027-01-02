@@ -4855,3 +4855,57 @@ async def test_verified_simulation_or_clarification_requires_single_scoped_hando
         assert len(gateway.step_requests) == (3 if mode == "repair" else 1)
     else:
         assert len(gateway.step_requests) == 2 and block.text == "Further analysis."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["requested", "default", "disabled", "review"])
+async def test_optional_task_layout_uses_existing_synthesis_only(mode: str) -> None:
+    call = _work_call("tasks", "List my tasks")
+    ref_id, task_id = uuid4(), uuid4()
+    reply = _answer_fixture("List.")
+    if mode == "requested":
+        cast(dict[str, Any], call["tool_call"])["arguments"]["task_layout"] = {
+            "blocks": ["table"],
+            "columns": ["status"],
+        }
+        reply = _answer_fixture(
+            "List.",
+            citations=[
+                {
+                    "evidence_id": str(ref_id),
+                    "resource_id": str(task_id),
+                    "resource_type": "TASK",
+                    "version": 1,
+                }
+            ],
+        )
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        ref = ContextReference(
+            reference_id=ref_id,
+            organization_id=ctx.scope.organization_id,
+            resource_type="TASK",
+            resource_id=task_id,
+            version=1,
+            observed_at=_NOW,
+        )
+        return await _partial_work_result(ctx, args, ref)
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(call, reply),
+        backends={"delegate_agent@2": _SimpleToolBackend(delegate)},
+        message="List my tasks",
+        prompt_version="orchestrator-tool-loop.v19"
+        if mode == "review"
+        else "orchestrator-tool-loop.v16",
+        allow_task_layout=mode != "disabled",
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert result.output.status == OrchestratorStatus.COMPLETED
+    assert len(gateway.step_requests) == 2
+    first, final = gateway.step_requests
+    schema = next(tool for tool in first.tools if tool.reference == "delegate_agent@2")
+    assert ("task_layout" in json.dumps(schema.parameters)) == (mode in ("requested", "default"))
+    assert (final.text_to_final is None) == (mode == "requested")
+    assert isinstance(result.output.blocks[0], WorkEvidenceResponseBlock) == (mode == "requested")

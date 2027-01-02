@@ -432,6 +432,7 @@ def make_harness(
     locale: Literal["vi", "en"] = "vi",
     message: str = "Xin chào!",
     policy: AllowAllPolicy | None = None,
+    allow_task_layout: bool = False,
     use_packaged_manifest: bool = False,
     candidate_skill_packages: Mapping[str, str] | None = None,
     scope: RunScope | None = None,
@@ -653,6 +654,7 @@ def make_harness(
     )
 
     orchestrator = OrchestratorRunner(
+        allow_task_layout=allow_task_layout,
         prompt_version=prompt_version,
         gateway=gateway,
         catalog=catalog,

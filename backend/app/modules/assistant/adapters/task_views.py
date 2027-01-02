@@ -1,6 +1,7 @@
 """Bind one published answer to one live Work retrieval, then reauthorize in bulk."""
 
-from collections import Counter
+import logging
+from collections import Counter, defaultdict
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -30,6 +31,7 @@ from work_management_ai.runtime.contracts import (
 )
 from work_management_ai.schemas.task_layout import TaskLayout
 
+_log = logging.getLogger(__name__)
 _references = TypeAdapter(list[ContextReference])
 _coverage = TypeAdapter(list[WorkReadCoverage])
 
@@ -76,17 +78,31 @@ async def task_views(
     conversation = snapshot.conversation
     if conversation.organization_id != org or conversation.owner_membership_id != member:
         return {}
-    published = {
-        (event.turn_id, event.public_payload.get("message_id")): event.orchestration_run_id
-        for event in snapshot.events
-        if event.event_type == "assistant.turn.response.v1"
-        and isinstance(event.public_payload.get("message_id"), str)
-    }
+    published: dict[tuple[UUID, str], set[UUID]] = defaultdict(set)
+    for event in snapshot.events:
+        message_id = event.public_payload.get("message_id")
+        if (
+            event.event_type == "assistant.turn.response.v1"
+            and event.organization_id == org
+            and event.conversation_id == conversation.id
+            and event.turn_id
+            and event.orchestration_run_id
+            and isinstance(message_id, str)
+        ):
+            published[event.turn_id, message_id].add(event.orchestration_run_id)
     candidates: dict[UUID, tuple[UUID, UUID, WorkEvidenceResponseBlock]] = {}
     for message in snapshot.messages:
-        run_id = published.get((message.turn_id, str(message.id)))
-        if not run_id or not message.turn_id or message.role is not MessageRole.ASSISTANT:
+        if (
+            not message.turn_id
+            or message.role is not MessageRole.ASSISTANT
+            or message.organization_id != org
+            or message.conversation_id != conversation.id
+        ):
             continue
+        runs = published.get((message.turn_id, str(message.id)))
+        if not runs or len(runs) != 1:
+            continue
+        (run_id,) = runs
         blocks = [b for b in message.content_blocks if b.get("kind") == "work_evidence"]
         if len(blocks) != 1:
             continue
@@ -144,10 +160,16 @@ async def task_views(
         ).all()
     counts = Counter(row[0] for row in sources)
     pending: dict[UUID, tuple[TaskLayout, tuple[ContextReference, ...], UUID | None, bool]] = {}
+    for run_id in candidates:
+        if counts[run_id] != 1:
+            _log.debug("task_view fallback=source_count count=%d", counts[run_id])
     for run_id, turn_id, raw, evidence, coverage, project in sources:
         message_id, expected_turn, block = candidates[run_id]
         layout = TaskLayout.read(raw)
-        if not layout or turn_id != expected_turn or counts[run_id] != 1:
+        if turn_id != expected_turn or counts[run_id] != 1:
+            continue
+        if not layout:
+            _log.debug("task_view fallback=no_layout")
             continue
         try:
             pages = _coverage.validate_python(coverage)
@@ -157,6 +179,7 @@ async def task_views(
                 if page.filters.get("project_id") is not None
             }
         except ValueError:
+            _log.debug("task_view fallback=invalid_coverage")
             continue
         if project is not None:
             projects.add(project)
@@ -171,12 +194,15 @@ async def task_views(
                 for page in pages
             )
         ):
+            _log.debug("task_view fallback=unsupported_scope")
             continue
         project = next(iter(projects), None)
         refs = match_citations(actor, block, evidence)
         if refs:
             limited = any(page.page_limited or page.next_page or page.omitted for page in pages)
             pending[message_id] = (layout, refs, project, limited)
+        else:
+            _log.debug("task_view fallback=unmatched_citation")
     if not pending:
         return {}
     current = await verified_tasks(
@@ -202,4 +228,12 @@ async def task_views(
                     for ref in refs
                 ),
             )
+            _log.debug(
+                "task_view version=%s blocks=%d rows=%d",
+                layout.version,
+                len(layout.blocks),
+                len(refs),
+            )
+        else:
+            _log.debug("task_view fallback=stale_or_inaccessible")
     return views

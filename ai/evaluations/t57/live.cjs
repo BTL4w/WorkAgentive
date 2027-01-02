@@ -2,6 +2,10 @@
 const { chromium } = require(process.cwd() + '/node_modules/@playwright/test');
 const assert = require('node:assert/strict');
 const cases = {
+  tasks: 'Liệt kê công việc của dự án Hải Đăng Logistics, trình bày bảng hạn hoàn thành trước trạng thái, sau đó biểu đồ thanh theo trạng thái.',
+  plain: 'Liệt kê công việc của dự án Hải Đăng Logistics kèm hạn và trạng thái.',
+  ambiguous: 'Cho tôi xem bảng công việc của dự án đó.',
+  review: 'Hãy chuẩn bị phương án cân bằng tải tuần 4 dự án Hải Đăng Logistics bằng đổi người trong tuần để tôi duyệt, giữ nguyên hạn. Chưa áp dụng.',
   team: 'Hãy cân bằng tải tuần 4 cho toàn đội Hải Đăng Logistics bằng cách đổi người nguyên việc trong tuần, giữ deadline. So sánh tối đa 3 phương án. Nêu giờ trước, sau và giờ dự phòng. Chỉ mô phỏng, không tạo thẻ.',
   select: 'Chọn phương án 2 trong bảng cân bằng tải tuần 4 của Hải Đăng Logistics ở trên, chuẩn bị để tôi duyệt.',
   split: 'Dự án Hải Đăng Logistics tuần 5, hãy chia công việc “Đối soát dữ liệu ba miền” thành đúng 3 việc thành phần theo từng miền và phân bổ lại cho đội để hết quá tải. Giữ nguyên hạn và tổng giờ. Chỉ mô phỏng, không tạo thẻ.',
@@ -167,12 +171,55 @@ async function send(page, name, parent) {
   return id;
 }
 
+const uiCases = ['tasks', 'plain', 'ambiguous', 'review'];
+
+async function verifyTasks(page, response, last, id, name, ms) {
+  const view = last.task_view;
+  const review = !!(last.workload_review || last.reassignment || last.week_move);
+  const kinds = last.content_blocks.map(block => block.kind);
+  console.log(JSON.stringify({ id, name, ms, kinds, rows: view?.rows.length ?? 0, review }));
+  assert.equal(response.headers()['cache-control'], 'private, no-store');
+  assert.equal(review, name === 'review');
+  if (name === 'ambiguous' || name === 'review' || process.env.TEST_TASK_BASELINE === '1') {
+    assert(!view);
+    assert(!kinds.includes('safe_error'));
+    return;
+  }
+  if (name === 'plain' && !view) {
+    assert(kinds.includes('text'));
+    return;
+  }
+  assert(view, 'Missing task view');
+  const evidence = last.content_blocks.filter(b => b.kind === 'work_evidence');
+  assert.equal(evidence.length, 1);
+  assert.equal(view.scope, 'displayed_rows');
+  assert.deepEqual(view.rows.map(r => [r.evidence_id, r.version]),
+    evidence[0].evidence.map(r => [r.evidence_id, r.version]));
+  const table = page.getByRole('table', { name: 'Công việc', exact: true });
+  await table.waitFor({ timeout: 10000 });
+  const titles = await table.getByRole('rowheader').allTextContents();
+  assert.deepEqual(titles, view.rows.map(r => r.title));
+  if (name === 'tasks') {
+    assert.deepEqual(view.layout.blocks, ['table', 'bars']);
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(),
+      ['Công việc', 'Hạn hoàn thành', 'Trạng thái']);
+    const bars = page.getByRole('list', { name: 'Công việc', exact: true });
+    const labels = require(process.cwd() + '/src/shared/i18n/messages/vi.json').assistant.taskView;
+    for (const status of new Set(view.rows.map(r => r.status))) {
+      const count = view.rows.filter(r => r.status === status).length;
+      const row = bars.getByRole('listitem').filter({ hasText: labels[status] });
+      assert(await row.getByText(String(count), { exact: true }).isVisible());
+    }
+  }
+}
+
 async function checkSnapshot(page, name, id, start, replay = false) {
   const endpoint = '/api/v1/ai/conversations/' + id + '?include_reassignments=true&include_week_moves=true';
   while (Date.now() - start < 180000) {
     await page.waitForTimeout(1200);
     const url = new URL(endpoint, page.url());
     if (process.env.TEST_API_PORT) url.port = process.env.TEST_API_PORT;
+    if (uiCases.includes(name)) url.searchParams.set('include_task_view', 'true');
     const response = await page.request.get(url.href);
     assert(response.ok(), 'Snapshot HTTP ' + response.status());
     const { messages } = await response.json();
@@ -180,6 +227,12 @@ async function checkSnapshot(page, name, id, start, replay = false) {
     if (messages.length < (name === 'select' ? 4 : 2) || last.role !== 'ASSISTANT' ||
         !last.content_blocks.some(b => b.kind !== 'activity')) continue;
     const ms = Date.now() - start;
+    if (uiCases.includes(name)) {
+      await verifyTasks(page, response, last, id, name, ms);
+      const legacy = await page.request.get(url.origin + url.pathname);
+      assert(legacy.ok() && !(await legacy.json()).messages.some(m => m.task_view));
+      return;
+    }
     const review = messages.find(m => m.workload_review)?.workload_review;
     const projection = {
       team: last.team_comparison,
@@ -236,7 +289,7 @@ async function checkSnapshot(page, name, id, start, replay = false) {
   throw new Error('Timed out ' + id);
 }
 (async () => {
-  assert(process.argv.length > 2, 'Specify team, split, deadline, move or combined');
+  assert(process.argv.length > 2, 'Specify a T57 or task view case');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ baseURL: 'http://localhost:3000', locale: 'vi-VN' });
@@ -256,7 +309,7 @@ async function checkSnapshot(page, name, id, start, replay = false) {
     await page.waitForURL(u => u.pathname !== '/login', { timeout: 60000 });
     if (process.argv[2] === '--replay') {
       const [, , , name, ...ids] = process.argv;
-      assert(['move', 'combined', 'team'].includes(name) && ids.length, 'Specify move, combined or team and conversation IDs');
+      assert(['move', 'combined', 'team', ...uiCases].includes(name) && ids.length, 'Specify a replay case and conversation IDs');
       for (const id of ids) {
         assert(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
         await page.goto('/?view=assistant&conversation=' + id);

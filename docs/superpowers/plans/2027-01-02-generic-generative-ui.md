@@ -4,7 +4,7 @@
 
 **Mục tiêu** là cho Orchestrator chọn cách trình bày phù hợp ngay trong lượt xử lý nghiệp vụ. Người dùng có thể yêu cầu bảng, chỉ số hoặc biểu đồ, đổi thứ tự khối và cột. Ứng dụng kiểm tra các lựa chọn, cấp dữ liệu và giữ quyền điều khiển thao tác. Hai ca đầu là tải công việc của Assignment/Planning và các công việc có bằng chứng từ Work Intelligence.
 
-Đây là kế hoạch đề xuất. Tên file mới, cờ, ngưỡng và trường API mới bên dưới chưa được triển khai. Mỗi mục GUI là một commit dự kiến trên `main`. Tên GUI chỉ dùng trong kế hoạch này. Đường dẫn mã tính từ gốc repo.
+Đã có bản thử nghiệm trên main. Xem [ảnh desktop, số đo và giới hạn triển khai](../../../ai/evaluations/t57/generic-ui.md). Các mục bên dưới ghi lại kế hoạch ban đầu. Cờ tính năng mặc định tắt.
 
 ## 1. Người dùng sẽ thấy gì
 

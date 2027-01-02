@@ -518,3 +518,5 @@ kèm UUID sau tên ca. Trình duyệt kiểm tra thêm chiều rộng panel ở 
 Không dùng thời gian mở lại khi so sánh độ trễ. Dùng `metrics.sql` cho
 từng hội thoại, bỏ yêu cầu đặt tiêu đề. Đối chiếu với các lượt cùng
 nghiệp vụ và cùng hạn trước khi thêm schema. Xem [báo cáo](t57-11.md).
+
+[Xem thử Generic UI trên desktop và kết quả đo GUI.0–7](generic-ui.md)
