@@ -287,3 +287,26 @@ def test_early_deadlines_skip_simulation_without_excluding_undated_tasks(
     assert blocked.deadline_conflict.earliest_due == data.today
     assert blocked.deadline_conflict.latest_due == w.tasks[0].due
     assert review.call_count == 1
+
+
+def test_current_team_load_includes_other_work_and_leave_without_simulating() -> None:
+    from app.modules.people_capacity.application.reassignment import current_team_load
+
+    data = sample().workload
+    source, target = data.weeks
+    week = replace(
+        data, weeks=(replace(source, display_name="Minh"), replace(target, display_name="Lan"))
+    )
+    current = current_team_load(week, 1, 1)
+    assert current and current.project_tasks == 1
+    assert [(r.member, r.allocated, r.capacity) for r in current.rows] == [
+        ("Minh", 48, 40),
+        ("Lan", 10, 36),
+    ]
+    assert str(source.member) not in current.model_dump_json()
+    assert current_team_load(week, 2, 1) is None
+    assert current_team_load(data, 1, 1) is None
+    partial = replace(week, weeks=(replace(week.weeks[0], capacity=None, other_efforts=(None,)),))
+    unknown = current_team_load(partial, 1, 1)
+    assert unknown and unknown.rows[0].capacity is None
+    assert unknown.rows[0].unknown_efforts == 1 and unknown.rows[0].allocated == 14

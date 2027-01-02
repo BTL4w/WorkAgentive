@@ -34,6 +34,7 @@ from work_management_ai.agents.assignment.evaluators.explanation import (
     verify_workload_explanation,
 )
 from work_management_ai.agents.assignment.reassignment import (
+    CurrentWorkloadPort,
     ReassignmentPort,
     ReassignmentScope,
     SplitPort,
@@ -276,6 +277,32 @@ class AssignmentAgentHarness:
                 requested_skill_ids=skill_ids,
             )
             await self._goal_access.verify(handoff)
+            if handoff.current_workload_week is not None:
+                week = handoff.current_workload_week
+                project = handoff.context_references[0]
+                if not budget.max_tool_calls or not isinstance(
+                    self._transfers, CurrentWorkloadPort
+                ):
+                    return self._goal_boundary_result(handoff, needs_input=False, attempts=0)
+                async with specialist_tool_budget(handoff.actor), asyncio.timeout(10):
+                    current = await self._transfers.current_workload(project, week)
+                if current is None or current.week != week:
+                    return self._goal_boundary_result(
+                        handoff, needs_input=True, attempts=0
+                    ).model_copy(update={"tool_calls_used": 1, "iterations_used": 1})
+                return GoalDirectedAgentResult(
+                    agent_id=AgentId.ASSIGNMENT,
+                    agent_version=self._goal_manifest.agent.version,
+                    resolved_action=action,
+                    status=AgentRunStatus.COMPLETED,
+                    interaction_outcome=InteractionOutcome.RESULT_READY,
+                    typed_output={"current_workload": current.model_dump(mode="json")},
+                    evidence=(project,),
+                    stop_reason="COMPLETED",
+                    model_attempts_used=0,
+                    iterations_used=1,
+                    tool_calls_used=1,
+                )
             if number is not None:
                 if (
                     not self._previous_reviews
@@ -624,6 +651,12 @@ class AssignmentAgentHarness:
             else "Would you like workload analysis, a team proposal, or a task assignment? "
             "Please confirm the project or the exact task and assignee."
         )
+        if handoff.current_workload_week is not None and needs_input:
+            question = (
+                "Mình chưa xác minh được tải của đội. Bạn kiểm tra lại dự án và số tuần nhé?"
+                if handoff.locale == "vi"
+                else "I couldn't verify the team load. Please check the project and week."
+            )
         if handoff.simulation_only and needs_input:
             question = (
                 "Mình chưa xác định được phạm vi mô phỏng. Bạn muốn giữ những "

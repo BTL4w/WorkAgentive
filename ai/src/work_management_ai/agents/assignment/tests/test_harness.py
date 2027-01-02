@@ -1371,3 +1371,67 @@ async def test_simulation_only_rejects_mutations_and_plain_snapshots(
     assert result.status is AgentRunStatus.AWAITING_INPUT
     assert "phạm vi mô phỏng" in str(result.typed_output["question"])
     assert not result.proposed_actions and not executor.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["read", "stale", "budget", "wrong_week", "review"])
+async def test_current_week_read_never_simulates_or_requests_approval(case: str) -> None:
+    from work_management_ai.agents.assignment.reassignment import (
+        CurrentMemberLoad,
+        CurrentWorkload,
+        ReassignmentScope,
+    )
+
+    actor = _actor()
+    ref = _ref(actor, "PROJECT", uuid4(), 3)
+    reads: list[int] = []
+
+    class App:
+        async def compare(self, project: ContextReference, scope: ReassignmentScope) -> None:
+            raise AssertionError("Unexpected simulation")
+
+        async def current_workload(
+            self, project: ContextReference, week: int
+        ) -> CurrentWorkload | None:
+            assert project == ref
+            reads.append(week)
+            if case == "stale":
+                return None
+            return CurrentWorkload(
+                week=2 if case == "wrong_week" else week,
+                project_tasks=0,
+                rows=(
+                    CurrentMemberLoad(member="Lan", allocated=0, capacity=36, unknown_efforts=0),
+                ),
+            )
+
+    executor = RecordingToolExecutor({})
+    harness = AssignmentAgentHarness(
+        model_gateway=MockModelGateway(fixtures={}),
+        tool_executor=executor,
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+        transfers=App(),
+    )
+    handoff = _goal(actor, "Weekly load", ref)
+    result = await harness.run(
+        handoff.model_copy(
+            update={
+                "current_workload_week": 1,
+                "reassignment_review_requested": case == "review",
+                "budget": handoff.budget.model_copy(
+                    update={"max_tool_calls": int(case != "budget")}
+                ),
+            }
+        )
+    )
+    assert not result.proposed_actions and not executor.requests and result.model_attempts_used == 0
+    if case in ("budget", "review"):
+        assert not reads and result.status is AgentRunStatus.FAILED
+    elif case == "read":
+        assert reads == [1] and result.evidence == (ref,) and result.tool_calls_used == 1
+        assert result.status is AgentRunStatus.COMPLETED
+        assert set(result.typed_output) == {"current_workload"}
+    else:
+        assert result.status is AgentRunStatus.AWAITING_INPUT and result.tool_calls_used == 1
+        assert "mô phỏng" not in str(result.typed_output)

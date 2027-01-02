@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.identity.adapters.database_models import UserModel
@@ -19,7 +19,7 @@ from app.modules.people_capacity.domain.reassignment import (
     TeamMember,
     TransferSnapshot,
 )
-from app.modules.people_capacity.domain.workload_simulation import SimulationTask
+from app.modules.people_capacity.domain.workload_simulation import SimulationTask, WorkloadSnapshot
 from app.modules.work.adapters.database_models import TaskModel
 from app.modules.work.domain.tasks import TaskStatus
 from app.modules.work.planning.adapters.database_models import ProjectWeekModel
@@ -28,6 +28,71 @@ from app.modules.work.planning.assignment.adapters.recommendation_models import 
 )
 from app.modules.work.planning.domain.project_weeks import ProjectWeekStatus
 from work_management_ai.tools.planning.exploration import MAX_TASKS
+
+
+async def active_roster(db: AsyncSession, org: UUID, project: UUID) -> list[tuple[UUID, str]]:
+    tm, member, user = ProjectTeamMembershipModel, MembershipModel, UserModel
+    roster = (
+        await db.execute(
+            select(member.id, user.display_name)
+            .select_from(tm)
+            .join(member, member.id == tm.membership_id)
+            .join(user, user.id == member.user_id)
+            .where(
+                tm.organization_id == org,
+                tm.project_id == project,
+                tm.active.is_(True),
+                member.organization_id == org,
+                member.is_active.is_(True),
+                user.is_active.is_(True),
+            )
+            .order_by(member.id)
+            .limit(101)
+        )
+    ).all()
+    if not roster or len(roster) > 100:
+        return []
+    return [(mid, name) for mid, name in roster]
+
+
+async def load_current_week(
+    repo: SimulationRepository,
+    db: AsyncSession,
+    org: UUID,
+    project: UUID,
+    version: int,
+    number: int,
+) -> tuple[WorkloadSnapshot, int] | None:
+    w = ProjectWeekModel
+    week = await db.scalar(
+        select(w).where(w.organization_id == org, w.project_id == project, w.week_number == number)
+    )
+    if week is None:
+        return None
+    roster = await active_roster(db, org, project)
+    if not roster:
+        return None
+    members = {mid for mid, _ in roster}
+    t = TaskModel
+    count = await db.scalar(
+        select(func.count())
+        .select_from(t)
+        .where(
+            t.organization_id == org,
+            t.project_id == project,
+            t.project_week_id == week.id,
+            t.assignee_membership_id.in_(members),
+            t.status != TaskStatus.DONE,
+        )
+    )
+    # No tasks selected for a move. load_snapshot includes every open effort for
+    # these slots, including concurrent work, without loading task descriptions.
+    snapshot = await repo.load_snapshot(
+        db, org, project, version, [], {(mid, week.id) for mid in members}, {week.id: week}
+    )
+    if snapshot is None or count is None:
+        return None
+    return snapshot, count
 
 
 async def load_transfer_snapshot(
@@ -51,26 +116,8 @@ async def load_transfer_snapshot(
     )
     if week is None:
         return None
-    tm, member, user = ProjectTeamMembershipModel, MembershipModel, UserModel
-    roster = (
-        await db.execute(
-            select(member.id, user.display_name)
-            .select_from(tm)
-            .join(member, member.id == tm.membership_id)
-            .join(user, user.id == member.user_id)
-            .where(
-                tm.organization_id == org,
-                tm.project_id == project,
-                tm.active.is_(True),
-                member.organization_id == org,
-                member.is_active.is_(True),
-                user.is_active.is_(True),
-            )
-            .order_by(member.id)
-            .limit(101)
-        )
-    ).all()
-    if not roster or len(roster) > 100:
+    roster = await active_roster(db, org, project)
+    if not roster:
         return None
     skills: dict[UUID, list[str]] = {mid: [] for mid, _ in roster}
     ps, skill = PersonSkillModel, SkillModel

@@ -8,7 +8,10 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.identity.domain.auth import AuthenticatedActor
-from app.modules.people_capacity.adapters.reassignment import load_transfer_snapshot
+from app.modules.people_capacity.adapters.reassignment import (
+    load_current_week,
+    load_transfer_snapshot,
+)
 from app.modules.people_capacity.adapters.simulation import SimulationRepository
 from app.modules.people_capacity.application.combined_balance import combine
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
@@ -16,10 +19,12 @@ from app.modules.people_capacity.application.multi_split import select_sources, 
 from app.modules.people_capacity.application.team_balance import compare_team
 from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRank, ranking_reason
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
-from app.modules.people_capacity.domain.workload_simulation import allocations
+from app.modules.people_capacity.domain.workload_simulation import WorkloadSnapshot, allocations
 from work_management_ai.agents.assignment.reassignment import (
     CombinedBlock,
     CombinedPlan,
+    CurrentMemberLoad,
+    CurrentWorkload,
     ReassignmentPlan,
     ReassignmentScope,
     StrategyComparison,
@@ -162,10 +167,55 @@ def compare_strategies(
     return result.model_copy(update={"strategy_order": order, "ranking_reason": reason})
 
 
+def current_team_load(data: WorkloadSnapshot, week: int, count: int) -> CurrentWorkload | None:
+    names = {w.member: w.display_name for w in data.weeks}
+    if (
+        not names
+        or len(names) != len(data.weeks)
+        or any(w.number != week or not w.display_name for w in data.weeks)
+    ):
+        return None
+    return CurrentWorkload(
+        week=week,
+        project_tasks=count,
+        rows=tuple(
+            CurrentMemberLoad(
+                member=names[r.member] or "",
+                allocated=r.allocated_hours,
+                capacity=r.effective_hours,
+                unknown_efforts=r.unknown_efforts,
+            )
+            for r in allocations(data, ())
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class ReassignmentService:
     actor: AuthenticatedActor
     repo: SimulationRepository
+
+    async def current_workload(
+        self, project: ContextReference, week: int
+    ) -> CurrentWorkload | None:
+        if (
+            project.organization_id != self.actor.organization_id
+            or project.resource_type.upper() != "PROJECT"
+            or not project.version
+        ):
+            return None
+        async with self.repo.authorized_read(self.actor, project, project.version) as db:
+            if db is None:
+                return None
+            result = await load_current_week(
+                self.repo,
+                db,
+                self.actor.organization_id,
+                project.resource_id,
+                project.version,
+                week,
+            )
+            return current_team_load(result[0], week, result[1]) if result else None
 
     async def split(
         self,

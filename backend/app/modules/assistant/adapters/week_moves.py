@@ -49,6 +49,7 @@ from app.modules.work.application.task_ports import TaskRepository
 from app.modules.work.application.task_service import TaskService
 from work_management_ai.agents.assignment.reassignment import (
     BoundChange,
+    CurrentWorkload,
     ReassignmentPlan,
     TeamPlan,
 )
@@ -129,7 +130,7 @@ async def reviews(
     if transfer and tables is None:
         preview = preview["review"]
     include_schedule = not transfer and tables is not None
-    if include_schedule:
+    if include_schedule or (transfer and tables is not None):
         preview = data_column
     rows = (
         await db.execute(
@@ -159,6 +160,8 @@ async def reviews(
                 live_payload(turn, "assistant_turns"),
                 data_column.has_any(text("ARRAY['week_move_review','exploration','simulation']"))
                 if include_schedule
+                else data_column.has_any(text("ARRAY['transfer','current_workload']"))
+                if transfer and tables is not None
                 else preview.is_not(None),
             )
             .order_by(agent.created_at.desc(), agent.id.desc())
@@ -180,6 +183,18 @@ async def reviews(
                         tables[turn_id] = present(schedule, layout)
                 continue
         if transfer and tables is not None and isinstance(data, dict):
+            output = cast(dict[str, object], data)
+            if "current_workload" in output:
+                if turn_id not in tables and "transfer" not in output:
+                    try:
+                        current = CurrentWorkload.model_validate(output["current_workload"])
+                    except ValidationError:
+                        continue
+                    tables[turn_id] = present(current, layout)
+                continue
+            data = output.get("transfer")
+            if not isinstance(data, dict):
+                continue
             if turn_id not in tables:
                 try:
                     view = workload_preview(cast(dict[str, object], data))

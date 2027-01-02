@@ -678,6 +678,28 @@ def parse_comparison(
     return result
 
 
+class CurrentMemberLoad(_Frozen):
+    member: str = Field(min_length=1, max_length=200)
+    allocated: int = Field(ge=0)
+    capacity: int | None = Field(ge=0)
+    unknown_efforts: int = Field(ge=0)
+
+
+class CurrentWorkload(_Frozen):
+    """Hours include concurrent work. Task count covers open project work on this team."""
+
+    week: PositiveInt
+    project_tasks: int = Field(ge=0)
+    rows: tuple[CurrentMemberLoad, ...] = Field(min_length=1, max_length=100)
+
+
+@runtime_checkable
+class CurrentWorkloadPort(Protocol):
+    async def current_workload(
+        self, project: ContextReference, week: int
+    ) -> CurrentWorkload | None: ...
+
+
 class ReassignmentPort(Protocol):
     async def compare(
         self, project: ContextReference, scope: ReassignmentScope

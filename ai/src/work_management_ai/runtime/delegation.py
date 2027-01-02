@@ -2181,6 +2181,16 @@ class DelegationAdapterV2:
         value = DelegateAgentOutputV2.model_validate(
             {**output.model_dump(exclude={"capability"}), "resolved_action": action}
         )
+        if workload_read and "current_workload" in value.typed_output:
+            from work_management_ai.agents.assignment.reassignment import CurrentWorkload
+
+            current = CurrentWorkload.model_validate(value.typed_output["current_workload"])
+            if current.week != context.canonical_arguments.model_dump().get(
+                "current_workload_week"
+            ):
+                raise DelegationError("DELEGATION_RECEIPT_MISMATCH", stop_segment=True)
+            if tool_output_size_bytes(value) > tool_output_limit(value):
+                raise DelegationError("TOOL_OUTPUT_LIMIT", terminal=True)
         if workload_read and "previous_option" in value.typed_output:
             value = value.model_copy(
                 update={

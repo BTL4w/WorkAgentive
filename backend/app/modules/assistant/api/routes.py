@@ -73,6 +73,7 @@ from app.modules.assistant.domain.workload_view import (
 )
 from app.modules.identity.api.dependencies import ActorDependency
 from app.modules.work.domain.tasks import TaskError
+from work_management_ai.agents.assignment.reassignment import CurrentWorkload
 from work_management_ai.agents.planning.decomposition import SplitOption
 
 router = APIRouter(tags=["AI assistant"])
@@ -289,7 +290,9 @@ async def get_conversation(
                     message.workload_layout = layout
                 else:
                     message.schedule_layout = layout
-                if isinstance(table, SchedulePreview):
+                if isinstance(table, CurrentWorkload):
+                    message.current_workload = table
+                elif isinstance(table, SchedulePreview):
                     message.schedule_preview = table
                 elif isinstance(table, SplitOption):
                     message.split_preview = table

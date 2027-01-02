@@ -11,6 +11,7 @@ from app.modules.assistant.domain.week_moves import TeamTable
 from work_management_ai.agents.assignment.reassignment import (
     CombinedBlock,
     CombinedPlan,
+    CurrentWorkload,
     RankingReason,
     StrategyComparison,
     TeamChange,
@@ -54,7 +55,9 @@ class WorkloadView(BaseModel):
     ranking_reason: RankingReason | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-type Preview = SchedulePreview | WorkloadView | DeadlineView | TeamTable | SplitOption
+type Preview = (
+    CurrentWorkload | SchedulePreview | WorkloadView | DeadlineView | TeamTable | SplitOption
+)
 
 
 type PresentedPreview = tuple[Preview, WorkloadLayout | None]

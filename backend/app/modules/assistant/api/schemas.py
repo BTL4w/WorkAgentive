@@ -19,6 +19,7 @@ from app.modules.assistant.domain.week_moves import (
     WeekMoveCard,
 )
 from app.modules.assistant.domain.workload_view import DeadlineView, WorkloadReview, WorkloadView
+from work_management_ai.agents.assignment.reassignment import CurrentWorkload
 from work_management_ai.agents.planning.decomposition import SplitOption
 from work_management_ai.agents.risk.contracts import RiskCardContent
 from work_management_ai.runtime.contracts import (
@@ -330,6 +331,7 @@ class MessageResponse(BaseModel):
         default=None, exclude_if=lambda v: v is None
     )
     split_preview: SplitOption | None = Field(default=None, exclude_if=lambda v: v is None)
+    current_workload: CurrentWorkload | None = Field(default=None, exclude_if=lambda v: v is None)
     team_comparison: TeamTable | None = Field(default=None, exclude_if=lambda value: value is None)
     reassignment: ReassignmentCard | TeamCard | SplitCard | None = Field(
         default=None, exclude_if=lambda value: value is None
