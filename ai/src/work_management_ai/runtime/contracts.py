@@ -18,6 +18,7 @@ from pydantic import (
 
 from work_management_ai.agents.retrieve.contracts import PublicURL
 from work_management_ai.schemas.chat_limits import MAX_ASSISTANT_TEXT
+from work_management_ai.schemas.workload_layout import WorkloadLayout
 
 type JsonScalar = str | int | float | bool | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
@@ -174,6 +175,7 @@ class AgentHandoffV2(_StrictFrozenModel):
     target_agent_id: AgentId
     target_agent_version: str = Field(min_length=1, max_length=64)
     brief: DelegationBrief
+    workload_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     # A ceiling on the requested outcome, never an execution grant.
     simulation_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     reassignment_review_requested: bool = Field(

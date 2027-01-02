@@ -437,7 +437,10 @@ Do not look up the requester as a candidate or ask them to take a task."""
 For a standalone weekly simulation set simulation_only=true with one current PROJECT
 reference. Includes comparing transfer options, splitting and allocating parts, showing
 loads and explaining feasibility. For week moves alone give Planning both weeks.
-Delegate the entire simulation directly, without a preliminary workload read."""
+Delegate the entire simulation directly, without a preliminary workload read.
+Choose workload_layout in this call for requested presentation, e.g. a table of remaining
+hours by person uses blocks=["table"], columns=["spare"], group_by="member". Use metrics
+then bars for visual summaries. Omit for default display. Preserve all business constraints."""
     if has_assignment:
         rules += """
 

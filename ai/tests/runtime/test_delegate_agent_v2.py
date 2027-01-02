@@ -1585,3 +1585,21 @@ def test_simulation_scope_cannot_request_a_review_or_target_another_specialist()
             DelegateAgentInputV2.model_validate({**args, **override})
     legacy = DelegateAgentInputV2.model_validate({**args, "simulation_only": False})
     assert "simulation_only" not in legacy.model_dump()
+
+
+def test_layout_is_optional_and_never_adds_a_review() -> None:
+    args = {
+        "agent_id": "assignment",
+        "objective": "Balance",
+        "expected_result": "Weekly loads",
+        "context_ref_ids": [str(uuid4())],
+        "simulation_only": True,
+    }
+    layout = {"blocks": ["metrics", "table"], "columns": ["spare"]}
+    call = DelegateAgentInputV2.model_validate({**args, "workload_layout": layout})
+    assert call.workload_layout and call.workload_layout.columns == ("spare",)
+    assert not call.reassignment_review_requested
+    injected = DelegateAgentInputV2.model_validate(
+        {**args, "workload_layout": {**layout, "action": "approve"}}
+    )
+    assert injected.model_dump() == DelegateAgentInputV2.model_validate(args).model_dump()

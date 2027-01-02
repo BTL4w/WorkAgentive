@@ -574,6 +574,15 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                 agent_version=handoff.target_agent_version,
                 manifest_fingerprint=registered.fingerprint,
                 capability=capability,
+                # Versioned presentation metadata stays separate from authorization inputs.
+                version_metadata=(
+                    {"workload_layout": handoff.workload_layout.model_dump(mode="json")}
+                    if isinstance(handoff, AgentHandoffV2)
+                    and handoff.simulation_only
+                    and handoff.target_agent_id in (AgentId.PLANNING, AgentId.ASSIGNMENT)
+                    and handoff.workload_layout is not None
+                    else None
+                ),
                 typed_input=typed_input,
                 budget=handoff.budget.model_dump(mode="json"),
             ).mark_running()

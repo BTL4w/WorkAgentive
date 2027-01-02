@@ -26,6 +26,7 @@ from work_management_ai.runtime.contracts import (
     ProposedAction,
     RequestedHandoff,
 )
+from work_management_ai.schemas.workload_layout import WorkloadLayout
 
 
 class _StrictContract(BaseModel):
@@ -599,6 +600,21 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=500,
         description="Short description of the expected result.",
     )
+    workload_layout: WorkloadLayout | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Optional display for simulation_only. Order blocks by user focus. Choose bars OR "
+            "table (supply columns), optional metrics or weekly timeline. For ranked alternatives "
+            "add comparison or recommendation (first ranked). No data, text or actions."
+        ),
+    )
+
+    @field_validator("workload_layout", mode="before")
+    @classmethod
+    def optional_layout(cls, raw: object) -> WorkloadLayout | None:
+        return WorkloadLayout.read(raw)
+
     simulation_only: bool = Field(
         default=False,
         strict=True,

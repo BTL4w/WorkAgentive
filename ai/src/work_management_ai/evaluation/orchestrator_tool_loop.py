@@ -271,7 +271,7 @@ def _flat_handoff(request: ToolModelRequest[BaseModel]) -> bool:
         # These scenarios exercise the legacy delegation catalog without Work 1.7.
         and properties.keys()
         == DelegateAgentInputV2.model_fields.keys()
-        - {"evidence_set_ref", "work_request", "simulation_only"}
+        - {"evidence_set_ref", "work_request", "simulation_only", "workload_layout"}
         and "anyOf" not in schema.parameters
         and schema.parameters.get("additionalProperties") is False
     )

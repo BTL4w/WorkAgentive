@@ -11,10 +11,14 @@ type Column = Literal["before", "after", "capacity", "spare"]
 class WorkloadLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    version: Literal["1"] = "1"
-    blocks: tuple[Block, ...] = Field(min_length=1, max_length=5)
-    columns: tuple[Column, ...] = Field(default=(), max_length=4)
-    group_by: Literal["week", "member"] = "week"
+    version: Literal["1"] = Field(default="1", description="Layout version.")
+    blocks: tuple[Block, ...] = Field(
+        min_length=1, max_length=5, description="Unique blocks in reading order."
+    )
+    columns: tuple[Column, ...] = Field(
+        default=(), max_length=4, description="Table only. Unique hour columns in order."
+    )
+    group_by: Literal["week", "member"] = Field(default="week", description="Primary row grouping.")
 
     @model_validator(mode="after")
     def coherent(self) -> Self:

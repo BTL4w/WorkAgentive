@@ -351,6 +351,7 @@ def filtered_delegate_v2_tool_schema(
     ):
         overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
     if not allow_simulation or not {AgentId.ASSIGNMENT, AgentId.PLANNING}.intersection(summaries):
+        overrides["workload_layout"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
         overrides["simulation_only"] = (
             SkipJsonSchema[Literal[False]],
             Field(default=False, exclude=True),
@@ -1704,6 +1705,7 @@ class DelegationAdapterV2:
             ),
             context_references=refs,
             simulation_only=args.simulation_only,
+            workload_layout=args.workload_layout if args.simulation_only else None,
             reassignment_review_requested=args.reassignment_review_requested,
             project_completion_only=(
                 args.work_request is not None and args.work_request.completion_lookup
