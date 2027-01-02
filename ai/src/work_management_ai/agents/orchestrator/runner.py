@@ -1146,17 +1146,28 @@ class _GraphHandlers:
         run = self._run
         if (
             not self._orch.allow_task_layout
-            or run.delegation_count != 1
+            or run.delegation_count not in (1, 2)
             or run.first_output_error
             or run.tool_repair_items
             or not any(ref.resource_type == "TASK" for ref in run.investigation_refs)
         ):
             return False
         calls = [item.call for item in items if item.call and item.call.name == "delegate_agent"]
+        if len(calls) != run.delegation_count or any(
+            call.call_id not in run.observed_call_ids for call in calls
+        ):
+            return False
+        if len(calls) == 2:
+            # A separate completed weekly read supplies its own panel and never task rows.
+            if not (
+                run.assignment_ready
+                and run.current_workload_totals is not None
+                and calls[1].arguments.get("agent_id") == AgentId.ASSIGNMENT
+                and calls[1].arguments.get("current_workload_week") is not None
+            ):
+                return False
         return (
-            len(calls) == 1
-            and calls[0].call_id in run.observed_call_ids
-            and calls[0].arguments.get("agent_id") == AgentId.WORK_INTELLIGENCE
+            calls[0].arguments.get("agent_id") == AgentId.WORK_INTELLIGENCE
             and calls[0].arguments.get("task_layout") is not None
         )
 

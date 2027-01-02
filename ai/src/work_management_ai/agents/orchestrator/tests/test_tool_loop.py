@@ -4964,3 +4964,89 @@ def test_current_workload_is_ready_only_for_a_complete_read_only_snapshot() -> N
             "applied": False,
         }
     )
+
+
+@pytest.mark.asyncio
+async def test_task_citations_survive_separate_verified_weekly_read() -> None:
+    pid, task_id, ref_id = uuid4(), uuid4(), uuid4()
+    project_ref = uuid5(NAMESPACE_URL, f"ref:{pid}")
+    lookup = {
+        "tool_call": {
+            "call_id": "lookup",
+            "name": "explore_projects",
+            "arguments": {"query": "Sao Mai", "cursor": None, "page_size": 10},
+        }
+    }
+    task = _work_call("tasks", "Show project tasks")
+    cast(dict[str, Any], task["tool_call"])["arguments"].update(
+        task_layout={"blocks": ["table"], "columns": ["status"]}, context_ref_ids=[str(project_ref)]
+    )
+    load = _work_call("load", "Read week one")
+    cast(dict[str, Any], load["tool_call"])["arguments"].update(
+        agent_id="assignment",
+        current_workload_week=1,
+        context_ref_ids=[str(project_ref)],
+        workload_layout={"blocks": ["bars"]},
+    )
+    reply = _answer_fixture(
+        "Verified.",
+        citations=[
+            {
+                "evidence_id": str(ref_id),
+                "resource_id": str(task_id),
+                "resource_type": "TASK",
+                "version": 1,
+            }
+        ],
+    )
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        work = args.model_dump()["agent_id"] == AgentId.WORK_INTELLIGENCE
+        ref = ContextReference(
+            reference_id=ref_id if work else project_ref,
+            organization_id=ctx.scope.organization_id,
+            resource_type="TASK" if work else "PROJECT",
+            resource_id=task_id if work else pid,
+            version=1,
+            observed_at=_NOW,
+        )
+        if work:
+            return await _partial_work_result(ctx, args, ref)
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.ASSIGNMENT,
+                agent_version="1.0.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="assignment.analyze_workload",
+                status=AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.RESULT_READY,
+                evidence=(ref,),
+                typed_output={
+                    "current_workload": {
+                        "week": 1,
+                        "project_tasks": 1,
+                        "rows": [
+                            {"member": "Lan", "allocated": 8, "capacity": 40, "unknown_efforts": 0}
+                        ],
+                    }
+                },
+                stop_reason="COMPLETED",
+            ),
+            evidence=(ref,),
+        )
+
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=(lookup, task, load, reply),
+        prompt_version="orchestrator-tool-loop.v16",
+        backends={
+            "delegate_agent@2": _SimpleToolBackend(delegate),
+            "explore_projects@1": _project_lookup(pid),
+        },
+        message="Show Sao Mai tasks and current week 1 workload in two dashboards",
+        allow_task_layout=True,
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert len(gateway.step_requests) == 4
+    assert gateway.step_requests[-1].text_to_final is None
+    assert isinstance(result, PublishedResponse)
+    assert isinstance(result.output.blocks[0], WorkEvidenceResponseBlock)

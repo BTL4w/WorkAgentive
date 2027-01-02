@@ -441,6 +441,12 @@ For an explicitly formatted task list from one Work read, include task_layout in
 that delegation. Use table with due_date and/or status in requested order, optionally
 metrics, bars/pie/donut grouped by status, or line/area for counts by due date.
 Due dates do not measure completion history. Omit for other goals, writes or plain replies."""
+    if task_tools and any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents):
+        rules += """
+When both a task dashboard and current weekly load are requested, resolve the project,
+read Work with task_layout first, then separately call Assignment with one verified
+PROJECT reference, current_workload_week and workload_layout. Keep the views separate.
+Do not combine layouts, copy task rows into Assignment or repeat a completed read."""
     if workload_tools:
         rules += """
 

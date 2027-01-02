@@ -497,3 +497,23 @@ it("preserves every hour in a large team's six-slice donut", async () => {
   expect(chart).toHaveTextContent("95 h · 95%");
   expect(chart.querySelector("svg text")).toHaveTextContent("100 h");
 });
+
+it.each(["both", "invalid task", "invalid load"])("restores isolated chat dashboards: %s", async mode => {
+  const evidence_id = "11111111-1111-4111-8111-111111111114";
+  const message = assistantMessageSchema.parse(JSON.parse(JSON.stringify({
+    ...weeklyLoad,
+    content_blocks: [{ kind: "work_evidence", summary: "Work", evidence: [{
+      evidence_id, resource_id: evidence_id, resource_type: "TASK", version: 1,
+    }] }],
+    task_view: { scope: "displayed_rows", layout: { version: "2", blocks: ["table"], columns: ["status"],
+      root: { type: "column", children: ["table"] } },
+      rows: [{ title: "Task A", evidence_id, version: mode === "invalid task" ? 2 : 1, status: "DONE", due_date: null }] },
+    current_workload: mode === "invalid load" ? {} : weeklyLoad.current_workload,
+    workload_layout: { version: "2", blocks: ["bars"], root: { type: "column", children: ["bars"] } },
+  })));
+  renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  if (mode !== "invalid task") expect(await screen.findByText("Task A")).toBeVisible();
+  if (mode !== "invalid load") expect(await screen.findByText("Minh")).toBeVisible();
+  if (mode === "invalid task") expect(screen.queryByText("Task A")).toBeNull();
+  if (mode === "invalid load") expect(screen.queryByText("Minh")).toBeNull();
+});
