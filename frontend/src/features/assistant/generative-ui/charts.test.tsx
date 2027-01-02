@@ -1,3 +1,4 @@
+import { SeriesChart } from "./series-chart";
 import { TrendChart } from "./trend-chart";
 import { screen } from "@testing-library/react";
 import { expect, it } from "vitest";
@@ -32,4 +33,12 @@ it("requires at least two dates", () => {
   renderWithAppProviders(<TrendChart title="Due" points={[{ time: 1, value: 2, label: "Today" }]}
     filled unavailable="Missing history" />);
   expect(screen.getByText("Missing history")).toBeVisible();
+});
+
+it.each([false, true])("scales all members against the same maximum, stacked=%s", stacked => {
+  const rows = [{ label: "A", values: [3, 1] }, { label: "B", values: [2, 0] }];
+  renderWithAppProviders(<SeriesChart title="Team" rows={rows} series={["Used", "Free"]}
+    stacked={stacked} unit=" h" />);
+  expect(screen.getByTitle("Used · 3 h")).toHaveStyle({ width: stacked ? "75%" : "100%" });
+  expect(screen.getByTitle("Free · 0 h")).toHaveStyle({ width: "0%" });
 });
