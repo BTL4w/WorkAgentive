@@ -242,7 +242,7 @@ function Changes({ changes, open }: Pick<Plan, "changes"> & { open?: boolean }) 
       c.skills.length === first.skills.length && c.skills.every((skill, i) => skill === first.skills[i]));
     return <details key={method} open={open}>
       <summary>{t(method)} · {t("tasks", { count: tasks.length })} · {tasks.reduce((sum, c) => sum + c.hours, 0)} h</summary>
-      {!sameWeek && tasks.some(c => c.due) && <p className={styles.facts} data-tone="warn">
+      {!sameWeek && tasks.some(c => c.due && (!c.target_end || c.due < c.target_end)) && <p className={styles.facts} data-tone="warn">
         {t("verifyDay")}
       </p>}
       {sharedRoute && <div className={styles.route}><AssistantIcon name={sameWeek ? "assign" : "evaluation"} />{route(first)}</div>}

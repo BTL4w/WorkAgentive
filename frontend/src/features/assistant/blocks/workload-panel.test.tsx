@@ -189,3 +189,13 @@ it("keeps each move separate and drafts only a recheck for the eligible task", (
   fireEvent.click(screen.getByRole("button", { name: "Soạn yêu cầu duyệt" }));
   expect(onDraft).toHaveBeenCalledWith(expect.stringContaining("“Sync” từ tuần 4 sang tuần 5"));
 });
+
+it("omits the daily warning when a moved task is due at the end of the destination week", () => {
+  const move = { ...plan.changes[1], due: "2030-01-20", target_end: "2030-01-20" };
+  const view = workloadViewSchema.parse({
+    ...combined, options: [{ ...plan, changes: [plan.changes[0], move] }],
+  });
+  renderWithAppProviders(<WorkloadPanel message={{ workload_view: view }} />);
+  fireEvent.click(screen.getByText(/Dời tuần · 1 việc/));
+  expect(screen.queryByText(/Hãy kiểm tra lịch từng ngày/)).not.toBeInTheDocument();
+});
