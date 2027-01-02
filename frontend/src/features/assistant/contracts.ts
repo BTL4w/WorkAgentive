@@ -252,6 +252,17 @@ export const teamBalanceSchema = weekMoveSchema.pick({
   })).min(2).max(2 * maxTeamChanges),
   applied_versions: z.array(positive).max(maxTeamChanges),
 });
+export const rankingReasonSchema = z.enum([
+  "LOWER_OVERLOAD",
+  "FEWER_STARTED",
+  "FEWER_NEWLY_FULL",
+  "LOWER_PEAK_LOAD",
+  "MORE_EVEN_LOAD",
+  "FEWER_CHANGES",
+  "FEWER_OPEN_LINKS",
+]);
+export type RankingReason = z.infer<typeof rankingReasonSchema>;
+
 export const teamComparisonSchema = strict({
   week: positive,
   priority: z.enum(["BALANCE", "CONTINUITY"]),
@@ -259,6 +270,7 @@ export const teamComparisonSchema = strict({
   options: z.array(teamBalanceSchema.pick({
     changes: true, loads: true, overload_before: true, overload_after: true,
   })).min(1).max(10),
+  ranking_reason: rankingReasonSchema.optional(),
 });
 export type TeamComparison = z.infer<typeof teamComparisonSchema>;
 export const splitPreviewSchema = strict({
@@ -327,6 +339,7 @@ export const workloadViewSchema = z.discriminatedUnion("kind", [
   strict({
     kind: z.enum(["combined", "batch", "strategies"]), week: positive,
     search_limited: z.boolean(), options: z.array(workloadOptionSchema).min(1).max(3),
+    ranking_reason: rankingReasonSchema.optional(),
   }),
 ]).refine(view => {
   if (view.kind === "deadline") return view.target_week > view.week && view.latest_due < view.target_start;

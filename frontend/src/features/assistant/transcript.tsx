@@ -22,7 +22,8 @@ import { WorkEvidenceBlock } from "./blocks/work-evidence-block";
 import { MarkdownContent } from "./markdown-content";
 import { MessageContent } from "./message-content";
 import { answerPreviewKey, type AnswerPreviewDraft } from "./use-answer-preview";
-import { SchedulePanel, WorkloadPanel } from "./blocks/workload-panel";
+import { PanelBoundary } from "./generative-ui/boundary";
+import { SchedulePanel, WorkloadPanel, multiOptionComparison } from "./blocks/workload-panel";
 import { WeekMoveCard } from "./blocks/week-move-card";
 import { AssistantIcon, type AssistantIconName } from "./assistant-icon";
 import { useStickyTranscriptScroll, type ReadingPosition } from "./use-sticky-transcript-scroll";
@@ -148,6 +149,34 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
       const isUser = entry.message.role === "USER";
       const turnStartIso = turnStarts[index];
       const durationMs = isUser ? null : computeDurationMs(turnStartIso, entry.message.created_at);
+      const messageContent = (
+        <MessageContent
+          blocks={entry.message.content_blocks.map((block, index) => ({ index, block }))}
+          markdown={entry.message.role === "ASSISTANT"}
+          renderBlock={(block, blockIndex) => <BlockView
+            key={`${entry.message.id}-${blockIndex}`}
+            block={block}
+            taskView={entry.message.task_view}
+            role={entry.message.role}
+            canManage={canManage}
+            onEdit={onEdit}
+            onRevise={onRevise}
+            onApprove={onApprove}
+            onReject={onReject}
+            onTeamRevise={onTeamRevise}
+            onTeamManualRevise={onTeamManualRevise}
+            onTeamDecide={onTeamDecide}
+            latestTeamVersions={latestTeamVersions}
+            onContinueManually={onContinueManually}
+            onDraftAction={onDraftAction}
+          />}
+        />
+      );
+      const useCompactComparison =
+        entry.message.role === "ASSISTANT" &&
+        canManage &&
+        entry.message.content_blocks.every(block => block.kind === "text") &&
+        Boolean(multiOptionComparison(entry.message));
       return <article className={`assistant-message role-${entry.message.role.toLowerCase()}`} data-message-id={entry.message.id} data-side={isUser ? "right" : "left"} key={responseKeys?.get(entry.message.id) ?? entry.message.id}>
         <MessageHeader
           role={entry.message.role}
@@ -158,29 +187,19 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
           live={false}
         />
         <div className="assistant-message-content">
-          <MessageContent
-            blocks={entry.message.content_blocks.map((block, index) => ({ index, block }))}
-            markdown={entry.message.role === "ASSISTANT"}
-            renderBlock={(block, blockIndex) => <BlockView
-              key={`${entry.message.id}-${blockIndex}`}
-              block={block}
-              taskView={entry.message.task_view}
-              role={entry.message.role}
-              canManage={canManage}
-              onEdit={onEdit}
-              onRevise={onRevise}
-              onApprove={onApprove}
-              onReject={onReject}
-              onTeamRevise={onTeamRevise}
-              onTeamManualRevise={onTeamManualRevise}
-              onTeamDecide={onTeamDecide}
-              latestTeamVersions={latestTeamVersions}
-              onContinueManually={onContinueManually}
-              onDraftAction={onDraftAction}
-            />}
-          />
-          {entry.message.role === "ASSISTANT" && canManage &&
-            <WorkloadPanel message={entry.message} actions={entry.message.reassignment ? undefined : reviewActions} />}
+          {useCompactComparison ? (
+            <PanelBoundary fallback={messageContent}>
+              <WorkloadPanel
+                message={entry.message}
+                actions={reviewActions}
+                showLead
+              />
+            </PanelBoundary>
+          ) : <>
+            {messageContent}
+            {entry.message.role === "ASSISTANT" && canManage &&
+              <WorkloadPanel message={entry.message} actions={entry.message.reassignment ? undefined : reviewActions} />}
+          </>}
           {!isUser && canManage && entry.message.reassignment && onDecideReassignment &&
             <WeekMoveCard key={entry.message.reassignment.id} card={entry.message.reassignment} decide={onDecideReassignment} />}
           {entry.message.role === "ASSISTANT" && canManage && entry.message.schedule_preview && !entry.message.week_move &&

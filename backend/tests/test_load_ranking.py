@@ -242,3 +242,91 @@ def test_equal_load_tie_exposes_fewer_handoffs_only_when_decisive(started: bool)
         assert isinstance(rows, list) and isinstance(rows[0], dict) and isinstance(rows[1], dict)
         assert (rows[0]["change_count"], rows[1]["change_count"]) == (1, 2)
         assert rows[1]["started_tasks"] == (2 if started else 0)
+
+
+def test_backend_ranking_reason_matches_deciding_criterion_and_legacy_fallback() -> None:
+    from app.modules.assistant.domain.week_moves import TeamTable
+    from app.modules.assistant.domain.workload_view import WorkloadView, workload_preview
+
+    # 1. Equal-load tie broken by FEWER_CHANGES.
+    data = workload(32, 37)
+    w = data.workload
+    task = w.tasks[0]
+    tasks = (task, *(replace(task, id=UUID(int=i), title=f"Part {i}", effort=4) for i in (11, 12)))
+    data = replace(
+        data,
+        workload=replace(
+            w, tasks=tasks, weeks=(replace(w.weeks[0], other_efforts=(32,)), *w.weeks[1:])
+        ),
+        requirements=tuple(
+            replace(data.requirements[0], id=t.id, in_progress=False) for t in tasks
+        ),
+    )
+    fewer_changes = compare_team(
+        data, ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=2))
+    )
+    assert fewer_changes.ranking_reason == "FEWER_CHANGES"
+    projected = workload_preview(fewer_changes.model_dump(mode="json"))
+    assert isinstance(projected, TeamTable)
+    assert projected.ranking_reason == "FEWER_CHANGES"
+
+    # Legacy saved payload (missing ranking_reason) still derives provable FEWER_CHANGES.
+    legacy_payload = fewer_changes.model_dump(mode="json", exclude={"ranking_reason"})
+    legacy_projected = workload_preview(legacy_payload)
+    assert isinstance(legacy_projected, TeamTable)
+    assert legacy_projected.ranking_reason == "FEWER_CHANGES"
+
+    # 2. Equal relief broken by FEWER_NEWLY_FULL.
+    full_vs_spare = compare_team(
+        workload(), ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=1))
+    )
+    assert full_vs_spare.ranking_reason == "FEWER_NEWLY_FULL"
+
+    # 3. Equal relief & newly_full broken by LOWER_PEAK_LOAD on live run,
+    #    while legacy payload without full-team baseline does NOT guess.
+    peak_case = compare_team(
+        workload(29, 24, 0), ReassignmentScope(week=1, team_balance=TeamBalance(max_changes=1))
+    )
+    assert peak_case.ranking_reason in ("LOWER_PEAK_LOAD", "MORE_EVEN_LOAD")
+    legacy_peak = workload_preview(peak_case.model_dump(mode="json", exclude={"ranking_reason"}))
+    assert isinstance(legacy_peak, TeamTable)
+    assert legacy_peak.ranking_reason is None
+
+    # 4. Strategy comparison carries verified ranking_reason into WorkloadView.
+    from app.modules.people_capacity.application.decomposition import Source, simulate_split
+    from app.modules.people_capacity.application.reassignment import compare_strategies
+    from work_management_ai.agents.planning.decomposition import (
+        Breakdown,
+        Part,
+        SplitFacts,
+        SplitRequest,
+    )
+
+    s_data = workload(24, 24)
+    s_task = s_data.workload.tasks[0]
+    assert s_task.due
+    facts = SplitFacts(
+        task=s_task.title,
+        total=8,
+        remaining=8,
+        description="Reports",
+        criteria=(),
+        skills=("sql",),
+        due=s_task.due,
+        started=False,
+        free_hours=(16, 16, 0),
+    )
+    source = Source(s_task, facts, "a" * 64)
+    draft = Breakdown(
+        parts=tuple(
+            Part(title=name, deliverable="Report", hours=4, skills=facts.skills, depends_on=())
+            for name in ("East", "West")
+        )
+    )
+    req = SplitRequest(mode="COMPARE")
+    split = simulate_split(s_data, source, req, draft, False)
+    strat = compare_strategies(s_data, ReassignmentScope(week=1, split=req), split, False)
+    assert strat.ranking_reason is not None
+    strat_view = workload_preview(strat.model_dump(mode="json"))
+    assert isinstance(strat_view, WorkloadView)
+    assert strat_view.ranking_reason == strat.ranking_reason

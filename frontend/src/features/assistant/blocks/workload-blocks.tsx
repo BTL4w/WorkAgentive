@@ -14,11 +14,19 @@ export function LoadBars({ loads }: Pick<Plan, "loads">) {
     {loads.map(({ member, week, before, after, capacity }) => {
       const spare = capacity - after;
       const tone = spare < 0 ? "bad" : spare === 0 ? "warn" : "good";
+      const percent = capacity ? Math.min(100, 100 * after / capacity) : after ? 100 : 0;
+      const beforePercent = capacity ? Math.min(100, 100 * before / capacity) : before ? 100 : 0;
       return <li key={`${week}-${member}`}>
         <div><strong>{member}</strong> · {w("week", { week })}</div>
         <span>{before} → <b>{after}</b> / {capacity} h</span>
         <div className={styles.track} aria-hidden="true">
-          <div data-tone={tone} style={{ width: `${capacity ? Math.min(100, 100 * after / capacity) : after ? 100 : 0}%` }} />
+          {beforePercent > percent &&
+            <div className={styles.trackGhost} style={{ width: `${beforePercent}%` }} />}
+          {beforePercent < percent && beforePercent > 0 ? <>
+            <div className={styles.trackBase} style={{ width: `${beforePercent}%` }} />
+            <div data-tone={tone} className={styles.trackAdded}
+              style={{ left: `${beforePercent}%`, width: `${percent - beforePercent}%` }} />
+          </> : <div data-tone={tone} style={{ width: `${percent}%` }} />}
         </div>
         <small data-tone={tone}>{spare < 0 ? t("over", { hours: -spare })
           : capacity === 0 ? t("unavailable") : spare === 0 ? t("full") : t("spare", { hours: spare })}</small>
@@ -30,6 +38,7 @@ export function LoadBars({ loads }: Pick<Plan, "loads">) {
 type Slots = {
   comparison?: ReactNode;
   recommendation?: ReactNode;
+  impactHeading?: ReactNode;
 };
 
 const Presentation = lazy(() => import("../generative-ui/workload-panel"));
@@ -45,7 +54,7 @@ export function WorkloadBlocks(props: Plan & Slots & { layout?: WorkloadLayout }
   </PanelBoundary>;
 }
 
-function LegacyBlocks({ layout, loads, comparison, recommendation }: Plan & Slots & {
+function LegacyBlocks({ layout, loads, comparison, recommendation, impactHeading }: Plan & Slots & {
   layout?: WorkloadLayout;
 }) {
   const t = useTranslations("assistant.teamComparison");
@@ -53,7 +62,7 @@ function LegacyBlocks({ layout, loads, comparison, recommendation }: Plan & Slot
   const locale = useLocale();
   if (!layout || (layout.blocks.includes("recommendation") && !recommendation) ||
       (layout.blocks.includes("comparison") && !comparison)) {
-    return <>{comparison}<LoadBars loads={loads} /></>;
+    return <>{comparison}{impactHeading}<LoadBars loads={loads} /></>;
   }
   const byWeek = layout.group_by === "week";
   const rows = [...loads].sort((a, b) => {
@@ -97,8 +106,12 @@ function LegacyBlocks({ layout, loads, comparison, recommendation }: Plan & Slot
       </li>)}
     </ol>,
   };
+  const firstImpact = layout.blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
   return <>
     {!layout.blocks.includes("comparison") && comparison}
-    {layout.blocks.map(block => <Fragment key={block}>{registry[block]()}</Fragment>)}
+    {layout.blocks.map((block, i) => <Fragment key={block}>
+      {i === firstImpact && impactHeading}
+      {registry[block]()}
+    </Fragment>)}
   </>;
 }

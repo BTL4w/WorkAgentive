@@ -98,15 +98,17 @@ it("compares ten simulations and expands details without any decision controls",
   renderWithAppProviders(<WorkloadPanel message={{ team_comparison: {
     priority: "BALANCE", week: 1, search_limited: true, options,
   } }} />);
-  expect(screen.getAllByRole("row")).toHaveLength(11);
+  expect(screen.getByRole("radiogroup", { name: "So sánh phương án" })).toBeVisible();
+  expect(screen.getAllByRole("radio")).toHaveLength(10);
   expect(screen.getByText(/Đã giới hạn tìm kiếm/)).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   expect(screen.getByRole("radio", { name: "Phương án 1" })).toBeChecked();
   fireEvent.click(screen.getByRole("radio", { name: "Phương án 10" }));
-  expect(screen.queryByText("Task 1")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("Đổi người · 1 việc · 6 h"));
-  expect(screen.getByText("Task 10")).toBeVisible();
-  expect(screen.getByText("Task 10").closest("li")).toHaveTextContent("6 h");
+  const taskItem = screen.getAllByText("Task 10").find(el => el.closest("li"));
+  expect(taskItem).toBeVisible();
+  expect(taskItem?.closest("li")).toHaveTextContent("6 h");
+  expect(screen.getAllByText("Task 1").every(el => !el.closest("li"))).toBe(true);
   expect(screen.getByText("Minh → Lan")).toBeVisible();
   expect(screen.getByText("Còn 2 h")).toBeVisible();
 });

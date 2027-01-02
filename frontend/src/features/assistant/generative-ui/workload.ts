@@ -31,11 +31,14 @@ export function workload(layout: WorkloadLayout, loads: WorkloadOption["loads"],
     bars: rows.map(row => {
       const { member, before, after, capacity } = row;
       const spare = capacity - after;
+      const percent = capacity ? Math.min(100, 100 * after / capacity) : after ? 100 : 0;
+      const beforePercent = capacity ? Math.min(100, 100 * before / capacity) : before ? 100 : 0;
       return {
         label: member + " · " + week(row.week),
-        value: before + " → " + after + " / " + capacity + " h",
+        value: `${before} → ${after} / ${capacity} h`,
         tone: spare < 0 ? "bad" : spare === 0 ? "warn" : "good",
-        percent: capacity ? Math.min(100, 100 * after / capacity) : after ? 100 : 0,
+        percent,
+        beforePercent,
         note: spare < 0 ? t("over", { hours: -spare }) : !capacity ? t("unavailable")
           : spare === 0 ? t("full") : t("spare", { hours: spare }),
       };

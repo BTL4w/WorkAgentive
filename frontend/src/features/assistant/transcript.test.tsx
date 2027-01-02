@@ -338,3 +338,52 @@ it("renders received answer blocks immediately without a typing timer", () => {
   expect(content).toHaveTextContent("Gamma");
   expect(requestFrame).not.toHaveBeenCalled();
 });
+
+it("shows a concise lead-in above multi-option workload cards and keeps full prose as fallback", () => {
+  const shared = [
+    { task: "Gộp tuyến trùng", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+      hours: 8, due: "2027-01-24", skills: ["SQL"], in_progress: false, open_links: 0 },
+    { task: "Tổng hợp thời gian chờ", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+      hours: 10, due: "2027-01-24", skills: ["SQL"], in_progress: false, open_links: 0 },
+  ];
+  const loads = [
+    { member: "Trang", week: 4, before: 0, after: 30, capacity: 36 },
+    { member: "Quân", week: 4, before: 64, after: 34, capacity: 40 },
+  ];
+  const message: AssistantMessage = {
+    id: "11111111-1111-4111-8111-111111111112",
+    sequence: 1,
+    role: "ASSISTANT",
+    content_blocks: [{ kind: "text", text: "Văn bản mô phỏng đầy đủ từng phương án 1, 2, 3." }],
+    created_at: "2027-01-02T07:00:00Z",
+    team_comparison: {
+      week: 4,
+      priority: "BALANCE",
+      search_limited: true,
+      ranking_reason: "FEWER_CHANGES",
+      options: [
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra GPS", hours: 12 }] },
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra GPS", hours: 7 },
+            { ...shared[0], task: "Rà soát định mức", hours: 5 }] },
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra GPS", hours: 7 },
+            { ...shared[0], task: "Chuẩn hóa mã kho", hours: 5 }] },
+      ],
+    },
+  };
+
+  // Manager view: concise verified lead-in + interactive comparison cards replace verbose prose.
+  const managerView = renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  expect(screen.getByText(/Cả 3 phương án đều giải quyết được 24 giờ quá tải\./)).toBeVisible();
+  expect(screen.getByText(/Đề xuất Phương án 1 vì chỉ cần chuyển 3 công việc, trong khi các phương án còn lại cần 4\./)).toBeVisible();
+  expect(screen.queryByText("Văn bản mô phỏng đầy đủ từng phương án 1, 2, 3.")).toBeNull();
+  expect(screen.getByRole("radiogroup", { name: "So sánh phương án" })).toBeVisible();
+  managerView.unmount();
+
+  // Fallback (when WorkloadPanel is not rendered, e.g. non-manager): full original prose remains intact.
+  renderWithAppProviders(<Transcript messages={[message]} canManage={false} {...callbacks} />);
+  expect(screen.getByText("Văn bản mô phỏng đầy đủ từng phương án 1, 2, 3.")).toBeVisible();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
+});

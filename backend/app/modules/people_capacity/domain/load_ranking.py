@@ -4,6 +4,8 @@ from collections.abc import Iterable, Mapping
 from math import inf
 from typing import NamedTuple
 
+from work_management_ai.agents.assignment.reassignment import RankingReason
+
 
 def _utilization(hours: int, capacity: int) -> float:
     if not capacity:
@@ -12,6 +14,32 @@ def _utilization(hours: int, capacity: int) -> float:
 
 
 type LoadRank = tuple[int, int, int, float, float, int]
+
+_RANK_REASONS: tuple[RankingReason, ...] = (
+    "LOWER_OVERLOAD",
+    "FEWER_STARTED",
+    "FEWER_NEWLY_FULL",
+    "LOWER_PEAK_LOAD",
+    "MORE_EVEN_LOAD",
+    "FEWER_STARTED",
+    "FEWER_CHANGES",
+    "FEWER_OPEN_LINKS",
+)
+
+
+def ranking_reason(
+    best: tuple[LoadRank, int, int],
+    second: tuple[LoadRank, int, int],
+) -> RankingReason | None:
+    """Return the first strictly decisive domain ranking criterion between #1 and #2."""
+    left_values = (*best[0], best[1], best[2])
+    right_values = (*second[0], second[1], second[2])
+    for reason, left, right in zip(_RANK_REASONS, left_values, right_values, strict=True):
+        if left < right:
+            return reason
+        if left > right:
+            return None
+    return None
 
 
 class LoadImpact(NamedTuple):

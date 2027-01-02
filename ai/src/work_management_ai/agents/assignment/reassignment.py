@@ -31,6 +31,16 @@ class _Frozen(BaseModel):
 MAX_TEAM_CHANGES = 40
 MAX_TEAM_OPTIONS = 10
 
+type RankingReason = Literal[
+    "LOWER_OVERLOAD",
+    "FEWER_STARTED",
+    "FEWER_NEWLY_FULL",
+    "LOWER_PEAK_LOAD",
+    "MORE_EVEN_LOAD",
+    "FEWER_CHANGES",
+    "FEWER_OPEN_LINKS",
+]
+
 
 class TeamBalance(_Frozen):
     """Allowed changes to distinct tasks from one project week."""
@@ -406,6 +416,7 @@ class TeamComparison(_Frozen):
     search_limited: bool
     eligible_transfer_pairs: int = Field(default=0, ge=0)
     eligible_week_moves: int = Field(default=0, ge=0)
+    ranking_reason: RankingReason | None = Field(default=None, exclude_if=lambda v: v is None)
     review: TeamPlan | None = None
 
     @model_validator(mode="after")
@@ -518,6 +529,7 @@ class StrategyComparison(SplitComparison):
     strategy_order: tuple[StrategyName, ...] = Field(
         default=(), max_length=3, exclude_if=lambda v: not v
     )
+    ranking_reason: RankingReason | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def advice_only(self) -> "StrategyComparison":

@@ -14,7 +14,7 @@ from app.modules.people_capacity.application.combined_balance import combine
 from app.modules.people_capacity.application.decomposition import simulate_split, source_for_split
 from app.modules.people_capacity.application.multi_split import select_sources, simulate_batch
 from app.modules.people_capacity.application.team_balance import compare_team
-from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRank
+from app.modules.people_capacity.domain.load_ranking import LoadProfile, LoadRank, ranking_reason
 from app.modules.people_capacity.domain.reassignment import Candidate, TransferSnapshot, simulate
 from app.modules.people_capacity.domain.workload_simulation import allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -156,8 +156,10 @@ def compare_strategies(
             item.links,
         )
 
-    order = tuple(item.strategy for item in sorted(impacts, key=rank))
-    return result.model_copy(update={"strategy_order": order})
+    ordered = sorted(impacts, key=rank)
+    order = tuple(item.strategy for item in ordered)
+    reason = ranking_reason(rank(ordered[0]), rank(ordered[1]))
+    return result.model_copy(update={"strategy_order": order, "ranking_reason": reason})
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,12 @@ from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from app.modules.people_capacity.application.week_move_policy import review_plan
-from app.modules.people_capacity.domain.load_ranking import LoadImpact, LoadProfile, LoadRank
+from app.modules.people_capacity.domain.load_ranking import (
+    LoadImpact,
+    LoadProfile,
+    LoadRank,
+    ranking_reason,
+)
 from app.modules.people_capacity.domain.reassignment import TransferSnapshot, transfer_pairs
 from app.modules.people_capacity.domain.workload_simulation import WeekMove, allocations
 from work_management_ai.agents.assignment.reassignment import (
@@ -287,5 +292,6 @@ def compare_team(
         search_limited=limited,
         eligible_transfer_pairs=standalone_transfers,
         eligible_week_moves=moves,
+        ranking_reason=ranking_reason(rank(best[0]), rank(best[1])) if len(best) > 1 else None,
         blockers=() if options else tuple(sorted(reasons | {"NO_IMPROVING_COMBINATION_IN_SCOPE"})),
     )

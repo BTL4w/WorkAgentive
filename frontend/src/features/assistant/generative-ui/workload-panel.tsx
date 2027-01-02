@@ -6,7 +6,7 @@ import { Panel } from "./registry";
 import { workload } from "./workload";
 import type { WorkloadLayout } from "../workload-layout";
 
-export default function WorkloadPresentation({ layout, loads, comparison, recommendation }:
+export default function WorkloadPresentation({ layout, loads, comparison, recommendation, impactHeading }:
   ComponentProps<typeof WorkloadBlocks> & { layout: WorkloadLayout }) {
   const w = useTranslations("assistant.weekMove");
   const { data, rows } = workload(layout, loads, useLocale(), useTranslations("assistant.teamComparison"),
@@ -22,6 +22,7 @@ export default function WorkloadPresentation({ layout, loads, comparison, recomm
     </ol>;
   return <>
     {!layout.blocks.includes("comparison") && comparison}
-    <Panel data={data} blocks={layout.blocks} slots={{ comparison, recommendation, timeline }} />
+    <Panel data={data} blocks={layout.blocks} slots={{ comparison, recommendation, timeline }}
+      impactHeading={impactHeading} />
   </>;
 }

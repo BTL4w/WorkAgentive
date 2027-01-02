@@ -57,7 +57,7 @@ async function verifyLayout(name, last, panel, id) {
       assert.equal(layout.blocks.at(-1), 'bars');
       const preferred = panel.getByText(messages.preferred + ' · ', { exact: false }).first();
       assert(await preferred.isVisible());
-      const comparison = panel.getByRole('table', { name: messages.compare });
+      const comparison = panel.getByRole('radiogroup', { name: messages.compare });
       assert(await comparison.isVisible());
       if (layout.blocks.includes('table')) {
         assert(await panel.getByRole('table', { name: messages.loads }).isVisible());

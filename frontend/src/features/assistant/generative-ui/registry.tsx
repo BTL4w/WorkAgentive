@@ -7,6 +7,7 @@ type Bar = {
   value: ReactNode;
   note?: string;
   percent: number;
+  beforePercent?: number;
   tone?: "good" | "warn" | "bad";
 };
 export type PanelData = {
@@ -40,11 +41,17 @@ function Metrics({ metrics }: PanelData) {
 
 function Bars({ label, bars }: PanelData) {
   return <ul className={styles.loads} aria-label={label}>
-    {bars.map(({ label, value, note, tone, percent }, i) => <li key={i}>
+    {bars.map(({ label, value, note, tone, percent, beforePercent }, i) => <li key={i}>
       <div><strong>{label}</strong></div>
       <span>{value}</span>
       <div className={styles.track} aria-hidden="true">
-        <div data-tone={tone} style={{ width: percent + "%" }} />
+        {beforePercent !== undefined && beforePercent > percent &&
+          <div className={styles.trackGhost} style={{ width: beforePercent + "%" }} />}
+        {beforePercent !== undefined && beforePercent < percent && beforePercent > 0 ? <>
+          <div className={styles.trackBase} style={{ width: beforePercent + "%" }} />
+          <div data-tone={tone} className={styles.trackAdded}
+            style={{ left: beforePercent + "%", width: (percent - beforePercent) + "%" }} />
+        </> : <div data-tone={tone} style={{ width: percent + "%" }} />}
       </div>
       {note && <small data-tone={tone}>{note}</small>}
     </li>)}
@@ -54,16 +61,19 @@ function Bars({ label, bars }: PanelData) {
 const registry = { table: Table, metrics: Metrics, bars: Bars };
 type Slot = "comparison" | "recommendation" | "timeline";
 
-export function Panel({ blocks, data, slots = {} }: {
+export function Panel({ blocks, data, slots = {}, impactHeading }: {
   blocks: (keyof typeof registry | Slot)[];
   data: PanelData;
   slots?: Partial<Record<Slot, ReactNode>>;
+  impactHeading?: ReactNode;
 }) {
-  return blocks.map(block => {
+  const firstImpact = blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
+  return blocks.map((block, i) => {
+    const heading = i === firstImpact ? impactHeading : null;
     if (block === "comparison" || block === "recommendation" || block === "timeline") {
-      return <Fragment key={block}>{slots[block]}</Fragment>;
+      return <Fragment key={block}>{heading}{slots[block]}</Fragment>;
     }
     const Component = registry[block];
-    return <Component key={block} {...data} />;
+    return <Fragment key={block}>{heading}<Component {...data} /></Fragment>;
   });
 }

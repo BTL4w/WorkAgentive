@@ -11,10 +11,12 @@ from app.modules.assistant.domain.week_moves import TeamTable
 from work_management_ai.agents.assignment.reassignment import (
     CombinedBlock,
     CombinedPlan,
+    RankingReason,
     StrategyComparison,
     TeamChange,
     TeamComparison,
     TeamLoad,
+    TeamOption,
 )
 from work_management_ai.agents.planning.decomposition import (
     SplitAllocation,
@@ -49,6 +51,7 @@ class WorkloadView(BaseModel):
     week: PositiveInt
     search_limited: bool
     options: tuple[WorkloadOption, ...] = Field(min_length=1, max_length=3)
+    ranking_reason: RankingReason | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 type Preview = SchedulePreview | WorkloadView | DeadlineView | TeamTable | SplitOption
@@ -73,6 +76,64 @@ def present(view: Preview, raw: object) -> PresentedPreview:
 
 def _loads(week: int, rows: tuple[SplitLoad, ...]) -> tuple[TeamLoad, ...]:
     return tuple(TeamLoad(week=week, **r.model_dump()) for r in rows)
+
+
+def _provable_team_reason(
+    options: tuple[TeamOption, ...],
+    priority: Literal["BALANCE", "CONTINUITY"],
+) -> RankingReason | None:
+    """Derive a ranking reason for legacy records only when provable without omitted slots."""
+    if len(options) < 2:
+        return None
+    best, second = options[0], options[1]
+    if best.overload_after != second.overload_after:
+        return "LOWER_OVERLOAD" if best.overload_after < second.overload_after else None
+    best_started = sum(c.in_progress for c in best.changes)
+    second_started = sum(c.in_progress for c in second.changes)
+    if priority == "CONTINUITY" and best_started != second_started:
+        return "FEWER_STARTED" if best_started < second_started else None
+    best_full = sum(r.before < r.capacity == r.after for r in best.loads)
+    second_full = sum(r.before < r.capacity == r.after for r in second.loads)
+    if best_full != second_full:
+        return "FEWER_NEWLY_FULL" if best_full < second_full else None
+    # Unchanged team rows can affect peak utilization, so stop unless affected loads match.
+    if best.loads != second.loads:
+        return None
+    if best_started != second_started:
+        return "FEWER_STARTED" if best_started < second_started else None
+    if len(best.changes) != len(second.changes):
+        return "FEWER_CHANGES" if len(best.changes) < len(second.changes) else None
+    best_links = sum(c.open_links for c in best.changes)
+    second_links = sum(c.open_links for c in second.changes)
+    if best_links != second_links:
+        return "FEWER_OPEN_LINKS" if best_links < second_links else None
+    return None
+
+
+def _provable_strategy_reason(result: StrategyComparison) -> RankingReason | None:
+    impacts = result.ranked()
+    if len(impacts) < 2:
+        return None
+    best, second = impacts[0], impacts[1]
+    checks: tuple[tuple[RankingReason, int, int], ...] = (
+        ("LOWER_OVERLOAD", best.overload_after, second.overload_after),
+        ("FEWER_STARTED", best.started_tasks, second.started_tasks),
+        ("FEWER_NEWLY_FULL", best.newly_full_slots, second.newly_full_slots),
+    )
+    for reason, left, right in checks:
+        if left != right:
+            return reason if left < right else None
+    if result.strategy_order:
+        # Full-team peak/pressure may have decided the order when strategy_order is set.
+        return None
+    tie_checks: tuple[tuple[RankingReason, int, int], ...] = (
+        ("FEWER_OPEN_LINKS", best.links, second.links),
+        ("FEWER_CHANGES", best.changes, second.changes),
+    )
+    for reason, left, right in tie_checks:
+        if left != right:
+            return reason if left < right else None
+    return None
 
 
 def _strategies(result: StrategyComparison) -> WorkloadView | None:
@@ -102,11 +163,13 @@ def _strategies(result: StrategyComparison) -> WorkloadView | None:
                 )
     if not options:
         return None
+    reason = result.ranking_reason or _provable_strategy_reason(result)
     return WorkloadView(
         kind="strategies",
         week=result.week,
         options=tuple(options),
         search_limited=any(c and c.search_limited for c in (result.transfers, result.schedule)),
+        ranking_reason=reason if len(options) > 1 else None,
     )
 
 
@@ -165,11 +228,13 @@ def workload_preview(data: dict[str, object]) -> Preview | None:
     if "search_limited" in data:
         team = TeamComparison.model_validate(data)
         if team.options:
+            reason = team.ranking_reason or _provable_team_reason(team.options, team.priority)
             return TeamTable(
                 week=team.week,
                 priority=team.priority,
                 search_limited=team.search_limited,
                 options=team.options,
+                ranking_reason=reason if len(team.options) > 1 else None,
             )
     return None
 

@@ -203,6 +203,7 @@ def _assignment_lines(view: dict[str, JsonValue], vi: bool) -> Iterator[str]:
     else:
         return
     if view.get("search_limited"):
+        yield ""
         yield "Phạm vi tìm kiếm có giới hạn." if vi else "The search was bounded."
 
 

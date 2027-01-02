@@ -224,9 +224,83 @@ it("switches ranked options with an agent-selected table and preserves the revie
     workload_layout: { version: "1", blocks: ["recommendation", "table", "comparison"],
       columns: ["spare"], group_by: "week" } }} actions={{ prepare, decide: vi.fn() }} />, "en");
   expect(screen.getByText("Preferred · Task split")).toBeVisible();
-  expect(screen.getAllByRole("table")).toHaveLength(2);
+  expect(screen.getByRole("radiogroup", { name: "Compare options" })).toBeVisible();
+  expect(screen.getAllByRole("table")).toHaveLength(1);
   fireEvent.click(screen.getByRole("radio", { name: "Reassignments" }));
   expect(prepare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button"));
   expect(prepare).toHaveBeenCalledWith("message", 2);
+});
+
+it("highlights real task differences, separates preferred from selected, and hides zero risks", () => {
+  const shared = [
+    { task: "Gộp tuyến trùng", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+      hours: 8, due: "2027-01-24", skills: ["SQL"], in_progress: false, open_links: 0 },
+    { task: "Tổng hợp thời gian chờ", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+      hours: 10, due: "2027-01-24", skills: ["SQL"], in_progress: false, open_links: 0 },
+  ];
+  const loads = [
+    { member: "Trang", week: 4, before: 0, after: 30, capacity: 36 },
+    { member: "Quân", week: 4, before: 64, after: 34, capacity: 40 },
+  ];
+  renderWithAppProviders(<WorkloadPanel message={{
+    id: "m1",
+    team_comparison: {
+      week: 4, priority: "BALANCE", search_limited: true, ranking_reason: "FEWER_CHANGES",
+      options: [
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra dữ liệu GPS", hours: 12 }] },
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra dữ liệu GPS", hours: 7 },
+            { ...shared[0], task: "Rà soát định mức tuyến", hours: 5 }] },
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [...shared, { ...shared[0], task: "Kiểm tra dữ liệu GPS", hours: 7 },
+            { ...shared[0], task: "Chuẩn hóa mã kho", hours: 5 }] },
+      ],
+    },
+    workload_layout: { version: "1", blocks: ["recommendation", "comparison", "bars"], columns: [], group_by: "week" },
+  }} actions={{ prepare: vi.fn(), decide: vi.fn() }} />);
+
+  // Shared overload is shown once in the header, not repeated in each card or recommendation strip.
+  expect(screen.getAllByText("Quá tải · 24 → 0 h")).toHaveLength(1);
+  // Zero-value risk chips are omitted when no option has started tasks or open links.
+  expect(screen.queryByText(/đang làm/i)).toBeNull();
+  expect(screen.queryByText(/liên kết mở/i)).toBeNull();
+  // Option #1 displays backend-verified ranking reason; #2 and #3 display their distinguishing tasks.
+  expect(screen.getAllByText("Ít thay đổi nhất")).toHaveLength(2); // recommendation strip + card #1
+  expect(screen.getByText("Rà soát định mức tuyến")).toBeVisible();
+  expect(screen.getByText("Chuẩn hóa mã kho")).toBeVisible();
+  // Selecting option #2 keeps recommendation on #1 while marking #2 as currently viewing.
+  fireEvent.click(screen.getByRole("radio", { name: "Phương án 2" }));
+  expect(screen.getByRole("radio", { name: "Phương án 2" })).toBeChecked();
+  expect(screen.getByText("Đang xem")).toBeVisible();
+  expect(screen.getByText("Đề xuất")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Xem trước phương án 2" })).toBeVisible();
+});
+
+it("does not invent a ranking reason when the backend omits ranking_reason and surfaces non-zero risks", () => {
+  const loads = [
+    { member: "Trang", week: 4, before: 20, after: 36, capacity: 36 },
+    { member: "Quân", week: 4, before: 64, after: 40, capacity: 40 },
+  ];
+  renderWithAppProviders(<WorkloadPanel message={{
+    team_comparison: {
+      week: 4, priority: "CONTINUITY", search_limited: false,
+      options: [
+        { overload_before: 24, overload_after: 0, loads,
+          changes: [{ task: "Task A", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+            hours: 16, due: "2027-01-24", skills: ["SQL"], in_progress: true, open_links: 0 }] },
+        { overload_before: 24, overload_after: 4, loads,
+          changes: [{ task: "Task B", source: "Quân", target: "Trang", source_week: 4, target_week: 4,
+            hours: 12, due: "2027-01-24", skills: ["SQL"], in_progress: false, open_links: 2 }] },
+      ],
+    },
+  }} />);
+
+  expect(screen.queryByText("Ít thay đổi nhất")).toBeNull();
+  expect(screen.queryByText("Giảm quá tải nhiều nhất")).toBeNull();
+  expect(screen.getByText("1 đang làm")).toBeVisible();
+  expect(screen.getByText("2 liên kết mở")).toBeVisible();
+  expect(screen.getByText("Hết quá tải")).toBeVisible();
+  expect(screen.getByText("Còn 4 h quá tải")).toBeVisible();
 });

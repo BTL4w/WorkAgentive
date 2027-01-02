@@ -4,9 +4,10 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid5
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt
 
 from work_management_ai.agents.assignment.reassignment import (
+    RankingReason,
     ReassignmentPlan,
     TeamOption,
     TeamPlan,
@@ -99,6 +100,7 @@ class TeamTable(BaseModel):
     priority: Literal["BALANCE", "CONTINUITY"]
     search_limited: bool
     options: tuple[TeamOption, ...]
+    ranking_reason: RankingReason | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class TeamCard(TeamOption):
