@@ -667,6 +667,7 @@ class OrchestratorRunner:
         clock: Callable[[], datetime] | None = None,
         delegate_specialists: Callable[[RunScope], Iterable[tuple[AgentId, str]]] | None = None,
         evidence_sink: Callable[[tuple[ContextReference, ...]], None] | None = None,
+        allow_task_layout: bool = False,
         allow_evidence_sets: bool = False,
         prior_read_sink: Callable[[RunScope, tuple[ContextReference, ...]], None] | None = None,
         preview_factory: Callable[[], AnswerPreviewSink] | None = None,
@@ -692,6 +693,7 @@ class OrchestratorRunner:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.delegate_specialists = delegate_specialists
         self.evidence_sink = evidence_sink
+        self.allow_task_layout = allow_task_layout and prompt_version in WORK_PROJECTION_VERSIONS
         self.allow_evidence_sets = (
             allow_evidence_sets and prompt_version in WORK_PROJECTION_VERSIONS
         )
@@ -1115,9 +1117,46 @@ class _GraphHandlers:
         self._orch = orchestrator
         self._run = run
 
+    def _task_citations(self, items: tuple[ToolItem, ...]) -> bool:
+        """Keep native Markdown for ordinary replies, repair and Markdown-only counters."""
+        run = self._run
+        policy = self._orch.request_budget
+        if (
+            not self._orch.allow_task_layout
+            or run.delegation_count != 1
+            or run.first_output_error
+            or run.tool_repair_items
+            or (policy and policy.enabled_for(self._orch.model_ref))
+            or not any(ref.resource_type == "TASK" for ref in run.investigation_refs)
+        ):
+            return False
+        calls = [item.call for item in items if item.call and item.call.name == "delegate_agent"]
+        return (
+            len(calls) == 1
+            and calls[0].call_id in run.observed_call_ids
+            and calls[0].arguments.get("agent_id") == AgentId.WORK_INTELLIGENCE
+            and calls[0].arguments.get("task_layout") is not None
+        )
+
     def _model_request(
         self, items: tuple[ToolItem, ...], rem: RemainingBudget
     ) -> ToolModelRequest[ModelFinalResponse]:
+        structured = self._task_citations(items)
+        if structured:
+            items = (
+                *items,
+                ToolItem(
+                    kind="message",
+                    role="system",
+                    content=(
+                        "Use a structured final for this list. Give one work_evidence block with a "
+                        "concise summary and source limitations. Cite only requested TASK rows in "
+                        "order (max 16). Copy reference_id as evidence_id, resource_id and "
+                        "resource_version as version. Never invent IDs. If unavailable or "
+                        "insufficient, use a text block. Do not repeat a table."
+                    ),
+                ),
+            )
         return ToolModelRequest[ModelFinalResponse](
             invocation_key=f"orchestrator.tool_loop:{self._run.scope.orchestration_run_id}",
             items=items,
@@ -1127,7 +1166,7 @@ class _GraphHandlers:
             and bool(self._run.parallel_reads or self._run.delegation_pairs)
             and rem.available.total_tool_calls > 1,
             response_schema=ModelFinalResponse,
-            text_to_final=ModelFinalResponse.from_markdown,
+            text_to_final=None if structured else ModelFinalResponse.from_markdown,
             timeout_seconds=min(60.0, float(self._orch.limits.segment_seconds)),
             max_output_tokens=None,
             model_policy=self._orch.catalog.agent.manifest.runtime.model_policy
@@ -1206,6 +1245,7 @@ class _GraphHandlers:
                         allow_evidence_sets=self._orch.allow_evidence_sets,
                         allow_work_request=allow_request,
                         allow_simulation=adaptive,
+                        allow_task_layout=self._orch.allow_task_layout,
                     )
                     admitted_schemas.append(full)
                     if not specialists:
@@ -1219,6 +1259,7 @@ class _GraphHandlers:
                             allow_evidence_sets=self._orch.allow_evidence_sets,
                             allow_work_request=allow_request,
                             allow_simulation=adaptive,
+                            allow_task_layout=self._orch.allow_task_layout,
                         )
                     )
                 except DelegationError as exc:
@@ -1317,6 +1358,7 @@ class _GraphHandlers:
             )
         prompt = partial(
             build_conversation_prompt,
+            allow_task_layout=self._orch.allow_task_layout,
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
             assignment_ready=self._run.assignment_ready,

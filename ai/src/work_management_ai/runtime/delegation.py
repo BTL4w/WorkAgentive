@@ -332,6 +332,7 @@ def filtered_delegate_v2_tool_schema(
     allow_evidence_sets: bool = True,
     allow_work_request: bool = False,
     allow_simulation: bool = True,
+    allow_task_layout: bool = False,
 ) -> ToolSchema:
     """Publish the admitted Specialists without exposing their execution contracts."""
     summaries = dict(allowed_specialists)
@@ -350,6 +351,8 @@ def filtered_delegate_v2_tool_schema(
         or "work_request" not in properties
     ):
         overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
+    if not allow_task_layout or AgentId.WORK_INTELLIGENCE not in summaries:
+        overrides["task_layout"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
     if not allow_simulation or not {AgentId.ASSIGNMENT, AgentId.PLANNING}.intersection(summaries):
         overrides["workload_layout"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
         overrides["simulation_only"] = (
@@ -1424,8 +1427,10 @@ class DelegationAdapterV2:
         evidence_sets: RunEvidenceStore | None = None,
         workflow_verifier: WorkflowWaitVerifierPort | None = None,
         child_job_receipts: ChildJobReceiptsPort | None = None,
+        allow_task_layout: bool = False,
         daily_update_goal_receipts: GoalDailyUpdateDraftReceiptPort | None = None,
     ) -> None:
+        self._allow_task_layout = allow_task_layout
         self._scope = scope
         self._parent_id = parent_agent_run_id
         self._role = actor_role
@@ -1707,6 +1712,14 @@ class DelegationAdapterV2:
             simulation_only=args.simulation_only,
             # Presentation cannot select an operation or change its permission ceiling.
             # A normal analysis can also return a verified simulation.
+            task_layout=(
+                args.task_layout
+                if self._allow_task_layout
+                and args.agent_id is AgentId.WORK_INTELLIGENCE
+                and not locked_project
+                and not args.evidence_set_ref
+                else None
+            ),
             workload_layout=(
                 args.workload_layout
                 if args.agent_id in (AgentId.ASSIGNMENT, AgentId.PLANNING)

@@ -26,6 +26,7 @@ from work_management_ai.runtime.contracts import (
     ProposedAction,
     RequestedHandoff,
 )
+from work_management_ai.schemas.task_layout import TaskLayout
 from work_management_ai.schemas.workload_layout import WorkloadLayout
 
 
@@ -600,6 +601,17 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=500,
         description="Short description of the expected result.",
     )
+    task_layout: TaskLayout | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Requested Work lists only. Table required. Group bars by status.",
+    )
+
+    @field_validator("task_layout", mode="before")
+    @classmethod
+    def optional_task_layout(cls, raw: object) -> TaskLayout | None:
+        return TaskLayout.read(raw)
+
     workload_layout: WorkloadLayout | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
@@ -664,6 +676,12 @@ class DelegateAgentInputV2(_StrictContract):
 
     @model_validator(mode="after")
     def valid_target(self) -> Self:
+        # Normalize optional presentation only after strict business fields have parsed.
+        if self.task_layout and self.workload_layout:
+            object.__setattr__(self, "workload_layout", None)
+            object.__setattr__(self, "task_layout", None)
+        if self.agent_id != AgentId.WORK_INTELLIGENCE:
+            object.__setattr__(self, "task_layout", None)
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
         if self.simulation_only and (

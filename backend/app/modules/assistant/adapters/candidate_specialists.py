@@ -259,6 +259,7 @@ class CandidateSpecialists:
     retrieval: RetrievalRuntime | None
     activation: ActivationContext | None
     timezone: str
+    task_layout_organizations: tuple[UUID, ...] = ()
     risk_checks: RiskCheckFactory | None = None
     planning_references: PlanningReferences | None = None
     adaptive_planning_runs: PlanningRunService | None = None
@@ -438,7 +439,9 @@ class CandidateSpecialists:
             for pin in pins
             if (agent_id := AgentId(pin.reference)) in harnesses
         }
+        task_layout = actor.organization_id in self.task_layout_organizations
         delegate = DelegationAdapterV2(
+            allow_task_layout=task_layout,
             scope=scope,
             parent_agent_run_id=root_id,
             actor_role=actor.role.value,
@@ -475,6 +478,7 @@ class CandidateSpecialists:
             specialists=lambda request: (
                 delegate.available_specialists() if request == scope else ()
             ),
+            allow_task_layout=task_layout,
             observe=refs.observe,
             prior_reads=delegate.replace_prior_reads,
         )

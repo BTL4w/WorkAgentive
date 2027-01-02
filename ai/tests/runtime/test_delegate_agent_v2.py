@@ -434,7 +434,9 @@ async def test_specialist_clarification_is_replayable_without_a_wait(
     )
     arguments = DelegateAgentInputV2(
         workload_layout=WorkloadLayout(blocks=("bars",)),
-        agent_id=agent, objective="Address the user's request", expected_result="Result"
+        agent_id=agent,
+        objective="Address the user's request",
+        expected_result="Result",
     )
     context = _context(scope, arguments, version="2.0.0").model_copy(
         update={"tool_reference": "delegate_agent@2"}
@@ -1610,3 +1612,36 @@ def test_layout_is_optional_and_never_adds_a_review() -> None:
         {**args, "workload_layout": {**layout, "action": "approve"}}
     )
     assert injected.model_dump() == DelegateAgentInputV2.model_validate(args).model_dump()
+
+
+def test_task_layout_is_optional_scoped_presentation() -> None:
+    registry = ToolRegistry.from_resources(
+        (("work_management_ai.tools.delegation", "delegate.v2.yaml"),)
+    )
+    (base,) = registry.candidate_schemas(("delegate_agent@2",))
+    for agent in (AgentId.RISK, AgentId.WORK_INTELLIGENCE):
+        schema = filtered_delegate_v2_tool_schema(
+            base, allowed_specialists=((agent, "read"),), allow_task_layout=True
+        )
+        assert ("task_layout" in json.dumps(schema.parameters)) == (
+            agent is AgentId.WORK_INTELLIGENCE
+        )
+    layout = {"blocks": ["table", "bars"], "columns": ["due_date", "status"], "group_by": "status"}
+    args = {"agent_id": "work_intelligence", "objective": "List", "expected_result": "Tasks"}
+    read = DelegateAgentInputV2.model_validate
+    assert read({**args, "task_layout": layout}).task_layout
+    for bad in (
+        {"version": "2"},
+        {"on": {"click": "approve"}},
+        {"blocks": ["bars"]},
+        {"group_by": None},
+        {"columns": ["url"]},
+        {"columns": ["status", "status"]},
+        {"blocks": ["table"]},
+    ):
+        assert read({**args, "task_layout": {**layout, **bad}}).task_layout is None
+    assert read({**args, "agent_id": "assignment", "task_layout": layout}).task_layout is None
+    conflict = read({**args, "task_layout": layout, "workload_layout": {"blocks": ["bars"]}})
+    assert conflict.task_layout is conflict.workload_layout is None
+    with pytest.raises(ValidationError):
+        read({**args, "task_layout": layout, "approve": True})

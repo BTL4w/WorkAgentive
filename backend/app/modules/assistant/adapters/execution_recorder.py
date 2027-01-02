@@ -576,7 +576,12 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                 capability=capability,
                 # Versioned presentation metadata stays separate from authorization inputs.
                 version_metadata=(
-                    {"workload_layout": handoff.workload_layout.model_dump(mode="json")}
+                    {"task_layout": handoff.task_layout.model_dump(mode="json")}
+                    if isinstance(handoff, AgentHandoffV2)
+                    and handoff.target_agent_id is AgentId.WORK_INTELLIGENCE
+                    and handoff.task_layout is not None
+                    and handoff.workload_layout is None
+                    else {"workload_layout": handoff.workload_layout.model_dump(mode="json")}
                     if isinstance(handoff, AgentHandoffV2)
                     and not handoff.reassignment_review_requested
                     and handoff.target_agent_id in (AgentId.PLANNING, AgentId.ASSIGNMENT)

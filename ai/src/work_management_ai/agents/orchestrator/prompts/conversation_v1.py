@@ -240,6 +240,7 @@ def build_conversation_prompt(
     has_dependencies: bool = False,
     week_move_without_review: bool = False,
     assignment_ready: bool = False,
+    allow_task_layout: bool = False,
     workload_only: bool = False,
     routing_only: bool = False,
     investigating_work: bool = False,
@@ -418,6 +419,15 @@ in business language without internal field names, codes or IDs."""
         and not investigating_work
         and any(agent in (AgentId.ASSIGNMENT, AgentId.PLANNING) for agent, _ in specialist_agents)
     )
+    if (
+        allow_task_layout
+        and tools_available
+        and any(agent is AgentId.WORK_INTELLIGENCE for agent, _ in specialist_agents)
+    ):
+        rules += """
+For an explicitly formatted task list from one Work read, include task_layout in
+that delegation. Use table with due_date and/or status in requested order, optionally
+metrics or bars grouped by status. Omit for other goals, writes or plain replies."""
     if workload_tools:
         rules += """
 

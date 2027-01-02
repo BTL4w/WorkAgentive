@@ -752,6 +752,7 @@ class CandidateBackends:
     specialists: Callable[[RunScope], tuple[tuple[AgentId, str], ...]] | None = None
     observe: Callable[[tuple[ContextReference, ...]], None] | None = None
     prior_reads: Callable[[RunScope, tuple[ContextReference, ...]], None] | None = None
+    allow_task_layout: bool = False
 
 
 type BackendFactory = Callable[
@@ -1139,6 +1140,7 @@ class ToolLoopTurnExecutor:
             observation_sink=observed.observations,
             driver_version=pin.driver_version,
             prompt_version=pin.prompt_version,
+            allow_task_layout=specialized.allow_task_layout,
             delegate_specialists=specialized.specialists,
             evidence_sink=specialized.observe,
             prior_read_sink=specialized.prior_reads,

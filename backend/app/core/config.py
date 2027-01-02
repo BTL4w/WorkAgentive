@@ -169,6 +169,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
     ai_provider: Literal["disabled", "mock", "openai", "openrouter", "codex_proxy"] = "disabled"
     orchestrator_driver: Literal["legacy", "tool_loop"] = "legacy"
+    generative_ui_work_organizations: tuple[UUID, ...] = ()
     orchestrator_tool_loop_organizations: tuple[UUID, ...] = ()
     orchestrator_investigation_organizations: tuple[UUID, ...] = ()
     orchestrator_context_recovery_organizations: tuple[UUID, ...] = ()

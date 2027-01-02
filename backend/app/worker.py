@@ -725,6 +725,7 @@ async def _run_worker_with_tracing(
         runtime=PlanningAIRuntime(adaptive_enabled=True),
     )
     goal_backends = CandidateSpecialists(
+        task_layout_organizations=settings.generative_ui_work_organizations,
         sessions=session_factory,
         registry=registry,
         tools=candidate.tools,

@@ -191,7 +191,13 @@ async def evaluate_orchestrator_tool_loop() -> dict[str, object]:
         isinstance(properties, dict)
         and properties.keys()
         == DelegateAgentInputV2.model_fields.keys()
-        - {"work_request", "reassignment_review_requested", "simulation_only", "workload_layout"}
+        - {
+            "work_request",
+            "reassignment_review_requested",
+            "simulation_only",
+            "workload_layout",
+            "task_layout",
+        }
         and scoped.parameters.get("additionalProperties") is False
         and isinstance(target, dict)
         and target.get("const") == AgentId.WORK_INTELLIGENCE.value
