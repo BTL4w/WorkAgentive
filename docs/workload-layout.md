@@ -50,3 +50,10 @@ Ví dụ cho tải tuần 1 của đội Hải Đăng Logistics, với chỉ s�
 ```
 
 Các biểu đồ liền nhau dùng hai cột khi thẻ rộng từ 42 rem, một cột khi hẹp hơn. Bảng, chỉ số và nút chọn phương án giữ vị trí theo thứ tự đọc. Mỗi thẻ chỉ sử dụng dữ liệu của lượt đọc hoặc phương án đang xem.
+
+### Kiểm thử dashboard
+
+- Từ `frontend`, chạy `pnpm test src/features/assistant/generative-ui src/features/assistant/transcript.test.tsx`. Các ca kiểm tra gồm thiếu ước lượng, không rõ công suất, tổng giờ bằng 0, đội 100 người, thời gian và thứ tự khối.
+- Ca Playwright `e2e/assistant-dashboard.spec.ts` dùng lịch sử mẫu, tải lại và kiểm tra vị trí, độ rộng và kích thước SVG ở 1440 px và 390 px.
+- Trên môi trường demo, hỏi “Phân tích tải công việc hiện tại của đội Hải Đăng Logistics tuần 1. Tạo dashboard gồm thẻ chỉ số tổng hợp, biểu đồ donut tỷ trọng giờ đã phân bổ, biểu đồ thanh nhóm so sánh giờ phân bổ với công suất từng người và bảng chi tiết giờ phân bổ, công suất, giờ dư hoặc thiếu. Nhận xét ngắn gọn.”
+- Đối chiếu với các hàng `current_workload` khi tải lại. Đo từ lúc tải lại đến khi biểu đồ đầu tiên hiện ra bằng `performance.now()` trên trang mới, lặp ba lần sau khi đã tải trang một lần. Phép đo này gồm thời gian tải ứng dụng và đọc hội thoại, không bao gồm thời gian sinh câu trả lời mới.

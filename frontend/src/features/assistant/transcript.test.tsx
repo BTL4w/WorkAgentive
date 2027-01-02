@@ -466,3 +466,34 @@ it("pairs adjacent charts in order and keeps a table between separate groups", a
   expect(stacked).toHaveTextContent("Vượt tải 8 h");
   expect(screen.queryByRole("radiogroup")).toBeNull();
 });
+
+it.each([
+  ["line", 8, 40, 0, "Cần dữ liệu từ ít nhất hai tuần để thể hiện xu hướng."],
+  ["donut", 0, 40, 0, "Chưa có số liệu dương để tính tỷ trọng."],
+  ["pie", 8, 40, 1, "Thiếu ước lượng hoặc công suất để vẽ biểu đồ này."],
+  ["stacked", 8, null, 0, "Thiếu ước lượng hoặc công suất để vẽ biểu đồ này."],
+] as const)("keeps verified hours visible when %s lacks data", async (kind, allocated, capacity, unknown_efforts, note) => {
+  const message = assistantMessageSchema.parse({ ...weeklyLoad,
+    current_workload: { ...weeklyLoad.current_workload, rows: [{ member: "Minh", allocated, capacity, unknown_efforts }] },
+    workload_layout: { blocks: [kind] },
+  });
+  renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  expect(await screen.findByText(note)).toBeVisible();
+  expect(screen.getByRole("figure").querySelector("svg")).toBeNull();
+  expect(screen.getByText("Minh")).toBeVisible();
+});
+
+it("preserves every hour in a large team's six-slice donut", async () => {
+  const message = assistantMessageSchema.parse({ ...weeklyLoad,
+    current_workload: { ...weeklyLoad.current_workload, rows: Array.from({ length: 100 }, (_, i) => ({
+      member: "Member " + i, allocated: 1, capacity: 40, unknown_efforts: 0,
+    })) },
+    workload_layout: { blocks: ["donut"] },
+  });
+  renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  const chart = await screen.findByRole("figure");
+  expect(chart.querySelectorAll("path")).toHaveLength(6);
+  expect(chart).toHaveTextContent("Khác (95)");
+  expect(chart).toHaveTextContent("95 h · 95%");
+  expect(chart.querySelector("svg text")).toHaveTextContent("100 h");
+});
