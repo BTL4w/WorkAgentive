@@ -1,3 +1,5 @@
+import { leaves, type Container } from "../layout-tree";
+import { LayoutRenderer } from "./layout-renderer";
 import { isChart, type ChartKind } from "../workload-layout";
 import { Fragment, type ReactNode } from "react";
 import charts from "./charts.module.css";
@@ -64,12 +66,23 @@ function Bars({ label, bars }: PanelData) {
 const registry = { table: Table, metrics: Metrics, bars: Bars };
 type Slot = ChartKind | "comparison" | "recommendation" | "timeline";
 
-export function Panel({ blocks, data, slots = {}, impactHeading }: {
+export function Panel({ root, blocks, data, slots = {}, impactHeading }: {
+  root?: Container;
   blocks: (keyof typeof registry | Slot)[];
   data: PanelData;
   slots?: Partial<Record<Slot, ReactNode>>;
   impactHeading?: ReactNode;
 }) {
+  if (root) {
+    const order = leaves(root);
+    const extra = blocks.filter(block => !order.includes(block));
+    return <>{impactHeading}<LayoutRenderer node={root} render={name => {
+      const block = blocks.find(b => b === name);
+      return block ? <Panel blocks={[block]} data={data} slots={slots} /> : null;
+    }} />
+      {extra.length > 0 && <Panel blocks={extra} data={data} slots={slots} />}
+    </>;
+  }
   const firstImpact = blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
   const isPlot = (block: string): block is ChartKind | "bars" =>
     isChart(block) || (block === "bars" && !!data.barsTitle);

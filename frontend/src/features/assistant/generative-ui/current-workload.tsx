@@ -63,7 +63,7 @@ export default function CurrentWorkloadPanel({ view, layout }: {
   return <section className={styles.panel} aria-label={title}>
     <header className={styles.heading}><AssistantIcon name="evaluation" /><strong>{title}</strong></header>
     <div className={`${styles.body} ${styles.currentLoad}`}>
-      <Panel data={data} slots={charts.slots} blocks={blocks?.length ? withFallback(blocks, charts) : ["metrics", "bars"]} />
+      <Panel root={layout?.root} data={data} slots={charts.slots} blocks={blocks?.length ? withFallback(blocks, charts) : ["metrics", "bars"]} />
       <p className={styles.note}>{t("scope")}</p>
     </div>
   </section>;

@@ -25,7 +25,7 @@ export default function TaskPanel({ view, children }: { view: TaskView; children
       <span>{t("scope", { count: view.rows.length })}</span>
     </header>
     <div className={card.body}>
-      <Panel blocks={view.layout.blocks} data={data} slots={{
+      <Panel root={view.layout.root} blocks={view.layout.blocks} data={data} slots={{
         pie: share(false), donut: share(true), line: trend(false), area: trend(true),
       }} />
       {view.limited && <p className={card.note}>{t("limited")}</p>}

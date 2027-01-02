@@ -26,7 +26,7 @@ export default function WorkloadPresentation({ layout, loads, comparison, recomm
     </ol>;
   return <>
     {!layout.blocks.includes("comparison") && comparison}
-    <Panel data={data} blocks={withFallback(layout.blocks, charts)} slots={{ ...charts.slots, comparison, recommendation, timeline }}
+    <Panel root={layout?.root} data={data} blocks={withFallback(layout.blocks, charts)} slots={{ ...charts.slots, comparison, recommendation, timeline }}
       impactHeading={impactHeading} />
   </>;
 }

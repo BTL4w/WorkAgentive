@@ -50,3 +50,14 @@ it("aggregates only displayed simulated hours in chronological order", () => {
     .toEqual(["Tuần 4 46 h", "Tuần 5 3 h"]);
   expect(container.querySelectorAll("circle")).toHaveLength(2);
 });
+
+it("renders nested V2 leaves once in reading order", () => {
+  const tree = workloadLayoutSchema.parse({
+    version: "2", blocks: ["metrics", "table"], columns: ["after"],
+    root: { type: "column", children: ["metrics", { type: "section", children: ["table"] }] },
+  });
+  renderWithAppProviders(<Presentation layout={tree} loads={loads} />);
+  const table = screen.getByRole("table");
+  expect(table.closest('[data-layout="column"] [data-layout="section"]')).toBeTruthy();
+  expect(table.closest('[data-layout="column"]')?.firstElementChild?.tagName).toBe("DL");
+});
