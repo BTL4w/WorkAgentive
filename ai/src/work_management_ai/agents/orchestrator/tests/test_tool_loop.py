@@ -4909,3 +4909,26 @@ async def test_optional_task_layout_uses_existing_synthesis_only(mode: str) -> N
     assert ("task_layout" in json.dumps(schema.parameters)) == (mode in ("requested", "default"))
     assert (final.text_to_final is None) == (mode == "requested")
     assert isinstance(result.output.blocks[0], WorkEvidenceResponseBlock) == (mode == "requested")
+
+
+def test_current_workload_is_ready_only_for_a_complete_read_only_snapshot() -> None:
+    from work_management_ai.agents.orchestrator.runner import workload_ready
+
+    assert workload_ready(
+        {
+            "current_workload": {
+                "week": 1,
+                "project_tasks": 1,
+                "rows": [{"member": "Lan", "allocated": 8, "capacity": None, "unknown_efforts": 1}],
+            }
+        }
+    )
+    assert not workload_ready({"current_workload": {"week": 1}})
+    assert not workload_ready(
+        {
+            "current_workload": None,
+            "previous_option": 1,
+            "reassignment_pending": True,
+            "applied": False,
+        }
+    )

@@ -497,7 +497,11 @@ Describe simulated after-loads as conditional, pending reviews as awaiting
 approval, and changes as applied only with a confirmed execution receipt."""
     if assignment_ready:
         rules += """
-Use the completed Assignment comparison to answer now. For splits, report
+Answer now. For current_workload give the findings in a short paragraph only.
+The app handles presentation. Omit UI descriptions, tables, text charts and field names.
+Individual overload can coexist with team spare capacity. Never describe a member's
+excess as a team-wide deficit. Allocation measures capacity use, not performance.
+Zero hours alone cannot establish that someone has no tasks. For splits, report
 each deliverable, hours, owner, prerequisites and before/after loads. Distinguish
 a simulation from a pending review. When ranked_strategies is present, lead
 with the first feasible strategy. Preserve the verified ordering. Explain

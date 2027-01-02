@@ -364,7 +364,17 @@ def workload_deadline_blocked(output: dict[str, JsonValue]) -> bool:
 
 
 def workload_ready(output: dict[str, JsonValue]) -> bool:
-    """Only consume the validated, public projection of a completed comparison."""
+    """Only consume the validated, public projection of a completed workload read."""
+    if "current_workload" in output:
+        from work_management_ai.agents.assignment.reassignment import CurrentWorkload
+
+        if set(output) != {"current_workload"}:
+            return False
+        try:
+            CurrentWorkload.model_validate(output["current_workload"])
+        except ValueError:
+            return False
+        return True
     if "previous_option" in output:
         return output.get("reassignment_pending") is True and output.get("applied") is False
     view = output.get("transfer")

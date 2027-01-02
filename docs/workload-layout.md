@@ -16,3 +16,13 @@ Ví dụ người dùng muốn xem giờ dự phòng từng người trước ph
 - Không nhận văn bản, số liệu, URL, mã thực thi, quyền hay lệnh từ bố cục.
   Ứng dụng giữ các cảnh báo, chi tiết thay đổi, lựa chọn và thẻ duyệt.
   Bố cục thiếu, sai hoặc không phù hợp dùng giao diện mặc định.
+
+## GUI.8 · Tải hiện tại của đội trong một tuần
+
+Với yêu cầu “Phân tích tải công việc tuần 1 của đội Hải Đăng Logistics và hiển thị bằng biểu đồ thanh”, Orchestrator chuyển một tham chiếu dự án đã xác minh cùng `current_workload_week: 1` cho Assignment. Bố cục có thể gồm `{"blocks":["bars"],"group_by":"member"}`. Lượt đọc này không tạo phương án hay thẻ duyệt.
+
+Backend đối chiếu `current_workload` với dữ liệu đọc lại theo quyền của người yêu cầu, dự án và tuần. Bảng trong lịch sử thể hiện thời điểm tra cứu. Số việc đang mở chỉ tính trong dự án, còn số giờ gồm cả phân bổ ở dự án khác trong tuần đó.
+
+- Giao diện hỗ trợ `bars`, `table` và `metrics`. Mặc định hiển thị chỉ số rồi đến biểu đồ. Hai cột `before` và `after` cùng đại diện cho giờ đã phân bổ và chỉ hiển thị một lần.
+- Khi thiếu ước lượng, số giờ đã biết là cận dưới. Khi thiếu công suất hoặc ước lượng, giao diện không kết luận số giờ dư hay thiếu. Công suất 0 giờ khác với chưa biết công suất.
+- Khi kiểm thử, tải lại hội thoại và đối chiếu các hàng với kết quả đã lưu. Kiểm tra cả bố cục chỉ có thanh và bố cục bảng kèm chỉ số. Phần trả lời bằng văn bản nên tóm tắt nhận xét, tránh vẽ lại biểu đồ bằng ký tự.
