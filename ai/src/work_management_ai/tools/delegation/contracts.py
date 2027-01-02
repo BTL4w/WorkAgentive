@@ -622,8 +622,8 @@ class DelegateAgentInputV2(_StrictContract):
         description=(
             "True only when the entire request is a read-only weekly workload simulation "
             "with one PROJECT reference. Assignment for transfers or splits, Planning for "
-            "week moves alone. Return the verified table and facts directly. False for "
-            "advice, explanations beyond feasibility, mixed requests, reviews or writes."
+            "week moves alone. Combined transfer + move + split simulations are true. False for "
+            "advice, explanations beyond feasibility, unrelated extra goals, reviews or writes."
         ),
     )
     reassignment_review_requested: bool = Field(
