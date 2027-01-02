@@ -1,4 +1,6 @@
 [
+  [true, {"version":"2","blocks":["bars","donut"],"root":{"type":"row","children":["bars","donut"]}}],
+  [false, {"version":"2","blocks":["bars"],"root":{"type":"column","children":["table"]}}],
   [true, {"blocks":["metrics","donut","grouped","stacked","table"],"columns":["before","capacity"]}],
   [true, {"blocks":["line","area","pie"]}],
   [false, {"blocks":["pie","pie"]}],

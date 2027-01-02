@@ -1,3 +1,4 @@
+import { containerSchema, matchesTree } from "./layout-tree";
 import { z } from "zod";
 
 export const chartKinds = ["pie", "donut", "line", "area", "grouped", "stacked"] as const;
@@ -7,11 +8,12 @@ export function isChart(block: string): block is ChartKind {
 }
 
 export const workloadLayoutSchema = z.strictObject({
-  version: z.literal("1").default("1"),
-  blocks: z.array(z.enum(["metrics", "bars", "table", "timeline", "comparison", "recommendation", ...chartKinds])).min(1).max(6),
+  root: containerSchema.optional(),
+  version: z.enum(["1", "2"]).default("1"),
+  blocks: z.array(z.enum(["metrics", "bars", "table", "timeline", "comparison", "recommendation", ...chartKinds])).min(1).max(8),
   columns: z.array(z.enum(["before", "after", "capacity", "spare"])).max(4).default([]),
   group_by: z.enum(["week", "member"]).default("week"),
-}).refine(({ blocks, columns }) =>
+}).refine(matchesTree).refine(({ blocks, columns }) =>
   new Set(blocks).size === blocks.length && new Set(columns).size === columns.length &&
   (blocks.some(isChart) || blocks.includes("bars") || blocks.includes("table")) &&
   blocks.includes("table") === (columns.length > 0));

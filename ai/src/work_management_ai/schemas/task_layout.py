@@ -4,13 +4,16 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .layout_tree import Container
+
 
 class TaskLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    version: Literal["1"] = Field(default="1", description="Layout version.")
+    root: Container | None = Field(default=None, exclude_if=lambda v: v is None)
+    version: Literal["1", "2"] = Field(default="1", description="Layout version.")
     blocks: tuple[Literal["table", "metrics", "bars", "pie", "donut", "line", "area"], ...] = Field(
-        min_length=1, max_length=6, description="Unique blocks in reading order, including table."
+        min_length=1, max_length=8, description="Unique blocks in reading order, including table."
     )
     columns: tuple[Literal["due_date", "status"], ...] = Field(
         min_length=1, max_length=2, description="Unique columns after the task title."
@@ -23,6 +26,11 @@ class TaskLayout(BaseModel):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if self.version == "1":
+            if self.root or len(self.blocks) > 6:
+                raise ValueError("INVALID_V1_LAYOUT")
+        elif not self.root or self.root.leaves() != self.blocks:
+            raise ValueError("INVALID_LAYOUT_ORDER")
         if len(set(self.blocks)) != len(self.blocks) or len(set(self.columns)) != len(self.columns):
             raise ValueError("DUPLICATE_LAYOUT_ITEM")
         if "table" not in self.blocks or bool(
