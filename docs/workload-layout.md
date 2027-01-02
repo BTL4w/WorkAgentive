@@ -7,7 +7,7 @@ Ví dụ người dùng muốn xem giờ dự phòng từng người trước ph
 {"version":"1","blocks":["table","metrics"],"columns":["spare","after"],"group_by":"member"}
 ```
 
-- Thứ tự `blocks` là thứ tự đọc. Chọn đúng một trong `bars` và `table`.
+- Thứ tự `blocks` là thứ tự đọc. Chọn ít nhất một trong `bars` và `table`.
   Với bảng, chọn từ một đến bốn cột `before`, `after`, `capacity`, `spare`.
   Tên và tuần luôn đi cùng hàng. `group_by` nhận `week` hoặc `member`.
 - `metrics` tổng hợp các dòng tải đang xem. `timeline` trình bày theo tuần.

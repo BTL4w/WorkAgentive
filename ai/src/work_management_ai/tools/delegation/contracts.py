@@ -604,7 +604,7 @@ class DelegateAgentInputV2(_StrictContract):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "Optional display for simulation_only. Order blocks by user focus. Choose bars OR "
+            "Optional simulation display. Order blocks by user focus. Use bars and/or "
             "table (supply columns), optional metrics or weekly timeline. For ranked alternatives "
             "add comparison or recommendation (first ranked). No data, text or actions."
         ),

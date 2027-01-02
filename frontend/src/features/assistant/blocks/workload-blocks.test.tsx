@@ -29,3 +29,15 @@ it("rejects injected actions and keeps the original load bars", () => {
   expect(screen.getByText("Vượt 16 h")).toBeVisible();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+it("keeps exact hours and the visual load comparison together", () => {
+  const layout = workloadLayoutSchema.parse({
+    blocks: ["recommendation", "comparison", "table", "bars"],
+    columns: ["before", "after", "spare"],
+  });
+  renderWithAppProviders(<WorkloadBlocks layout={layout} loads={loads}
+    recommendation={<strong>Preferred</strong>} comparison={<p>Compare</p>} />, "en");
+  expect(screen.getByRole("table")).toBeVisible();
+  expect(screen.getByRole("list")).toBeVisible();
+  expect(screen.getByText("-16 h")).toBeVisible();
+});

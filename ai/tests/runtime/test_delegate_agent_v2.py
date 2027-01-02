@@ -67,6 +67,7 @@ from work_management_ai.runtime.tool_loop_contracts import (
 )
 from work_management_ai.runtime.tool_pipeline import ToolPolicyError
 from work_management_ai.runtime.tool_registry import ToolRegistry
+from work_management_ai.schemas.workload_layout import WorkloadLayout
 from work_management_ai.tools.context.contracts import ContextReadObservation
 from work_management_ai.tools.delegation.contracts import (
     DelegateAgentInputV2,
@@ -386,6 +387,11 @@ async def test_specialist_clarification_is_replayable_without_a_wait(
         calls = 0
 
         async def run(self, handoff: AgentHandoffV2) -> tuple[UUID, GoalDirectedAgentResult]:
+            assert not handoff.simulation_only
+            if agent == AgentId.ASSIGNMENT:
+                assert handoff.workload_layout and handoff.workload_layout.blocks == ("bars",)
+            else:
+                assert handoff.workload_layout is None
             self.calls += 1
             return await self.reconcile(handoff)
 
@@ -427,6 +433,7 @@ async def test_specialist_clarification_is_replayable_without_a_wait(
         daily_update_goal_receipts=NoDraft(),
     )
     arguments = DelegateAgentInputV2(
+        workload_layout=WorkloadLayout(blocks=("bars",)),
         agent_id=agent, objective="Address the user's request", expected_result="Result"
     )
     context = _context(scope, arguments, version="2.0.0").model_copy(

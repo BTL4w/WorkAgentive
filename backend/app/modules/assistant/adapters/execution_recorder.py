@@ -578,7 +578,7 @@ class PostgreSQLExecutionRecorder(ExecutionRecorderPort):
                 version_metadata=(
                     {"workload_layout": handoff.workload_layout.model_dump(mode="json")}
                     if isinstance(handoff, AgentHandoffV2)
-                    and handoff.simulation_only
+                    and not handoff.reassignment_review_requested
                     and handoff.target_agent_id in (AgentId.PLANNING, AgentId.ASSIGNMENT)
                     and handoff.workload_layout is not None
                     else None

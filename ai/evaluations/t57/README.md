@@ -490,3 +490,31 @@ TEST_DUE=2027-01-31 node ../ai/evaluations/t57/live.cjs --replay combined "$CONV
 Chế độ này đọc lại tin nhắn, không gửi yêu cầu mô phỏng mới. Loại
 các dòng `replay: true` khỏi phép đo độ trễ model. Dòng JSON chỉ xuất
 sau khi các kiểm tra đã qua.
+
+## T57.11 · Kiểm tra bố cục theo yêu cầu
+
+Dùng cấu hình T57.10.7 trên bản sao riêng. Khởi động lại cả API và worker
+sau khi sửa schema hoặc prompt để hai tiến trình dùng cùng phiên bản.
+Trong thư mục `frontend`, chạy từng lệnh ít nhất hai lần. Giữ các lượt
+thất bại. Đặt hạn Đồng bộ tồn kho thành 31/01 như T57.9, dùng dữ liệu
+tuần 4 còn quá tải 24 giờ. Mỗi lệnh gửi một tin, không bấm duyệt.
+
+```sh
+TEST_LAYOUT=ranked node ../ai/evaluations/t57/live.cjs team
+TEST_DUE=2027-01-31 TEST_LAYOUT=visual node ../ai/evaluations/t57/live.cjs combined
+TEST_DUE=2027-01-31 TEST_LAYOUT=table node ../ai/evaluations/t57/live.cjs move
+TEST_DUE=2027-01-31 TEST_LAYOUT=timeline node ../ai/evaluations/t57/live.cjs move
+```
+
+`ranked` kiểm tra đề xuất, bảng so sánh và biểu đồ, rồi chọn hàng 2
+trong trình duyệt. `visual` kiểm tra chỉ số trước biểu đồ. `table` đối
+chiếu tên, tuần, thứ tự cột và số giờ với dữ liệu API. `timeline` kiểm
+tra trục tuần trước biểu đồ. Các kiểm tra nghiệp vụ của T57.10.7 vẫn chạy.
+Dòng có `layout` ghi nhận dữ liệu quan sát được. Chỉ dòng có
+`rendered: true` mới xác nhận vượt qua các kiểm tra.
+
+Mở lại bản đã lưu bằng cùng `TEST_LAYOUT` và `--replay` trước tên ca,
+kèm UUID sau tên ca. Trình duyệt kiểm tra thêm chiều rộng panel ở 390 px.
+Không dùng thời gian mở lại khi so sánh độ trễ. Dùng `metrics.sql` cho
+từng hội thoại, bỏ yêu cầu đặt tiêu đề. Đối chiếu với các lượt cùng
+nghiệp vụ và cùng hạn trước khi thêm schema. Xem [báo cáo](t57-11.md).

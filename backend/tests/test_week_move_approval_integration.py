@@ -253,12 +253,16 @@ async def test_chat_task_decision(
                 await db.execute(
                     text("""INSERT INTO agent_runs(id,organization_id,
                     orchestration_run_id,agent_id,agent_version,
-                    manifest_fingerprint,capability,typed_input,typed_output,budget,status,created_at)
+                    manifest_fingerprint,capability,typed_input,typed_output,version_metadata,
+                    budget,status,created_at)
                     VALUES (:agent,:org,:run,:specialist,'2.8.0','test',
-                    :capability,'{}',cast(:body AS jsonb),
+                    :capability,'{}',cast(:body AS jsonb),cast(:metadata AS jsonb),
                     '{}','COMPLETED',now()-:age*interval '1 minute')"""),
                     {
                         **params,
+                        "metadata": json.dumps(
+                            {"workload_layout": {"blocks": ["bars"]}} if case == "simulate" else {}
+                        ),
                         "specialist": "assignment" if transfer else "planning",
                         "capability": "assignment.analyze_workload"
                         if transfer
@@ -802,10 +806,13 @@ async def test_chat_task_decision(
                 return response.json()["messages"][-1][field]
 
             if case == "simulate":
-                assert "team_comparison" not in (await client.get(url)).json()["messages"][-1]
+                basic = (await client.get(url)).json()["messages"][-1]
+                assert "team_comparison" not in basic and "workload_layout" not in basic
                 reply = (await client.get(url + "?include_reassignments=true")).json()["messages"][
                     -1
                 ]
+                assert reply["workload_layout"]["blocks"] == ["bars"]
+                assert "schedule_layout" not in reply
                 if split:
                     assert "reassignment" not in reply and len(reply["split_preview"]["parts"]) == 2
                     assert str(task) not in json.dumps(reply["split_preview"])

@@ -10,6 +10,61 @@ const cases = {
   move: 'Chỉ mô phỏng dời nguyên việc từ tuần 4 sang tuần 5 cho cả đội Hải Đăng Logistics để giảm quá tải, giữ nguyên người phụ trách và deadline. Cho tôi xem phương án khả thi. Không tạo thẻ.',
 };
 
+// The same business task with a different presentation request. Never approve.
+const layouts = {
+  table: 'Trình bày tải theo từng người bằng bảng chỉ có hai cột số theo thứ tự giờ dự phòng sau điều chỉnh, rồi giờ sau điều chỉnh.',
+  visual: 'Đầu tiên hiện các chỉ số tổng hợp, ngay sau đó là biểu đồ thanh tải từng người.',
+  timeline: 'Hiện dòng thời gian theo tuần trước rồi đến biểu đồ thanh tải.',
+  ranked: 'Hiển thị đề xuất ưu tiên trước, tiếp theo là bảng so sánh các phương án, cuối cùng là biểu đồ thanh tải.',
+};
+const style = process.env.TEST_LAYOUT;
+if (style) assert(Object.hasOwn(layouts, style));
+
+async function verifyLayout(name, last, panel, id) {
+  const layout = name === 'move' ? last.schedule_layout : last.workload_layout;
+  console.log(JSON.stringify({ id, style, layout: layout ?? null }));
+  if (!style) return;
+  assert(layout, 'Missing layout');
+  const container = name === 'move' ? panel.locator('details[open]').first() : panel;
+  const messages = require(process.cwd() + '/src/shared/i18n/messages/vi.json').assistant.teamComparison;
+  const bars = container.getByRole('list', { name: messages.loads });
+  if (style === 'table') {
+    assert.equal(layout.group_by, 'member');
+    assert.deepEqual(layout.columns, ['spare', 'after']);
+    const table = container.getByRole('table', { name: messages.loads });
+    await table.waitFor({ timeout: 5000 });
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(),
+      [messages.loads, messages.spareColumn, messages.after]);
+    const loads = name === 'move' ? last.schedule_preview.trials[0].loads : last.workload_view.options[0].loads;
+    for (const row of loads) {
+      const cells = table.getByRole('row').filter({ hasText: row.member + ' · Tuần ' + row.week }).getByRole('cell');
+      assert.deepEqual(await cells.allTextContents(), [(row.capacity - row.after) + ' h', row.after + ' h']);
+    }
+  } else {
+    await bars.waitFor({ timeout: 5000 });
+    if (style === 'visual') {
+      assert.deepEqual(layout.blocks.slice(0, 2), ['metrics', 'bars']);
+      assert(await container.getByText(messages.excessHours, { exact: true }).isVisible());
+    } else if (style === 'timeline') {
+      assert.deepEqual(layout.blocks.slice(0, 2), ['timeline', 'bars']);
+      assert(await container.getByRole('list', { name: messages.timeline }).isVisible());
+    } else {
+      assert.deepEqual(layout.blocks.slice(0, 2), ['recommendation', 'comparison']);
+      assert.equal(layout.blocks.at(-1), 'bars');
+      const preferred = panel.getByText(messages.preferred + ' · ', { exact: false }).first();
+      assert(await preferred.isVisible());
+      const comparison = panel.getByRole('table', { name: messages.compare });
+      assert(await comparison.isVisible());
+      if (layout.blocks.includes('table')) {
+        assert(await panel.getByRole('table', { name: messages.loads }).isVisible());
+      }
+      assert.equal(await panel.getByRole('radio').count(), 3);
+      await panel.getByRole('radio').nth(1).check();
+      assert(await panel.getByRole('radio').nth(1).isChecked());
+    }
+  }
+}
+
 function verify(name, last, review, rendered) {
   const answer = last.content_blocks.filter(b => b.kind === 'text').map(b => b.text).join('\n');
   assert(answer.trim());
@@ -103,7 +158,7 @@ function verify(name, last, review, rendered) {
 async function send(page, name, parent) {
   if (!parent) await page.goto('/?view=assistant');
   const start = Date.now();
-  await page.getByLabel('Nhắn cho Trợ lý AI').fill(cases[name]);
+  await page.getByLabel('Nhắn cho Trợ lý AI').fill(cases[name] + (style ? ' ' + layouts[style] : ''));
   await page.getByRole('button', { name: 'Gửi', exact: true }).click();
   await page.waitForURL(u => u.searchParams.has('conversation'));
   const id = new URL(page.url()).searchParams.get('conversation');
@@ -143,6 +198,16 @@ async function checkSnapshot(page, name, id, start, replay = false) {
     });
     const rendered = await panel.isVisible();
     verify(name, last, review, rendered);
+    if (style) {
+      await verifyLayout(name, last, panel, id);
+      if (replay) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await panel.scrollIntoViewIfNeeded();
+        const box = await panel.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= 391, 'Panel exceeds mobile viewport');
+        await page.setViewportSize({ width: 1280, height: 720 });
+      }
+    }
     if (name === 'combined') {
       const { verifyDay } = require(process.cwd() + '/src/shared/i18n/messages/vi.json').assistant.teamComparison;
       const warning = panel.getByText(verifyDay, { exact: true });
@@ -188,10 +253,10 @@ async function checkSnapshot(page, name, id, start, replay = false) {
     await page.getByLabel('Email').fill(process.env.DEMO_EMAIL);
     await page.locator('input[type=password]').fill(process.env.DEMO_PASSWORD);
     await page.locator('input[type=password]').press('Enter');
-    await page.waitForURL(u => u.pathname !== '/login');
+    await page.waitForURL(u => u.pathname !== '/login', { timeout: 60000 });
     if (process.argv[2] === '--replay') {
       const [, , , name, ...ids] = process.argv;
-      assert(['move', 'combined'].includes(name) && ids.length, 'Specify move or combined and conversation IDs');
+      assert(['move', 'combined', 'team'].includes(name) && ids.length, 'Specify move, combined or team and conversation IDs');
       for (const id of ids) {
         assert(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
         await page.goto('/?view=assistant&conversation=' + id);
@@ -207,7 +272,7 @@ async function checkSnapshot(page, name, id, start, replay = false) {
     for (const name of process.argv.slice(2)) {
       assert(Object.hasOwn(cases, name) && name !== 'select');
       const id = await send(page, name);
-      if (name === 'team') await send(page, 'select', id);
+      if (name === 'team' && !style) await send(page, 'select', id);
     }
   } finally { await browser.close(); }
 })().catch(e => { console.error(e.message.split('\n')[0]); process.exitCode = 1; });

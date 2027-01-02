@@ -13,7 +13,7 @@ class WorkloadLayout(BaseModel):
 
     version: Literal["1"] = Field(default="1", description="Layout version.")
     blocks: tuple[Block, ...] = Field(
-        min_length=1, max_length=5, description="Unique blocks in reading order."
+        min_length=1, max_length=6, description="Unique blocks in reading order."
     )
     columns: tuple[Column, ...] = Field(
         default=(), max_length=4, description="Table only. Unique hour columns in order."
@@ -24,8 +24,8 @@ class WorkloadLayout(BaseModel):
     def coherent(self) -> Self:
         if len(set(self.blocks)) != len(self.blocks) or len(set(self.columns)) != len(self.columns):
             raise ValueError("DUPLICATE_LAYOUT_ITEM")
-        if len({"bars", "table"}.intersection(self.blocks)) != 1:
-            raise ValueError("ONE_LOAD_VIEW_REQUIRED")
+        if not {"bars", "table"}.intersection(self.blocks):
+            raise ValueError("LOAD_VIEW_REQUIRED")
         if ("table" in self.blocks) != bool(self.columns):
             raise ValueError("COLUMNS_REQUIRE_TABLE")
         return self

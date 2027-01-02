@@ -20,7 +20,7 @@ def test_table_keeps_requested_order() -> None:
         {"blocks": ["bars"], "version": "2"},
         {"blocks": ["bars", "bars"]},
         {"blocks": ["table"]},
-        {"blocks": ["bars", "table"], "columns": ["after"]},
+        {"blocks": ["metrics", "comparison"]},
         {"blocks": ["table"], "columns": ["before", "before"]},
         {"blocks": ["table"], "columns": ["salary"]},
         {"blocks": ["metrics"], "data": [42]},
@@ -28,3 +28,13 @@ def test_table_keeps_requested_order() -> None:
 )
 def test_unusable_layout_is_absent(raw: object) -> None:
     assert WorkloadLayout.read(raw) is None
+
+
+def test_ranked_options_can_show_both_exact_hours_and_a_chart() -> None:
+    layout = WorkloadLayout.read(
+        {
+            "blocks": ["recommendation", "comparison", "table", "bars"],
+            "columns": ["before", "after", "spare"],
+        }
+    )
+    assert layout and layout.blocks == ("recommendation", "comparison", "table", "bars")

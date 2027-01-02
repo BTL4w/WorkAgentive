@@ -1705,7 +1705,14 @@ class DelegationAdapterV2:
             ),
             context_references=refs,
             simulation_only=args.simulation_only,
-            workload_layout=args.workload_layout if args.simulation_only else None,
+            # Presentation cannot select an operation or change its permission ceiling.
+            # A normal analysis can also return a verified simulation.
+            workload_layout=(
+                args.workload_layout
+                if args.agent_id in (AgentId.ASSIGNMENT, AgentId.PLANNING)
+                and not args.reassignment_review_requested
+                else None
+            ),
             reassignment_review_requested=args.reassignment_review_requested,
             project_completion_only=(
                 args.work_request is not None and args.work_request.completion_lookup
