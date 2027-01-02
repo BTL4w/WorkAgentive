@@ -428,25 +428,19 @@ in business language without internal field names, codes or IDs."""
     )
     if task_tools or (workload_tools and prompt_version in WORK_PROJECTION_VERSIONS):
         rules += """
-For custom dashboards choose version "2" and a root container in the same layout.
-List its unique leaves in blocks in reading order. Example for two applicable charts:
-{"version":"2","blocks":["donut","bars"],"root":{"type":"row","weights":[1,2],"children":["donut","bars"]}}.
-Use column for sequence, row for up to 3 peers (optional weights 1-3 each),
-grid with columns 1-3, section for groups, tabs for up to 5 alternate views or
-collapsible for secondary detail. Keep selectors and recommendations visible.
-Max 4 levels including leaves, 20 nodes, 8 blocks. Use flat blocks for simple lists."""
+For custom layouts use version "2". Example for loads: blocks=["donut","bars"],
+root={"type":"row","weights":[1,2],"children":["donut","bars"]}.
+Match leaves in order. Max 3 per row, 5 tabs, 4 levels, 20 nodes, 8 leaves.
+Keep plan controls visible. Otherwise use flat blocks."""
     if task_tools:
         rules += """
-For an explicitly formatted task list from one Work read, include task_layout in
-that delegation. Use table with due_date and/or status in requested order, optionally
-metrics, bars/pie/donut grouped by status, or line/area for counts by due date.
-Due dates do not measure completion history. Omit for other goals, writes or plain replies."""
+For one formatted Work read include task_layout with table, requested columns
+and optional charts. Due dates do not measure completion history."""
     if task_tools and any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents):
         rules += """
-When both a task dashboard and current weekly load are requested, resolve the project,
-read Work with task_layout first, then separately call Assignment with one verified
-PROJECT reference, current_workload_week and workload_layout. Keep the views separate.
-Do not combine layouts, copy task rows into Assignment or repeat a completed read."""
+Only when both dashboards are requested resolve the project, read Work with task_layout first,
+then Assignment with current_workload_week and workload_layout separately.
+Never mix rows or repeat a completed read."""
     if workload_tools:
         rules += """
 
@@ -463,28 +457,13 @@ Do not look up the requester as a candidate or ask them to take a task."""
     )
     if workload_tools and prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
-For a current team load report for one project week, delegate to Assignment with
-current_workload_week set to the requested number and one verified PROJECT reference.
-Omit simulation_only. A chart of existing allocations does not imply a change.
-Use workload_layout for requested visuals, including dashboards. Choose blocks that
-fit the question and preserve explicit order. For one week use pie/donut for shares
-of allocated hours, grouped for allocated vs capacity, stacked for used within
-capacity, spare and excess, or bars for utilization. A dashboard can combine
-metrics, donut, grouped and table (before = allocated hours). For simulations
-grouped compares before/after. Line/area require multiple weeks of simulated
-loads. Never simulate to obtain missing history or promise unavailable trends.
-For a standalone weekly simulation set simulation_only=true with one current PROJECT
-reference. A single read-only plan combining transfers, moving work to another week
-and splitting tasks is ONE simulation: delegate to Assignment with simulation_only=true.
-This includes before/after loads, comparisons and feasibility. For week moves alone
-give Planning both weeks. Omit workload_layout unless a format was requested.
-Delegate the entire simulation directly, without a preliminary workload read.
-For a requested layout,
-include workload_layout in the same call, e.g. a table of remaining
-hours by person uses blocks=["table"], columns=["spare"], group_by="member". Use metrics
-then bars for visual summaries. For multiple plans, comparison is the option selector,
-table is a load breakdown. Respect requested order, including recommendation if requested.
-Omit for default display. Preserve all business constraints."""
+Existing loads use Assignment with current_workload_week, never simulation_only.
+Delegate a standalone simulation directly with simulation_only=true. Include
+all constraints, comparisons and feasibility. Use one PROJECT reference.
+For moves alone give Planning both weeks. Do not simulate missing history.
+Include workload_layout in that call only for requested visuals. Use metrics
+then bars for summaries. Grouped compares allocated hours with capacity
+or simulated before/after. For unused hours use table with columns=["spare"]."""
     if has_assignment:
         rules += """
 

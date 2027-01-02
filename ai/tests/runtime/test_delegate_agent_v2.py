@@ -1663,7 +1663,7 @@ def test_current_workload_requires_one_project_and_excludes_mutations_and_simula
         {"agent_id": "planning"},
         {"simulation_only": True},
         {"reassignment_review_requested": True},
-        {"context_ref_ids": []},
+        {"context_ref_ids": list[str]()},
         {"context_ref_ids": [str(uuid4()), str(uuid4())]},
         {"current_workload_week": 0},
         {"current_workload_week": True},

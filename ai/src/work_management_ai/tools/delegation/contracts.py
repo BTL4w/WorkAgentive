@@ -617,11 +617,9 @@ class DelegateAgentInputV2(_StrictContract):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "Optional current workload or simulation display. Follow user order. "
-            "Choose bars, pie/donut for shares, grouped for pairs, "
-            "stacked for capacity use, line/area for multi-week simulations, or "
-            "table (supply columns), optional metrics or weekly timeline. For ranked alternatives "
-            "add comparison or recommendation (first ranked). No data, text or actions."
+            "Requested load views in order. Bars for utilization, pie/donut for shares, "
+            "stacked for capacity, line/area for multi-week simulations. Supply table columns. "
+            "Ranked plans can use comparison and recommendation. No data or actions."
         ),
     )
 
@@ -636,9 +634,8 @@ class DelegateAgentInputV2(_StrictContract):
         ge=1,
         le=2147483647,
         exclude_if=lambda v: v is None,
-        description="Assignment only. Read the existing load of one project's active team for "
-        "this project week. No scenarios, recommendations, approvals or writes. "
-        "Use one PROJECT reference. Optional workload_layout for one week. No time series.",
+        description="Assignment only. Read one PROJECT team's existing load for this week. "
+        "One PROJECT reference. No changes, plans or time series.",
     )
     simulation_only: bool = Field(
         default=False,

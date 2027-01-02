@@ -61,3 +61,74 @@ Khi một lượt đọc tải hiện tại đã được xác minh và không k
 - Ca Playwright `e2e/assistant-dashboard.spec.ts` dùng lịch sử mẫu, tải lại và kiểm tra vị trí, độ rộng và kích thước SVG ở 1440 px và 390 px.
 - Trên môi trường demo, hỏi “Phân tích tải công việc hiện tại của đội Hải Đăng Logistics tuần 1. Tạo dashboard gồm thẻ chỉ số tổng hợp, biểu đồ donut tỷ trọng giờ đã phân bổ, biểu đồ thanh nhóm so sánh giờ phân bổ với công suất từng người và bảng chi tiết giờ phân bổ, công suất, giờ dư hoặc thiếu. Nhận xét ngắn gọn.”
 - Đối chiếu với các hàng `current_workload` khi tải lại. Đo từ lúc tải lại đến khi biểu đồ đầu tiên hiện ra bằng `performance.now()` trên trang mới, lặp ba lần sau khi đã tải trang một lần. Phép đo này gồm thời gian tải ứng dụng và đọc hội thoại, không bao gồm thời gian sinh câu trả lời mới.
+
+## GUI.10 · Bố cục lồng nhau và hai dashboard độc lập
+
+V1 vẫn nhận tối đa sáu khối theo thứ tự đọc. V2 bổ sung cây `root` cho
+`task_layout` hoặc `workload_layout`. Lá là tên khối có sẵn trong nghiệp vụ đó.
+Danh sách `blocks` phải khớp chính xác các lá từ trái sang phải, không lặp.
+Ví dụ một dashboard tải tuần dành một phần ba chiều rộng cho biểu đồ tỷ trọng.
+
+```json
+{
+  "version": "2",
+  "blocks": ["metrics", "donut", "grouped", "table"],
+  "columns": ["before", "capacity", "spare"],
+  "group_by": "member",
+  "root": {
+    "type": "column",
+    "children": [
+      "metrics",
+      {"type": "row", "weights": [1, 2], "children": ["donut", "grouped"]},
+      {"type": "collapsible", "children": ["table"]}
+    ]
+  }
+}
+```
+
+- Tối đa 20 nút, 8 lá, 4 cấp tính cả gốc và lá. Mỗi nhóm có 1–8 con.
+  `row` có tối đa 3 con với trọng số nguyên 1–3 cho từng con nếu có.
+  `grid` cần `columns` là số cột 1–3. Dưới 42 rem mỗi nhóm về một cột.
+- `section` nhóm nội dung, `collapsible` thu gọn chi tiết, `tabs` có tối đa 5 thẻ.
+  Dùng mũi tên trái, phải, Home và End để chuyển thẻ. Ứng dụng đặt nhãn theo ngôn ngữ.
+  `comparison` và `recommendation` luôn nằm ngoài thẻ và phần thu gọn.
+- Lượt đọc tải hiện tại chỉ nhận metrics, bars, table, pie, donut, grouped, stacked.
+  Với công việc, giữ bảng trích dẫn và quy tắc trục của GUI.9. Cây sai bị bỏ qua.
+  Dữ liệu xác minh, cảnh báo và quyền duyệt vẫn do ứng dụng quản lý.
+
+### Hai dashboard trong cùng một câu trả lời
+
+Ví dụ “Cho tôi bảng công việc dự án Hải Đăng Logistics kèm trạng thái và một
+dashboard riêng về tải nhân sự tuần 1 với donut và thanh nhóm.”
+
+Orchestrator xác định dự án, đọc Work với `task_layout`, sau đó đọc Assignment
+với `current_workload_week` và `workload_layout`. Sau khi có tải, vòng gọi tool
+dừng để tổng hợp. Mỗi lần chuyển giao chỉ có một bố cục. Backend xác minh các
+trích dẫn TASK của một lần đọc Work và gắn tải tuần từ kết quả Assignment.
+Hai thẻ dùng chung tin nhắn, mỗi thẻ chỉ nhận dữ liệu của mình. Tải lại hội thoại
+không chạy lại model. Khi trích dẫn hết hiệu lực, thẻ tải tuần vẫn có thể hiển thị.
+
+Giữ các điều kiện bật tính năng hiện có. Tổ chức cần thuộc
+`APP_GENERATIVE_UI_WORK_ORGANIZATIONS`, frontend cần `NEXT_PUBLIC_GENERATIVE_UI_WORK=true`
+và người xem cần quyền xem tải. Cấu hình Orchestrator phải hỗ trợ trả lời có
+trích dẫn cấu trúc (ca kiểm thử dùng v16). Luồng bắt buộc duyệt Markdown và
+cấu hình ngân sách chỉ đếm văn bản vẫn tắt bố cục Task.
+`NEXT_PUBLIC_GENERATIVE_UI_WORKLOAD=true` bật trình bày nâng cao cho mô phỏng.
+
+### Đo chi phí và kiểm thử
+
+Từ `ai`, chạy `.venv/bin/python evaluations/dashboard_context.py /path/to/tokenizer.json`.
+Bản chiếu gửi model dùng chung tên cột khi có lợi. Bản lưu vẫn giữ từng dòng.
+Với tokenizer Qwen2.5-3B-Instruct cục bộ, JSON mẫu 1, 12 và 100 người lần lượt
+đổi từ 38, 273, 2297 thành 38, 179, 1411 token. Mẫu 100 người mất khoảng
+160 µs để chuyển đổi và mã hóa JSON so với 42 µs ban đầu trên máy thử.
+Đây là chi phí xử lý cục bộ. Với prompt v16 bật cả Work và Assignment, riêng
+hướng dẫn và schema tham số delegation tăng tổng cộng 57 token so với d9d1451 (hướng dẫn từ 3704 xuống 3539, schema từ 1105 lên 1327).
+Tổng chi phí còn phụ thuộc số lượt và lượng dữ liệu. Không thêm lần gọi model riêng cho layout.
+
+- Kiểm tra hợp đồng chung qua `generative-ui/layout-cases.json`. Ca Orchestrator
+  `test_task_citations_survive_separate_verified_weekly_read` chạy với gateway giả lập.
+- Trên PostgreSQL thử nghiệm đã migrate, chạy `RUN_POSTGRES_INTEGRATION=1 .venv/bin/pytest tests/test_assistant_task_views.py`
+  từ `backend` để kiểm tra tải lại, trích dẫn sai và đổi quyền.
+- Trong `frontend`, chạy các bài GUI.9 và `pnpm test:e2e e2e/assistant-dashboard.spec.ts`
+  sau khi build cho API E2E. Đối chiếu tỷ lệ 1:2 trên desktop và một cột trên mobile.

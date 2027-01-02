@@ -1593,8 +1593,12 @@ async def test_balance_history_round_trips_each_option_and_deadline(agent: str) 
     assert len(json.dumps(projected)) < len(json.dumps(data))
 
 
-def test_current_load_projection_keeps_missing_capacity_and_canonical_rows() -> None:
-    from work_management_ai.runtime.session_history import _workload_table
+@pytest.mark.asyncio
+async def test_current_load_projection_keeps_missing_capacity_and_canonical_rows() -> None:
+    f = Fixture()
+    pin = VersionPin(reference="delegate_agent@2", version="2.0.0", fingerprint="delegate")
+    f.checkpoint = f.checkpoint.model_copy(update={"tool_versions": (pin,)})
+    _, ref = f.pair(tool_reference=pin.reference, tool_version=pin.version)
 
     rows = [
         {
@@ -1606,11 +1610,17 @@ def test_current_load_projection_keeps_missing_capacity_and_canonical_rows() -> 
         for i in range(100)
     ]
     original = {"current_workload": {"week": 1, "project_tasks": 9, "rows": rows}}
-    projected = _workload_table(original)
+    output = {
+        "agent_id": "assignment",
+        "resolved_action": "assignment.analyze_workload",
+        "typed_output": original,
+    }
+    f.payloads.values[ref.payload_id] = {"kind": "TOOL_RESULT", "output": output}
+    history = await f.project()
+    assert history.status == "READY"
+    projected = json.loads(json.dumps(history.items[-1].content))["typed_output"]
     current = projected["current_workload"]
-    assert isinstance(current, dict)
     table = current["rows"]
-    assert isinstance(table, dict)
     assert [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]] == rows
     assert original["current_workload"]["rows"] is rows
     assert len(str(projected)) < len(str(original))

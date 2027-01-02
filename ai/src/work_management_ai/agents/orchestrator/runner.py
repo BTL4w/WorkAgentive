@@ -1157,15 +1157,14 @@ class _GraphHandlers:
             call.call_id not in run.observed_call_ids for call in calls
         ):
             return False
-        if len(calls) == 2:
-            # A separate completed weekly read supplies its own panel and never task rows.
-            if not (
-                run.assignment_ready
-                and run.current_workload_totals is not None
-                and calls[1].arguments.get("agent_id") == AgentId.ASSIGNMENT
-                and calls[1].arguments.get("current_workload_week") is not None
-            ):
-                return False
+        # A separate completed weekly read supplies its own panel and never task rows.
+        if len(calls) == 2 and not (
+            run.assignment_ready
+            and run.current_workload_totals is not None
+            and calls[1].arguments.get("agent_id") == AgentId.ASSIGNMENT
+            and calls[1].arguments.get("current_workload_week") is not None
+        ):
+            return False
         return (
             calls[0].arguments.get("agent_id") == AgentId.WORK_INTELLIGENCE
             and calls[0].arguments.get("task_layout") is not None

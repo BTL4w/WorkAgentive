@@ -7,13 +7,40 @@ from timeit import repeat
 
 from tokenizers import Tokenizer
 
+from work_management_ai.agents.orchestrator.prompts.conversation_v1 import build_conversation_prompt
+from work_management_ai.runtime.contracts import AgentId
+from work_management_ai.runtime.delegation import filtered_delegate_v2_tool_schema
 from work_management_ai.runtime.session_history import _workload_table
+from work_management_ai.runtime.tool_registry import ToolRegistry
 
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("tokenizer", help="Local tokenizer.json")
     tokenizer = Tokenizer.from_file(parser.parse_args().tokenizer)
+    registry = ToolRegistry.from_resources(
+        (("work_management_ai.tools.delegation", "delegate.v2.yaml"),)
+    )
+    schema = registry.candidate_definitions(("delegate_agent@2",))[0].schema
+    agents = (
+        (AgentId.ASSIGNMENT, "Read weekly workload."),
+        (AgentId.WORK_INTELLIGENCE, "Read tasks."),
+    )
+    prompt = build_conversation_prompt(
+        skills=(),
+        specialist_agents=agents,
+        tools_available=True,
+        allow_task_layout=True,
+        prompt_version="orchestrator-tool-loop.v16",
+    ).content
+    tool = filtered_delegate_v2_tool_schema(
+        schema, allowed_specialists=agents, allow_task_layout=True
+    )
+    for name, value in (
+        ("prompt", str(prompt)),
+        ("schema", json.dumps(tool.parameters, separators=(",", ":"))),
+    ):
+        print(name, len(tokenizer.encode(value, add_special_tokens=False).ids), "tokens")
     for count in (1, 12, 100):
         source = {
             "current_workload": {

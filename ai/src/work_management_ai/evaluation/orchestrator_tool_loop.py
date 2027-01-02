@@ -277,6 +277,7 @@ def _flat_handoff(request: ToolModelRequest[BaseModel]) -> bool:
             "current_workload_week",
             "simulation_only",
             "workload_layout",
+            "task_layout",
         }
         and "anyOf" not in schema.parameters
         and schema.parameters.get("additionalProperties") is False

@@ -69,13 +69,24 @@ async def test_verified_task_view() -> None:
             agent=agent,
             blocks=json.dumps([block]),
             body=json.dumps(output),
+            specialist="work_intelligence",
+            metadata=json.dumps(
+                {
+                    "task_layout": {
+                        "version": "2",
+                        "blocks": ["table"],
+                        "columns": ["status"],
+                        "root": {"type": "section", "children": ["table"]},
+                    }
+                }
+            ),
             event=json.dumps({"message_id": str(reply)}),
         )
         insert = """INSERT INTO agent_runs(id,organization_id,orchestration_run_id,
             agent_id,agent_version,manifest_fingerprint,capability,typed_input,typed_output,
             version_metadata,budget,status)
-            VALUES (:agent,:org,:run,'work_intelligence','1.5.0','test','orchestration.goal',
-            '{}',cast(:body AS jsonb),'{"task_layout":{"blocks":["table"],"columns":["status"]}}',
+            VALUES (:agent,:org,:run,:specialist,'1.5.0','test','orchestration.goal',
+            '{}',cast(:body AS jsonb),cast(:metadata as jsonb),
             '{}','COMPLETED')"""
         async with engine.begin() as db:
             for sql in (
@@ -115,6 +126,49 @@ async def test_verified_task_view() -> None:
             assert result.headers["cache-control"] == "private, no-store"
             view = result.json()["messages"][-1]["task_view"]
             assert view["rows"][0]["title"] == "Verified" and view["limited"]
+            assert view["layout"]["root"]["type"] == "section"
+            async with engine.begin() as db:
+                await db.execute(
+                    text(insert),
+                    {
+                        **params,
+                        "agent": uuid4(),
+                        "specialist": "assignment",
+                        "body": json.dumps(
+                            {
+                                "typed_output": {
+                                    "current_workload": {
+                                        "week": 2,
+                                        "project_tasks": 1,
+                                        "rows": [
+                                            {
+                                                "member": "Lan",
+                                                "allocated": 8,
+                                                "capacity": 40,
+                                                "unknown_efforts": 0,
+                                            }
+                                        ],
+                                    }
+                                }
+                            }
+                        ),
+                        "metadata": json.dumps(
+                            {
+                                "workload_layout": {
+                                    "version": "2",
+                                    "blocks": ["bars"],
+                                    "root": {"type": "column", "children": ["bars"]},
+                                }
+                            }
+                        ),
+                    },
+                )
+            combined = url + "&include_reassignments=true"
+            for _ in range(2):
+                restored = (await client.get(combined)).json()["messages"][-1]
+                assert restored["task_view"] == view
+                assert restored["current_workload"]["week"] == 2
+                assert restored["workload_layout"]["root"]["children"] == ["bars"]
             update_message = text(
                 "UPDATE assistant_messages SET content_blocks=cast(:blocks as jsonb) "
                 "WHERE id=:reply"
@@ -131,7 +185,9 @@ async def test_verified_task_view() -> None:
                         update_message,
                         {**params, "blocks": json.dumps([{**block, "evidence": refs}])},
                     )
-                assert "task_view" not in (await client.get(url)).json()["messages"][-1]
+                degraded = (await client.get(combined)).json()["messages"][-1]
+                assert "task_view" not in degraded
+                assert degraded["current_workload"]["week"] == 2
             async with engine.begin() as db:
                 await db.execute(
                     update_message,

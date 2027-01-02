@@ -1,4 +1,9 @@
 [
+  [true,{"version":"2","blocks":["metrics","bars","pie","donut","grouped","stacked","line","area"],"root":{"type":"column","children":[{"type":"grid","children":["metrics","bars","pie","donut"],"columns":2},{"type":"tabs","children":["grouped","stacked","line","area"]}]}}],
+  [false,{"version":"2","blocks":["metrics","bars","pie","donut","grouped","stacked"],"root":{"type":"tabs","children":["metrics","bars","pie","donut","grouped","stacked"]}}],
+  [false,{"version":"2","blocks":["metrics","bars","pie","donut","grouped","stacked","line"],"root":{"type":"column","children":[{"type":"column","children":[{"type":"section","children":["metrics"]}]},{"type":"column","children":[{"type":"section","children":["bars"]}]},{"type":"column","children":[{"type":"section","children":["pie"]}]},{"type":"column","children":[{"type":"section","children":["donut"]}]},{"type":"column","children":[{"type":"section","children":["grouped"]}]},{"type":"column","children":[{"type":"section","children":["stacked"]}]},{"type":"column","children":[{"type":"section","children":["line"]}]}]}}],
+  [false,{"version":"2","blocks":["metrics","bars","pie","donut"],"root":{"type":"row","children":["metrics","bars","pie","donut"]}}],
+  [false,{"version":"2","blocks":["metrics","bars"],"root":{"type":"row","children":["metrics","bars"],"weights":[2]}}],
   [false, {"version":"2","blocks":["bars","comparison"],"root":{"type":"tabs","children":["bars","comparison"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"grid","columns":4,"children":["bars"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"row","weights":[0],"children":["bars"]}}],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, TypeGuard, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -35,6 +35,10 @@ class Container(BaseModel):
         )
 
 
+def _sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
+
 def bounded_tree(raw: object) -> object:
     """Bound traversal before recursive parsing. Depth includes leaves."""
     pending = [(raw, 1, False)]
@@ -48,18 +52,19 @@ def bounded_tree(raw: object) -> object:
             raise ValueError("HIDDEN_PLAN_CONTROL")
         if not isinstance(node, dict):
             continue
+        node = cast(dict[str, object], node)
         children = node.get("children")
-        if not isinstance(children, (list, tuple)) or len(children) > remaining:
+        if not _sequence(children) or len(children) > remaining:
             raise ValueError("LAYOUT_CHILDREN")
         kind = node.get("type")
-        if kind == "row" and len(children) > 3 or kind == "tabs" and len(children) > 5:
+        if (kind == "row" and len(children) > 3) or (kind == "tabs" and len(children) > 5):
             raise ValueError("LAYOUT_WIDTH")
         hidden = hidden or kind in ("tabs", "collapsible")
         if "weights" in node:
             weights = node["weights"]
             if (
                 kind != "row"
-                or not isinstance(weights, (list, tuple))
+                or not _sequence(weights)
                 or len(weights) != len(children)
                 or any(type(w) is not int or not 1 <= w <= 3 for w in weights)
             ):
