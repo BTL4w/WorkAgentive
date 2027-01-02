@@ -421,11 +421,21 @@ in business language without internal field names, codes or IDs."""
         and not investigating_work
         and any(agent in (AgentId.ASSIGNMENT, AgentId.PLANNING) for agent, _ in specialist_agents)
     )
-    if (
+    task_tools = (
         allow_task_layout
         and tools_available
         and any(agent is AgentId.WORK_INTELLIGENCE for agent, _ in specialist_agents)
-    ):
+    )
+    if task_tools or (workload_tools and prompt_version in WORK_PROJECTION_VERSIONS):
+        rules += """
+For custom dashboards choose version "2" and a root container in the same layout.
+List its unique leaves in blocks in reading order. Example for two applicable charts:
+{"version":"2","blocks":["donut","bars"],"root":{"type":"row","weights":[1,2],"children":["donut","bars"]}}.
+Use column for sequence, row for up to 3 peers (optional weights 1-3 each),
+grid with columns 1-3, section for groups, tabs for up to 5 alternate views or
+collapsible for secondary detail. Keep selectors and recommendations visible.
+Max 4 levels including leaves, 20 nodes, 8 blocks. Use flat blocks for simple lists."""
+    if task_tools:
         rules += """
 For an explicitly formatted task list from one Work read, include task_layout in
 that delegation. Use table with due_date and/or status in requested order, optionally

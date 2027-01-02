@@ -10,10 +10,22 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 class Container(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    type: Literal["column", "row", "grid", "section", "tabs", "collapsible"]
-    children: tuple[str | Container, ...] = Field(min_length=1, max_length=8)
-    weights: tuple[StrictInt, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
-    columns: StrictInt | None = Field(default=None, exclude_if=lambda v: v is None)
+    type: Literal["column", "row", "grid", "section", "tabs", "collapsible"] = Field(
+        description="Group presentation blocks."
+    )
+    children: tuple[str | Container, ...] = Field(
+        min_length=1, max_length=8, description="Block names or nested containers in reading order."
+    )
+    weights: tuple[StrictInt, ...] | None = Field(
+        description="Row only. One weight per child, 1-3.",
+        default=None,
+        exclude_if=lambda v: v is None,
+    )
+    columns: StrictInt | None = Field(
+        description="Grid only. Required column count, 1-3.",
+        default=None,
+        exclude_if=lambda v: v is None,
+    )
 
     def leaves(self) -> tuple[str, ...]:
         return tuple(

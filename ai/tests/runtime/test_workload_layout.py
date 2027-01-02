@@ -77,3 +77,30 @@ def test_capacity_totals_need_complete_rows(
         member="Lan", allocated=8, capacity=capacity, unknown_efforts=unknown
     )
     assert CurrentWorkload(week=1, project_tasks=1, rows=(member,)).capacity_totals() == expected
+
+
+def test_layout_selection_uses_existing_delegation_and_drops_invalid_tree() -> None:
+    from uuid import uuid4
+
+    from work_management_ai.tools.delegation.contracts import DelegateAgentInputV2
+
+    request = {
+        "agent_id": "assignment",
+        "objective": "Show shares and utilization",
+        "expected_result": "Weekly load",
+        "current_workload_week": 2,
+        "context_ref_ids": [str(uuid4())],
+    }
+    for weights in ([1, 2], [0, 2]):
+        args = DelegateAgentInputV2.model_validate(
+            {
+                **request,
+                "workload_layout": {
+                    "version": "2",
+                    "blocks": ["donut", "bars"],
+                    "root": {"type": "row", "weights": weights, "children": ["donut", "bars"]},
+                },
+            }
+        )
+        assert bool(args.workload_layout) == (weights == [1, 2])
+        assert args.current_workload_week == 2

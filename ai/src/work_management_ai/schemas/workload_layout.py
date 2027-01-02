@@ -32,7 +32,9 @@ class WorkloadLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     root: Annotated[Container, BeforeValidator(bounded_tree)] | None = Field(
-        default=None, exclude_if=lambda v: v is None
+        description="Version 2 only. Leaves must match blocks.",
+        default=None,
+        exclude_if=lambda v: v is None,
     )
     version: Literal["1", "2"] = Field(default="1", description="Layout version.")
     blocks: tuple[Block, ...] = Field(
