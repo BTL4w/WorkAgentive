@@ -173,9 +173,12 @@ export function AssistantShell({
     conversationScope, assistantActive ? activeConversationId : null,
   );
   const snapshotKey = activeConversationId ? assistantKeys.conversation(organizationId, membershipId, activeConversationId) : null;
+  const includeTaskView = process.env.NEXT_PUBLIC_GENERATIVE_UI_WORK === "true";
   const snapshot = useQuery({
+    gcTime: includeTaskView ? 0 : undefined,
     queryKey: snapshotKey ?? [...assistantKeys.scope(organizationId, membershipId), "new"],
     queryFn: () => getConversation(activeConversationId as string, {
+      includeTaskView,
       includeResponseRefs: true,
       includeContextUsage: true,
       includeWeekMoves: true,
@@ -602,7 +605,8 @@ function ConversationTranscript({
     if (resolvedAttempt) clearPreview(resolvedAttempt);
   }, [clearPreview, resolvedAttempt]);
 
-  const messages = snapshot?.messages ?? [];
+  const messages = (snapshot?.messages ?? []).map(message =>
+    !fresh && message.task_view ? { ...message, task_view: undefined } : message);
   const latestCanonicalMessageId = messages.findLast((message) =>
     message.role === "ASSISTANT"
     && (responseKeys.has(message.id) || (historyThrough !== null && message.sequence > historyThrough))

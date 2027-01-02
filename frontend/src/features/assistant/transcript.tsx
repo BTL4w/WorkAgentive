@@ -164,6 +164,7 @@ export function Transcript({ reviewActions, onDecideReassignment, onDecideWeekMo
             renderBlock={(block, blockIndex) => <BlockView
               key={`${entry.message.id}-${blockIndex}`}
               block={block}
+              taskView={entry.message.task_view}
               role={entry.message.role}
               canManage={canManage}
               onEdit={onEdit}
@@ -400,8 +401,9 @@ function sharedWorkflowRunId(blocks: ActivityBlockData[]): string | null {
     : null;
 }
 
-function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onDraftAction }: {
+function BlockView({ block, taskView, role, canManage, onEdit, onRevise, onApprove, onReject, onTeamRevise, onTeamManualRevise, onTeamDecide, latestTeamVersions, onContinueManually, onDraftAction }: {
   block: AssistantBlock;
+  taskView?: AssistantMessage["task_view"];
   role: AssistantMessage["role"];
   canManage: boolean;
   onEdit: (block: ProposalBlock, content: ProposalContent) => Promise<boolean>;
@@ -423,7 +425,7 @@ function BlockView({ block, role, canManage, onEdit, onRevise, onApprove, onReje
     case "text": return role === "ASSISTANT" ? <MarkdownContent text={block.text} /> : <p>{block.text}</p>;
     case "activity": return <ActivityBlock block={block} />;
     case "retrieval_answer": return <RetrievalAnswerBlock block={block}/>;
-    case "work_evidence": return <WorkEvidenceBlock block={block} markdown={role === "ASSISTANT"} />;
+    case "work_evidence": return <WorkEvidenceBlock block={block} view={taskView} markdown={role === "ASSISTANT"} />;
     case "question": return role === "ASSISTANT" ? <MarkdownContent text={block.question} /> : <p>{block.question}</p>;
     case "capability_unavailable": return <UnavailableBlock block={block} />;
     case "planning_draft": return <PlanningDraftBlock block={block} canManage={canManage} onAction={onDraftAction}/>;

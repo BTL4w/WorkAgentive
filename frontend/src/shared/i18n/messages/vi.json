@@ -533,6 +533,21 @@
       "links": "Giữ {count} liên kết ngoài trên việc gốc. Kiểm tra thứ tự và thời gian bàn giao trước khi duyệt.",
       "edit": "Hãy điều chỉnh đề xuất chia “{task}” tuần {week} dự án “{project}” theo yêu cầu "
     },
+    "taskView": {
+      "task": "Công việc",
+      "due_date": "Hạn hoàn thành",
+      "status": "Trạng thái",
+      "noDue": "Chưa có hạn",
+      "TO_DO": "Chưa bắt đầu",
+      "IN_PROGRESS": "Đang làm",
+      "DONE": "Hoàn thành",
+      "total": "Số việc hiển thị",
+      "missing": "Việc chưa có hạn",
+      "title": "Danh sách công việc",
+      "scope": "Hiển thị {count} việc",
+      "limited": "Nguồn dữ liệu có giới hạn. Thống kê chỉ tính các việc đang hiển thị.",
+      "original": "Câu trả lời gốc và nguồn dữ liệu"
+    },
     "teamComparison": {
       "moveTitle": "Mô phỏng dời tuần",
       "deadlineLate": "Hạn trước tuần đích",

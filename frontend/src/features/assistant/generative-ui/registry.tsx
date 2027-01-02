@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import styles from "../blocks/workload-panel.module.css";
 
-type Cell = { text: string; tone?: "bad" };
+type Cell = { text: string; status?: string; tone?: "bad" };
 type Bar = {
   label: string;
   value: ReactNode;
@@ -25,7 +25,9 @@ function Table({ label, columns, rows }: PanelData) {
       </tr></thead>
       <tbody>{rows.map((row, i) => <tr key={i}>
         <th scope="row">{row.label}</th>
-        {row.cells.map(({ text, tone }, j) => <td key={columns[j]} data-tone={tone}>{text}</td>)}
+        {row.cells.map(({ text, status, tone }, j) => <td key={columns[j]} data-tone={tone}>
+          {status ? <span data-status={status}>{text}</span> : text}
+        </td>)}
       </tr>)}</tbody>
     </table>
   </div>;

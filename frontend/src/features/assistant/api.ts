@@ -47,9 +47,10 @@ export function listConversations(): Promise<AssistantConversation[]> {
 
 export function getConversation(
   conversationId: string,
-  { includeResponseRefs = false, includeContextUsage = false, includeWeekMoves = false, includeReassignments = false } = {},
+  { includeTaskView = false, includeResponseRefs = false, includeContextUsage = false, includeWeekMoves = false, includeReassignments = false } = {},
 ): Promise<ApiResult<ConversationSnapshot>> {
   const params = new URLSearchParams();
+  if (includeTaskView) params.set("include_task_view", "true");
   if (includeResponseRefs) params.set("include_response_refs", "true");
   if (includeContextUsage) params.set("include_context_usage", "true");
   if (includeReassignments) params.set("include_reassignments", "true");

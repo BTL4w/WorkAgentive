@@ -533,6 +533,21 @@
       "links": "Retains {count} external links on the parent. Check sequencing and handoff timing before approval.",
       "edit": "Revise the split for “{task}” in week {week} of “{project}” as follows "
     },
+    "taskView": {
+      "task": "Task",
+      "due_date": "Due date",
+      "status": "Status",
+      "noDue": "No due date",
+      "TO_DO": "To do",
+      "IN_PROGRESS": "In progress",
+      "DONE": "Done",
+      "total": "Tasks shown",
+      "missing": "Without a due date",
+      "title": "Task list",
+      "scope": "{count, plural, one {# task shown} other {# tasks shown}}",
+      "limited": "Source coverage is limited. Counts include only the tasks shown.",
+      "original": "Original answer and sources"
+    },
     "teamComparison": {
       "moveTitle": "Week move simulation",
       "deadlineLate": "Due before the target week",

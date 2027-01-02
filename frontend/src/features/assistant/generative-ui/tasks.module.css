@@ -1,0 +1,22 @@
+.body { padding-inline: 1.1rem; border-top: 1px solid var(--border); }
+.body thead th { font-weight: 500; }
+.body tbody th { font-weight: 500; }
+.body tbody tr:hover { background: var(--surface-hover); }
+.body td [data-status] { display: inline-block; padding: .15rem .55rem; border-radius: .4rem; background: var(--surface-2); color: var(--chat-muted); font-size: .78rem; }
+.body td [data-status="IN_PROGRESS"] { background: var(--accent-soft); color: var(--accent); }
+.body td [data-status="DONE"] { background: var(--success-bg); color: var(--success-fg); }
+.body ul[aria-label] { grid-template-columns: 1fr; }
+.body ul[aria-label] li { grid-template-columns: minmax(0, 1fr) auto; row-gap: .4rem; }
+.body ul[aria-label] li > div:first-child { grid-column: 1; }
+.body ul[aria-label] li > span { grid-row: 1; grid-column: 2; font-weight: 600; color: var(--foreground); }
+.body ul[aria-label] [aria-hidden] div { color: var(--accent); }
+.note, .sources summary { font-size: .82rem; color: var(--chat-muted); }
+.sources { border-top: 1px solid var(--border); padding-block: .8rem; margin-top: .7rem; }
+.sources summary { cursor: pointer; }
+.sources[open] summary { margin-bottom: .8rem; }
+@container (max-width: 480px) {
+  .body { padding-inline: .65rem; }
+  .body table :is(th, td) { padding: .45rem .2rem; font-size: .76rem; }
+  .body table th:first-child { min-width: 5.2rem; }
+  .body td [data-status] { padding-inline: .28rem; font-size: .72rem; }
+}

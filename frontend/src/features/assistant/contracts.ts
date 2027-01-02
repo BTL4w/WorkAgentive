@@ -1,3 +1,4 @@
+import { taskViewSchema } from "./task-layout";
 import { workloadLayoutSchema } from "./workload-layout";
 import { z } from "zod";
 import {
@@ -346,6 +347,7 @@ export type ReviewActions = {
 };
 
 export const assistantMessageSchema = strict({
+  task_view: taskViewSchema.optional().catch(undefined),
   workload_layout: workloadLayoutSchema.optional().catch(undefined),
   schedule_layout: workloadLayoutSchema.optional().catch(undefined),
   workload_review: workloadReviewSchema.optional().catch(undefined),
@@ -360,6 +362,16 @@ export const assistantMessageSchema = strict({
   role: z.enum(["USER", "ASSISTANT", "SYSTEM"]),
   content_blocks: z.array(assistantBlockSchema),
   created_at: z.iso.datetime(),
+}).transform(message => {
+  const view = message.task_view;
+  if (!view) return message;
+  const blocks = message.content_blocks.filter(block => block.kind === "work_evidence");
+  const refs = blocks[0]?.evidence;
+  if (message.role === "ASSISTANT" && blocks.length === 1 && refs?.length === view.rows.length &&
+      refs.every((ref, i) => ref.resource_type === "TASK" && ref.version === view.rows[i].version &&
+        ref.evidence_id === view.rows[i].evidence_id)) return message;
+  delete message.task_view;
+  return message;
 });
 export const conversationListSchema = strict({ items: z.array(conversationSchema) });
 const assistantResponseRefSchema = strict({
