@@ -135,3 +135,15 @@
   .actions .primary { flex-basis: 100%; }
   .table td { font-variant-numeric: tabular-nums; }
 }
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-block: 1rem; }
+.metrics div { background: var(--surface-2); padding: .75rem; border-radius: .7rem; }
+.metrics dt { color: var(--chat-muted); font-size: .8rem; }
+.metrics dd { margin: .25rem 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.scroller { max-width: 100%; overflow-x: auto; margin-block: 1rem; }
+.hours { width: 100%; border-collapse: collapse; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.hours :is(th, td) { padding: .55rem; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.hours th:first-child { text-align: left; white-space: normal; min-width: 8rem; overflow-wrap: anywhere; }
+.hours thead { color: var(--chat-muted); background: var(--surface-2); }
+.timeline { padding-inline-start: .75rem; list-style: none; margin-block: 1rem; font-size: .84rem; }
+.timeline li { position: relative; padding: 0 0 .8rem 1rem; border-inline-start: 2px solid var(--border-strong); }
+.timeline li::before { content: ""; position: absolute; left: -.33rem; top: .35rem; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); }

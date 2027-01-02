@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { AssistantIcon } from "../assistant-icon";
 import type { AssistantMessage, ReviewActions, WorkloadReview, TeamComparison, WorkloadOption, WorkloadView } from "../contracts";
+import { LoadBars } from "./workload-blocks";
 import { SplitDetails, SplitParts } from "./split-details";
 import styles from "./workload-panel.module.css";
 
@@ -199,26 +200,6 @@ function PlanExplorer({ mode, week, limited, options, prepare, busy, closed }: P
         disabled={busy} onClick={() => prepare(index + 1)}>{t("prepare", { number: index + 1 })}</button>}
     </footer>}
   </section>;
-}
-
-function LoadBars({ loads }: Pick<Plan, "loads">) {
-  const t = useTranslations("assistant.teamComparison");
-  const w = useTranslations("assistant.weekMove");
-  return <ul className={styles.loads} aria-label={t("loads")}>
-    {loads.map(({ member, week, before, after, capacity }) => {
-      const spare = capacity - after;
-      const tone = spare < 0 ? "bad" : spare === 0 ? "warn" : "good";
-      return <li key={`${week}-${member}`}>
-        <div><strong>{member}</strong> · {w("week", { week })}</div>
-        <span>{before} → <b>{after}</b> / {capacity} h</span>
-        <div className={styles.track} aria-hidden="true">
-          <div data-tone={tone} style={{ width: `${capacity ? Math.min(100, 100 * after / capacity) : after ? 100 : 0}%` }} />
-        </div>
-        <small data-tone={tone}>{spare < 0 ? t("over", { hours: -spare })
-          : capacity === 0 ? t("unavailable") : spare === 0 ? t("full") : t("spare", { hours: spare })}</small>
-      </li>;
-    })}
-  </ul>;
 }
 
 function Changes({ changes, open }: Pick<Plan, "changes"> & { open?: boolean }) {

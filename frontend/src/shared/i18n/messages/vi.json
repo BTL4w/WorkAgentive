@@ -577,6 +577,13 @@
       "loads": "Tải theo tuần",
       "limited": "Đã giới hạn tìm kiếm. Có thể còn phương án khác.",
       "tasks": "{count} việc",
+      "before": "Trước",
+      "after": "Sau",
+      "capacity": "Công suất",
+      "spareColumn": "Dư / thiếu",
+      "timeline": "Giờ theo tuần",
+      "overMembers": "Số người vượt tải",
+      "excessHours": "Giờ vượt tải",
       "preferred": "Ưu tiên"
     },
     "teamBalance": {

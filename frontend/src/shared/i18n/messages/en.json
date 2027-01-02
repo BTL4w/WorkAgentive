@@ -577,6 +577,13 @@
       "loads": "Weekly loads",
       "limited": "Search was bounded. Other options may exist.",
       "tasks": "{count, plural, one {# task} other {# tasks}}",
+      "before": "Before",
+      "after": "After",
+      "capacity": "Capacity",
+      "spareColumn": "Spare / short",
+      "timeline": "Hours by week",
+      "overMembers": "Overloaded members",
+      "excessHours": "Excess hours",
       "preferred": "Preferred"
     },
     "teamBalance": {
