@@ -29,6 +29,8 @@ export default function CurrentWorkloadPanel({ view, layout }: {
   const hours = (n: number, partial = false) => partial ? t("atLeast", { hours: n }) : n + " h";
   const data: PanelData = {
     label: t("member"),
+    barsTitle: blocks?.some((block, i) => block === "bars" &&
+      (isChart(blocks[i - 1]) || isChart(blocks[i + 1]))) ? t("utilization") : undefined,
     columns: columns.map(c => t(c)),
     metrics: [
       [t("tasks"), String(view.project_tasks)],

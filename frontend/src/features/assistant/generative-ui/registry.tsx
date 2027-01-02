@@ -18,6 +18,7 @@ export type PanelData = {
   rows: { label: string; cells: Cell[] }[];
   metrics: [string, string][];
   bars: Bar[];
+  barsTitle?: string;
 };
 
 function Table({ label, columns, rows }: PanelData) {
@@ -70,22 +71,29 @@ export function Panel({ blocks, data, slots = {}, impactHeading }: {
   impactHeading?: ReactNode;
 }) {
   const firstImpact = blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
+  const isPlot = (block: string): block is ChartKind | "bars" =>
+    isChart(block) || (block === "bars" && !!data.barsTitle);
   const content: ReactNode[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const heading = i === firstImpact ? impactHeading : null;
-    if (isChart(block)) {
+    if (isPlot(block)) {
       // Keep adjacent charts together without moving tables or plan controls.
       const group = [block];
       while (i + 1 < blocks.length) {
         const next = blocks[i + 1];
-        if (!isChart(next)) break;
+        if (!isPlot(next)) break;
         group.push(next);
         i++;
       }
       content.push(<Fragment key={block}>{heading}
         <div className={charts.dashboard}>
-          {group.map(kind => <Fragment key={kind}>{slots[kind]}</Fragment>)}
+          {group.map(kind => kind === "bars"
+            ? <figure key={kind} className={charts.figure}>
+              <figcaption>{data.barsTitle}</figcaption>
+              <Bars {...data} />
+            </figure>
+            : <Fragment key={kind}>{slots[kind]}</Fragment>)}
         </div>
       </Fragment>);
     } else if (block === "comparison" || block === "recommendation" || block === "timeline") {

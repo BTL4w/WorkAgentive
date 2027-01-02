@@ -14,11 +14,12 @@ export function ShareChart({ title, rows, donut, unit = "", unavailable }: {
 }) {
   const percent = new Intl.NumberFormat(useLocale(), { style: "percent", maximumFractionDigits: 1 });
   const total = rows.reduce((sum, row) => sum + row.value, 0);
+  const compact = donut && rows.filter(row => row.value > 0).length === 1;
   const segments = pie<Slice>().sort(null).value(row => row.value)(rows);
   const path = arc<PieArcDatum<Slice>>().innerRadius(donut ? 50 : 0).outerRadius(73);
   return <figure className={styles.figure}>
     <figcaption>{title}</figcaption>
-    {total > 0 ? <div className={styles.share}>
+    {total > 0 ? <div className={styles.share} data-compact={compact || undefined}>
       <svg viewBox="-76 -76 152 152" aria-hidden="true">
         {segments.map((segment, i) => segment.value > 0 && <path key={i}
           d={path(segment) ?? undefined} fill={colors[i % colors.length]}

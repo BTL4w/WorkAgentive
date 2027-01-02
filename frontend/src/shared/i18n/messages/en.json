@@ -572,6 +572,7 @@
       "due": "Displayed tasks by due date · dated tasks only"
     },
     "currentWorkload": {
+      "utilization": "Load by member",
       "title": "Current workload · Week {week}",
       "member": "Team member",
       "allocated": "Allocated hours",

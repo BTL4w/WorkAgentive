@@ -572,6 +572,7 @@
       "due": "Số việc hiển thị theo ngày đến hạn · chỉ tính việc có hạn"
     },
     "currentWorkload": {
+      "utilization": "Tải từng thành viên",
       "title": "Tải hiện tại · Tuần {week}",
       "member": "Thành viên",
       "allocated": "Giờ đã phân bổ",
