@@ -175,6 +175,7 @@ class AgentHandoffV2(_StrictFrozenModel):
     target_agent_version: str = Field(min_length=1, max_length=64)
     brief: DelegationBrief
     # A ceiling on the requested outcome, never an execution grant.
+    simulation_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     reassignment_review_requested: bool = Field(
         default=False, strict=True, exclude_if=lambda v: not v
     )

@@ -599,6 +599,17 @@ class DelegateAgentInputV2(_StrictContract):
         max_length=500,
         description="Short description of the expected result.",
     )
+    simulation_only: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda value: not value,
+        description=(
+            "True only when the entire request is a read-only weekly workload simulation "
+            "with one PROJECT reference. Assignment for transfers or splits, Planning for "
+            "week moves alone. Return the verified table and facts directly. False for "
+            "advice, explanations beyond feasibility, mixed requests, reviews or writes."
+        ),
+    )
     reassignment_review_requested: bool = Field(
         default=False,
         strict=True,
@@ -639,6 +650,12 @@ class DelegateAgentInputV2(_StrictContract):
     def valid_target(self) -> Self:
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
+        if self.simulation_only and (
+            self.agent_id not in (AgentId.ASSIGNMENT, AgentId.PLANNING)
+            or self.reassignment_review_requested
+            or len(self.context_ref_ids) != 1
+        ):
+            raise ValueError("INVALID_SIMULATION_SCOPE")
         if self.reassignment_review_requested and self.agent_id != AgentId.ASSIGNMENT:
             raise ValueError("REASSIGNMENT_REVIEW_TARGET_INVALID")
         if self.work_request is not None and self.agent_id != AgentId.WORK_INTELLIGENCE:

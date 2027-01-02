@@ -169,6 +169,8 @@ class AdaptivePlanningHarness:
                 if handoff.budget.max_tool_calls == 0:
                     raise AdaptivePlanningError("TOOL_BUDGET_EXHAUSTED")
                 goal = await app.bound_goal(handoff)
+                if goal is not None and handoff.simulation_only:
+                    raise AdaptivePlanningError("PLANNING_TARGET_UNVERIFIED")
                 chat_goal = goal is None
                 if goal is None:
                     if handoff.budget.max_model_attempts == 0:
@@ -229,6 +231,15 @@ class AdaptivePlanningHarness:
                                 if isinstance(intent, SimulationIntent)
                                 else None
                             )
+                            if handoff.simulation_only and (
+                                move is None
+                                or (
+                                    isinstance(intent, WeekReviewIntent)
+                                    and intent.request_week_move_review
+                                )
+                            ):
+                                repairing_week_target = True
+                                raise ModelInvalidOutputError("Expected a read-only week move")
                             if repairing_week_target and move is None:
                                 raise ModelInvalidOutputError("Expected a week move")
                             verified_project: ContextReference | None = None

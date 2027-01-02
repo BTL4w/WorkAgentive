@@ -34,6 +34,7 @@ from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
 from work_management_ai.agents.orchestrator.retrieval_projection import project_retrieval_answer
 from work_management_ai.agents.orchestrator.tool_loop_contracts import (
     MarkdownLimitError,
+    ModelFinalBlock,
     ModelFinalResponse,
     ObservedArtifactState,
     OrchestratorExecutionResult,
@@ -53,7 +54,11 @@ from work_management_ai.agents.orchestrator.workflows.tool_loop_graph import (
     ToolLoopGraph,
     ToolLoopGraphState,
 )
-from work_management_ai.agents.orchestrator.workload_notes import assignment_notes, planning_notes
+from work_management_ai.agents.orchestrator.workload_notes import (
+    assignment_notes,
+    planning_notes,
+    simulation_answer,
+)
 from work_management_ai.agents.retrieve.contracts import RetrieveOutput
 from work_management_ai.model_gateway.answer_preview import (
     AnswerPreviewSink,
@@ -304,6 +309,7 @@ class _SegmentRun:
     assignment_ready: bool = False
     delegation_count: int = 0
     pending_option: int | None = None
+    simulation_result: DelegateAgentOutputV2 | None = None
     workload_notes: list[str] = field(default_factory=_empty_str_list)
     team_deadline_blocked: bool = False
     applied_write: bool = False
@@ -388,6 +394,87 @@ def workload_ready(output: dict[str, JsonValue]) -> bool:
     )
 
 
+def _unknown_workload_project(call: ToolCall, evidence: list[ContextReference]) -> bool:
+    if call.name != "delegate_agent" or not (
+        call.arguments.get("simulation_only") is True
+        or call.arguments.get("reassignment_review_requested") is True
+    ):
+        return False
+    refs = call.arguments.get("context_ref_ids")
+    if not isinstance(refs, list) or len(refs) != 1:
+        return False
+    projects = {str(ref.reference_id) for ref in evidence if ref.resource_type.upper() == "PROJECT"}
+    return bool(projects) and isinstance(refs[0], str) and refs[0] not in projects
+
+
+def _simulation_decision(run: _SegmentRun, items: tuple[ToolItem, ...]) -> dict[str, object] | None:
+    """Preserve a specialist clarification or verified standalone simulation on replay too."""
+    result = run.simulation_result
+    if (
+        result is None
+        or run.delegation_count != 1
+        or run.verified_blocks
+        or result.requested_handoff
+        or result.proposed_actions
+        or (result.artifact_refs and result.artifact_refs != result.evidence)
+        or run.applied_write
+        or run.proposal_pending
+        or run.draft_available
+    ):
+        return None
+    calls = [item.call for item in items if item.call and item.call.name == "delegate_agent"]
+    if (
+        len(calls) != 1
+        or calls[0].call_id not in run.observed_call_ids
+        or calls[0].arguments.get("simulation_only") is not True
+        or calls[0].arguments.get("agent_id") != result.agent_id
+    ):
+        return None
+
+    unavailable: dict[str, object] = {
+        "fallback_code": "CONTEXT_UNAVAILABLE",
+        "fallback_stop_reason": "CONTEXT_UNAVAILABLE",
+        "route": "fallback",
+    }
+    if result.interaction_outcome is InteractionOutcome.NEEDS_INPUT:
+        question = result.typed_output.get("question")
+        if not isinstance(question, str) or not question.strip() or len(question) > 4000:
+            return unavailable
+        return {
+            "candidate_final": ModelFinalResponse(
+                outcome="NEEDS_INPUT",
+                summary=question,
+                blocks=(ModelFinalBlock(kind="question", text=question),),
+                artifact_state="NONE",
+                stop_reason="AWAITING_INPUT",
+            ),
+            "route": "verify_final",
+        }
+    if (
+        result.status is not AgentRunStatus.COMPLETED
+        or result.interaction_outcome is not InteractionOutcome.RESULT_READY
+    ):
+        return None
+    expected = (
+        ("exploration", "simulation") if result.agent_id is AgentId.PLANNING else ("transfer",)
+    )
+    if not result.evidence or not any(
+        isinstance(item, dict) and item
+        for item in (result.typed_output.get(key) for key in expected)
+    ):
+        return unavailable
+    if not (run.assignment_ready or run.week_move_without_review):
+        return None
+    rendered = simulation_answer(result.typed_output, run.value.locale)
+    if not rendered:
+        return None
+    try:
+        candidate = ModelFinalResponse.from_markdown(rendered)
+    except MarkdownLimitError:
+        return None
+    return {"candidate_final": candidate, "route": "verify_final"}
+
+
 async def _collect_delegation_evidence(
     run: _SegmentRun,
     result: DelegateAgentOutputV2,
@@ -395,6 +482,8 @@ async def _collect_delegation_evidence(
     retrieval_projection: RetrievalAnswerProjection | None,
 ) -> None:
     run.delegation_count += 1
+    if result.agent_id in (AgentId.PLANNING, AgentId.ASSIGNMENT):
+        run.simulation_result = result
     run.observed_evidence.extend(ref for ref in result.evidence if ref not in run.observed_evidence)
     if result.agent_id in (AgentId.WORK_INTELLIGENCE, AgentId.RISK):
         run.investigation_refs.extend(result.evidence)
@@ -1116,6 +1205,7 @@ class _GraphHandlers:
                         allowed_specialists=all_specialists,
                         allow_evidence_sets=self._orch.allow_evidence_sets,
                         allow_work_request=allow_request,
+                        allow_simulation=adaptive,
                     )
                     admitted_schemas.append(full)
                     if not specialists:
@@ -1128,6 +1218,7 @@ class _GraphHandlers:
                             allowed_specialists=specialists,
                             allow_evidence_sets=self._orch.allow_evidence_sets,
                             allow_work_request=allow_request,
+                            allow_simulation=adaptive,
                         )
                     )
                 except DelegationError as exc:
@@ -1229,6 +1320,13 @@ class _GraphHandlers:
             delegation_pairs=self._run.delegation_pairs,
             week_move_without_review=self._run.week_move_without_review,
             assignment_ready=self._run.assignment_ready,
+            investigating_work=bool(self._run.investigation_refs)
+            and self._run.simulation_result is None,
+            routing_only=adaptive
+            and any(agent is AgentId.ASSIGNMENT for agent, _ in specialists)
+            and bool(schemas)
+            and not self._run.delegation_count
+            and all(ref.resource_type.upper() == "PROJECT" for ref in self._run.observed_evidence),
             workload_only=self._run.assignment_ready and self._run.delegation_count == 1,
             team_deadline_blocked=self._run.team_deadline_blocked,
             has_workload=any(
@@ -1509,8 +1607,12 @@ class _GraphHandlers:
         self._run.prior_evidence = tuple(
             dict.fromkeys((*self._run.prior_evidence, *projected.prior_evidence))
         )
-        # The verified selection has only a receipt to communicate. Keep history,
-        # reconciliation and publication checks identical on live runs and replay.
+        # Use the recorded call for both live runs and replay. A compacted or mixed
+        # request still needs synthesis. Publication always revalidates access.
+        if not state["repair_hint"]:
+            decision = _simulation_decision(self._run, projected.items)
+            if decision is not None:
+                return decision
         number = self._run.pending_option
         if (
             number is not None
@@ -2024,6 +2126,26 @@ class _GraphHandlers:
                 await self._run.abort_preview()
                 return {"step": step, "route": "prepare"}
             call = calls[0]
+            # A mistyped reference is repairable before dispatch. Never substitute an
+            # ID or retry a denied delegation. The pipeline validates the new decision.
+            if len(calls) == 1 and _unknown_workload_project(call, self._run.observed_evidence):
+                await self._run.abort_preview()
+                if await self._can_repair(state, "DELEGATION_CONTEXT_DENIED"):
+                    return {
+                        "step": step,
+                        "repair_attempts": state["repair_attempts"] + 1,
+                        "repair_hint": (
+                            "No delegation ran. The project reference was not issued this turn. "
+                            "Copy the exact matching PROJECT ref_id from the current tool result "
+                            "into context_ref_ids, or clarify if the target is ambiguous."
+                        ),
+                        "route": "prepare",
+                    }
+                return {
+                    "fallback_code": "CONTEXT_UNAVAILABLE",
+                    "fallback_stop_reason": "DELEGATION_CONTEXT_DENIED",
+                    "route": "fallback",
+                }
             if len(calls) > 1:
                 delegations = all(c.name == "delegate_agent" for c in calls)
                 eligible = False

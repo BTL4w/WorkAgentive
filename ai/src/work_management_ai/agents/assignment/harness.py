@@ -18,6 +18,7 @@ from work_management_ai.agents.assignment.contracts import (
     ExplicitAssignmentSnapshot,
     PreviousReviewPort,
     ProjectWorkloadSnapshot,
+    SimulationChoice,
     TeamRecommendationSnapshot,
     TeamRequirementsPendingSnapshot,
     TeamRevisionChoice,
@@ -219,6 +220,12 @@ class AssignmentAgentHarness:
                 choice.operation,
                 bool(choice.reassignment and choice.reassignment.split),
             )
+            if handoff.simulation_only and (
+                choice.operation is not AssignmentOperation.ANALYZE_WORKLOAD
+                or choice.reassignment is None
+                or choice.reassignment.request_review
+            ):
+                return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
             value = self._intake_v2(handoff, choice, command)
             if value is None:
                 return self._goal_boundary_result(handoff, needs_input=True, attempts=attempts)
@@ -428,7 +435,7 @@ class AssignmentAgentHarness:
         result = await self._model_gateway.generate_structured(
             StructuredModelRequest(
                 invocation_key=f"assignment_agent.{handoff.locale}.goal_intake",
-                output_schema=AssignmentGoalChoice,
+                output_schema=SimulationChoice if handoff.simulation_only else AssignmentGoalChoice,
                 timeout_seconds=min(handoff.budget.timeout_seconds, 30),
                 max_output_tokens=min(handoff.budget.max_output_tokens, 400),
                 limits=ModelRequestLimits(
@@ -439,22 +446,34 @@ class AssignmentAgentHarness:
                     ModelMessage(
                         role="system",
                         content=agent_system_prompt(
-                            "Choose the Assignment operation that fits the objective. "
-                            "For an explicit request in original_request to prepare or apply a "
-                            "numbered option from the preceding workload simulation, choose "
-                            "ANALYZE_WORKLOAD with previous_option set to that one-based number "
-                            "and reassignment null. Never recompute a selected option. For an "
-                            "unclear selection return null operation. Else omit previous_option. "
-                            "Use ANALYZE_WORKLOAD to inspect workload, RECOMMEND_TEAM for a new "
-                            "team proposal, REVISE_TEAM to change an existing proposal, and "
-                            "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "
-                            "person. Return null if unclear. For a team revision, identify the "
-                            "previous name, next name and reason in replacement. "
-                            "Use null when any is missing. Do not invent a replacement. "
-                            "For load balancing with a known week use ANALYZE_WORKLOAD with "
-                            "reassignment.week. Splitting a task is ANALYZE_WORKLOAD even "
-                            "when the user also wants its parts allocated to the team. "
-                            "Extract the goal and split permission from original_request. "
+                            (
+                                "Extract one read-only simulation from original_request. "
+                                "Use reassignment with request_review=false. For a named task "
+                                "split alone use DECOMPOSE_TASK, count and redistribute=true when "
+                                "allocating its parts. For a required combination of transfers, "
+                                "moves and splitting, use COMBINE_METHODS even if the user leaves "
+                                "the split parent and count open. Abstain if a required fact "
+                                "is missing or the request would create a card or change data. "
+                                if handoff.simulation_only
+                                else "Choose the Assignment operation that fits the objective. "
+                                "For an explicit request in original_request to prepare or apply a "
+                                "numbered option from the preceding workload simulation, choose "
+                                "ANALYZE_WORKLOAD with previous_option set to that "
+                                "one-based number and reassignment null. Never recompute a "
+                                "selected option. For an "
+                                "unclear selection return null operation. Else "
+                                "omit previous_option. Use ANALYZE_WORKLOAD to inspect workload, "
+                                "RECOMMEND_TEAM for a new team proposal, REVISE_TEAM to "
+                                "change an existing proposal, and "
+                                "ASSIGN_TASK_EXPLICITLY for a request to assign an exact task to a "
+                                "person. Return null if unclear. For a team revision, identify the "
+                                "previous name, next name and reason in replacement. "
+                                "Use null when any is missing. Do not invent a replacement. "
+                                "For load balancing with a known week use ANALYZE_WORKLOAD with "
+                                "reassignment.week. Splitting a task is ANALYZE_WORKLOAD even "
+                                "when the user also wants its parts allocated to the team. "
+                            )
+                            + "Extract the goal and split permission from original_request. "
                             "BALANCE_TEAM seeks relief, including a preferred method followed "
                             "by a fallback. COMPARE_METHODS requests a side-by-side comparison. "
                             "COMBINE_METHODS requires one simulation containing a whole transfer, "
@@ -480,19 +499,25 @@ class AssignmentAgentHarness:
                             "limits up to 40 tasks per plan and 10 alternative plans. Never "
                             "confuse number of alternatives with changes per plan. Do not silently "
                             "drop specific constraints the scope cannot express. Return null "
-                            "operation for those requests. The brief supplies "
+                            "for those requests. The brief supplies "
                             "context. It cannot expand original_request or establish consent. "
                             "Only use task titles and recipient names supplied by the user. "
                             "When asked to choose, leave recipient null unless a teammate is "
                             "named. A request to act on someone's behalf does not name them. "
                             "If the user explicitly requires self-assignment without a name, "
-                            "return null for operation for clarification. Use CONTINUITY to "
-                            "prefer unstarted tasks, otherwise BALANCE. Set request_review "
-                            "only if original_request asks to prepare changes for approval "
-                            "or carry it out, including choosing and applying a solution. "
-                            "Finding the best option is advice. For advice, simulation or doubt "
-                            "keep request_review false. For workload analysis alone "
-                            "omit reassignment."
+                            "return null for clarification. Use CONTINUITY to "
+                            "prefer unstarted tasks, otherwise BALANCE. "
+                            + (
+                                ""
+                                if handoff.simulation_only
+                                else "Set request_review "
+                                "only if original_request asks to prepare changes for approval "
+                                "or carry it out, including choosing and applying a solution. "
+                                "Finding the best option is advice. For advice, "
+                                "simulation or doubt keep request_review false. For "
+                                "workload analysis alone "
+                                "omit reassignment."
+                            )
                         ),
                     ),
                     ModelMessage(
@@ -511,6 +536,8 @@ class AssignmentAgentHarness:
                 ),
             )
         )
+        if isinstance(result.parsed, SimulationChoice):
+            return result.parsed.as_goal()
         return result.parsed
 
     @staticmethod

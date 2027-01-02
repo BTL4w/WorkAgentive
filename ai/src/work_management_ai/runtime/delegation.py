@@ -331,6 +331,7 @@ def filtered_delegate_v2_tool_schema(
     allowed_specialists: Iterable[tuple[AgentId, str]],
     allow_evidence_sets: bool = True,
     allow_work_request: bool = False,
+    allow_simulation: bool = True,
 ) -> ToolSchema:
     """Publish the admitted Specialists without exposing their execution contracts."""
     summaries = dict(allowed_specialists)
@@ -349,6 +350,11 @@ def filtered_delegate_v2_tool_schema(
         or "work_request" not in properties
     ):
         overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
+    if not allow_simulation or not {AgentId.ASSIGNMENT, AgentId.PLANNING}.intersection(summaries):
+        overrides["simulation_only"] = (
+            SkipJsonSchema[Literal[False]],
+            Field(default=False, exclude=True),
+        )
     if AgentId.ASSIGNMENT not in summaries:
         overrides["reassignment_review_requested"] = (
             SkipJsonSchema[Literal[False]],
@@ -1681,6 +1687,8 @@ class DelegationAdapterV2:
         locked_project: ContextReference | None = None,
         locked_task: ContextReference | None = None,
     ) -> AgentHandoffV2:
+        if args.simulation_only and (len(refs) != 1 or refs[0].resource_type.upper() != "PROJECT"):
+            raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
         rt = manifest.runtime
         return AgentHandoffV2(
             locked_project=locked_project,
@@ -1695,6 +1703,7 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            simulation_only=args.simulation_only,
             reassignment_review_requested=args.reassignment_review_requested,
             project_completion_only=(
                 args.work_request is not None and args.work_request.completion_lookup

@@ -60,7 +60,7 @@ class MoveCheck(_Contract):
 
     def summary(self, vi: bool) -> str:
         reasons = {
-            "LATE": ("trễ hạn", "past deadline"),
+            "LATE": ("sẽ trễ hạn nếu dời", "would be past deadline if moved"),
             "UNKNOWN": ("chưa rõ hạn", "deadline unknown"),
             "AFTER_WEEK": ("hạn giao sau tuần đích", "due date after target week"),
             "CLEAR": ("trong hạn", "within deadline"),

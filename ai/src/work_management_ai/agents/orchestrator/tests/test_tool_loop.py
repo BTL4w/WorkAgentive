@@ -881,10 +881,7 @@ async def test_followup_repairs_only_include_feedback_from_the_latest_decision(
     assert all(item.kind == "message" for item in next_repair.items)
 
 
-@pytest.mark.asyncio
-async def test_no_progress_stops_after_two_identical_reads_without_new_info() -> None:
-    pid = uuid4()
-
+def _project_lookup(pid: UUID) -> _SimpleToolBackend:
     async def _same_explore(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
         ref = ContextRef(
             ref_id=uuid5(NAMESPACE_URL, f"ref:{pid}"),
@@ -926,6 +923,13 @@ async def test_no_progress_stops_after_two_identical_reads_without_new_info() ->
         )
         return BackendToolResult(output=obs)
 
+    return _SimpleToolBackend(_same_explore)
+
+
+@pytest.mark.asyncio
+async def test_no_progress_stops_after_two_identical_reads_without_new_info() -> None:
+    pid = uuid4()
+
     call1 = {
         "tool_call": {
             "call_id": "call-dup-1",
@@ -942,7 +946,7 @@ async def test_no_progress_stops_after_two_identical_reads_without_new_info() ->
     }
     orch, value, scope, lease, gw, _, _, _ = _make_harness(
         responses=(call1, call2),
-        backends={"explore_projects@1": _SimpleToolBackend(_same_explore)},
+        backends={"explore_projects@1": _project_lookup(pid)},
         message="Tìm Project Sao Mai",
     )
     result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
@@ -4731,3 +4735,123 @@ def test_workload_final_only_omits_unrelated_investigation_guidance() -> None:
     assert "graph_continuations" in full and "graph_continuations" not in focused
     assert "newly_full_slots" in focused and "pending reviews" in focused
     assert prompt(True, True) == prompt(False, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["simulation", "repair", "advice", "missing", "no_evidence", "no_projection"]
+)
+async def test_verified_simulation_or_clarification_requires_single_scoped_handoff(
+    mode: str,
+) -> None:
+    from work_management_ai.agents.orchestrator.prompts.conversation_v1 import (
+        INVESTIGATION_PROMPT_VERSION,
+    )
+
+    pid = uuid4()
+    project_id = uuid5(NAMESPACE_URL, f"ref:{pid}")
+    dispatched: list[list[str]] = []
+
+    async def delegate(ctx: ToolInvocationContext, args: BaseModel) -> BackendToolResult:
+        dispatched.append(args.model_dump(mode="json")["context_ref_ids"])
+        ref = ContextReference(
+            reference_id=project_id,
+            organization_id=ctx.scope.organization_id,
+            resource_type="PROJECT",
+            resource_id=pid,
+            version=1,
+            observed_at=_NOW,
+        )
+        missing = mode == "missing"
+        evidence = () if mode == "no_evidence" else (ref,)
+        data: dict[str, JsonValue] = (
+            {"question": "Which week?"}
+            if missing
+            else {
+                "applied": False,
+                "reassignment_pending": False,
+                "transfer": {
+                    "combined_plan": True,
+                    "week": 4,
+                    "target_week": 5,
+                    "blocker": "ALL_TASKS_DUE_BEFORE_TARGET_WEEK",
+                    "latest_due": "2027-01-24",
+                    "target_start": "2027-01-25",
+                    "task_count": 8,
+                },
+            }
+        )
+        if mode == "no_projection":
+            data = {"transfer": {}}
+        return BackendToolResult(
+            output=DelegateAgentOutputV2(
+                agent_id=AgentId.ASSIGNMENT,
+                agent_version="1.0.0",
+                child_agent_run_id=uuid4(),
+                resolved_action="assignment.analyze_workload",
+                status=AgentRunStatus.AWAITING_INPUT if missing else AgentRunStatus.COMPLETED,
+                interaction_outcome=InteractionOutcome.NEEDS_INPUT
+                if missing
+                else InteractionOutcome.RESULT_READY,
+                typed_output=data,
+                artifact_refs=evidence,
+                evidence=evidence,
+                stop_reason="NEEDS_INPUT" if missing else "COMPLETED",
+            ),
+            evidence=evidence,
+        )
+
+    call = {
+        "tool_call": {
+            "call_id": "sim",
+            "name": "delegate_agent",
+            "arguments": {
+                "agent_id": "assignment",
+                "objective": "Balance",
+                "expected_result": "Table",
+                "simulation_only": mode != "advice",
+                "context_ref_ids": [str(project_id)],
+            },
+        }
+    }
+    responses: tuple[object, ...] = (call, _answer_fixture("Further analysis."))
+    if mode == "repair":
+        lookup = {
+            "tool_call": {
+                "call_id": "lookup",
+                "name": "explore_projects",
+                "arguments": {"query": "Sao Mai", "cursor": None, "page_size": 10},
+            }
+        }
+        typo = json.loads(json.dumps(call))
+        typo["tool_call"]["call_id"] = "typo"
+        typo["tool_call"]["arguments"]["context_ref_ids"] = [str(pid)]
+        responses = (lookup, typo, call)
+    orch, value, scope, lease, gateway, *_ = _make_harness(
+        responses=responses,
+        locale="vi",
+        prompt_version=INVESTIGATION_PROMPT_VERSION,
+        backends={
+            "delegate_agent@2": _SimpleToolBackend(delegate),
+            "explore_projects@1": _project_lookup(pid),
+        },
+    )
+    result = await orch.run_segment(value, scope=scope, checkpoint=None, lease=lease)
+    assert isinstance(result, PublishedResponse)
+    assert dispatched == [[str(project_id)]]
+    if mode == "missing":
+        assert result.output.status is OrchestratorStatus.AWAITING_INPUT and result.wait_ref
+        assert len(gateway.step_requests) == 1
+        return
+    if mode in ("no_evidence", "no_projection"):
+        assert result.output.status is OrchestratorStatus.FAILED
+        assert result.output.stop_reason == "CONTEXT_UNAVAILABLE"
+        assert len(gateway.step_requests) == 1
+        return
+    block = result.output.blocks[0]
+    assert isinstance(block, TextResponseBlock)
+    if mode in ("simulation", "repair"):
+        assert "8 việc" in block.text and "24/01/2027" in block.text and "25/01/2027" in block.text
+        assert len(gateway.step_requests) == (3 if mode == "repair" else 1)
+    else:
+        assert len(gateway.step_requests) == 2 and block.text == "Further analysis."

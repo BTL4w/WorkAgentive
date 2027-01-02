@@ -799,6 +799,10 @@ async def test_goal_explicit_command_uses_the_original_user_turn(
 
     with patch.object(reader, "read", side_effect=AssertionError("unexpected command lookup")):
         assert await reader.prepare(review) is review
+        simulation = handoff.model_copy(
+            update={"context_references": (project,), "simulation_only": True}
+        )
+        assert await reader.prepare(simulation) is simulation
     prepared = await reader.prepare(handoff)
     command = await reader.read(prepared)
     if allowed:

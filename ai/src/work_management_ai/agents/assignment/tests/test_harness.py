@@ -1006,8 +1006,10 @@ async def test_same_week_analysis_never_dispatches_explicit_assignment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("review", [True, False])
-async def test_split_uses_verified_source_and_second_review_signal(review: bool) -> None:
+@pytest.mark.parametrize(("review", "simulation"), [(True, False), (False, False), (False, True)])
+async def test_split_uses_verified_source_and_second_review_signal(
+    review: bool, simulation: bool
+) -> None:
     from datetime import date
 
     from work_management_ai.agents.assignment.reassignment import ReassignmentScope
@@ -1063,10 +1065,10 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
     gateway = MockModelGateway(
         fixtures={
             "assignment_agent.vi.goal_intake": {
-                "operation": "ANALYZE_WORKLOAD",
+                **({} if simulation else {"operation": "ANALYZE_WORKLOAD"}),
                 "reassignment": {
                     "week": 1,
-                    "request_review": True,
+                    "request_review": not simulation,
                     "goal": "DECOMPOSE_TASK",
                     "count": 2,
                 },
@@ -1097,7 +1099,9 @@ async def test_split_uses_verified_source_and_second_review_signal(review: bool)
         source_turns=app,
     )
     result = await harness.run(
-        _goal(actor, "Split", ref).model_copy(update={"reassignment_review_requested": review})
+        _goal(actor, "Split", ref).model_copy(
+            update={"reassignment_review_requested": review, "simulation_only": simulation}
+        )
     )
     assert result.status == AgentRunStatus.COMPLETED
     assert app.reads == 1
@@ -1336,3 +1340,32 @@ async def test_numbered_review_requires_both_intents_and_never_recomputes(reques
         assert result.tool_calls_used == 1
     else:
         assert result.interaction_outcome is InteractionOutcome.NEEDS_INPUT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "choice",
+    [
+        {"operation": "ASSIGN_TASK_EXPLICITLY"},
+        {"operation": "RECOMMEND_TEAM"},
+        {"operation": "ANALYZE_WORKLOAD"},
+        {
+            "reassignment": {"goal": "SINGLE_TRANSFER", "week": 1, "request_review": True},
+        },
+    ],
+)
+async def test_simulation_only_rejects_mutations_and_plain_snapshots(
+    choice: dict[str, JsonValue],
+) -> None:
+    actor = _actor()
+    executor = RecordingToolExecutor({})
+    harness = AssignmentAgentHarness(
+        model_gateway=MockModelGateway(fixtures={"assignment_agent.vi.goal_intake": choice}),
+        tool_executor=executor,
+        actor_resolver=StaticActorResolver(actor),
+        goal_access=VerifiedAccess(),
+    )
+    handoff = _goal(actor, "Balance", _ref(actor, "PROJECT", uuid4(), 3))
+    result = await harness.run(handoff.model_copy(update={"simulation_only": True}))
+    assert result.status is AgentRunStatus.AWAITING_INPUT
+    assert not result.proposed_actions and not executor.requests

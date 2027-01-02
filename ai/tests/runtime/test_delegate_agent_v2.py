@@ -1563,3 +1563,25 @@ async def test_evidence_selection_repair_before_dispatch(
     ] == ["fresh"]
     assert result.output.status is OrchestratorStatus.COMPLETED
     gateway.assert_complete()
+
+
+def test_simulation_scope_cannot_request_a_review_or_target_another_specialist() -> None:
+    args = {
+        "agent_id": "assignment",
+        "objective": "Balance",
+        "expected_result": "Table",
+        "context_ref_ids": [str(uuid4())],
+        "simulation_only": True,
+    }
+    for agent in ("assignment", "planning"):
+        assert DelegateAgentInputV2.model_validate({**args, "agent_id": agent}).simulation_only
+    for override in (
+        {"agent_id": "risk"},
+        {"reassignment_review_requested": True},
+        {"context_ref_ids": list[str]()},
+        {"simulation_only": "true"},
+    ):
+        with pytest.raises(ValidationError):
+            DelegateAgentInputV2.model_validate({**args, **override})
+    legacy = DelegateAgentInputV2.model_validate({**args, "simulation_only": False})
+    assert "simulation_only" not in legacy.model_dump()

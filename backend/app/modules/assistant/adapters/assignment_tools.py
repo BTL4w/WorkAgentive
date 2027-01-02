@@ -754,7 +754,9 @@ class AssistantAssignmentExplicitCommandAdapter:
         # A project-only review request cannot issue a direct assignment. Leave
         # task/member pins absent. Assignment still checks the original turn and
         # the service validates the selected option against the preceding result.
-        if handoff.reassignment_review_requested and kinds == {"PROJECT"}:
+        if (handoff.simulation_only or handoff.reassignment_review_requested) and kinds == {
+            "PROJECT"
+        }:
             return handoff
         missing = {"TASK", "MEMBERSHIP"} - kinds
         if (

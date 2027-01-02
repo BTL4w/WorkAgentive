@@ -189,6 +189,23 @@ class PreviousReviewPort(Protocol):
     ) -> UUID | None: ...
 
 
+class SimulationChoice(_StrictFrozenModel):
+    """One read-only scope or an explicit abstention. No command or proposal branch."""
+
+    reassignment: LoadSelection | None = Field(
+        description="Use DECOMPOSE_TASK to split one named task, including allocation. "
+        "Null only if scope is missing, unsupported or the user requests a write."
+    )
+
+    def as_goal(self) -> "AssignmentGoalChoice":
+        return AssignmentGoalChoice.model_validate(
+            {
+                "operation": AssignmentOperation.ANALYZE_WORKLOAD if self.reassignment else None,
+                "reassignment": self.reassignment,
+            }
+        )
+
+
 class AssignmentGoalChoice(_StrictFrozenModel):
     previous_option: int | None = Field(default=None, strict=True, ge=1, le=10)
     reassignment: (

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from work_management_ai.agents.planning import contracts
 from work_management_ai.agents.planning.contracts import PlanningAgentOutput, PlanningOperation
 from work_management_ai.agents.planning.exploration import (
+    choice_messages,
     exploration_summary,
     remaining_moves_miss_deadline,
 )
@@ -993,6 +994,8 @@ def test_mixed_deadlines_distinguish_unverified_finish_from_late_move(vi: bool) 
         for i, c in enumerate(checks, 1)
     ]
     assert not any(t.eligible for t in trials)
+    assert "Include [2]" in choice_messages("compare", baseline, [])[0].content
+    assert "Include [2]" not in choice_messages("compare", baseline, trials)[0].content
     assert remaining_moves_miss_deadline(baseline, trials[1:])
     assert not remaining_moves_miss_deadline(baseline, trials[:1])
     for due in (None, date(2027, 1, 25)):
@@ -1205,10 +1208,10 @@ def test_exploration_excludes_other_intents(field: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid_target", [False, True])
+@pytest.mark.parametrize("invalid_target", [False, True, None])
 @pytest.mark.parametrize("budget,valid_repair", [(3, True), (3, False), (2, True)])
 async def test_exploration_repairs_invalid_intake_within_budget(
-    budget: int, valid_repair: bool, invalid_target: bool
+    budget: int, valid_repair: bool, invalid_target: bool | None
 ) -> None:
     actor = _actor()
     project = _planning_ref(actor, "project", 3)
@@ -1227,7 +1230,10 @@ async def test_exploration_repairs_invalid_intake_within_budget(
         },
     }
     conflict = {**intent, "assess": True}
-    if invalid_target:
+    if invalid_target is None:
+        handoff = handoff.model_copy(update={"simulation_only": True})
+        conflict = {"operation": None}
+    elif invalid_target:
         conflict = {
             "operation": None,
             "explore_week_moves": {

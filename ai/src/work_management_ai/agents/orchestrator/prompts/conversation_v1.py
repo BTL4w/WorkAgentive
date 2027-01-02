@@ -241,6 +241,8 @@ def build_conversation_prompt(
     week_move_without_review: bool = False,
     assignment_ready: bool = False,
     workload_only: bool = False,
+    routing_only: bool = False,
+    investigating_work: bool = False,
     team_deadline_blocked: bool = False,
     has_workload: bool = False,
     has_compacted_observations: bool = False,
@@ -302,7 +304,14 @@ def build_conversation_prompt(
 Keep identifiers private. State gaps explicitly. Weekly effort is not remaining
 duration. A deadline alone cannot establish timely completion or project delay."""
     elif prompt_version in FOCUSED_PROMPT_VERSIONS:
-        rules += f"\n{_FOCUSED_WORK_RULES}"
+        if routing_only:
+            rules += """
+Scope Work to the requested records and coverage. Ask for analysis only if requested.
+For follow-ups use prior_read_refs in context_ref_ids. Verify current facts.
+For project scores include completed tasks. Never disclose internal IDs.
+Dates alone cannot establish actual completion or project delay."""
+        else:
+            rules += f"\n{_FOCUSED_WORK_RULES}"
         if prompt_version in SCORE_PROMPT_VERSIONS:
             rules += f"""
 
@@ -319,6 +328,11 @@ indirect_only counts with the conclusion. Follow direct_successors through every
 intermediate task. At a join all inputs are required, even on separate paths.
 Exposure does not imply equal delay. A due date does not show when work stopped.
 A missing commitment date does not establish that nobody replied."""
+    elif routing_only and prompt_version in WORK_PROJECTION_VERSIONS:
+        rules += """
+Use prior_read_refs only for Work and Risk follow-ups. Refresh current facts.
+Never infer dependencies, timing, assignment or scores from missing data.
+Keep identifiers private. Verify coverage before generalizing."""
     elif prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
 
@@ -374,6 +388,7 @@ the relevant row's reference_id in context_ref_ids, not resource_id. Avoid
 repeating a project survey. If no new facts can be checked, report the gap."""
     if (
         not workload_final
+        and not routing_only
         and prompt_version in GROUNDED_PROMPT_VERSIONS
         and prompt_version not in FOCUSED_PROMPT_VERSIONS
     ):
@@ -398,7 +413,12 @@ work to a cause documented for that task.
 Cross-check headline, tables and conclusions against counts, branches, direct
 edges and completed pages. Express facts, assumptions, inferences and proposals
 in business language without internal field names, codes or IDs."""
-    if tools_available and specialist_agents:
+    workload_tools = (
+        tools_available
+        and not investigating_work
+        and any(agent in (AgentId.ASSIGNMENT, AgentId.PLANNING) for agent, _ in specialist_agents)
+    )
+    if workload_tools:
         rules += """
 
 When a method is blocked, reassess the original goal. If the user delegated
@@ -409,7 +429,15 @@ simulation, repeat a completed check, or infer permission for another write.
 Distinguish a request to act on behalf of the user from explicit selection of
 the user as the new assignee. When ambiguous, keep the recipient unspecified.
 Do not look up the requester as a candidate or ask them to take a task."""
-    has_assignment = any(agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents)
+    has_assignment = not investigating_work and any(
+        agent is AgentId.ASSIGNMENT for agent, _ in specialist_agents
+    )
+    if workload_tools and prompt_version in WORK_PROJECTION_VERSIONS:
+        rules += """
+For a standalone weekly simulation set simulation_only=true with one current PROJECT
+reference. Includes comparing transfer options, splitting and allocating parts, showing
+loads and explaining feasibility. For week moves alone give Planning both weeks.
+Delegate the entire simulation directly, without a preliminary workload read."""
     if has_assignment:
         rules += """
 
@@ -465,7 +493,12 @@ alternatives for a required combination.
 For a bundle, group parts by parent and report shared loads once, remaining
 overload and skipped work. Bundles require a separate review before application.
 Report the limits of the search. Do not claim a global optimum."""
-    if has_assignment or assignment_ready or week_move_without_review:
+    if routing_only and has_assignment:
+        rules += """
+Preserve exact constraints, preferences and permitted methods. Never relax requirements.
+Only request a card for explicit preparation or execution. Keep transfer and schedule
+reviews separate. Advice and comparisons are read-only."""
+    elif has_assignment or assignment_ready or week_move_without_review:
         rules += """
 
 Carry exact limits, mandatory conditions, prohibitions and preferences through
@@ -508,7 +541,10 @@ Never claim a global optimum. Keep internal status fields private."""
     system = agent_system_prompt(f"# Orchestrator\n\n{rules}")
 
     overview = "capabilities: []"
-    if specialist_agents:
+    if specialist_agents and routing_only and prompt_version in WORK_PROJECTION_VERSIONS:
+        # delegate_agent already includes the same authorized summaries.
+        overview = "See the eligible Specialists in delegate_agent."
+    elif specialist_agents:
         specialist_entries = [
             {"id": agent_id.value, "description": description}
             for agent_id, description in specialist_agents
