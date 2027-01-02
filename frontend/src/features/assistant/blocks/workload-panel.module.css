@@ -504,3 +504,12 @@ details[open] > .changesSummary > span:first-child::before {
   .actions button { flex: 1 1 auto; padding-inline: .55rem; }
   .actions .primary { flex-basis: 100%; }
 }
+
+.currentLoad .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container (width < 34rem) {
+  .currentLoad .hours :is(th, td) { padding-inline: .3rem; }
+  .currentLoad .hours th { white-space: normal; }
+  .currentLoad .hours th:first-child { min-width: 5rem; }
+  .currentLoad .metrics div { padding: .55rem; display: flex; flex-direction: column; }
+  .currentLoad .metrics dt { flex: 1; }
+}

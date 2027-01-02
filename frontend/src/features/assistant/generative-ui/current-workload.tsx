@@ -55,7 +55,7 @@ export default function CurrentWorkloadPanel({ view, layout }: {
   };
   return <section className={styles.panel} aria-label={title}>
     <header className={styles.heading}><AssistantIcon name="evaluation" /><strong>{title}</strong></header>
-    <div className={styles.body}>
+    <div className={`${styles.body} ${styles.currentLoad}`}>
       <Panel data={data} blocks={blocks?.length ? blocks : ["metrics", "bars"]} />
       <p className={styles.note}>{t("scope")}</p>
     </div>
