@@ -23,3 +23,21 @@ export function matchesTree({ version, root, blocks }: {
   const order = leaves(root);
   return order.length === blocks.length && order.every((name, i) => name === blocks[i]);
 }
+
+// Reject oversized inputs before Zod descends into recursive children.
+export const boundedContainer = z.custom<unknown>((raw) => {
+  let remaining = 20;
+  function check(value: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 4) return false;
+    if (typeof value === "string") return true;
+    if (!value || typeof value !== "object") return false;
+    const { type, children, weights, columns } = value as Container;
+    if (!Array.isArray(children) || children.length > remaining) return false;
+    if (type === "row" && children.length > 3 || type === "tabs" && children.length > 5) return false;
+    if (weights !== undefined && (type !== "row" || !Array.isArray(weights) ||
+      weights.length !== children.length || weights.some(w => !Number.isInteger(w) || w < 1 || w > 3))) return false;
+    if (type === "grid" ? ![1, 2, 3].includes(columns ?? 0) : columns !== undefined) return false;
+    return children.every(child => check(child, depth + 1));
+  }
+  return check(raw, 1);
+}).pipe(containerSchema);

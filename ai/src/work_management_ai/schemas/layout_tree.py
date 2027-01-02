@@ -21,3 +21,38 @@ class Container(BaseModel):
             for child in self.children
             for leaf in ((child,) if isinstance(child, str) else child.leaves())
         )
+
+
+def bounded_tree(raw: object) -> object:
+    """Bound traversal before recursive parsing. Depth includes leaves."""
+    pending = [(raw, 1)]
+    remaining = 20
+    while pending:
+        node, depth = pending.pop()
+        remaining -= 1
+        if depth > 4 or remaining < 0:
+            raise ValueError("LAYOUT_BUDGET")
+        if not isinstance(node, dict):
+            continue
+        children = node.get("children")
+        if not isinstance(children, (list, tuple)) or len(children) > remaining:
+            raise ValueError("LAYOUT_CHILDREN")
+        kind = node.get("type")
+        if kind == "row" and len(children) > 3 or kind == "tabs" and len(children) > 5:
+            raise ValueError("LAYOUT_WIDTH")
+        if "weights" in node:
+            weights = node["weights"]
+            if (
+                kind != "row"
+                or not isinstance(weights, (list, tuple))
+                or len(weights) != len(children)
+                or any(type(w) is not int or not 1 <= w <= 3 for w in weights)
+            ):
+                raise ValueError("LAYOUT_WEIGHTS")
+        if kind == "grid":
+            if node.get("columns") not in (1, 2, 3):
+                raise ValueError("LAYOUT_GRID")
+        elif "columns" in node:
+            raise ValueError("LAYOUT_COLUMNS")
+        pending.extend((child, depth + 1) for child in children)
+    return raw

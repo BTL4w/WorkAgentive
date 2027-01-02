@@ -1,4 +1,8 @@
 [
+  [false, {"version":"2","blocks":["bars"],"root":{"type":"grid","columns":4,"children":["bars"]}}],
+  [false, {"version":"2","blocks":["bars"],"root":{"type":"row","weights":[0],"children":["bars"]}}],
+  [false, {"version":"2","blocks":["bars"],"root":{"type":"column","children":[{"type":"row","children":[{"type":"section","children":[{"type":"tabs","children":["bars"]}]}]}]}}],
+  [false, {"version":"2","blocks":["bars"],"root":{"type":"column","html":"bad","children":["bars"]}}],
   [true, {"version":"2","blocks":["bars","donut"],"root":{"type":"row","children":["bars","donut"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"column","children":["table"]}}],
   [true, {"blocks":["metrics","donut","grouped","stacked","table"],"columns":["before","capacity"]}],

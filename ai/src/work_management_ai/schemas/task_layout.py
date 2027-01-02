@@ -1,16 +1,18 @@
 """Presentation preferences only. A task layout grants no access to records."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from .layout_tree import Container
+from .layout_tree import Container, bounded_tree
 
 
 class TaskLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    root: Container | None = Field(default=None, exclude_if=lambda v: v is None)
+    root: Annotated[Container, BeforeValidator(bounded_tree)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     version: Literal["1", "2"] = Field(default="1", description="Layout version.")
     blocks: tuple[Literal["table", "metrics", "bars", "pie", "donut", "line", "area"], ...] = Field(
         min_length=1, max_length=8, description="Unique blocks in reading order, including table."

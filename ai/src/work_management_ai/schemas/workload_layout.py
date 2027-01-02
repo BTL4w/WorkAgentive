@@ -1,10 +1,10 @@
 """Untrusted presentation preferences. All data and actions belong to the host."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from .layout_tree import Container
+from .layout_tree import Container, bounded_tree
 
 type Block = Literal[
     "metrics",
@@ -26,7 +26,9 @@ type Column = Literal["before", "after", "capacity", "spare"]
 class WorkloadLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    root: Container | None = Field(default=None, exclude_if=lambda v: v is None)
+    root: Annotated[Container, BeforeValidator(bounded_tree)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     version: Literal["1", "2"] = Field(default="1", description="Layout version.")
     blocks: tuple[Block, ...] = Field(
         min_length=1, max_length=8, description="Unique blocks in reading order."

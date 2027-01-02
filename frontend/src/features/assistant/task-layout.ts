@@ -1,8 +1,8 @@
-import { containerSchema, matchesTree } from "./layout-tree";
+import { boundedContainer, matchesTree } from "./layout-tree";
 import { z } from "zod";
 
 export const taskLayoutSchema = z.strictObject({
-  root: containerSchema.optional(),
+  root: boundedContainer.optional(),
   version: z.enum(["1", "2"]).default("1"),
   blocks: z.array(z.enum(["table", "metrics", "bars", "pie", "donut", "line", "area"])).min(1).max(8),
   columns: z.array(z.enum(["due_date", "status"])).min(1).max(2),
