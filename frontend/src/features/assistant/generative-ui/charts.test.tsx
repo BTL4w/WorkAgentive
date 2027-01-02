@@ -1,3 +1,4 @@
+import { TrendChart } from "./trend-chart";
 import { screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
@@ -16,4 +17,19 @@ it.each([false, true])("shows shares, including zero labels, donut=%s", donut =>
 it("does not invent shares for an empty total", () => {
   renderWithAppProviders(<ShareChart title="Hours" rows={[{label: "A", value: 0}]} donut unavailable="Empty" />);
   expect(screen.getByText("Empty")).toBeVisible();
+});
+
+it.each([false, true])("uses chronological spacing for uneven intervals, area=%s", filled => {
+  const points = [5, 1, 2].map(time => ({ time, label: "W" + time, value: 0 }));
+  const { container } = renderWithAppProviders(
+    <TrendChart title="Hours" points={points} filled={filled} unavailable="Empty" />);
+  expect(Array.from(container.querySelectorAll("circle"), c => c.getAttribute("cx"))).toEqual(["14", "87", "306"]);
+  expect(container.querySelectorAll("path[fill-opacity]")).toHaveLength(filled ? 1 : 0);
+  expect(container.innerHTML).not.toContain("NaN");
+});
+
+it("requires at least two dates", () => {
+  renderWithAppProviders(<TrendChart title="Due" points={[{ time: 1, value: 2, label: "Today" }]}
+    filled unavailable="Missing history" />);
+  expect(screen.getByText("Missing history")).toBeVisible();
 });
