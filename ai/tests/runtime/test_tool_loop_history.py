@@ -1591,3 +1591,26 @@ async def test_balance_history_round_trips_each_option_and_deadline(agent: str) 
     )
     assert [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]] == rows
     assert len(json.dumps(projected)) < len(json.dumps(data))
+
+
+def test_current_load_projection_keeps_missing_capacity_and_canonical_rows() -> None:
+    from work_management_ai.runtime.session_history import _workload_table
+
+    rows = [
+        {
+            "member": str(i),
+            "allocated": i,
+            "capacity": None if i == 0 else 40,
+            "unknown_efforts": i % 2,
+        }
+        for i in range(100)
+    ]
+    original = {"current_workload": {"week": 1, "project_tasks": 9, "rows": rows}}
+    projected = _workload_table(original)
+    current = projected["current_workload"]
+    assert isinstance(current, dict)
+    table = current["rows"]
+    assert isinstance(table, dict)
+    assert [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]] == rows
+    assert original["current_workload"]["rows"] is rows
+    assert len(str(projected)) < len(str(original))

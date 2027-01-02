@@ -403,6 +403,9 @@ def _row_table(items: JsonValue) -> JsonValue:
 
 
 def _workload_table(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    current = data.get("current_workload")
+    if isinstance(current, dict) and "rows" in current:
+        return {**data, "current_workload": {**current, "rows": _row_table(current["rows"])}}
     snapshot = data.get("deterministic_result")
     if isinstance(snapshot, dict) and "workloads" in snapshot:
         return {
