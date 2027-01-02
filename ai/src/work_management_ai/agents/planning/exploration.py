@@ -1,26 +1,37 @@
 """Present only alternatives evaluated against the verified workload snapshot."""
 
 import json
+from datetime import date
 
 from work_management_ai.agents.shared import agent_system_prompt
 from work_management_ai.model_gateway.contracts import ModelMessage
 from work_management_ai.tools.planning.exploration import ExplorationResult, Trial
 
 
+def _verified_target_start(baseline: ExplorationResult, trials: list[Trial]) -> date | None:
+    if baseline.incomplete or not trials or not baseline.candidates:
+        return None
+    if any(len(t.checks) != len(t.indices) for t in trials):
+        return None
+    starts = {check.start for t in trials for check in t.checks}
+    return next(iter(starts)) if len(starts) == 1 else None
+
+
+def _all_due_before(baseline: ExplorationResult, trials: list[Trial], start: date) -> bool:
+    return all(c.due is not None and c.due < start for c in baseline.candidates) and all(
+        check.deadline == "LATE" for t in trials for check in t.checks
+    )
+
+
 def remaining_moves_miss_deadline(baseline: ExplorationResult, trials: list[Trial]) -> bool:
     """Skip another selection only if every untested set must include a late task."""
-    if baseline.incomplete or not trials:
-        return False
-    starts = {check.start for t in trials for check in t.checks}
-    if len(starts) != 1:
-        return False
-    start = next(iter(starts))
+    start = _verified_target_start(baseline, trials)
     if start is None:
         return False
+    if _all_due_before(baseline, trials, start):
+        return True
     possible = [c.index for c in baseline.candidates if c.due is None or c.due >= start]
-    return len(possible) == 1 and any(
-        t.indices == (possible[0],) and len(t.checks) == 1 for t in trials
-    )
+    return len(possible) == 1 and any(t.indices == (possible[0],) for t in trials)
 
 
 def choice_messages(
@@ -144,6 +155,7 @@ def exploration_summary(
                         f"{week} {b} = {load.target + moved}/{load.target_capacity} h"
                     )
         # Keep the decision visible even when a long summary is shortened for delegation.
+        start = _verified_target_start(baseline, trials)
         if trials[0].eligible:
             best = trials[0]
             names = " + ".join(json.dumps(tasks[i].title, ensure_ascii=False) for i in best.indices)
@@ -154,6 +166,15 @@ def exploration_summary(
                 if vi
                 else f"Prefer {names} ({best.moved_hours} h) among tested options. "
                 "Less overload, no added destination overload or detected schedule conflict.",
+            )
+        elif start is not None and _all_due_before(baseline, trials, start):
+            lines.insert(
+                1,
+                f"Tất cả việc trong phạm vi xét dời đều có hạn trước ngày {start:%d/%m/%Y}. "
+                "Dời sang tuần đích sẽ làm trễ hạn."
+                if vi
+                else f"All candidate tasks are due before {start}. "
+                "Moving any of them to the target week would miss its deadline.",
             )
         elif any(c.deadline == "WITHIN_WEEK" for t in trials for c in t.checks):
             lines.insert(

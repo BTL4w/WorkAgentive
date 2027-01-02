@@ -1002,6 +1002,20 @@ def test_mixed_deadlines_distinguish_unverified_finish_from_late_move(vi: bool) 
         other = baseline.candidates[0].model_copy(update={"due": due})
         changed = baseline.model_copy(update={"candidates": (other, baseline.candidates[1])})
         assert not remaining_moves_miss_deadline(changed, trials[1:])
+    early = baseline.model_copy(
+        update={
+            "candidates": tuple(c.model_copy(update={"due": late.due}) for c in baseline.candidates)
+        }
+    )
+    assert remaining_moves_miss_deadline(early, trials[:1])
+    assert not remaining_moves_miss_deadline(early, [])
+    assert not remaining_moves_miss_deadline(
+        early.model_copy(update={"incomplete": True}), trials[:1]
+    )
+    assert not remaining_moves_miss_deadline(early, trials)
+    assert not remaining_moves_miss_deadline(early, [trials[0].model_copy(update={"checks": ()})])
+    reason = exploration_summary(early, trials[:1], vi, limited=False).splitlines()[1]
+    assert ("có hạn trước ngày 25/01/2027" if vi else "due before 2027-01-25") in reason
     summary = exploration_summary(baseline, trials, vi, limited=False)
     assert ("trễ hạn" if vi else "past deadline") in summary
     assert ("2027-01-27 nằm trong tuần" if vi else "2027-01-27 falls within") in summary
@@ -1021,6 +1035,7 @@ class _ExplorationApp(_SimulationApp):
     ) -> ExplorationResult | None:
         assert request.scope.project_ref == ref.reference_id
         self.queries.append(request)
+        early_due = date(2027, 1, 3) if self.case == "all_late" else None
         if request.options:
             assert request.baseline_fingerprint == "a" * 64
             if self.case == "stale":
@@ -1037,8 +1052,8 @@ class _ExplorationApp(_SimulationApp):
             candidates=()
             if self.case == "unknown"
             else (
-                Candidate(index=1, title="Small", member=1, hours=4),
-                Candidate(index=2, title="Review", member=1, hours=8),
+                Candidate(index=1, title="Small", member=1, hours=4, due=early_due),
+                Candidate(index=2, title="Review", member=1, hours=8, due=early_due),
             ),
             trials=tuple(
                 Trial(
@@ -1047,13 +1062,14 @@ class _ExplorationApp(_SimulationApp):
                         MoveCheck(
                             due=None
                             if self.case == "undated"
-                            else date(2027, 1, 3 if self.case == "late" and i == 1 else 10),
+                            else early_due
+                            or date(2027, 1, 3 if self.case == "late" and i == 1 else 10),
                             start=date(2027, 1, 4),
                             end=date(2027, 1, 10),
                             deadline="UNKNOWN"
                             if self.case == "undated"
                             else "LATE"
-                            if self.case == "late" and i == 1
+                            if early_due or (self.case == "late" and i == 1)
                             else "CLEAR",
                             blocked_by=0,
                             blocks=int(
@@ -1081,6 +1097,7 @@ class _ExplorationApp(_SimulationApp):
         "continue",
         "blocked",
         "late",
+        "all_late",
         "undated",
         "alternative",
         "preference",
@@ -1152,6 +1169,12 @@ async def test_explore_uses_observations_and_never_writes(case: str) -> None:
         return
     if case == "preference":
         assert result.typed_output["recommended_indices"] == [1]
+        return
+    if case == "all_late":
+        assert result.model_attempts_used == result.tool_calls_used == 2
+        assert result.typed_output["recommended_indices"] is None
+        assert "would be past deadline if moved" in summary
+        assert "Exploration limit reached" not in summary
         return
     if case == "late":
         assert result.typed_output["recommended_indices"] == [2]

@@ -491,6 +491,26 @@ Chế độ này đọc lại tin nhắn, không gửi yêu cầu mô phỏng m�
 các dòng `replay: true` khỏi phép đo độ trễ model. Dòng JSON chỉ xuất
 sau khi các kiểm tra đã qua.
 
+## T57.10 · Dừng mô phỏng khi mọi việc đều có hạn trước tuần đích
+
+Sau lần thử đầu, Planning có thể dừng nếu dữ liệu đầy đủ, mọi hạn đều
+đứng trước ngày bắt đầu tuần đích và các kiểm tra đều trả về `LATE`
+cho cùng ngày bắt đầu. Câu trả lời nêu rõ việc dời lịch sẽ gây trễ hạn.
+Quy tắc này không áp dụng khi thiếu hạn, thiếu kiểm tra hoặc có hạn
+đúng ngày đầu tuần. Không thay đổi điều kiện tạo thẻ duyệt.
+
+Trong ca `all_late`, hai việc đều có hạn 03/01/2027, tuần đích bắt đầu
+04/01. Trước khi sửa, Planning dùng 3 lượt model và 3 lần gọi công cụ
+rồi báo hết lượt thử. Sau khi sửa, mỗi loại còn 2 lần, không đề xuất
+dời việc. Đây là số đếm trong kiểm thử với model giả lập. Chưa đo lại
+độ trễ và chi phí trên model thật.
+
+Chạy từ thư mục `ai` bằng lệnh sau.
+
+```sh
+.venv/bin/python -m pytest -q src/work_management_ai/agents/planning/tests/test_adaptive_harness.py -k 'all_late or mixed_deadlines'
+```
+
 ## T57.11 · Kiểm tra bố cục theo yêu cầu
 
 Dùng cấu hình T57.10.7 trên bản sao riêng. Khởi động lại cả API và worker
