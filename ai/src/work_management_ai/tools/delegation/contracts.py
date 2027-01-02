@@ -616,7 +616,7 @@ class DelegateAgentInputV2(_StrictContract):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "Optional simulation display. Order blocks by user focus. Use bars and/or "
+            "Optional current workload or simulation display. Follow user order. Use bars and/or "
             "table (supply columns), optional metrics or weekly timeline. For ranked alternatives "
             "add comparison or recommendation (first ranked). No data, text or actions."
         ),
@@ -627,6 +627,16 @@ class DelegateAgentInputV2(_StrictContract):
     def optional_layout(cls, raw: object) -> WorkloadLayout | None:
         return WorkloadLayout.read(raw)
 
+    current_workload_week: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=2147483647,
+        exclude_if=lambda v: v is None,
+        description="Assignment only. Read the existing load of one project's active team for "
+        "this project week. No scenarios, recommendations, approvals or writes. "
+        "Use one PROJECT reference. Optional workload_layout for bars, table or metrics.",
+    )
     simulation_only: bool = Field(
         default=False,
         strict=True,
@@ -684,6 +694,13 @@ class DelegateAgentInputV2(_StrictContract):
             object.__setattr__(self, "task_layout", None)
         if self.agent_id == AgentId.ORCHESTRATOR:
             raise ValueError("DELEGATION_SELF_FORBIDDEN")
+        if self.current_workload_week is not None and (
+            self.agent_id != AgentId.ASSIGNMENT
+            or len(self.context_ref_ids) != 1
+            or self.simulation_only
+            or self.reassignment_review_requested
+        ):
+            raise ValueError("INVALID_CURRENT_WORKLOAD_SCOPE")
         if self.simulation_only and (
             self.agent_id not in (AgentId.ASSIGNMENT, AgentId.PLANNING)
             or self.reassignment_review_requested

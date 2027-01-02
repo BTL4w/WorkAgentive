@@ -444,13 +444,17 @@ Do not look up the requester as a candidate or ask them to take a task."""
     )
     if workload_tools and prompt_version in WORK_PROJECTION_VERSIONS:
         rules += """
+For a current team load report for one project week, delegate to Assignment with
+current_workload_week set to the requested number and one verified PROJECT reference.
+Omit simulation_only. A chart of existing allocations does not imply a change.
+Use workload_layout for requested bars, table (before = allocated hours), or metrics.
 For a standalone weekly simulation set simulation_only=true with one current PROJECT
 reference. A single read-only plan combining transfers, moving work to another week
 and splitting tasks is ONE simulation: delegate to Assignment with simulation_only=true.
 This includes before/after loads, comparisons and feasibility. For week moves alone
 give Planning both weeks. Omit workload_layout unless a format was requested.
 Delegate the entire simulation directly, without a preliminary workload read.
-A formatting request alone does not change simulation_only=true. For a requested layout,
+For a requested layout,
 include workload_layout in the same call, e.g. a table of remaining
 hours by person uses blocks=["table"], columns=["spare"], group_by="member". Use metrics
 then bars for visual summaries. For multiple plans, comparison is the option selector,

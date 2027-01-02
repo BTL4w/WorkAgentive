@@ -1645,3 +1645,29 @@ def test_task_layout_is_optional_scoped_presentation() -> None:
     assert conflict.task_layout is conflict.workload_layout is None
     with pytest.raises(ValidationError):
         read({**args, "task_layout": layout, "approve": True})
+
+
+def test_current_workload_requires_one_project_and_excludes_mutations_and_simulations() -> None:
+    args = {
+        "agent_id": "assignment",
+        "objective": "Team load",
+        "expected_result": "Hours",
+        "context_ref_ids": [str(uuid4())],
+        "current_workload_week": 4,
+        "workload_layout": {"blocks": ["bars"]},
+    }
+    read = DelegateAgentInputV2.model_validate(args)
+    assert read.current_workload_week == 4 and read.workload_layout
+    assert not read.simulation_only and not read.reassignment_review_requested
+    for override in (
+        {"agent_id": "planning"},
+        {"simulation_only": True},
+        {"reassignment_review_requested": True},
+        {"context_ref_ids": []},
+        {"context_ref_ids": [str(uuid4()), str(uuid4())]},
+        {"current_workload_week": 0},
+        {"current_workload_week": True},
+        {"current_workload_week": "4"},
+    ):
+        with pytest.raises(ValidationError):
+            DelegateAgentInputV2.model_validate({**args, **override})

@@ -191,7 +191,8 @@ class AssignmentAgentHarness:
             budget = handoff.budget
             can_interpret = bool(budget.max_input_tokens and budget.max_output_tokens)
             if (
-                self._explicit_command is not None
+                handoff.current_workload_week is None
+                and self._explicit_command is not None
                 and {"TASK", "MEMBERSHIP"} <= ref_types
                 and can_interpret
                 and budget.max_model_attempts > 0
@@ -199,7 +200,16 @@ class AssignmentAgentHarness:
             ):
                 attempts += 1
                 command = await self._explicit_command.read(handoff)
-            if command is not None:
+            if handoff.current_workload_week is not None:
+                if (
+                    handoff.simulation_only
+                    or handoff.reassignment_review_requested
+                    or len(handoff.context_references) != 1
+                    or ref_types != {"PROJECT"}
+                ):
+                    raise ValueError("INVALID_CURRENT_WORKLOAD_SCOPE")
+                choice = AssignmentGoalChoice(operation=AssignmentOperation.ANALYZE_WORKLOAD)
+            elif command is not None:
                 choice = AssignmentGoalChoice(
                     operation=AssignmentOperation.ASSIGN_TASK_EXPLICITLY,
                     revision_instruction=None,

@@ -353,6 +353,11 @@ def filtered_delegate_v2_tool_schema(
         overrides["work_request"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
     if not allow_task_layout or AgentId.WORK_INTELLIGENCE not in summaries:
         overrides["task_layout"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
+    if not allow_simulation or AgentId.ASSIGNMENT not in summaries:
+        overrides["current_workload_week"] = (
+            SkipJsonSchema[None],
+            Field(default=None, exclude=True),
+        )
     if not allow_simulation or not {AgentId.ASSIGNMENT, AgentId.PLANNING}.intersection(summaries):
         overrides["workload_layout"] = (SkipJsonSchema[None], Field(default=None, exclude=True))
         overrides["simulation_only"] = (
@@ -1693,7 +1698,9 @@ class DelegationAdapterV2:
         locked_project: ContextReference | None = None,
         locked_task: ContextReference | None = None,
     ) -> AgentHandoffV2:
-        if args.simulation_only and (len(refs) != 1 or refs[0].resource_type.upper() != "PROJECT"):
+        if (args.simulation_only or args.current_workload_week is not None) and (
+            len(refs) != 1 or refs[0].resource_type.upper() != "PROJECT"
+        ):
             raise DelegationError("DELEGATION_CONTEXT_DENIED", stop_segment=False)
         rt = manifest.runtime
         return AgentHandoffV2(
@@ -1709,6 +1716,7 @@ class DelegationAdapterV2:
                 expected_result=args.expected_result,
             ),
             context_references=refs,
+            current_workload_week=args.current_workload_week,
             simulation_only=args.simulation_only,
             # Presentation cannot select an operation or change its permission ceiling.
             # A normal analysis can also return a verified simulation.

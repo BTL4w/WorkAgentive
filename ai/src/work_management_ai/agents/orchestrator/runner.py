@@ -396,7 +396,8 @@ def workload_ready(output: dict[str, JsonValue]) -> bool:
 
 def _unknown_workload_project(call: ToolCall, evidence: list[ContextReference]) -> bool:
     if call.name != "delegate_agent" or not (
-        call.arguments.get("simulation_only") is True
+        call.arguments.get("current_workload_week") is not None
+        or call.arguments.get("simulation_only") is True
         or call.arguments.get("reassignment_review_requested") is True
     ):
         return False

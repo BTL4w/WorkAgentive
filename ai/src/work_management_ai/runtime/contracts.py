@@ -179,6 +179,9 @@ class AgentHandoffV2(_StrictFrozenModel):
     task_layout: TaskLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     # A ceiling on the requested outcome, never an execution grant.
+    current_workload_week: int | None = Field(
+        default=None, strict=True, ge=1, le=2147483647, exclude_if=lambda v: v is None
+    )
     simulation_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     reassignment_review_requested: bool = Field(
         default=False, strict=True, exclude_if=lambda v: not v

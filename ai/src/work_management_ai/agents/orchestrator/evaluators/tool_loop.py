@@ -194,6 +194,7 @@ async def evaluate_orchestrator_tool_loop() -> dict[str, object]:
         - {
             "work_request",
             "reassignment_review_requested",
+            "current_workload_week",
             "simulation_only",
             "workload_layout",
             "task_layout",
