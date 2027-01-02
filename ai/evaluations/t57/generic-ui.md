@@ -37,3 +37,21 @@ một mục tiêu trong prompt và mô tả trường, lặp lại cùng thứ t
 6/6 hiển thị phương án, 3/3 visual đúng thứ tự. Hai lượt không yêu cầu
 định dạng vẫn có đề xuất bố cục. Mẫu nhỏ, không suy rộng cho model khác.
 Worker có cảnh báo outbox riêng, không có lỗi HTTP model trong 12 lượt.
+
+## GUI.1
+
+Thử Next 16.2.12 production webpack độc lập, cùng React và Zod hiện có,
+tải động hai component dùng chung bảng và chỉ số. Mỗi nguồn 16 hàng,
+hai cột ngoài tên. Đo mount đồng bộ bằng flushSync trong Chromium,
+10 lượt làm nóng rồi 30 lượt mỗi nguồn. Đo gzip từng chunk JS tải sau khi
+trang đã sẵn sàng. Không dùng số này để dự đoán thời gian mạng hay vẽ khung hình.
+
+| Cách dựng | Byte gzip | p95 Work (ms) | p95 tải (ms) |
+|---|---:|---:|---:|
+|React trực tiếp|380|1.0|0.6|
+|json-render 0.24.0|40888|0.6|0.4|
+
+Cả hai dùng cùng dữ liệu hàng và cột. Thêm ngày hạn chỉ đổi fixture nguồn
+Work, không đổi component. json-render cần thêm catalog, registry, spec và
+kiểm tra spec. Chênh lệch 40508 byte vượt 30 KiB. Giữ React trực tiếp.
+Đây là bản thử nhỏ độc lập, khác với phép đo esbuild trong nghiên cứu ban đầu.
