@@ -193,7 +193,8 @@ class SimulationChoice(_StrictFrozenModel):
     """One read-only scope or an explicit abstention. No command or proposal branch."""
 
     reassignment: LoadSelection | None = Field(
-        description="Use DECOMPOSE_TASK to split one named task, including allocation. "
+        description="Use DECOMPOSE_TASK for a split alone. Use COMBINE_METHODS for a split with "
+        "both transfer and rescheduling, including when the split task is named. "
         "Null only if scope is missing, unsupported or the user requests a write."
     )
 

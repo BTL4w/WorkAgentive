@@ -614,6 +614,14 @@ class AssignmentAgentHarness:
             else "Would you like workload analysis, a team proposal, or a task assignment? "
             "Please confirm the project or the exact task and assignee."
         )
+        if handoff.simulation_only and needs_input:
+            question = (
+                "Mình chưa xác định được phạm vi mô phỏng. Bạn muốn giữ những "
+                "ràng buộc nào về tuần, đổi người, dời lịch hoặc chia việc?"
+                if handoff.locale == "vi"
+                else "I couldn't determine the simulation scope. Which constraints on weeks, "
+                "reassignment, rescheduling or splitting should I keep?"
+            )
         return GoalDirectedAgentResult(
             agent_id=AgentId.ASSIGNMENT,
             agent_version=self._goal_manifest.agent.version,

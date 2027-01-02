@@ -446,3 +446,47 @@ uv run --locked pytest -q src/work_management_ai/agents/orchestrator/tests/test_
 
 Từ thư mục `backend`, chạy thêm `uv run --locked pytest -q tests/test_assistant_assignment_tools.py tests/test_combined_balance.py`.
 Kiểm tra cả yêu cầu gán trực tiếp và yêu cầu chuẩn bị thẻ từ bảng trước.
+
+## T57.10.7 · Đo từng yêu cầu và kiểm tra hai mốc hạn
+
+Dùng PostgreSQL riêng với múi giờ UTC, Redis riêng và dữ liệu T57.9.
+Cấu hình API và worker dùng cùng model qua codex-proxy. Để đo, chạy một
+worker từ thư mục `backend` với các biến kết nối đã trỏ vào môi trường thử.
+
+```sh
+PYTHONPATH=. uv run --locked --env-file ../.env python ../ai/evaluations/t57/profile_worker.py
+```
+
+Các dòng JSON `estimated_tokens` chỉ đếm kích thước JSON theo vai trò,
+danh mục công cụ và schema bằng `o200k_base`. Đối chiếu `started` với
+truy vấn thứ ba của `metrics.sql` khi chạy tuần tự. Bỏ yêu cầu tạo tiêu đề.
+Dùng số đã quyết toán để tính tổng. Truy vấn cuối liệt kê sự kiện công cụ
+và mã lỗi khi cần phân biệt lỗi chuyển giao với lỗi hiển thị.
+
+Từ `frontend`, chạy ba lần từng nhóm. Mỗi lần chạy `team` tự gửi thêm
+lượt chọn số 2. Lần lượt dùng dữ liệu gốc, bản đã giảm tải tuần 5 và
+đặt hạn 27/01, sau đó đổi hạn thành 31/01 như quy trình T57.9.
+`TEST_DUE` chỉ kiểm tra ngày mong đợi, không thay đổi dữ liệu.
+
+```sh
+node ../ai/evaluations/t57/live.cjs team split deadline
+TEST_DUE=2027-01-27 node ../ai/evaluations/t57/live.cjs move combined
+TEST_DUE=2027-01-31 node ../ai/evaluations/t57/live.cjs move combined
+```
+
+Nếu một ca thất bại, chạy tiếp các ca còn lại riêng và giữ cả lỗi trong
+[báo cáo](regression-2027-01-02-t57-10-7.md). Không bấm duyệt.
+
+Để kiểm tra lại bảng từ hội thoại đã lưu, chạy API và frontend trên
+cùng bản demo, đặt `API_ORIGIN` của frontend trỏ tới API đó và dùng
+cùng thông tin đăng nhập như khi chạy trực tiếp. Từ `frontend` dùng
+`--replay move` hoặc `--replay combined` với một hay nhiều UUID.
+Chỉ dùng hội thoại có lượt cuối là ca cần kiểm tra.
+
+```sh
+TEST_DUE=2027-01-31 node ../ai/evaluations/t57/live.cjs --replay combined "$CONVERSATION_ID"
+```
+
+Chế độ này đọc lại tin nhắn, không gửi yêu cầu mô phỏng mới. Loại
+các dòng `replay: true` khỏi phép đo độ trễ model. Dòng JSON chỉ xuất
+sau khi các kiểm tra đã qua.

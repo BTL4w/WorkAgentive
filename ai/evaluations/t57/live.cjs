@@ -77,6 +77,7 @@ function verify(name, last, review, rendered) {
       for (const change of transfers) assert(answer.includes(`${change.task} (${change.hours} h)`));
       for (const change of plan.changes.filter(c => c.source_week !== c.target_week)) {
         assert.equal(change.target_end, '2027-01-31');
+        if (process.env.TEST_DUE) assert.equal(change.due, process.env.TEST_DUE);
         if (change.due && change.due < change.target_end) verifyDeadline(change.due);
       }
       break;
@@ -89,6 +90,7 @@ function verify(name, last, review, rendered) {
       assert.deepEqual(trial.loads.map(l => [l.week, l.before, l.after, l.capacity]).sort(),
         [[4, 64, 56, 40], [5, 28, 36, 40]]);
       assert(['2027-01-27', '2027-01-31'].includes(check.due));
+      if (process.env.TEST_DUE) assert.equal(check.due, process.env.TEST_DUE);
       const clear = check.due === '2027-01-31';
       assert.equal(check.deadline, clear ? 'CLEAR' : 'WITHIN_WEEK');
       assert.equal(trial.review_week, clear ? 5 : null);
@@ -106,6 +108,11 @@ async function send(page, name, parent) {
   await page.waitForURL(u => u.searchParams.has('conversation'));
   const id = new URL(page.url()).searchParams.get('conversation');
   if (parent) assert.equal(id, parent);
+  await checkSnapshot(page, name, id, start);
+  return id;
+}
+
+async function checkSnapshot(page, name, id, start, replay = false) {
   const endpoint = '/api/v1/ai/conversations/' + id + '?include_reassignments=true&include_week_moves=true';
   while (Date.now() - start < 180000) {
     await page.waitForTimeout(1200);
@@ -115,7 +122,7 @@ async function send(page, name, parent) {
     assert(response.ok(), 'Snapshot HTTP ' + response.status());
     const { messages } = await response.json();
     const last = messages.at(-1);
-    if (messages.length < (parent ? 4 : 2) || last.role !== 'ASSISTANT' ||
+    if (messages.length < (name === 'select' ? 4 : 2) || last.role !== 'ASSISTANT' ||
         !last.content_blocks.some(b => b.kind !== 'activity')) continue;
     const ms = Date.now() - start;
     const review = messages.find(m => m.workload_review)?.workload_review;
@@ -127,31 +134,39 @@ async function send(page, name, parent) {
       combined: last.workload_view,
       move: last.schedule_preview,
     }[name];
-    assert(projection, `${name} ${id}: missing snapshot data, check run status in metrics.sql`);
+    const kinds = last.content_blocks.map(b => b.kind).join(',');
+    assert(projection, `${name} ${id}: missing snapshot data (blocks=${kinds}), check metrics.sql`);
 
     const panel = page.locator('section[aria-label^="Mô phỏng"],section[aria-label^="Duyệt phương án"],section[aria-label^="Không thể giữ"]').last();
     await panel.waitFor({ timeout: 10000 }).catch(() => {
       throw new Error(`${name} ${id}: snapshot data present but panel not visible within 10s`);
     });
     const rendered = await panel.isVisible();
-    console.log(JSON.stringify({ name, id, start, ms, rendered,
-      view: last.workload_view?.kind, options: last.team_comparison?.options.length,
-      parts: last.split_preview?.parts.map(p => p.hours), selected: review?.option, status: review?.status,
-      legacy: !!(last.week_move || last.reassignment) }));
     verify(name, last, review, rendered);
     if (name === 'combined') {
       const { verifyDay } = require(process.cwd() + '/src/shared/i18n/messages/vi.json').assistant.teamComparison;
       const warning = panel.getByText(verifyDay, { exact: true });
       const group = panel.locator('details').filter({ has: page.getByText(verifyDay, { exact: true }) });
-      if (!await warning.isVisible()) await group.locator('summary').click({ timeout: 5000 });
-      assert(await warning.isVisible(), 'Missing daily schedule warning');
+      const needsCheck = projection.options[0].changes.some(c =>
+        c.source_week !== c.target_week && c.due && c.due < c.target_end);
+      if (!needsCheck) {
+        assert.equal(await warning.count(), 0);
+        assert(!last.content_blocks.some(b => b.kind === 'text' && b.text.includes('kiểm tra lịch từng ngày')));
+      } else {
+        if (!await warning.isVisible()) await group.locator('summary').click({ timeout: 5000 });
+        assert(await warning.isVisible(), 'Missing daily schedule warning');
+      }
     }
     if (name === 'select') {
       assert.deepEqual(review.plan.changes, messages.find(m => m.team_comparison).team_comparison.options[1].changes);
       await page.getByRole('button', { name: 'Duyệt toàn bộ', exact: true }).waitFor();
     }
     if (name === 'split') assert.equal(await panel.locator('ol.team-balance-changes > li').count(), 3);
-    return id;
+    console.log(JSON.stringify({ name, id, replay, start, ms, rendered,
+      view: last.workload_view?.kind, options: last.team_comparison?.options.length,
+      parts: last.split_preview?.parts.map(p => p.hours), selected: review?.option, status: review?.status,
+      legacy: !!(last.week_move || last.reassignment) }));
+    return;
   }
   throw new Error('Timed out ' + id);
 }
@@ -174,6 +189,21 @@ async function send(page, name, parent) {
     await page.locator('input[type=password]').fill(process.env.DEMO_PASSWORD);
     await page.locator('input[type=password]').press('Enter');
     await page.waitForURL(u => u.pathname !== '/login');
+    if (process.argv[2] === '--replay') {
+      const [, , , name, ...ids] = process.argv;
+      assert(['move', 'combined'].includes(name) && ids.length, 'Specify move or combined and conversation IDs');
+      for (const id of ids) {
+        assert(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
+        await page.goto('/?view=assistant&conversation=' + id);
+        try {
+          await checkSnapshot(page, name, id, Date.now(), true);
+        } catch (error) {
+          if (error.message.includes(id)) throw error;
+          throw new Error(`${name} ${id}: ${error.message}`);
+        }
+      }
+      return;
+    }
     for (const name of process.argv.slice(2)) {
       assert(Object.hasOwn(cases, name) && name !== 'select');
       const id = await send(page, name);

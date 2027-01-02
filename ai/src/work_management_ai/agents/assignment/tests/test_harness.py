@@ -1346,6 +1346,7 @@ async def test_numbered_review_requires_both_intents_and_never_recomputes(reques
 @pytest.mark.parametrize(
     "choice",
     [
+        {"reassignment": None},
         {"operation": "ASSIGN_TASK_EXPLICITLY"},
         {"operation": "RECOMMEND_TEAM"},
         {"operation": "ANALYZE_WORKLOAD"},
@@ -1368,4 +1369,5 @@ async def test_simulation_only_rejects_mutations_and_plain_snapshots(
     handoff = _goal(actor, "Balance", _ref(actor, "PROJECT", uuid4(), 3))
     result = await harness.run(handoff.model_copy(update={"simulation_only": True}))
     assert result.status is AgentRunStatus.AWAITING_INPUT
+    assert "phạm vi mô phỏng" in str(result.typed_output["question"])
     assert not result.proposed_actions and not executor.requests
