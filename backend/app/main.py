@@ -365,7 +365,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         try:
-            yield
+            if mcp_manager is None:
+                yield
+            else:
+                async with mcp_manager.run():
+                    yield
         finally:
             try:
                 await redis_runtime.aclose()
@@ -547,6 +551,13 @@ def create_app(
     app.state.assistant_service = resolved_assistant_service
     app.state.assistant_event_service = resolved_assistant_event_service
     app.state.database_engine = database_engine
+    from app.modules.mcp.api.protected import mount
+
+    mcp_manager = (
+        mount(app, resolved_settings, database_engine)
+        if resolved_settings.mcp_server_enabled
+        else None
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[resolved_settings.frontend_origin],
@@ -566,7 +577,7 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        request_id = _resolve_request_id(request)
+        request_id = uuid4().hex if request.url.path == "/mcp" else _resolve_request_id(request)
         request.state.request_id = request_id
         with tracing_context(enabled=False):
             response = await call_next(request)

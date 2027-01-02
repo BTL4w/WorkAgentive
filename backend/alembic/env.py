@@ -24,6 +24,7 @@ from app.modules.automations.adapters import delivery_models
 from app.modules.feedback.adapters import database_models as feedback_models
 from app.modules.feedback.adapters import evaluation_models, payload_models
 from app.modules.identity.adapters import database_models as identity_models
+from app.modules.mcp.adapters import database_models as mcp_models  # noqa: F401
 from app.modules.optimization.adapters import database_models as optimization_models
 from app.modules.organization.adapters import database_models as organization_models
 from app.modules.people_capacity.adapters import database_models as people_capacity_models

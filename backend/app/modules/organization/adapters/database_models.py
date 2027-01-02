@@ -42,6 +42,7 @@ class MembershipModel(Base):
     __tablename__ = "memberships"
     __table_args__ = (
         UniqueConstraint("organization_id", "user_id"),
+        UniqueConstraint("organization_id", "id", "user_id", name="uq_membership_owner"),
         UniqueConstraint("organization_id", "id"),
     )
 

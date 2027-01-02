@@ -80,6 +80,49 @@ class Settings(BaseSettings):
         )
 
     evidence_storage_root: Path = Path("~/.local/share/work-management/evidence").expanduser()
+    mcp_server_enabled: bool = False
+    mcp_issuer: str = ""
+    mcp_resource: str = ""
+    mcp_origins: list[str] = []
+    mcp_client_ids: list[str] = []
+    mcp_link_client: str = "workagentive-web"
+
+    @model_validator(mode="after")
+    def validate_mcp(self) -> "Settings":
+        if not self.mcp_server_enabled:
+            return self
+        if (
+            not self.mcp_origins
+            or not self.mcp_client_ids
+            or self.mcp_link_client in self.mcp_client_ids
+        ):
+            raise ValueError("MCP requires origins and distinct web and MCP clients")
+        for client in [*self.mcp_client_ids, self.mcp_link_client]:
+            if not client.strip() or len(client) > 255:
+                raise ValueError("Invalid MCP client")
+        for value, path in [(self.mcp_resource, "/mcp"), (self.mcp_issuer, "")] + [
+            (o, "") for o in self.mcp_origins
+        ]:
+            parts = urlsplit(value)
+            if (
+                not parts.hostname
+                or parts.username is not None
+                or parts.password is not None
+                or parts.port == 0
+                or value != f"{parts.scheme}://{parts.netloc}{path}"
+                or any(c in value for c in "*\\%")
+                or not value.isascii()
+                or any(c.isspace() for c in value)
+                or not (
+                    parts.scheme == "https"
+                    or (
+                        parts.scheme == "http"
+                        and parts.hostname in {"localhost", "127.0.0.1", "::1"}
+                    )
+                )
+            ):
+                raise ValueError("Invalid MCP endpoint or origin")
+        return self
 
     reporting_timezone: str = "UTC"
 
