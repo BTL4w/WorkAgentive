@@ -1,0 +1,22 @@
+.figure {
+  --ink: #4587ea;
+  --mint: #18a48d;
+  margin: 0 0 1rem;
+  padding: .9rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: .85rem;
+  font-size: .83rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.figure figcaption { font-weight: 600; margin-bottom: .8rem; }
+.figure p { margin: 0; color: var(--chat-muted); }
+.share { display: flex; align-items: center; justify-content: center; gap: 1rem; flex-wrap: wrap; }
+.share svg { width: min(10rem, 100%); }
+.share text { fill: var(--foreground); font-weight: 600; font-size: 15px; }
+.legend { flex: 1 1 15rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.legend li { display: flex; align-items: center; gap: .5rem; padding: .35rem 0; }
+.legend span { margin-left: auto; white-space: nowrap; }
+.figure i { display: inline-block; height: .6rem; width: .6rem; border-radius: 3px; flex: none; }
