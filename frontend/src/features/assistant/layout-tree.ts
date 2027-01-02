@@ -20,6 +20,11 @@ export function matchesTree({ version, root, blocks }: {
 }) {
   if (version === "1") return !root && blocks.length <= 6;
   if (!root) return false;
+  function hidesControl(node: Container | string, hidden = false): boolean {
+    if (typeof node === "string") return hidden && (node === "comparison" || node === "recommendation");
+    return node.children.some(child => hidesControl(child, hidden || node.type === "tabs" || node.type === "collapsible"));
+  }
+  if (hidesControl(root)) return false;
   const order = leaves(root);
   return order.length === blocks.length && order.every((name, i) => name === blocks[i]);
 }

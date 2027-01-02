@@ -1,4 +1,5 @@
 [
+  [false, {"version":"2","blocks":["bars","comparison"],"root":{"type":"tabs","children":["bars","comparison"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"grid","columns":4,"children":["bars"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"row","weights":[0],"children":["bars"]}}],
   [false, {"version":"2","blocks":["bars"],"root":{"type":"column","children":[{"type":"row","children":[{"type":"section","children":[{"type":"tabs","children":["bars"]}]}]}]}}],

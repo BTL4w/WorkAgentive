@@ -23,6 +23,11 @@ type Block = Literal[
 type Column = Literal["before", "after", "capacity", "spare"]
 
 
+CURRENT_BLOCKS: frozenset[str] = frozenset(
+    {"metrics", "bars", "table", "pie", "donut", "grouped", "stacked"}
+)
+
+
 class WorkloadLayout(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -54,6 +59,9 @@ class WorkloadLayout(BaseModel):
         if ("table" in self.blocks) != bool(self.columns):
             raise ValueError("COLUMNS_REQUIRE_TABLE")
         return self
+
+    def supports_current(self) -> bool:
+        return set(self.blocks) <= CURRENT_BLOCKS
 
     @classmethod
     def read(cls, raw: object) -> Self | None:

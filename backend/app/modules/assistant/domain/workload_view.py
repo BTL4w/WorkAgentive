@@ -69,6 +69,13 @@ def present(view: Preview, raw: object) -> PresentedPreview:
         return view, None
     layout = WorkloadLayout.read(raw)
     if (
+        isinstance(view, CurrentWorkload)
+        and layout
+        and layout.root
+        and not layout.supports_current()
+    ):
+        return view, None
+    if (
         layout
         and {"comparison", "recommendation"}.intersection(layout.blocks)
         and (not isinstance(view, (TeamTable, WorkloadView)) or len(view.options) < 2)

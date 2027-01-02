@@ -25,13 +25,15 @@ class Container(BaseModel):
 
 def bounded_tree(raw: object) -> object:
     """Bound traversal before recursive parsing. Depth includes leaves."""
-    pending = [(raw, 1)]
+    pending = [(raw, 1, False)]
     remaining = 20
     while pending:
-        node, depth = pending.pop()
+        node, depth, hidden = pending.pop()
         remaining -= 1
         if depth > 4 or remaining < 0:
             raise ValueError("LAYOUT_BUDGET")
+        if hidden and node in ("comparison", "recommendation"):
+            raise ValueError("HIDDEN_PLAN_CONTROL")
         if not isinstance(node, dict):
             continue
         children = node.get("children")
@@ -40,6 +42,7 @@ def bounded_tree(raw: object) -> object:
         kind = node.get("type")
         if kind == "row" and len(children) > 3 or kind == "tabs" and len(children) > 5:
             raise ValueError("LAYOUT_WIDTH")
+        hidden = hidden or kind in ("tabs", "collapsible")
         if "weights" in node:
             weights = node["weights"]
             if (
@@ -54,5 +57,5 @@ def bounded_tree(raw: object) -> object:
                 raise ValueError("LAYOUT_GRID")
         elif "columns" in node:
             raise ValueError("LAYOUT_COLUMNS")
-        pending.extend((child, depth + 1) for child in children)
+        pending.extend((child, depth + 1, hidden) for child in children)
     return raw

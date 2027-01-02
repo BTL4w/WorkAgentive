@@ -1,4 +1,4 @@
-import { isChart } from "../workload-layout";
+import { currentBlocks, isChart } from "../workload-layout";
 import { useWorkloadCharts, withFallback } from "./workload-charts";
 import { useTranslations } from "next-intl";
 import type { AssistantMessage } from "../contracts";
@@ -8,10 +8,11 @@ import { Panel, type PanelData } from "./registry";
 
 type Snapshot = NonNullable<AssistantMessage["current_workload"]>;
 
-export default function CurrentWorkloadPanel({ view, layout }: {
+export default function CurrentWorkloadPanel({ view, layout: requested }: {
   view: Snapshot;
   layout?: AssistantMessage["workload_layout"];
 }) {
+  const layout = requested?.root && requested.blocks.some(b => !currentBlocks.has(b)) ? undefined : requested;
   const t = useTranslations("assistant.currentWorkload");
   const load = useTranslations("assistant.teamComparison");
   const title = t("title", { week: view.week });

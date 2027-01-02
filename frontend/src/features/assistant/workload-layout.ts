@@ -7,6 +7,8 @@ export function isChart(block: string): block is ChartKind {
   return chartKinds.some(kind => kind === block);
 }
 
+export const currentBlocks = new Set<string>(["metrics", "bars", "table", "pie", "donut", "grouped", "stacked"]);
+
 export const workloadLayoutSchema = z.strictObject({
   root: boundedContainer.optional(),
   version: z.enum(["1", "2"]).default("1"),

@@ -704,6 +704,13 @@ class DelegateAgentInputV2(_StrictContract):
             or self.reassignment_review_requested
         ):
             raise ValueError("INVALID_CURRENT_WORKLOAD_SCOPE")
+        if (
+            self.current_workload_week is not None
+            and self.workload_layout
+            and self.workload_layout.root
+            and not self.workload_layout.supports_current()
+        ):
+            object.__setattr__(self, "workload_layout", None)
         if self.simulation_only and (
             self.agent_id not in (AgentId.ASSIGNMENT, AgentId.PLANNING)
             or self.reassignment_review_requested
