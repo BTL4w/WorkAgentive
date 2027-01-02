@@ -1,5 +1,6 @@
 import { isChart, type ChartKind } from "../workload-layout";
 import { Fragment, type ReactNode } from "react";
+import charts from "./charts.module.css";
 import styles from "../blocks/workload-panel.module.css";
 
 type Cell = { text: string; status?: string; tone?: "bad" };
@@ -69,12 +70,30 @@ export function Panel({ blocks, data, slots = {}, impactHeading }: {
   impactHeading?: ReactNode;
 }) {
   const firstImpact = blocks.findIndex(b => b !== "comparison" && b !== "recommendation");
-  return blocks.map((block, i) => {
+  const content: ReactNode[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
     const heading = i === firstImpact ? impactHeading : null;
-    if (isChart(block) || block === "comparison" || block === "recommendation" || block === "timeline") {
-      return <Fragment key={block}>{heading}{slots[block]}</Fragment>;
+    if (isChart(block)) {
+      // Keep adjacent charts together without moving tables or plan controls.
+      const group = [block];
+      while (i + 1 < blocks.length) {
+        const next = blocks[i + 1];
+        if (!isChart(next)) break;
+        group.push(next);
+        i++;
+      }
+      content.push(<Fragment key={block}>{heading}
+        <div className={charts.dashboard}>
+          {group.map(kind => <Fragment key={kind}>{slots[kind]}</Fragment>)}
+        </div>
+      </Fragment>);
+    } else if (block === "comparison" || block === "recommendation" || block === "timeline") {
+      content.push(<Fragment key={block}>{heading}{slots[block]}</Fragment>);
+    } else {
+      const Component = registry[block];
+      content.push(<Fragment key={block}>{heading}<Component {...data} /></Fragment>);
     }
-    const Component = registry[block];
-    return <Fragment key={block}>{heading}<Component {...data} /></Fragment>;
-  });
+  }
+  return content;
 }

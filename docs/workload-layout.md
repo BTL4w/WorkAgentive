@@ -40,3 +40,13 @@ Chỉ adapter của ứng dụng tạo chuỗi số liệu từ các hàng đã 
 - Tải một tuần dùng `pie` hoặc `donut` cho tỷ trọng giờ, `grouped` cho giờ phân bổ so với công suất, `stacked` cho giờ trong công suất, còn dư và vượt tải. Nếu có hơn sáu hàng, biểu đồ tỷ trọng giữ năm hàng lớn nhất và gộp phần còn lại vào “Khác”.
 - Mô phỏng dùng `grouped` cho trước và sau, các biểu đồ khác dùng giờ sau mô phỏng. `line` và `area` cần ít nhất hai tuần và chỉ cộng các hàng hiển thị của từng tuần. Khi không đủ dữ liệu vẽ, giao diện giữ bảng hoặc thanh để tra cứu.
 - Với `task_layout`, luôn kèm bảng. `bars`, `pie` và `donut` yêu cầu `group_by: "status"`. `line` và `area` đếm việc theo ngày đến hạn đã biết trên các hàng được trích dẫn. Không dùng những mốc này để suy ra lịch sử hoàn thành.
+
+### Dashboard trong một câu trả lời
+
+Ví dụ cho tải tuần 1 của đội Hải Đăng Logistics, với chỉ số tổng hợp, tỷ trọng giờ, so sánh với công suất và bảng chi tiết.
+
+```json
+{"blocks":["metrics","donut","grouped","table"],"columns":["before","capacity","spare"],"group_by":"member"}
+```
+
+Các biểu đồ liền nhau dùng hai cột khi thẻ rộng từ 42 rem, một cột khi hẹp hơn. Bảng, chỉ số và nút chọn phương án giữ vị trí theo thứ tự đọc. Mỗi thẻ chỉ sử dụng dữ liệu của lượt đọc hoặc phương án đang xem.

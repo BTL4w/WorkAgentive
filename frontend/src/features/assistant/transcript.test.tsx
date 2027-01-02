@@ -449,3 +449,20 @@ it("honors a bars-only request and distinguishes zero capacity from full load", 
   expect(screen.queryByText("Giờ quá tải")).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
 });
+
+it("pairs adjacent charts in order and keeps a table between separate groups", async () => {
+  const message = assistantMessageSchema.parse({ ...weeklyLoad, workload_layout: {
+    blocks: ["metrics", "donut", "grouped", "table", "stacked"], columns: ["before", "capacity"],
+  } });
+  const { container } = renderWithAppProviders(<Transcript messages={[message]} canManage {...callbacks} />);
+  await screen.findByRole("table");
+  const [share, grouped, stacked] = screen.getAllByRole("figure");
+  expect(share.parentElement).toBe(grouped.parentElement);
+  expect(stacked.parentElement).not.toBe(grouped.parentElement);
+  expect(Array.from(container.querySelectorAll("dl,figcaption,table"), el =>
+    el.tagName === "FIGCAPTION" ? el.textContent : el.tagName))
+    .toEqual(["DL", "Tỷ trọng giờ đã phân bổ", "Giờ phân bổ và công suất", "TABLE", "Phân bổ công suất"]);
+  expect(share).toHaveTextContent("48 h · 60%");
+  expect(stacked).toHaveTextContent("Vượt tải 8 h");
+  expect(screen.queryByRole("radiogroup")).toBeNull();
+});

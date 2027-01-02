@@ -33,3 +33,15 @@
 .group { flex-direction: column; gap: .15rem; }
 .group div { height: .42rem; border-radius: .25rem; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .85rem;
+  margin-block: 0 1rem;
+}
+.dashboard > figure { margin: 0; }
+@container (min-width: 42rem) {
+  .dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
