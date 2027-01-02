@@ -1,4 +1,5 @@
-import { Fragment, type ReactNode } from "react";
+import { PanelBoundary } from "../generative-ui/boundary";
+import { lazy, Fragment, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import type { WorkloadOption } from "../contracts";
 import type { WorkloadLayout } from "../workload-layout";
@@ -31,7 +32,20 @@ type Slots = {
   recommendation?: ReactNode;
 };
 
-export function WorkloadBlocks({ layout, loads, comparison, recommendation }: Plan & Slots & {
+const Presentation = lazy(() => import("../generative-ui/workload-panel"));
+
+export function WorkloadBlocks(props: Plan & Slots & { layout?: WorkloadLayout }) {
+  const { layout, loads, comparison, recommendation } = props;
+  const fallback = <LegacyBlocks {...props} />;
+  if (process.env.NEXT_PUBLIC_GENERATIVE_UI_WORKLOAD !== "true" || !layout || !loads.length ||
+      (layout.blocks.includes("recommendation") && !recommendation) ||
+      (layout.blocks.includes("comparison") && !comparison)) return fallback;
+  return <PanelBoundary fallback={fallback}>
+    <Presentation {...props} layout={layout} />
+  </PanelBoundary>;
+}
+
+function LegacyBlocks({ layout, loads, comparison, recommendation }: Plan & Slots & {
   layout?: WorkloadLayout;
 }) {
   const t = useTranslations("assistant.teamComparison");

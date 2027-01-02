@@ -1,0 +1,43 @@
+import { screen, within } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { renderWithAppProviders } from "@/test/render";
+import { WorkloadBlocks } from "../blocks/workload-blocks";
+import { workloadLayoutSchema } from "../workload-layout";
+import cases from "./layout-cases.json";
+import Presentation from "./workload-panel";
+
+it("matches the server's layout cases", () => {
+  for (const [valid, raw] of cases) expect(workloadLayoutSchema.safeParse(raw).success).toBe(valid);
+});
+
+const loads = [
+  { member: "Lan", week: 5, before: 9, after: 3, capacity: 0 },
+  { member: "Lan", week: 4, before: 42, after: 41, capacity: 40 },
+];
+const layout = workloadLayoutSchema.parse({
+  blocks: ["table", "metrics", "bars", "timeline"], columns: ["spare", "after"],
+});
+
+it("keeps panels independent and counts members once across weeks", () => {
+  renderWithAppProviders(<>
+    <Presentation layout={layout} loads={loads} />
+    <Presentation layout={layout} loads={[{...loads[0], member: "Minh", after: 0}]} />
+  </>, "en");
+  const [a, b] = screen.getAllByRole("table");
+  expect(within(a).getByText("-3 h")).toBeVisible();
+  expect(within(b).queryByText("-3 h")).toBeNull();
+  expect(screen.getByText("1 → 1")).toBeVisible();
+  expect(screen.getByText("11 → 4 h")).toBeVisible();
+  expect(loads[0].week).toBe(5);
+  expect(screen.getAllByRole("region")[0]).toHaveAttribute("tabindex", "0");
+});
+
+it("loads the opt-in renderer while keeping the ranked controls", async () => {
+  vi.stubEnv("NEXT_PUBLIC_GENERATIVE_UI_WORKLOAD", "true");
+  try {
+    renderWithAppProviders(<WorkloadBlocks loads={loads} layout={layout}
+      comparison={<button>Choose</button>} />);
+    expect(await screen.findByRole("region")).toBeVisible();
+    expect(screen.getByRole("button")).toHaveTextContent("Choose");
+  } finally { vi.unstubAllEnvs(); }
+});
