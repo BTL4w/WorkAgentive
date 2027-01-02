@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.modules.assistant.domain.models import AssistantConversation, AssistantMessage
 from app.modules.assistant.domain.schedule_preview import SchedulePreview
+from app.modules.assistant.domain.task_view import TaskView
 from app.modules.assistant.domain.week_moves import (
     ReassignmentCard,
     SplitCard,
@@ -321,6 +322,7 @@ class ConversationListResponse(BaseModel):
 
 
 class MessageResponse(BaseModel):
+    task_view: TaskView | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_layout: WorkloadLayout | None = Field(default=None, exclude_if=lambda v: v is None)
     workload_review: WorkloadReview | None = Field(default=None, exclude_if=lambda v: v is None)

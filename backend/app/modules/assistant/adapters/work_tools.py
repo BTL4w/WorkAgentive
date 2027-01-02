@@ -683,21 +683,7 @@ class WorkToolExecutor:
     async def verify_task_references(
         self, actor: AuthenticatedActor, refs: tuple[ContextReference, ...]
     ) -> frozenset[ContextReference]:
-        if any(
-            r.organization_id != actor.organization_id or r.resource_type.upper() != "TASK"
-            for r in refs
-        ):
-            return frozenset()
-        tasks = await self._tasks.get_tasks(
-            actor=actor, task_ids=tuple(r.resource_id for r in refs)
-        )
-        return frozenset(
-            ref
-            for ref in refs
-            if (task := tasks.get(ref.resource_id)) is not None
-            and task.organization_id == actor.organization_id
-            and self._matches_reference(ref, task.version, _task_evidence(task).fields)
-        )
+        return frozenset(await verified_tasks(self._tasks, actor, refs))
 
     async def verify_reference(self, actor: AuthenticatedActor, ref: ContextReference) -> bool:
         if ref.organization_id != actor.organization_id:
@@ -742,10 +728,10 @@ class WorkToolExecutor:
                 return False
         except (ProjectNotFoundError, TaskNotFoundError, PlanningNotFoundError, BlockerError):
             return False
-        return self._matches_reference(ref, version, fields)
+        return self.matches_reference(ref, version, fields)
 
     @staticmethod
-    def _matches_reference(
+    def matches_reference(
         ref: ContextReference, version: int, fields: Mapping[str, JsonValue]
     ) -> bool:
         if version != ref.version:
@@ -1072,3 +1058,21 @@ class WorkToolExecutor:
             )
             for item in evidence
         )
+
+
+async def verified_tasks(
+    service: TaskService, actor: AuthenticatedActor, refs: tuple[ContextReference, ...]
+) -> dict[ContextReference, Task]:
+    if not refs or any(
+        r.organization_id != actor.organization_id or r.resource_type.upper() != "TASK"
+        for r in refs
+    ):
+        return {}
+    tasks = await service.get_tasks(actor=actor, task_ids=tuple(r.resource_id for r in refs))
+    return {
+        ref: task
+        for ref in refs
+        if (task := tasks.get(ref.resource_id)) is not None
+        and task.organization_id == actor.organization_id
+        and WorkToolExecutor.matches_reference(ref, task.version, _task_evidence(task).fields)
+    }

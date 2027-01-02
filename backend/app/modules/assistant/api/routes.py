@@ -33,6 +33,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.api.errors import ADMISSION_ERROR_RESPONSES, ApplicationError, ErrorResponse
 from app.core.database import create_session_factory
+from app.modules.assistant.adapters.task_views import task_views
 from app.modules.assistant.adapters.week_moves import TaskReviewService
 from app.modules.assistant.adapters.workload_reviews import SelectionConflict, WorkloadReviews
 from app.modules.assistant.api.dependencies import (
@@ -231,6 +232,7 @@ async def get_conversation(
     service: AssistantServiceDependency,
     request: Request,
     response: Response,
+    include_task_view: bool = False,
     include_response_refs: bool = False,
     include_week_moves: bool = False,
     include_reassignments: bool = False,
@@ -249,6 +251,17 @@ async def get_conversation(
         _raise_assistant_error(error)
     response.headers["ETag"] = f'"{snapshot.conversation.version}"'
     messages = [MessageResponse.from_domain(message) for message in snapshot.messages]
+    if include_task_view:
+        response.headers["Cache-Control"] = "private, no-store"
+        if actor.organization_id in request.app.state.settings.generative_ui_work_organizations:
+            views = await task_views(
+                create_session_factory(request.app.state.database_engine),
+                request.app.state.task_service,
+                actor,
+                snapshot,
+            )
+            for message in messages:
+                message.task_view = views.get(message.id)
     for transfer, enabled in ((False, include_week_moves), (True, include_reassignments)):
         if not enabled:
             continue
