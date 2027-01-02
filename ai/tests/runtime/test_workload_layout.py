@@ -38,3 +38,15 @@ def test_ranked_options_can_show_both_exact_hours_and_a_chart() -> None:
         }
     )
     assert layout and layout.blocks == ("recommendation", "comparison", "table", "bars")
+
+
+def test_shared_browser_contract() -> None:
+    import json
+    from pathlib import Path
+
+    cases = (
+        Path(__file__).resolve().parents[3]
+        / "frontend/src/features/assistant/generative-ui/layout-cases.json"
+    )
+    for valid, raw in json.loads(cases.read_text()):
+        assert (WorkloadLayout.read(raw) is not None) == valid, raw

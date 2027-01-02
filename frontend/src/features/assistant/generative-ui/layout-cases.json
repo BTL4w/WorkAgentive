@@ -1,0 +1,14 @@
+[
+  [true, {"blocks":["recommendation","comparison","timeline","table","metrics","bars"],"columns":["after","spare"]}],
+  [true, {"blocks":["bars"]}],
+  [false, {"blocks":["table"]}],
+  [false, {"blocks":["metrics"]}],
+  [false, {"blocks":["bars","bars"]}],
+  [false, {"blocks":["table"],"columns":["before","before"]}],
+  [false, {"blocks":["bars"],"columns":["capacity"]}],
+  [false, {"blocks":["table"],"columns":["url"]}],
+  [false, {"blocks":["bars"],"visible":false}],
+  [false, {"blocks":["bars"],"on":{"click":"approve"}}],
+  [false, {"blocks":["bars"],"props":{}}],
+  [false, {"blocks":["recommendation","comparison","timeline","table","metrics","bars","bars"],"columns":["after"]}]
+]
