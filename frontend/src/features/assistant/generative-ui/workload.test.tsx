@@ -61,3 +61,14 @@ it("renders nested V2 leaves once in reading order", () => {
   expect(table.closest('[data-layout="column"] [data-layout="section"]')).toBeTruthy();
   expect(table.closest('[data-layout="column"]')?.firstElementChild?.tagName).toBe("DL");
 });
+
+it("uses validated grid and weighted tracks", () => {
+  const tree = workloadLayoutSchema.parse({
+    version: "2", blocks: ["metrics", "donut", "grouped"],
+    root: { type: "grid", columns: 2, children: ["metrics",
+      { type: "row", weights: [1, 2], children: ["donut", "grouped"] }] },
+  });
+  const { container } = renderWithAppProviders(<Presentation layout={tree} loads={loads} />);
+  expect(container.querySelector('[data-layout="grid"]')).toHaveStyle("--tracks: repeat(2, minmax(0, 1fr))");
+  expect(container.querySelector('[data-layout="row"]')).toHaveStyle("--tracks: minmax(0, 1fr) minmax(0, 2fr)");
+});

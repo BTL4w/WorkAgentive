@@ -1,0 +1,11 @@
+.frame { container-type: inline-size; min-width: 0; }
+.group {
+  display: grid;
+  gap: .85rem;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.group > * { min-width: 0; overflow-wrap: anywhere; }
+@container (min-width: 42rem) {
+  .group { grid-template-columns: var(--tracks); }
+}
