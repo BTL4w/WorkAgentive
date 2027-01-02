@@ -548,6 +548,21 @@
       "limited": "Source coverage is limited. Counts include only the tasks shown.",
       "original": "Original answer and sources"
     },
+    "layout": {
+      "metrics": "Summary",
+      "bars": "Bars",
+      "table": "Details",
+      "timeline": "Timeline",
+      "comparison": "Comparison",
+      "recommendation": "Recommendation",
+      "pie": "Pie",
+      "donut": "Donut",
+      "line": "Line",
+      "area": "Area",
+      "grouped": "Grouped bars",
+      "stacked": "Stacked bars",
+      "views": "Views"
+    },
     "charts": {
       "share": "Share of allocated hours",
       "afterShare": "Simulated share of hours · displayed rows",

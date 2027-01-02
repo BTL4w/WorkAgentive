@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { renderWithAppProviders } from "@/test/render";
 import { WorkloadBlocks } from "../blocks/workload-blocks";
@@ -71,4 +71,18 @@ it("uses validated grid and weighted tracks", () => {
   const { container } = renderWithAppProviders(<Presentation layout={tree} loads={loads} />);
   expect(container.querySelector('[data-layout="grid"]')).toHaveStyle("--tracks: repeat(2, minmax(0, 1fr))");
   expect(container.querySelector('[data-layout="row"]')).toHaveStyle("--tracks: minmax(0, 1fr) minmax(0, 2fr)");
+});
+
+it("moves focus between tabs and discloses the detail table", () => {
+  const tree = workloadLayoutSchema.parse({
+    version: "2", blocks: ["bars", "table"], columns: ["after"],
+    root: { type: "tabs", children: ["bars", { type: "collapsible", children: ["table"] }] },
+  });
+  renderWithAppProviders(<Presentation layout={tree} loads={loads} />, "en");
+  const [first, second] = screen.getAllByRole("tab");
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(second).toHaveFocus();
+  expect(second).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(within(screen.getByRole("tabpanel")).getByText("Details"));
+  expect(screen.getByRole("table")).toBeVisible();
 });

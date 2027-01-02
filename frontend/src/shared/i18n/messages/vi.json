@@ -548,6 +548,21 @@
       "limited": "Nguồn dữ liệu có giới hạn. Thống kê chỉ tính các việc đang hiển thị.",
       "original": "Câu trả lời gốc và nguồn dữ liệu"
     },
+    "layout": {
+      "metrics": "Tổng quan",
+      "bars": "Biểu đồ thanh",
+      "table": "Chi tiết",
+      "timeline": "Dòng thời gian",
+      "comparison": "So sánh",
+      "recommendation": "Đề xuất",
+      "pie": "Biểu đồ tròn",
+      "donut": "Biểu đồ vòng",
+      "line": "Biểu đồ đường",
+      "area": "Biểu đồ miền",
+      "grouped": "Thanh nhóm",
+      "stacked": "Thanh xếp chồng",
+      "views": "Góc nhìn"
+    },
     "charts": {
       "share": "Tỷ trọng giờ đã phân bổ",
       "afterShare": "Tỷ trọng giờ sau mô phỏng · các dòng hiển thị",

@@ -9,3 +9,19 @@
 @container (min-width: 42rem) {
   .group { grid-template-columns: var(--tracks); }
 }
+.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .8rem; }
+.tabs button, .details summary {
+  cursor: pointer;
+  color: var(--chat-muted);
+  padding: .5rem .75rem;
+  font: inherit;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+}
+.tabs [aria-selected="true"], .details[open] summary {
+  color: var(--foreground);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.heading, .details summary { margin: 0 0 .7rem; }
